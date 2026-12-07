@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { os } from "../../lib/platform";
+import { isSettingsOpen } from "../../lib/settings";
 import { missMargin, prefersReducedMotion, useFormFactor, useLayer } from "../../lib/ui";
 import { nearest } from "../../tv/spatial";
 import { Check, Close, Info, Instant } from "../icons";
@@ -11,6 +12,7 @@ import { Tip } from "../ui/Tooltip";
 import { usePagedOptions } from "../shared/player/playerUi";
 import { railInset } from "./EpisodeRail";
 import { isMpv, type MediaLike } from "./mpvMedia";
+import { hasOpenPlayerBlockingDialog } from "./usePlayerKeyboard";
 import { VideoBackdrop } from "./VideoBackdrop";
 
 export interface OptionItem {
@@ -28,6 +30,7 @@ export interface OptionColumn {
 const FROST_SIZE = [192, 168] as const;
 const DOCK_EDGE = 16, DOCK_GAP = 12, CLICK_SLOP = 10;
 const OPEN_POPUP = ".select-popup:not([data-closed]), .srcf-popover:not([data-closed]), .source-info, .tv-source-menu";
+const OPEN_MENU_OR_HUD = `${OPEN_POPUP}, [role="menu"]:not([hidden]):not([aria-hidden="true"]):not([data-closed]), .shud-dialog`;
 const TEXT_INPUT = 'input:not([type]), input[type="text"], input[type="url"], input[type="search"], textarea';
 const ITEM_SELECTOR = '.options-item:not(:disabled), .options-custom :is(button, input:not([type="hidden"]), select, .sub-swatch-custom):not(:disabled)';
 const HGROUP_SELECTOR = ".sub-stepper, .sub-swatches, .sub-split, .sub-tiles, .source-chips, .party-buttons, .party-join, .party-member-actions";
@@ -136,8 +139,10 @@ export function OptionsOverlay({
   useEffect(() => {
     if (!open || !mounted) return;
     const onKey = (e: KeyboardEvent) => {
-      if (document.querySelector(OPEN_POPUP)) return;
+      if (isSettingsOpen() || hasOpenPlayerBlockingDialog()) return;
+      if (document.querySelector(OPEN_MENU_OR_HUD)) return;
       const target = e.target as HTMLElement | null;
+      if ((docked || beside) && (!target || !root.current?.contains(target))) return;
       if (target?.closest?.('[role="slider"], input[type="range"]')) return;
       if (target?.closest?.(".options-tabs .segmented") && (e.key === "ArrowLeft" || e.key === "ArrowRight")) return;
       if (target?.matches?.(TEXT_INPUT)) {
@@ -150,11 +155,10 @@ export function OptionsOverlay({
       if (e.key === "Enter" && target?.matches?.('input[type="checkbox"]:not(:disabled)')) {
         e.stopPropagation(); e.preventDefault(); (target as HTMLInputElement).click(); return;
       }
-      if ((e.key === " " || e.key === "Enter") && !target?.closest?.("[data-hold-ok]")) e.stopPropagation();
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [open, mounted]);
+  }, [open, mounted, docked, beside]);
 
   if (!mounted) return null;
   const androidMpv = os === "android" && isMpv(media);
@@ -164,6 +168,16 @@ export function OptionsOverlay({
       data-place={beside ? "beside" : docked ? "dock" : undefined} data-live={live && !beside && !docked ? "true" : undefined}
       role="dialog" aria-modal={!beside && !docked} aria-label={beside || docked ? columns.map((c) => c.title).join(" & ") : undefined}
       tabIndex={-1} data-layer=""
+      onKeyDown={(e) => {
+        if (isSettingsOpen() || hasOpenPlayerBlockingDialog()) return;
+        if (document.querySelector(OPEN_MENU_OR_HUD)) return;
+        const target = e.target as HTMLElement | null;
+        if (!target || !root.current?.contains(target)) return;
+        if ((e.key === " " || e.key === "Enter") && !target.closest?.("[data-hold-ok]")) {
+          e.stopPropagation();
+          e.nativeEvent.stopPropagation();
+        }
+      }}
       onPointerDown={(e) => {
         press.current = null;
         if (!beside && !docked && e.button === 0 && missesPanel(e) && !document.querySelector(OPEN_POPUP)) press.current = { id: e.pointerId, x: e.clientX, y: e.clientY };

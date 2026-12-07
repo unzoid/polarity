@@ -10,9 +10,10 @@ import {
   stepSubDelay,
   type QuickPlayerCommand,
 } from "../../lib/playback/quickAdjust";
-import { actionFor } from "../../lib/settings";
+import { actionFor, isSettingsOpen } from "../../lib/settings";
 import { isTvMode } from "../../tv/tvMode";
 import type { PlayerOsdMessage } from "./PlayerOsdPill";
+import { BLOCKED_DIALOG_ANCESTORS, hasOpenPlayerBlockingDialog } from "./usePlayerKeyboard";
 
 const IGNORED_ANCESTORS =
   "[aria-haspopup=listbox], [role=listbox], .srcf-popover, [role=menu], .party-link-confirm, .source-info, .tv-source-menu";
@@ -104,10 +105,11 @@ export function useSubtitleSyncKeys(options: UseSubtitleSyncKeysOptions): UseSub
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented) return;
+      if (e.defaultPrevented || isSettingsOpen()) return;
       if (isEditableTarget(e.target)) return;
       const target = e.target instanceof Element ? e.target : null;
       if (target?.closest?.(IGNORED_ANCESTORS)) return;
+      if (target?.closest?.(BLOCKED_DIALOG_ANCESTORS) || hasOpenPlayerBlockingDialog()) return;
 
       const cur = latest.current;
       const cmd = parseQuickPlayerKey(e, {

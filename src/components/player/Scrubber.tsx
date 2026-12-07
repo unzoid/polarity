@@ -16,6 +16,10 @@ const SEGMENT_LABEL: Record<SegmentKind, string> = { recap: "Recap", intro: "Int
 const PLAYHEAD_EVENTS = ["play", "playing", "pause", "timeupdate", "seeking", "seeked"] as const;
 const BUFFER_EVENTS = ["progress", "seeked", "loadedmetadata", "durationchange", "emptied"] as const;
 const CHAPTER_EVENTS = ["chapters", "loadedmetadata", "durationchange"] as const;
+const finiteDuration = (v: MediaLike | null | undefined): number => {
+  const d = v?.duration ?? 0;
+  return Number.isFinite(d) && d > 0 ? d : 0;
+};
 
 export const Scrubber = memo(function Scrubber({
   media: video,
@@ -95,6 +99,7 @@ export const Scrubber = memo(function Scrubber({
     }
   };
   const measureBar = () => { const r = bar.current?.getBoundingClientRect(); if (r) { barLeft.current = r.left; barWidth.current = r.width; } };
+  const repaintRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     measureBar();
@@ -105,6 +110,7 @@ export const Scrubber = memo(function Scrubber({
       measureBar();
       if (tip.current) tipWidth.current = tip.current.offsetWidth;
       if (hoverFrac.current != null) placeTip(hoverFrac.current);
+      repaintRef.current?.();
     });
     if (el) ro.observe(el);
     if (tipEl) ro.observe(tipEl);
@@ -128,7 +134,7 @@ export const Scrubber = memo(function Scrubber({
 
   useEffect(() => {
     if (!video) return;
-    const sync = () => { setChapters(isMpv(video) ? [...video.chapters] : []); setDur(video.duration || 0); };
+    const sync = () => { setChapters(isMpv(video) ? [...video.chapters] : []); setDur(finiteDuration(video)); };
     sync();
     return bindMediaEvents(video, CHAPTER_EVENTS, sync);
   }, [video]);
@@ -176,7 +182,7 @@ export const Scrubber = memo(function Scrubber({
     if (!video || !active) return;
     let raf = 0;
     const paintPlayhead = () => {
-      const d = video.duration || 0;
+      const d = finiteDuration(video);
       const f = Math.min(1, Math.max(0, scrubbing.current ?? (d ? video.currentTime / d : 0)));
       const w = barWidth.current || bar.current?.clientWidth || 0;
       const fillVal = `scaleX(${f})`;
@@ -192,7 +198,7 @@ export const Scrubber = memo(function Scrubber({
     };
     const paintBuffered = () => {
       if (!buffered.current) return;
-      const d = video.duration || 0;
+      const d = finiteDuration(video);
       const w = barWidth.current || bar.current?.clientWidth || 0;
       let bStart = 0;
       let bEnd = 0;
@@ -228,12 +234,17 @@ export const Scrubber = memo(function Scrubber({
     const startLoop = () => { if (!raf) raf = requestAnimationFrame(loop); };
     const onPlayheadEvent = () => { paintPlayhead(); if (shouldLoop()) startLoop(); };
     const onBufferEvent = () => { paintBuffered(); paintPlayhead(); if (shouldLoop()) startLoop(); };
+    repaintRef.current = () => {
+      paintPlayhead();
+      paintBuffered();
+    };
     paintPlayhead();
     paintBuffered();
     if (shouldLoop()) startLoop();
     const offPlayhead = bindMediaEvents(video, PLAYHEAD_EVENTS, onPlayheadEvent);
     const offBuffer = bindMediaEvents(video, BUFFER_EVENTS, onBufferEvent);
     return () => {
+      repaintRef.current = null;
       if (raf) cancelAnimationFrame(raf);
       offPlayhead();
       offBuffer();
@@ -247,7 +258,7 @@ export const Scrubber = memo(function Scrubber({
 
   const showTile = (seconds: number) => {
     const el = tile.current;
-    const durationMs = (video?.duration || 0) * 1000;
+    const durationMs = finiteDuration(video) * 1000;
     if (!el || !previews || !durationMs) return;
     const offset = previews.sourceDurationMs ? previews.sourceDurationMs - durationMs : 0;
     const cue = nearestCue(previews.cues, seconds * 1000 + offset);
@@ -283,7 +294,7 @@ export const Scrubber = memo(function Scrubber({
       hover.current.style.transform = `scaleX(${f})`;
     }
     placeTip(f);
-    const d = video?.duration || 0;
+    const d = finiteDuration(video);
     const t = f * d;
     const w = barWidth.current || bar.current?.clientWidth || 0;
     const label =
@@ -371,7 +382,7 @@ export const Scrubber = memo(function Scrubber({
   return (
     <div
       className="scrubber" ref={bar} role="slider" aria-label="Seek" aria-valuemin={0}
-      aria-valuemax={Math.round(video?.duration || 0)} aria-valuenow={Math.round(video?.currentTime || 0)} tabIndex={-1}
+      aria-valuemax={Math.round(finiteDuration(video))} aria-valuenow={Math.round(Number.isFinite(video?.currentTime) ? video!.currentTime : 0)} tabIndex={-1}
       onPointerEnter={measureBar}
       onPointerDown={(e) => {
         if (e.button !== 0 || dragPointer.current !== null || (e.pointerType === "touch" && !e.isPrimary)) return;
@@ -401,7 +412,8 @@ export const Scrubber = memo(function Scrubber({
         syncPlayhead(f);
         e.currentTarget.dataset.scrubbing = "false";
         scrubChangeRef.current?.(false);
-        onSeek(f * (video?.duration || 0));
+        const d = finiteDuration(video);
+        if (d > 0) onSeek(f * d);
         // Hold the knob where it was dropped until the video catches up.
         requestAnimationFrame(() => (scrubbing.current = null));
       }}

@@ -143,6 +143,7 @@ import {
   actionFor,
   cropModeLabel,
   getPrefs,
+  isSettingsOpen,
   nextCropMode,
   openSettings,
   setPrefs,
@@ -156,7 +157,7 @@ import { Segmented } from "../components/Segmented";
 import { api } from "../lib/api";
 import { useAccount } from "../lib/account";
 import { airLabel, episodeCode, formatRemaining, formatTime, runtimeSeconds } from "../lib/format";
-import { applyAnimeStreamsTransform, cachedStreams, keys, loadCoordinator, prefetchStreams, useMeta, usePartialStreams, useProgress, useStreams, useUpdateSettings } from "../lib/net";
+import { applyAnimeStreamsTransform, cachedStreams, keys, loadCoordinator, prefetchStreams, queryClient, useMeta, usePartialStreams, useProgress, useStreams, useUpdateSettings } from "../lib/net";
 import { useNavigation } from "../lib/router";
 import type { ContentType, Meta, Progress, RankedStream, Settings, Stream, SubtitleStyle, Video, VideoFile } from "../lib/types";
 import { playContext, stillFor } from "../lib/anime";
@@ -231,7 +232,7 @@ import { useLoadingArt } from "../components/player/useLoadingArt";
 import { FrameLabel, PlayerClock, TIME_DISPLAYS } from "../components/player/PlayerClock";
 import { useMediaTime } from "../components/player/useMediaTime";
 import { usePlayerChrome } from "../components/player/usePlayerChrome";
-import { usePlayerKeyboard } from "../components/player/usePlayerKeyboard";
+import { BLOCKED_DIALOG_ANCESTORS, hasOpenPlayerBlockingDialog, usePlayerKeyboard } from "../components/player/usePlayerKeyboard";
 import { useProgressSaver } from "../components/player/useProgressSaver";
 import {
   extendSleep,
@@ -1225,12 +1226,18 @@ export function Player({
         setStarted(false);
         setForceHtml(true);
         setLastFixLabel(fix.label);
+        if (sourceStateRef.current.status !== "ready") sourceRetry();
         return;
       }
       setPrefs(fix.prefsPatch);
       setLastFixLabel(fix.label);
       setError(null);
       setStarted(false);
+      if (sourceStateRef.current.status === "ready") {
+        setBuffering(true);
+        setReloadSeq((n) => n + 1);
+        return;
+      }
       sourceRetry();
     },
     [logStep, clearReconnect, sourceNext, sourceRetry],
@@ -1466,9 +1473,17 @@ export function Player({
   }, [media]);
 
   // --- Actions ----------------------------------------------------------------
+  const sleepStateRef = useRef({ asleep: sleep.asleep, wake: sleep.wake });
+  sleepStateRef.current = { asleep: sleep.asleep, wake: sleep.wake };
+
   const togglePlay = useCallback(() => {
     const v = videoRef.current;
     if (!v) return;
+    if (sleepStateRef.current.asleep) {
+      sleepStateRef.current.wake();
+      v.play().catch(() => {});
+      return;
+    }
     if (v.paused) v.play().catch(() => {});
     else v.pause();
   }, []);
@@ -1478,8 +1493,9 @@ export function Player({
   const seekBy = useCallback(
     (delta: number) => {
       const v = videoRef.current;
+      if (!v || !Number.isFinite(v.duration) || v.duration <= 0) return;
       watch(`seek by the viewer: ${delta > 0 ? "+" : ""}${delta} s`);
-      if (v?.duration) v.currentTime = Math.min(v.duration - 1, Math.max(0, v.currentTime + delta));
+      v.currentTime = Math.min(v.duration - 1, Math.max(0, v.currentTime + delta));
       leaveStep();
     },
     [leaveStep],
@@ -1487,8 +1503,11 @@ export function Player({
 
   const seekTo = useCallback(
     (t: number, by = "the viewer") => {
-      watch(`seek by ${by}: to ${formatTime(t)}`);
-      if (videoRef.current) videoRef.current.currentTime = t;
+      const v = videoRef.current;
+      if (!v || !Number.isFinite(t) || !Number.isFinite(v.duration) || v.duration <= 0) return;
+      const clamped = Math.min(v.duration, Math.max(0, t));
+      watch(`seek by ${by}: to ${formatTime(clamped)}`);
+      v.currentTime = clamped;
       leaveStep();
     },
     [leaveStep],
@@ -1497,12 +1516,12 @@ export function Player({
   // Chapters jump straight to the nearest keyframe on mpv so high-bitrate remote streams don't stall on multi-second exact GOP decode.
   const seekChapter = useCallback(
     (t: number, by = "chapter") => {
-      watch(`seek by ${by}: to ${formatTime(t)}`);
       const v = videoRef.current;
-      if (v) {
-        if (isMpv(v)) v.seekFast(t);
-        else v.currentTime = t;
-      }
+      if (!v || !Number.isFinite(t) || !Number.isFinite(v.duration) || v.duration <= 0) return;
+      const clamped = Math.min(v.duration, Math.max(0, t));
+      watch(`seek by ${by}: to ${formatTime(clamped)}`);
+      if (isMpv(v)) v.seekFast(clamped);
+      else v.currentTime = clamped;
       leaveStep();
     },
     [leaveStep],
@@ -1663,6 +1682,9 @@ export function Player({
     if (exitingRef.current) return;
     exitingRef.current = true;
     try {
+      void save().finally(() => {
+        for (const queryKey of [keys.progress(metaId), keys.continue, keys.history]) queryClient.invalidateQueries({ queryKey });
+      });
       // Picture in Picture: the window's own size and place again (and fullscreen if it was, left below).
       if (miniPlayer.mini) await miniPlayer.leave();
       const fs = !tv && (await win.isFullscreen());
@@ -1671,7 +1693,7 @@ export function Player({
     } catch {
       exitingRef.current = false;
     }
-  }, [back, tv, miniPlayer]);
+  }, [back, tv, miniPlayer, save, metaId]);
 
   /**
    * The Settings page a playback problem names. In TV mode (#435): both Sources and Add-ons stay in TV's own
@@ -1779,7 +1801,7 @@ export function Player({
     }
     const onCaptureKeyDown = (e: KeyboardEvent) => {
       lastKeyShiftRef.current = e.shiftKey && e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey;
-      if (e.defaultPrevented || e.repeat || e.isComposing) return;
+      if (e.defaultPrevented || e.repeat || e.isComposing || isSettingsOpen()) return;
       if (e.ctrlKey || e.altKey || e.metaKey) return;
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) return;
       const target = e.target instanceof Element ? e.target : null;
@@ -1791,6 +1813,7 @@ export function Player({
       ) {
         return;
       }
+      if (target?.closest?.(BLOCKED_DIALOG_ANCESTORS) || hasOpenPlayerBlockingDialog()) return;
       const lower = e.key.toLowerCase();
       if (!e.shiftKey && lower === "b") {
         if (actionFor(e, "player")) return;
@@ -1978,8 +2001,10 @@ export function Player({
     (key, position) => {
       const v = videoRef.current;
       if (!v) return;
-      if (key === "play") void v.play().catch(() => {});
-      else if (key === "pause") v.pause();
+      if (key === "play") {
+        if (sleepStateRef.current.asleep) sleepStateRef.current.wake();
+        void v.play().catch(() => {});
+      } else if (key === "pause") v.pause();
       else if (key === "toggle") togglePlay();
       else if (key === "next" && (queuedNext || next)) onPlayNext();
       else if (key === "seek" && position != null) seekTo(position, "the system's controls");
@@ -2192,12 +2217,6 @@ export function Player({
         ? 13
         : 0
     : 0;
-  useEffect(() => {
-    if (engine !== "mpv" || !deskPlayer) return;
-    const applyPos = () => void mpv.set("sub-pos", 100 - Math.min(60, subStyle.raise + deskSubLift));
-    applyPos();
-    return bindMediaEvents(mpv, ["loadedmetadata"], applyPos);
-  }, [engine, mpv, deskPlayer, subStyle.raise, deskSubLift]);
   const dockZoom = useDockZoom(dock);
   // Zoomed only past 1× (player.css data-zoomed): at 1× nothing carries a zoom, which WebKit doesn't treat as a no-op.
   const zoomed = dock && dockZoom > 1;
@@ -2370,6 +2389,7 @@ export function Player({
         memoryKey={memoryKey}
         subStyle={subStyle}
         subDelay={subDelay}
+        subLift={deskSubLift}
       />
 
       {engine === "html" && (
@@ -2622,7 +2642,7 @@ export function Player({
           abLoop={abLoop.loop}
           onClearAbLoop={abLoop.clear}
           bookmarks={bookmarks}
-          chaptersCount={chapters.length}
+          chaptersCount={navigableChapters.length}
           pictureModified={pictureModified}
           statsOpen={statsOpen}
           onToggleStats={toggleStats}
@@ -2724,7 +2744,7 @@ export function Player({
           abLoop={abLoop.loop}
           onClearAbLoop={abLoop.clear}
           bookmarks={bookmarks}
-          chaptersCount={chapters.length}
+          chaptersCount={navigableChapters.length}
           pictureModified={pictureModified}
           statsOpen={statsOpen}
           onToggleStats={toggleStats}
@@ -3759,6 +3779,7 @@ const TracksBridge = memo(function TracksBridge({
   memoryKey,
   subStyle,
   subDelay,
+  subLift,
 }: {
   store: TracksStore;
   media: MediaLike | null;
@@ -3773,6 +3794,7 @@ const TracksBridge = memo(function TracksBridge({
   memoryKey?: string;
   subStyle: SubtitleStyle;
   subDelay: number;
+  subLift: number;
 }) {
   const tracks = useTracks(media, type, videoId, prefs, onPrefChange, file, online, memoryKey);
   const stableAudio = useStableTrackOptions(tracks.audio);
@@ -3818,8 +3840,8 @@ const TracksBridge = memo(function TracksBridge({
 
   useEffect(() => {
     if (engine !== "mpv") return;
-    applySubtitleStyleToMpv(mpv, subStyle, subDelay);
-    const onTracks = () => applySubtitleStyleToMpv(mpv, subStyle, subDelay);
+    applySubtitleStyleToMpv(mpv, subStyle, subDelay, subLift);
+    const onTracks = () => applySubtitleStyleToMpv(mpv, subStyle, subDelay, subLift);
     const onLoaded = () => {
       forgetAssOverride(mpv);
       onTracks();
@@ -3830,7 +3852,7 @@ const TracksBridge = memo(function TracksBridge({
       mpv.removeEventListener("loadedmetadata", onLoaded);
       mpv.removeEventListener("tracks", onTracks);
     };
-  }, [engine, mpv, subStyle, subDelay, tracks.subId]);
+  }, [engine, mpv, subStyle, subDelay, subLift, tracks.subId]);
 
   return null;
 });
@@ -3921,9 +3943,9 @@ function PlayerStatusHost({
     return buildFixPlan(diagnosis, getPrefs(), {
       engine,
       hasNextSource,
-      canHtmlFallback: engine === "mpv" && !forceHtml,
+      canHtmlFallback: engine === "mpv" && !forceHtml && state.status === "ready",
     }).find((a) => !appliedFixes.includes(a.id));
-  }, [diagnosis, engine, hasNextSource, forceHtml, appliedFixes]);
+  }, [diagnosis, engine, hasNextSource, forceHtml, appliedFixes, state.status]);
 
   return (
     <PlayerStatus

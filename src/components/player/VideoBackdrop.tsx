@@ -18,6 +18,7 @@ export const VideoBackdrop = memo(function VideoBackdrop({
     const el = canvas.current, layers = fade && twin.current ? [el, twin.current] : [el];
     const ctxs = layers.map((c) => c?.getContext("2d") ?? null);
     if (!media || !el || ctxs.some((c) => !c)) return;
+    if (!isMpv(media) && !(media instanceof HTMLVideoElement)) return;
     for (const c of ctxs) c!.filter = crop ? cropFilter : "blur(2px)";
     const mark = box.current ?? el;
     // Faded frames are blended into the last over the interval between paints using compositor opacity transitions.
@@ -117,7 +118,8 @@ export const VideoBackdrop = memo(function VideoBackdrop({
       };
     }
 
-    const video = media as HTMLVideoElement;
+    if (!(media instanceof HTMLVideoElement)) return;
+    const video = media;
     let drawn = false, last = 0, handle = 0, rafMode = true, stopped = false;
     const draw = () => { if (video.readyState >= 2) { try { paint(video, video.videoWidth, video.videoHeight); drawn = true; } catch {} } };
     const hasRvfc = "requestVideoFrameCallback" in video;

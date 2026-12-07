@@ -14,7 +14,7 @@ import {
 import { bindMediaEvents } from "../shared/player/playerUi";
 import { isMpv, type MediaLike, type MpvMedia } from "./mpvMedia";
 
-const LOOP_EVENTS = ["timeupdate", "play", "playing", "pause", "seeked", "ended"] as const;
+const LOOP_EVENTS = ["timeupdate", "play", "playing", "pause", "seeking", "seeked", "ended"] as const;
 
 export interface UseAbLoopOptions {
   /** Optional callback receiving human-readable status hints from `cycle()`. */
@@ -116,16 +116,30 @@ export function useAbLoop(
     const pointA = loop.a!;
     const pointB = loop.b!;
     let raf = 0;
-    prevTRef.current = Number.isFinite(media.currentTime) ? media.currentTime : 0;
+    let isSeeking = false;
+    const initialT = Number.isFinite(media.currentTime) ? media.currentTime : 0;
+    if (shouldLoopBack(loop, initialT)) {
+      media.currentTime = pointA;
+      prevTRef.current = pointA;
+    } else {
+      prevTRef.current = initialT;
+    }
 
     const enforce = (fromEnded = false) => {
       const t = media.currentTime;
       if (!Number.isFinite(t)) return;
+      const mediaSeeking = isSeeking || ("seeking" in media && Boolean((media as { seeking?: unknown }).seeking));
+      if (mediaSeeking && !fromEnded) {
+        prevTRef.current = t;
+        return;
+      }
       const prevT = prevTRef.current;
+      const rate = Number.isFinite(media.playbackRate) && media.playbackRate > 0 ? media.playbackRate : 1;
+      const maxDelta = Math.max(2, rate * 2);
       const hitEnd =
         fromEnded && Number.isFinite(media.duration) && media.duration > 0 && pointB >= media.duration - 0.5;
       const crossedB =
-        prevT < pointB && shouldLoopBack(loop, t) && !media.paused && t - prevT < 1.5;
+        prevT < pointB && shouldLoopBack(loop, t) && !media.paused && t - prevT < maxDelta;
       if (crossedB || hitEnd) {
         const wasEnded = media.ended || fromEnded;
         media.currentTime = pointA;
@@ -163,16 +177,24 @@ export function useAbLoop(
         stopRaf();
         return;
       }
+      if (e.type === "seeking") {
+        isSeeking = true;
+        if (Number.isFinite(media.currentTime)) prevTRef.current = media.currentTime;
+        return;
+      }
       if (e.type === "seeked") {
+        isSeeking = false;
         if (Number.isFinite(media.currentTime)) prevTRef.current = media.currentTime;
         startRaf();
         return;
       }
       if (e.type === "ended") {
+        isSeeking = false;
         stopRaf();
         enforce(true);
         return;
       }
+      if (e.type === "playing") isSeeking = false;
       enforce();
       startRaf();
     };

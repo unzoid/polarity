@@ -8,12 +8,15 @@ const REPEATABLE_ACTIONS: ReadonlySet<Action | "escape"> = new Set(["seekBack", 
 const PROMPT_ZONES = ".next-up, .skip-button, .rating-prompt, .player-status, .sleep-prompt, .sleep-ended";
 const CHROME_ZONES = ".player-bottom, .player-top, .player-center, .player-yt-bar, .dk-pl-top, .dk-pl-bottom, .dk-pl-center";
 const OPEN_DIALOG =
-  '[role="dialog"]:not([hidden]):not([aria-hidden="true"]):not([data-closed]):not([data-open="false"]):not(.dk-dlg-frame):not(.ps-sheet):not(.options-overlay):not(.source-info):not(.sleep-ended):not(.dk-pl-sheet-layer), ' +
+  '[role="dialog"]:not([hidden]):not([aria-hidden="true"]):not([data-closed]):not([data-open="false"]):not(.dk-dlg-frame):not(.ps-sheet):not(.options-overlay):not(.source-info):not(.sleep-ended):not(.dk-pl-sheet-layer):not(.bm-popover), ' +
   '[role="alertdialog"]:not([hidden]):not([aria-hidden="true"]):not([data-closed]):not([data-open="false"]):not(.sleep-prompt)';
+
+export const BLOCKED_DIALOG_ANCESTORS =
+  "[role=dialog]:not(.sleep-ended):not(.dk-pl-sheet-layer):not(.options-overlay):not(.bm-popover), [role=alertdialog]:not(.sleep-prompt)";
 
 const isBack = (e: KeyboardEvent) => e.key === "Escape" || (isTvMode() && (e.key === "Backspace" || e.key === "GoBack" || e.key === "BrowserBack"));
 
-function hasOpenDialog(): boolean {
+export function hasOpenPlayerBlockingDialog(): boolean {
   for (const el of document.querySelectorAll(OPEN_DIALOG)) {
     if (el.closest("[inert], [hidden], [aria-hidden='true']")) continue;
     return true;
@@ -41,11 +44,11 @@ export function usePlayerKeyboard(
         return;
       }
       if (target?.closest?.("[aria-haspopup=listbox], [role=listbox], .srcf-popover, [role=menu], .party-link-confirm")) return;
-      if (target?.closest?.("[role=dialog]:not(.sleep-ended):not(.dk-pl-sheet-layer):not(.options-overlay), [role=alertdialog]:not(.sleep-prompt)")) return;
-      if ((e.key === " " || e.key === "Enter") && target?.closest?.(".dk-pl-sheet-layer")) return;
+      if (target?.closest?.(BLOCKED_DIALOG_ANCESTORS)) return;
+      if ((e.key === " " || e.key === "Enter") && target?.closest?.(".dk-pl-sheet-layer, .sleep-ended, .bm-popover")) return;
       if (isBack(e)) {
         if (dismissTop()) { e.preventDefault(); return; }
-        if (hasOpenDialog()) return;
+        if (hasOpenPlayerBlockingDialog()) return;
       }
 
       const dir = KEY_DIRS[e.key];
