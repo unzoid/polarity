@@ -169,25 +169,278 @@ fn hide_links(text: &str) -> Option<String> {
 /// (AGENTS.md: no LAN addresses in logs), as in Copy Details (`src/lib/playback/startLog.ts`).
 fn host_shown(host_port: &str) -> Cow<'_, str> {
     let host = match host_port.rsplit_once(':') {
-        Some((h, port)) if port.bytes().all(|b| b.is_ascii_digit()) && !h.ends_with(':') => h,
+        Some((h, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) && !h.ends_with(':') => h,
         _ => host_port,
     };
-    let host = host.trim_start_matches('[').trim_end_matches(']');
-    if host.eq_ignore_ascii_case("localhost") {
+    let host = host.trim_start_matches('[').trim_end_matches(']').trim_end_matches('.');
+    if host.eq_ignore_ascii_case("localhost") || ends_with_ci(host, ".localhost") {
         return Cow::Borrowed("this computer");
     }
-    match host.parse::<std::net::IpAddr>() {
-        Ok(ip) if ip.is_loopback() => Cow::Borrowed("this computer"),
-        Ok(std::net::IpAddr::V4(v4)) if v4.is_private() || v4.is_link_local() => {
-            Cow::Borrowed("a device on your network")
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        if is_loopback_ip(ip) {
+            return Cow::Borrowed("this computer");
         }
-        Ok(std::net::IpAddr::V6(v6))
-            if (v6.segments()[0] & 0xfe00) == 0xfc00 || (v6.segments()[0] & 0xffc0) == 0xfe80 =>
-        {
-            Cow::Borrowed("a device on your network")
+        if is_non_public_ip(ip) {
+            return Cow::Borrowed("a device on your network");
         }
-        _ => Cow::Borrowed(host_port),
+        return Cow::Borrowed(host_port);
     }
+    if is_local_domain(host) {
+        return Cow::Borrowed("a device on your network");
+    }
+    Cow::Borrowed(host_port)
+}
+
+fn ends_with_ci(s: &str, suffix: &str) -> bool {
+    let sb = s.as_bytes();
+    let suf = suffix.as_bytes();
+    sb.len() >= suf.len() && sb[sb.len() - suf.len()..].eq_ignore_ascii_case(suf)
+}
+
+fn is_local_domain(host: &str) -> bool {
+    const LOCAL: [&str; 8] =
+        ["local", "lan", "home", "internal", "home.arpa", "localdomain", "metadata.goog", "metadata.google.internal"];
+    LOCAL.iter().any(|d| host.eq_ignore_ascii_case(d) || ends_with_ci(host, &format!(".{d}")))
+}
+
+fn is_loopback_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => v4.is_loopback(),
+        std::net::IpAddr::V6(v6) => v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback()),
+    }
+}
+
+fn is_non_public_v4(v4: std::net::Ipv4Addr) -> bool {
+    let [a, b, ..] = v4.octets();
+    a == 0
+        || v4.is_loopback()
+        || v4.is_private()
+        || v4.is_link_local()
+        || (a == 100 && (b & 0xc0) == 64)
+        || v4.is_broadcast()
+        || v4.is_multicast()
+        || a >= 240
+}
+
+fn is_non_public_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => is_non_public_v4(v4),
+        std::net::IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_non_public_v4(v4);
+            }
+            let segs = v6.segments();
+            // Deprecated IPv4-compatible `::a.b.c.d`
+            if segs[0..6] == [0, 0, 0, 0, 0, 0] {
+                return true;
+            }
+            // NAT64 well-known `64:ff9b::/96` (check embedded IPv4) and local-use `64:ff9b:1::/48`
+            if segs[0] == 0x0064 && segs[1] == 0xff9b {
+                if segs[2] == 1 {
+                    return true;
+                }
+                if segs[2..6] == [0, 0, 0, 0] {
+                    let b = v6.octets();
+                    let embedded = std::net::Ipv4Addr::new(b[12], b[13], b[14], b[15]);
+                    return is_non_public_v4(embedded);
+                }
+            }
+            // 6to4 (`2002::/16`) and Teredo (`2001:0000::/32`)
+            if segs[0] == 0x2002 || (segs[0] == 0x2001 && segs[1] == 0x0000) {
+                return true;
+            }
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (segs[0] & 0xfe00) == 0xfc00
+                || (segs[0] & 0xffc0) == 0xfe80
+                || (segs[0] & 0xffc0) == 0xfec0
+        }
+    }
+}
+
+/// Redacts URLs (`scheme://…` -> `<host>` / `<a device on your network>` / `<this computer>`)
+/// using the same rules as `LogFile`.
+pub fn redact_links(text: &str) -> Cow<'_, str> {
+    match hide_links(text) {
+        Some(out) => Cow::Owned(out),
+        None => Cow::Borrowed(text),
+    }
+}
+
+/// Strictly redacts filesystem paths (including space-containing paths), emails, URLs (including
+/// path-embedded add-on tokens and URL-wrapped private/link-local/IPv6 addresses), and bare
+/// non-public IPv4/IPv6 literals before text crosses into diagnostics reports, UI, or share sheets.
+pub fn redact_diagnostics_text(input: &str, extra_paths: &[String]) -> String {
+    // 1. Expand caller-supplied roots into `/` and `\` variants so space-containing paths match first.
+    let mut path_variants: Vec<String> = Vec::new();
+    for p in extra_paths {
+        let trimmed = p.trim().trim_end_matches(['/', '\\']);
+        if trimmed.len() <= 1 {
+            continue;
+        }
+        let fwd = trimmed.replace('\\', "/");
+        let bck = trimmed.replace('/', "\\");
+        if !path_variants.contains(&fwd) {
+            path_variants.push(fwd);
+        }
+        if !path_variants.contains(&bck) {
+            path_variants.push(bck);
+        }
+    }
+    // Longest paths first so nested roots don't leave fragments behind.
+    path_variants.sort_by_key(|a| std::cmp::Reverse(a.len()));
+
+    let mut out = input.to_owned();
+    for p in &path_variants {
+        if out.contains(p.as_str()) {
+            out = out.replace(p.as_str(), "[redacted-path]");
+        }
+    }
+
+    // 2. Reuse LogFile's URL redaction: strips userinfo, paths (add-on tokens), queries, fragments,
+    //    and redacts private/link-local/loopback/IPv6-ULA/IPv4-mapped/local-domain hosts.
+    if let Some(linked) = hide_links(&out) {
+        out = linked;
+    }
+
+    // 3. Redact remaining filesystem paths (including those with spaces, e.g. `/Users/alice/Application Support/Foo`)
+    //    and per-token emails / bare non-public IPv4 & IPv6 literals.
+    out.lines()
+        .map(|line| {
+            let no_paths = redact_filesystem_paths(line);
+            no_paths.split(' ').map(redact_diag_token).collect::<Vec<_>>().join(" ")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn redact_filesystem_paths(line: &str) -> String {
+    const PREFIXES: &[&str] = &[
+        "/Users/",
+        "/home/",
+        "/var/",
+        "/private/",
+        "/tmp/",
+        "/Library/",
+        "/Applications/",
+        "C:\\",
+        "c:\\",
+        "C:/",
+        "c:/",
+    ];
+    let mut out = String::with_capacity(line.len());
+    let mut cursor = 0usize;
+    while cursor < line.len() {
+        let rest = &line[cursor..];
+        let mut earliest: Option<(usize, &str)> = None;
+        for &pref in PREFIXES {
+            if let Some(idx) = rest.find(pref) {
+                let abs = cursor + idx;
+                let prev_ok = abs == 0
+                    || line[..abs].chars().next_back().is_some_and(|c| {
+                        c.is_whitespace() || matches!(c, '(' | '[' | '{' | '"' | '\'' | '=' | ':' | ',' | ';')
+                    });
+                if prev_ok && earliest.is_none_or(|(best, _)| idx < best) {
+                    earliest = Some((idx, pref));
+                }
+            }
+        }
+        let Some((rel, pref)) = earliest else {
+            out.push_str(rest);
+            break;
+        };
+        let start = cursor + rel;
+        out.push_str(&line[cursor..start]);
+        let after = &line[start..];
+        let mut end = after.len();
+        let mut i = pref.len();
+        let bytes = after.as_bytes();
+        while i < bytes.len() {
+            let b = bytes[i];
+            if matches!(b, b'"' | b'\'' | b')' | b']' | b'}' | b',' | b';' | b'<' | b'>' | b'\r' | b'\n') {
+                end = i;
+                break;
+            }
+            if b == b':' && (i + 1 >= bytes.len() || bytes[i + 1].is_ascii_whitespace()) {
+                end = i;
+                break;
+            }
+            if b.is_ascii_whitespace() {
+                // Continue across single spaces ONLY when the remaining segment still looks like a path
+                // continuation (e.g. `Application Support/Polarity/file.json`), stopping before prose words
+                // like `couldn't be read` once no further `/` or `\` appears in the next segment.
+                let next_ws = after[i + 1..]
+                    .find(['"', '\'', ')', ']', '}', ',', ';', '<', '>', '\r', '\n'])
+                    .map_or(after.len(), |k| i + 1 + k);
+                let tail = &after[i + 1..next_ws];
+                let has_more_sep = tail.contains('/') || tail.contains('\\');
+                if !has_more_sep {
+                    end = i;
+                    break;
+                }
+            }
+            i += 1;
+        }
+        out.push_str("[redacted-path]");
+        cursor = start + end;
+    }
+    out
+}
+
+fn redact_diag_token(token: &str) -> String {
+    const OUTER: [char; 10] = ['(', ')', '{', '}', '"', '\'', ',', ';', '<', '>'];
+    let trimmed = token.trim_matches(OUTER).trim_end_matches('.');
+    if trimmed.is_empty() {
+        return token.to_owned();
+    }
+    if looks_like_email(trimmed) || looks_like_non_public_ip_token(trimmed) {
+        return token.replace(trimmed, "[redacted]");
+    }
+    let inner = trimmed.trim_matches(['[', ']']);
+    if !inner.is_empty() && (looks_like_email(inner) || looks_like_non_public_ip_token(inner)) {
+        return token.replace(inner, "[redacted]");
+    }
+    if let Some((k, v)) = trimmed.split_once('=') {
+        let v_clean = v.trim_matches(OUTER).trim_end_matches('.');
+        if !v_clean.is_empty() && (looks_like_email(v_clean) || looks_like_non_public_ip_token(v_clean)) {
+            return token.replace(trimmed, &format!("{k}=[redacted]"));
+        }
+    }
+    token.to_owned()
+}
+
+fn looks_like_email(s: &str) -> bool {
+    s.split_once('@').is_some_and(|(local, domain)| {
+        !local.is_empty() && !local.contains("://") && domain.contains('.') && domain.len() >= 3
+    })
+}
+
+fn looks_like_non_public_ip_token(s: &str) -> bool {
+    let s = s.trim_end_matches('.');
+    let host = if let Some(rest) = s.strip_prefix('[') {
+        let Some((h, tail)) = rest.split_once(']') else {
+            return false;
+        };
+        if !tail.is_empty()
+            && !tail.strip_prefix(':').is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+        {
+            return false;
+        }
+        h
+    } else if s.matches(':').count() == 1 {
+        let Some((h, port)) = s.split_once(':') else {
+            return false;
+        };
+        if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        h
+    } else {
+        s
+    };
+    let host = host.split('%').next().unwrap_or(host).trim_end_matches('.');
+    host.parse::<std::net::IpAddr>().is_ok_and(is_non_public_ip)
 }
 
 /// `buf` with links cut to their host and the home folder written as `~`, or None when it
@@ -339,5 +592,33 @@ mod tests {
             assert!(text.contains(shown), "{shown} missing from {text}");
         }
         fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn redact_diagnostics_text_strips_embedded_tokens_ips_ipv6_and_space_paths() {
+        let raw = "Storage: /Users/alice/Library/Application Support/Polarity/polarity.json couldn't be read\n\
+                   Addon: https://addon.example.com/a8Fk2LmQ9xZ3pR7tY1wB/stream/movie/tt0000001.json\n\
+                   LanUrl: http://192.168.1.42:8096/token/video.mkv and http://[::ffff:192.168.1.1]/x\n\
+                   Imds: 169.254.169.254 and fd00:ec2::254 and fe80::1 and [fd12::1]:8080\n\
+                   LocalDomain: http://nas.local:8096/secret\n\
+                   Email: alice@example.com";
+        let clean = redact_diagnostics_text(raw, &[]);
+        for secret in [
+            "/Users/alice",
+            "Application Support",
+            "a8Fk2LmQ9xZ3pR7tY1wB",
+            "192.168.1.42",
+            "192.168.1.1",
+            "169.254.169.254",
+            "fd00:ec2::254",
+            "fe80::1",
+            "fd12::1",
+            "nas.local",
+            "alice@example.com",
+        ] {
+            assert!(!clean.contains(secret), "leaked {secret} in:\n{clean}");
+        }
+        assert!(clean.contains("<addon.example.com>"), "{clean}");
+        assert!(clean.contains("<a device on your network>"), "{clean}");
     }
 }

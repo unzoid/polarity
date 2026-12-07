@@ -27,14 +27,14 @@
       "device": { "screen": 2160, "preferScreen": false, "hdr": true, "dolbyVision": false, "hevc": true, "av1": true, "form": "tv" },
       "candidates": [
         {
-          "id": "remux-45mbps-avg",
+          "id": "remux-22mbps-avg",
           "url": "https://media.example.com/film-remux.mkv",
-          "quality": { "resolution": 2160, "codec": "HEVC", "source": "Remux", "hdr": true, "sizeBytes": 30375000000, "direct": true }
+          "quality": { "resolution": 2160, "codec": "HEVC", "tags": ["Remux"], "hdr": true, "hdr10Plus": true, "sizeBytes": 14850000000, "direct": true }
         },
         {
           "id": "webdl-18mbps",
           "url": "https://media.example.com/film-webdl.mkv",
-          "quality": { "resolution": 2160, "codec": "HEVC", "source": "WEB-DL", "hdr": true, "sizeBytes": 12150000000, "direct": true }
+          "quality": { "resolution": 2160, "codec": "HEVC", "tags": ["WEB-DL"], "hdr": true, "sizeBytes": 12150000000, "direct": true }
         }
       ],
       "expectedWinner": "webdl-18mbps"

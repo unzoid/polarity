@@ -18,7 +18,7 @@ use serde::{Deserialize, Deserializer};
 use tokio::sync::{Mutex, Semaphore};
 
 use crate::cache::{jittered, SingleFlight, TtlCache};
-use crate::{curate, IndexError, Result, PAGE_SIZE};
+use crate::{curate, is_valid_imdb_id, IndexError, Result, MAX_SKIP, PAGE_SIZE};
 
 pub(crate) mod orders;
 mod people;
@@ -233,13 +233,18 @@ impl Tmdb {
             query.push(("certification_country".into(), country.into()));
             query.push(("certification.lte".into(), highest.into()));
         }
+        if skip > MAX_SKIP {
+            return Ok(Vec::new());
+        }
+        let Some(want) = skip.checked_add(PAGE_SIZE).and_then(|v| usize::try_from(v).ok()) else {
+            return Ok(Vec::new());
+        };
         let run = self.runs.get_or_insert_with(key, || {
             Arc::new(Run {
                 snapshot: RwLock::new(RunSnapshot { items: Vec::new(), done: false }),
                 fetch: Mutex::new(RunFetcher { path, query, next_page: first_page, seen: HashSet::new() }),
             })
         });
-        let want = skip as usize + PAGE_SIZE as usize;
         // Fast path: serve already-fetched pages under a shared read lock without blocking on
         // an in-progress fetch for a deeper page (`skip=20` never stalls `skip=0`!).
         {
@@ -303,6 +308,9 @@ impl Tmdb {
     }
 
     async fn find(&self, ty: &str, imdb_id: &str) -> Result<u64> {
+        if !is_valid_imdb_id(imdb_id) {
+            return Err(IndexError::UnsupportedId(imdb_id.into()));
+        }
         let key = (ty.chars().next().unwrap_or('m'), imdb_id.to_owned());
         if let Some(hit) = self.imdb_ids.get(&key) {
             return hit.ok_or(IndexError::NotFound);
@@ -481,7 +489,7 @@ impl Tmdb {
                             )
                             .await;
                         let found = Arc::new(Lookup {
-                            imdb_id: d.external_ids.imdb_id.filter(|i| i.starts_with("tt")),
+                            imdb_id: d.external_ids.imdb_id.filter(|i| is_valid_imdb_id(i)),
                             logos,
                             certification: pick_certification_typed(
                                 ty,
@@ -514,7 +522,10 @@ impl Tmdb {
     pub async fn art_for(&self, ty: &str, tmdb_id: Option<u64>, imdb_id: Option<&str>) -> Option<TmdbArt> {
         let id = match tmdb_id {
             Some(id) => id,
-            None => self.find(ty, imdb_id?).await.ok()?,
+            None => {
+                let imdb = imdb_id.filter(|i| is_valid_imdb_id(i))?;
+                self.find(ty, imdb).await.ok()?
+            }
         };
         let found = self.lookup_with_lang(ty, id, Some("ja")).await.ok()?;
         Some(TmdbArt {

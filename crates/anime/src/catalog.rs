@@ -27,6 +27,7 @@ const MAX_MEM_ENTRIES: usize = 64;
 const MAX_DISK_FILES: usize = 256;
 const MAX_DISK_AGE: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 const DISK_PRUNE_INTERVAL: u64 = 32;
+const MAX_ANILIST_BODY_BYTES: usize = 8 << 20;
 
 pub const TTL_SEASONAL: Duration = Duration::from_secs(4 * 60 * 60);
 pub const TTL_SCHEDULE: Duration = Duration::from_secs(2 * 60 * 60);
@@ -1208,7 +1209,9 @@ impl AnimeCatalog {
             if !(200..300).contains(&status) {
                 return Err(format!("anilist answered {status}"));
             }
-            let bytes = res.bytes().await.map_err(|e| format!("anilist body failed: {e}"))?;
+            let bytes = crate::read_response_capped(res, MAX_ANILIST_BODY_BYTES)
+                .await
+                .map_err(|e| format!("anilist body failed: {e}"))?;
             if let Some(data_slice) = extract_json_field(&bytes, "data") {
                 if data_slice != b"null" {
                     return Ok(Arc::new(data_slice.to_vec()));
@@ -1225,7 +1228,7 @@ impl AnimeCatalog {
     }
 
     async fn read_disk(&self, key: &str) -> Option<(u64, RawJson)> {
-        let bytes = tokio::fs::read(self.cache_path(key)).await.ok()?;
+        let bytes = crate::read_file_capped_async(&self.cache_path(key), MAX_ANILIST_BODY_BYTES).await?;
         parse_disk_envelope(&bytes)
     }
 

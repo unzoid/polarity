@@ -13,15 +13,20 @@
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
-use std::net::{IpAddr, Ipv4Addr};
-use std::sync::{LazyLock, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use reqwest::{header, StatusCode, Url};
 use serde::Serialize;
 
-fn build_probe_client(connect_timeout: Duration) -> Option<reqwest::Client> {
-    reqwest::Client::builder()
+pub use crate::net_guard::host_label;
+use crate::net_guard::{
+    is_always_blocked_url, is_blocked_error, is_non_public_host_literal, is_redirect_blocked, is_this_machine,
+    NoMetadataIpResolver, PublicIpResolver,
+};
+
+fn build_probe_client(connect_timeout: Duration, public_only: bool) -> Option<reqwest::Client> {
+    let builder = reqwest::Client::builder()
         .connect_timeout(connect_timeout)
         .tcp_nodelay(true)
         .tcp_keepalive(Duration::from_secs(30))
@@ -33,21 +38,30 @@ fn build_probe_client(connect_timeout: Duration) -> Option<reqwest::Client> {
         .pool_max_idle_per_host(6)
         .user_agent("mpv")
         // Followed by hand, so each hop can be reported.
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .ok()
+        .redirect(reqwest::redirect::Policy::none());
+    let builder = if public_only {
+        builder.dns_resolver(Arc::new(PublicIpResolver::new(connect_timeout)))
+    } else {
+        builder.dns_resolver(Arc::new(NoMetadataIpResolver::new(connect_timeout)))
+    };
+    builder.build().ok()
 }
 
-/// Shared probe client so readiness checks and playback probes reuse TLS state and connection pools.
-static HTTP: LazyLock<Option<reqwest::Client>> = LazyLock::new(|| build_probe_client(Duration::from_secs(8)));
-/// Shared fast-connect client for readiness checks with tight connect budgets (`<= READY_DEADLINE`).
-static HTTP_FAST: LazyLock<Option<reqwest::Client>> = LazyLock::new(|| build_probe_client(READY_DEADLINE));
+/// Shared probe clients so readiness checks and playback probes reuse TLS state and connection pools,
+/// with DNS pinning via `PublicIpResolver` (for public origins) or `NoMetadataIpResolver` (for direct LAN/local origins).
+static HTTP_PUBLIC: LazyLock<Option<reqwest::Client>> =
+    LazyLock::new(|| build_probe_client(Duration::from_secs(8), true));
+static HTTP_PUBLIC_FAST: LazyLock<Option<reqwest::Client>> = LazyLock::new(|| build_probe_client(READY_DEADLINE, true));
+static HTTP_LOCAL: LazyLock<Option<reqwest::Client>> =
+    LazyLock::new(|| build_probe_client(Duration::from_secs(8), false));
+static HTTP_LOCAL_FAST: LazyLock<Option<reqwest::Client>> = LazyLock::new(|| build_probe_client(READY_DEADLINE, false));
 
-pub(crate) fn shared_client(connect_timeout: Duration) -> Option<reqwest::Client> {
-    if connect_timeout <= READY_DEADLINE {
-        HTTP_FAST.clone()
-    } else {
-        HTTP.clone()
+pub(crate) fn shared_client(connect_timeout: Duration, public_only: bool) -> Option<reqwest::Client> {
+    match (public_only, connect_timeout <= READY_DEADLINE) {
+        (true, true) => HTTP_PUBLIC_FAST.clone(),
+        (true, false) => HTTP_PUBLIC.clone(),
+        (false, true) => HTTP_LOCAL_FAST.clone(),
+        (false, false) => HTTP_LOCAL.clone(),
     }
 }
 
@@ -382,27 +396,36 @@ impl Probe {
 
     /// [`Probe::run`] without the shortcut for servers on this machine (tests serve from one).
     async fn check(&self, start: Url, on: &mut impl FnMut(ProbeEvent)) -> Result<String, String> {
-        let Some(http) = shared_client(self.connect_timeout) else {
+        if !matches!(start.scheme(), "http" | "https") {
+            return Err("The source sent the player to a link it doesn't open. Choose another source.".into());
+        }
+        if is_always_blocked_url(&start) {
+            return Err("The source points to a private or local network address. Choose another source.".into());
+        }
+        let origin_is_local = is_non_public_host_literal(&start);
+        let Some(http) = shared_client(self.connect_timeout, !origin_is_local) else {
             return Ok(start.into());
         };
 
-        let until = Instant::now() + self.deadline;
+        let clamped_deadline = self.deadline.min(Duration::from_secs(3600));
+        let until =
+            Instant::now().checked_add(clamped_deadline).unwrap_or_else(|| Instant::now() + Duration::from_secs(25));
         let late = |url: &Url, on: &mut dyn FnMut(ProbeEvent)| {
             on(ProbeEvent::Unreachable {
                 host: host_label(url),
                 error: LATE.into(),
-                ms: self.deadline.as_millis() as u64,
+                ms: clamped_deadline.as_millis() as u64,
             });
             Ok(url.to_string())
         };
         let mut last = None;
         let mut last_unreachable: Option<Url> = None;
         let mut next_retry_override: Option<Duration> = None;
-        let mut start_non_public: Option<bool> = None;
+        let mut start_non_public: Option<bool> = origin_is_local.then_some(true);
         'attempts: for attempt in 0..=self.retry_after.len() {
             if attempt > 0 {
                 let wait = next_retry_override.take().unwrap_or(self.retry_after[attempt - 1]);
-                if Instant::now() + wait >= until {
+                if Instant::now().checked_add(wait).is_none_or(|t| t >= until) {
                     if last.is_none() {
                         if let Some(fallback) = last_unreachable.take() {
                             return Ok(fallback.into());
@@ -438,11 +461,20 @@ impl Probe {
                 let mut res = match req.send().await {
                     Ok(r) => r,
                     Err(e) => {
+                        if is_blocked_error(&e) {
+                            return Err(
+                                "The source points to a private or local network address. Choose another source."
+                                    .into(),
+                            );
+                        }
                         on(ProbeEvent::Unreachable { host: host_label(&url), error: describe(&e), ms: ms(sent) });
                         // Retry transient connect/TLS/timeout errors within the probe deadline before
                         // falling back to handing the URL directly to the player.
                         let can_retry = is_transient_send_error(&e)
-                            && self.retry_after.get(attempt).is_some_and(|wait| Instant::now() + *wait < until);
+                            && self
+                                .retry_after
+                                .get(attempt)
+                                .is_some_and(|wait| Instant::now().checked_add(*wait).is_some_and(|t| t < until));
                         if can_retry {
                             last_unreachable = Some(url.clone());
                             continue 'attempts;
@@ -503,7 +535,7 @@ impl Probe {
                 .get(header::RETRY_AFTER)
                 .and_then(|v| v.to_str().ok())
                 .and_then(|s| s.trim().parse::<u64>().ok())
-                .map(Duration::from_secs);
+                .map(|secs| Duration::from_secs(secs).min(clamped_deadline));
             let drain_small_206 =
                 status == StatusCode::PARTIAL_CONTENT && res.content_length().is_some_and(|n| n <= 1024);
             let sniffed = if status.is_success() {
@@ -593,116 +625,6 @@ fn is_sensitive_auth_header(name: &str) -> bool {
     name.eq_ignore_ascii_case("authorization")
         || name.eq_ignore_ascii_case("cookie")
         || name.eq_ignore_ascii_case("proxy-authorization")
-}
-
-fn is_this_machine(url: &Url) -> bool {
-    url.host_str().is_some_and(|h| h == "127.0.0.1" || h == "localhost" || h == "[::1]")
-}
-
-fn is_non_public_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            v4.is_loopback()
-                || v4.is_private()
-                || v4.is_link_local()
-                || v4.is_unspecified()
-                || v4.is_broadcast()
-                || v4.is_multicast()
-                || (v4.octets()[0] == 100 && (v4.octets()[1] & 0xc0) == 64)
-        }
-        IpAddr::V6(v6) => {
-            let segs = v6.segments();
-            if segs[..5] == [0, 0, 0, 0, 0] && segs[5] == 0xffff {
-                let v4 = Ipv4Addr::new((segs[6] >> 8) as u8, segs[6] as u8, (segs[7] >> 8) as u8, segs[7] as u8);
-                return is_non_public_ip(IpAddr::V4(v4));
-            }
-            v6.is_loopback()
-                || v6.is_unspecified()
-                || v6.is_multicast()
-                || (segs[0] & 0xfe00) == 0xfc00
-                || (segs[0] & 0xffc0) == 0xfe80
-        }
-    }
-}
-
-fn ends_with_ascii_ci(s: &str, suffix: &str) -> bool {
-    let sb = s.as_bytes();
-    let suf = suffix.as_bytes();
-    sb.len() >= suf.len() && sb[sb.len() - suf.len()..].eq_ignore_ascii_case(suf)
-}
-
-fn is_non_public_host_literal(url: &Url) -> bool {
-    let Some(host) = url.host_str() else { return true };
-    let trimmed = host.trim_end_matches('.').trim_matches(['[', ']']);
-    if trimmed.eq_ignore_ascii_case("localhost")
-        || ends_with_ascii_ci(trimmed, ".localhost")
-        || ends_with_ascii_ci(trimmed, ".local")
-    {
-        return true;
-    }
-    trimmed.parse::<IpAddr>().is_ok_and(is_non_public_ip)
-}
-
-async fn url_resolves_non_public(url: &Url, timeout: Duration) -> bool {
-    if is_non_public_host_literal(url) {
-        return true;
-    }
-    let Some(host) = url.host_str() else { return true };
-    let trimmed = host.trim_end_matches('.').trim_matches(['[', ']']);
-    if let Ok(ip) = trimmed.parse::<IpAddr>() {
-        return is_non_public_ip(ip);
-    }
-    if timeout.is_zero() {
-        return false;
-    }
-    let port = url.port_or_known_default().unwrap_or(80);
-    match tokio::time::timeout(timeout, tokio::net::lookup_host((trimmed, port))).await {
-        Ok(Ok(addrs)) => addrs.into_iter().any(|sa| is_non_public_ip(sa.ip())),
-        _ => false,
-    }
-}
-
-/// Blocks SSRF redirects from public remote streams onto loopback, link-local, or private/LAN addresses
-/// while still allowing direct user-configured localhost/LAN URLs to redirect locally.
-async fn is_redirect_blocked(start: &Url, start_non_public: &mut Option<bool>, next: &Url, timeout: Duration) -> bool {
-    if is_non_public_host_literal(start) {
-        *start_non_public = Some(true);
-        return false;
-    }
-    if !url_resolves_non_public(next, timeout).await {
-        return false;
-    }
-    let origin_non_public = match *start_non_public {
-        Some(v) => v,
-        None => {
-            let v = url_resolves_non_public(start, timeout).await;
-            *start_non_public = Some(v);
-            v
-        }
-    };
-    !origin_non_public
-}
-
-/// What the loading screen may show of a link: its host, and never anything
-/// that points at the user's own network.
-pub fn host_label(url: &Url) -> String {
-    let Some(host) = url.host_str() else { return "unknown host".into() };
-    if is_this_machine(url) {
-        return "this computer".into();
-    }
-    let ip = host.trim_matches(['[', ']']).parse::<IpAddr>().ok();
-    if ip.is_some_and(|ip| match ip {
-        IpAddr::V4(v4) => v4.is_private() || v4.is_link_local() || v4.is_loopback(),
-        IpAddr::V6(v6) => {
-            v6.is_loopback() || (v6.segments()[0] & 0xfe00) == 0xfc00 || (v6.segments()[0] & 0xffc0) == 0xfe80
-        }
-    }) {
-        return "a device on your network".into();
-    }
-    match url.port() {
-        Some(p) => format!("{host}:{p}"),
-        None => host.to_owned(),
-    }
 }
 
 /// A transport error in a few words, without the URL reqwest puts in its message.
@@ -1520,22 +1442,32 @@ mod tests {
 
     #[test]
     fn ssrf_redirect_guard_blocks_public_to_private_and_allows_local_to_local() {
+        use crate::net_guard::is_non_public_ip;
         for addr in [
             "127.0.0.1",
             "127.255.255.254",
             "0.0.0.0",
+            "0.1.2.3",
             "10.0.0.1",
             "172.16.0.1",
             "172.31.255.254",
             "192.168.1.1",
             "169.254.169.254",
+            "100.100.100.200",
             "::1",
             "::",
+            "::127.0.0.1",
             "fe80::1",
+            "fec0::1",
             "fc00::1",
             "fd12:3456::1",
+            "fd00:ec2::254",
             "::ffff:127.0.0.1",
             "::ffff:192.168.1.10",
+            "64:ff9b::127.0.0.1",
+            "64:ff9b:1::1",
+            "2002:7f00:0001::1",
+            "2001:0000:4136:e378:8000:63bf:3fff:fdd2",
         ] {
             assert!(is_non_public_ip(addr.parse().unwrap()), "must classify {addr} as non-public");
         }
@@ -1551,12 +1483,21 @@ mod tests {
                 "http://localhost:8080/secret",
                 "http://[::1]:8080/secret",
                 "http://0.0.0.0:8080/secret",
+                "http://0.1.2.3:8080/secret",
                 "http://169.254.169.254/latest/meta-data/",
+                "http://100.100.100.200/latest/meta-data/",
+                "http://[fd00:ec2::254]/latest/meta-data/",
                 "http://10.0.0.5/internal",
                 "http://172.16.0.5/internal",
                 "http://192.168.1.1/admin",
                 "http://[fc00::1]/internal",
                 "http://[fe80::1]/internal",
+                "http://router.lan/admin",
+                "http://nas.home/admin",
+                "http://svc.internal/admin",
+                "http://box.home.arpa/admin",
+                "http://metadata.goog/computeMetadata/v1/",
+                "http://metadata.google.internal/computeMetadata/v1/",
             ] {
                 let mut cache = None;
                 assert!(
@@ -1575,7 +1516,7 @@ mod tests {
                 .await
             );
 
-            // Direct user-configured LAN / localhost origins may still redirect to local targets.
+            // Direct user-configured LAN / localhost origins may still redirect to non-metadata local targets.
             for (local_origin, local_target) in [
                 ("http://127.0.0.1:8080/start", "http://127.0.0.1:9090/video.mkv"),
                 ("http://192.168.1.10:8096/start", "http://192.168.1.20:8096/video.mkv"),
@@ -1590,6 +1531,48 @@ mod tests {
                     )
                     .await
                 );
+            }
+
+            // Direct metadata start URLs are rejected immediately (never handed to player).
+            for blocked_start in [
+                "http://169.254.169.254/latest/meta-data/",
+                "http://100.100.100.200/latest/meta-data/",
+                "http://[fd00:ec2::254]/latest/meta-data/",
+                "http://0.0.0.0:8080/video.mkv",
+                "http://metadata.google.internal/computeMetadata/v1/",
+            ] {
+                assert!(
+                    no_retry().check(Url::parse(blocked_start).unwrap(), &mut |_| {}).await.is_err(),
+                    "blocked start {blocked_start} must return Err"
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn huge_retry_after_header_never_panics_and_respects_deadline() {
+        block(async {
+            let base = serve(|path, _| match path {
+                "/max-429" => answer("429 Too Many Requests", &[("Retry-After", "18446744073709551615")]),
+                "/max-503" => answer("503 Service Unavailable", &[("Retry-After", "999999999999")]),
+                _ => answer("404 Not Found", &[]),
+            })
+            .await;
+
+            for path in ["/max-429", "/max-503"] {
+                let started = Instant::now();
+                let mut events = vec![];
+                let res = Probe {
+                    retry_after: vec![Duration::from_millis(5)],
+                    deadline: Duration::from_millis(200),
+                    timeout: Duration::from_millis(200),
+                    ..quick()
+                }
+                .check(Url::parse(&format!("{base}{path}")).unwrap(), &mut |e| events.push(e))
+                .await;
+                assert!(res.is_err(), "expected err for {path}, got {res:?}");
+                assert!(started.elapsed() < Duration::from_secs(1), "must not sleep for unbounded Retry-After");
+                assert!(!events.iter().any(|e| matches!(e, ProbeEvent::Retry { .. })), "must not retry past deadline");
             }
         });
     }
