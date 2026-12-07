@@ -12,6 +12,7 @@ const ANISKIP_BASE: &str = "https://api.aniskip.com/v2/skip-times";
 const CACHE_TTL: Duration = Duration::from_secs(6 * 60 * 60);
 const TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_CACHE_ENTRIES: usize = 512;
+const MAX_ANISKIP_BODY_BYTES: usize = 256 << 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct SkipInterval {
@@ -111,9 +112,11 @@ impl AniSkip {
                 self.base_url
             );
             let parsed = match self.http.get(url).timeout(TIMEOUT).send().await {
-                Ok(resp) if resp.status().is_success() => {
-                    resp.json::<AniSkipResponse>().await.ok().map(extract_segments)
-                }
+                Ok(resp) if resp.status().is_success() => crate::read_response_capped(resp, MAX_ANISKIP_BODY_BYTES)
+                    .await
+                    .ok()
+                    .and_then(|raw| serde_json::from_slice::<AniSkipResponse>(&raw).ok())
+                    .map(extract_segments),
                 Ok(resp) if resp.status().as_u16() == 404 => Some(AniSkipSegments::default()),
                 _ => None,
             };

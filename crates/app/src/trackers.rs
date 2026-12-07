@@ -3,7 +3,7 @@
 //! Keychain-backed token storage per active space, scrobbling, ratings, and library import.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
@@ -14,12 +14,11 @@ use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::core::{AppCore, AppError};
+use crate::core::{AppCore, AppError, MAX_SECRET_ENTRY};
 use crate::locks::Locked;
 use crate::platform::{AppEvent, ArcSecretStore};
 use crate::store::now as now_ms;
 
-const MAX_KEYCHAIN_CHUNK: usize = 3500;
 const TRACKER_KEY_PREFIX: &str = "polar.tracker.";
 const MAL_VERIFIER_CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~";
 const ANILIST_TOKEN_LIFE_MS: u64 = 365 * 24 * 60 * 60 * 1000;
@@ -143,9 +142,16 @@ struct PendingOAuth {
     redirect_uri: String,
 }
 
+type RefreshLockMap = HashMap<(TrackerService, String), Arc<tokio::sync::Mutex<()>>>;
+
 pub struct TrackerManager {
     secrets: Chunked<ArcSecretStore>,
+    /// Serializes Keychain mutations and CAS refused/rotation updates.
+    /// Lock order: always acquire `store_lock` before `links_cache`.
+    store_lock: Mutex<()>,
     links_cache: Mutex<HashMap<(TrackerService, String), Option<StoredTrackerLink>>>,
+    /// Per-(service, space) singleflight mutex for OAuth token refresh.
+    refresh_locks: Mutex<RefreshLockMap>,
     http: reqwest::Client,
     client_ids: Mutex<TrackerClientIds>,
     pending_oauth: Mutex<HashMap<TrackerService, PendingOAuth>>,
@@ -161,8 +167,10 @@ pub struct TrackerManager {
 impl TrackerManager {
     pub fn new(raw_secrets: ArcSecretStore, http: reqwest::Client) -> Self {
         Self {
-            secrets: Chunked::new(raw_secrets, MAX_KEYCHAIN_CHUNK),
+            secrets: Chunked::new(raw_secrets, MAX_SECRET_ENTRY),
+            store_lock: Mutex::new(()),
             links_cache: Mutex::new(HashMap::new()),
+            refresh_locks: Mutex::new(HashMap::new()),
             http,
             client_ids: Mutex::new(TrackerClientIds::default()),
             pending_oauth: Mutex::new(HashMap::new()),
@@ -224,7 +232,7 @@ impl TrackerManager {
         format!("{TRACKER_KEY_PREFIX}{}.{space}", service.as_str())
     }
 
-    fn load_link(&self, service: TrackerService, space: &str) -> Option<StoredTrackerLink> {
+    fn load_link_unlocked(&self, service: TrackerService, space: &str) -> Option<StoredTrackerLink> {
         let cache_key = (service, space.to_owned());
         if let Some(hit) = self.links_cache.locked().get(&cache_key) {
             return hit.clone();
@@ -239,16 +247,91 @@ impl TrackerManager {
         loaded
     }
 
-    fn save_link(&self, space: &str, link: &StoredTrackerLink) -> Result<(), AppError> {
+    fn load_link(&self, service: TrackerService, space: &str) -> Option<StoredTrackerLink> {
+        let _guard = self.store_lock.locked();
+        self.load_link_unlocked(service, space)
+    }
+
+    fn save_link_unlocked(&self, space: &str, link: &StoredTrackerLink) -> Result<(), AppError> {
         let bytes = serde_json::to_vec(link).map_err(|e| AppError::Storage(e.to_string()))?;
         self.secrets.set(&Self::key(link.service, space), &bytes).map_err(|e| AppError::Storage(e.to_string()))?;
         self.links_cache.locked().insert((link.service, space.to_owned()), Some(link.clone()));
         Ok(())
     }
 
+    fn save_link(&self, space: &str, link: &StoredTrackerLink) -> Result<(), AppError> {
+        let _guard = self.store_lock.locked();
+        self.save_link_unlocked(space, link)
+    }
+
+    /// Saves `updated` only when the currently stored link still carries `expected_access_token`.
+    /// Returns `Ok(Some(link))` with the active link (either `updated` or a concurrently re-linked
+    /// token), or `Ok(None)` if the tracker was unlinked while refresh was in flight.
+    fn save_refreshed_if_token(
+        &self,
+        space: &str,
+        expected_access_token: &str,
+        updated: &StoredTrackerLink,
+    ) -> Result<Option<StoredTrackerLink>, AppError> {
+        let _guard = self.store_lock.locked();
+        let Some(current) = self.load_link_unlocked(updated.service, space) else {
+            return Ok(None);
+        };
+        if current.access_token != expected_access_token {
+            return Ok(Some(current));
+        }
+        self.save_link_unlocked(space, updated)?;
+        Ok(Some(updated.clone()))
+    }
+
+    /// Compare-and-swap refusal: marks the stored link `refused = true` only if the currently stored
+    /// `access_token` still matches `expected_access_token` (so a stale caller can never clobber a
+    /// concurrently refreshed or re-linked token).
+    fn mark_refused_if_token(&self, service: TrackerService, space: &str, expected_access_token: &str) -> bool {
+        let _guard = self.store_lock.locked();
+        let Some(mut current) = self.load_link_unlocked(service, space) else {
+            return false;
+        };
+        if current.refused || current.access_token != expected_access_token {
+            return false;
+        }
+        current.refused = true;
+        self.save_link_unlocked(space, &current).is_ok()
+    }
+
     fn delete_link(&self, service: TrackerService, space: &str) {
+        let _guard = self.store_lock.locked();
         let _ = self.secrets.delete(&Self::key(service, space));
         self.links_cache.locked().insert((service, space.to_owned()), None);
+    }
+
+    /// Deletes all 4 tracker links for `space` from Keychain and clears them from `links_cache`.
+    pub fn forget_space(&self, space: &str) {
+        let _guard = self.store_lock.locked();
+        for service in [TrackerService::Trakt, TrackerService::Simkl, TrackerService::Anilist, TrackerService::Mal] {
+            let _ = self.secrets.delete(&Self::key(service, space));
+            self.links_cache.locked().remove(&(service, space.to_owned()));
+        }
+        self.refresh_locks.locked().retain(|(_, sp), lock| sp != space || Arc::strong_count(lock) > 1);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn save_link_for_test(&self, space: &str, link: &StoredTrackerLink) {
+        self.save_link(space, link).unwrap();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_link_for_test(&self, service: TrackerService, space: &str) -> bool {
+        self.secrets.get(&Self::key(service, space)).ok().flatten().is_some()
+            || self.links_cache.locked().get(&(service, space.to_owned())).is_some_and(Option::is_some)
+    }
+
+    fn refresh_lock(&self, service: TrackerService, space: &str) -> Arc<tokio::sync::Mutex<()>> {
+        self.refresh_locks
+            .locked()
+            .entry((service, space.to_owned()))
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone()
     }
 
     fn raw_client_id(&self, service: TrackerService) -> String {
@@ -342,6 +425,10 @@ fn parse_token_body(body: &Value, default_life: u64) -> (String, Option<String>,
     let refresh = body.get("refresh_token").and_then(Value::as_str).map(str::to_owned);
     let life = body.get("expires_in").and_then(Value::as_u64).unwrap_or(default_life);
     (token, refresh, life)
+}
+
+fn clamp_token_life_ms(life_secs: u64) -> u64 {
+    life_secs.clamp(60, 365 * 86_400).saturating_mul(1000)
 }
 
 // --- Client ID & OAuth Validators -------------------------------------------
@@ -463,14 +550,17 @@ fn jwt_expiry_ms(token: &str) -> Option<u64> {
     Some(exp_secs.saturating_mul(1000))
 }
 
-/// Extracts `code` from a callback URL (`...?code=...&state=...`) or bare authorization code,
-/// checking `state` when present.
+/// Extracts `code` from a callback URL (`...?code=...&state=...`) or bare authorization code.
+/// When `expected_state` is non-empty, requires `state` to be present and match `expected_state`.
 pub fn read_oauth_code(text: &str, expected_state: &str) -> Option<String> {
     let s = text.trim();
     if s.is_empty() || s.len() > 8192 {
         return None;
     }
     if !s.contains("code=") {
+        if !expected_state.is_empty() {
+            return None;
+        }
         return is_valid_code(s).then(|| s.to_owned());
     }
     let qs = s.split_once('?').map(|(_, q)| q).unwrap_or(s).split('#').next().unwrap_or("");
@@ -487,10 +577,8 @@ pub fn read_oauth_code(text: &str, expected_state: &str) -> Option<String> {
     if !is_valid_code(&code) {
         return None;
     }
-    if let Some(said) = state {
-        if !expected_state.is_empty() && said != expected_state {
-            return None;
-        }
+    if !expected_state.is_empty() && state.as_deref() != Some(expected_state) {
+        return None;
     }
     Some(code)
 }
@@ -652,8 +740,8 @@ impl AppCore {
             user_code,
             verification_url: valid_url(url_key).unwrap_or_else(|| default_url.to_owned()),
             complete_url: (service == TrackerService::Simkl).then(|| valid_url("verification_uri_complete")).flatten(),
-            expires_at_ms: now.saturating_add(expires_in * 1000),
-            interval_ms: interval * 1000,
+            expires_at_ms: now.saturating_add(expires_in.saturating_mul(1000)),
+            interval_ms: interval.saturating_mul(1000),
         })
     }
 
@@ -700,7 +788,7 @@ impl AppCore {
                 name,
                 token,
                 refresh,
-                now.saturating_add(life.clamp(60, 365 * 86_400) * 1000),
+                now.saturating_add(clamp_token_life_ms(life)),
             )?;
             return Ok(TrackerDevicePoll::Allowed { account_name: name });
         }
@@ -806,7 +894,7 @@ impl AppCore {
                     return Err(AppError::Network("MyAnimeList did not return an access token.".into()));
                 }
                 let (uid, name) = self.fetch_mal_viewer(&token).await?;
-                let exp = now.saturating_add(life.max(60) * 1000).min(now.saturating_add(MAL_REFRESH_LIFE_MS));
+                let exp = now.saturating_add(clamp_token_life_ms(life)).min(now.saturating_add(MAL_REFRESH_LIFE_MS));
                 (uid, name, token, refresh, exp, true)
             }
             TrackerService::Trakt | TrackerService::Simkl => {
@@ -826,7 +914,7 @@ impl AppCore {
                 let body = self.trackers.send_json(service, req).await?;
                 let (token, refresh, life) = parse_token_body(&body, 7 * 86_400);
                 let (uid, name) = self.fetch_device_viewer(service, &cid, &token).await?;
-                (uid, name, token, refresh, now.saturating_add(life * 1000), true)
+                (uid, name, token, refresh, now.saturating_add(clamp_token_life_ms(life)), true)
             }
         };
         let name = self.finish_tracker_link(&space, service, uid, name, token, refresh, expires_at_ms)?;
@@ -834,24 +922,43 @@ impl AppCore {
     }
 
     fn mark_tracker_refused(&self, space: &str, link: &StoredTrackerLink) {
-        if link.refused {
-            return;
+        if self.trackers.mark_refused_if_token(link.service, space, &link.access_token) {
+            self.events.emit(AppEvent::TrackersChanged);
         }
-        let mut updated = link.clone();
-        updated.refused = true;
-        let _ = self.trackers.save_link(space, &updated);
-        self.events.emit(AppEvent::TrackersChanged);
     }
 
-    async fn refresh_tracker_link(
-        &self,
-        space: &str,
-        link: &StoredTrackerLink,
-        refresh_token: &str,
-    ) -> Result<StoredTrackerLink, AppError> {
+    async fn refresh_tracker_link(&self, space: &str, link: &StoredTrackerLink) -> Result<StoredTrackerLink, AppError> {
         let service = link.service;
-        let cid = self.trackers.client_id(service)?;
+        // Singleflight per (service, space) so concurrent callers never race single-use refresh tokens.
+        let lock = self.trackers.refresh_lock(service, space);
+        let _refresh_guard = lock.lock().await;
+
+        // Re-check stored link after acquiring the refresh lock: a preceding caller may already have
+        // rotated or unlinked this tracker while we waited.
+        let current = self
+            .trackers
+            .load_link(service, space)
+            .ok_or_else(|| AppError::Invalid(format!("{} is not linked.", service.display_name())))?;
         let now = now_ms();
+        let still_near_expiry =
+            current.expires_at_ms > 0 && now.saturating_add(TOKEN_REFRESH_SKEW_MS) >= current.expires_at_ms;
+        if !current.refused && (!still_near_expiry || current.access_token != link.access_token) {
+            return Ok(current);
+        }
+        if current.refused {
+            return Err(AppError::Network(format!(
+                "{} sign-in expired. Please sign in again.",
+                service.display_name()
+            )));
+        }
+        let refresh_token = current.refresh_token.as_deref().filter(|s| !s.is_empty()).ok_or_else(|| {
+            if now >= current.expires_at_ms {
+                self.mark_tracker_refused(space, &current);
+            }
+            AppError::Network(format!("{} sign-in expired. Please sign in again.", service.display_name()))
+        })?;
+
+        let cid = self.trackers.client_id(service)?;
         let (req, default_life) = match service {
             TrackerService::Trakt => (
                 self.trackers.trakt_req(reqwest::Method::POST, "/oauth/token", &cid, None).json(&json!({
@@ -881,7 +988,7 @@ impl AppCore {
                 (self.trackers.http.post(self.trackers.mal_token_url()).form(&form), 3600)
             }
             TrackerService::Anilist => {
-                self.mark_tracker_refused(space, link);
+                self.mark_tracker_refused(space, &current);
                 return Err(AppError::Network("AniList sign-in expired. Please sign in again.".into()));
             }
         };
@@ -889,27 +996,30 @@ impl AppCore {
         if (200..300).contains(&status) {
             let (token, next_refresh, life) = parse_token_body(&body, default_life);
             if token.is_empty() {
-                self.mark_tracker_refused(space, link);
+                self.mark_tracker_refused(space, &current);
                 return Err(AppError::Network(format!("{} did not return an access token.", service.display_name())));
             }
+            let life_ms = clamp_token_life_ms(life);
             let expires_at_ms = if service == TrackerService::Mal {
-                now.saturating_add(life.max(60) * 1000).min(now.saturating_add(MAL_REFRESH_LIFE_MS))
+                now.saturating_add(life_ms).min(now.saturating_add(MAL_REFRESH_LIFE_MS))
             } else {
-                now.saturating_add(life.clamp(60, 365 * 86_400) * 1000)
+                now.saturating_add(life_ms)
             };
             let refreshed = StoredTrackerLink {
                 access_token: token,
-                refresh_token: next_refresh.or_else(|| link.refresh_token.clone()),
+                refresh_token: next_refresh.or_else(|| current.refresh_token.clone()),
                 expires_at_ms,
                 refused: false,
-                ..link.clone()
+                ..current.clone()
             };
-            self.trackers.save_link(space, &refreshed)?;
+            let Some(active) = self.trackers.save_refreshed_if_token(space, &current.access_token, &refreshed)? else {
+                return Err(AppError::Invalid(format!("{} is not linked.", service.display_name())));
+            };
             self.events.emit(AppEvent::TrackersChanged);
-            return Ok(refreshed);
+            return Ok(active);
         }
         if matches!(status, 400 | 401 | 403) {
-            self.mark_tracker_refused(space, link);
+            self.mark_tracker_refused(space, &current);
             return Err(AppError::Network(format!(
                 "{} sign-in expired. Please sign in again.",
                 service.display_name()
@@ -937,7 +1047,7 @@ impl AppCore {
         }
         let expired = now >= link.expires_at_ms;
         match link.refresh_token.as_deref().filter(|s| !s.is_empty()) {
-            Some(rt) => match self.refresh_tracker_link(space, &link, rt).await {
+            Some(_) => match self.refresh_tracker_link(space, &link).await {
                 Ok(fresh) => Ok(Some(fresh)),
                 Err(_) if !expired && !self.trackers.load_link(service, space).is_some_and(|l| l.refused) => {
                     Ok(Some(link))
@@ -1163,7 +1273,7 @@ impl AppCore {
             }
             TrackerService::Anilist => {
                 let uid: u64 = link.account_id.parse().unwrap_or(0);
-                let query = "query($userId:Int){MediaListCollection(userId:$userId,type:ANIME){lists{entries{media{id title{english romaji} coverImage{large}}}}}}";
+                let query = "query($userId:Int){MediaListCollection(userId:$userId,type:ANIME){lists{entries{media{id title{english romaji native} coverImage{large}}}}}}";
                 let req = self
                     .trackers
                     .http
@@ -1181,10 +1291,11 @@ impl AppCore {
                     .filter_map(|e| e.get("media"))
                 {
                     let Some(aid) = m.get("id").and_then(Value::as_u64) else { continue };
-                    let name = m
-                        .pointer("/title/english")
-                        .or_else(|| m.pointer("/title/romaji"))
-                        .and_then(Value::as_str)
+                    let pick_title =
+                        |ptr: &str| m.pointer(ptr).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+                    let name = pick_title("/title/english")
+                        .or_else(|| pick_title("/title/romaji"))
+                        .or_else(|| pick_title("/title/native"))
                         .unwrap_or("Anime")
                         .to_owned();
                     push(
@@ -1371,6 +1482,13 @@ mod tests {
             Some("ABCDEFGH1234".into())
         );
         assert_eq!(read_oauth_code("polarity://oauth/mal?code=ABCDEFGH1234&state=wrong", "xyz"), None);
+        // CORE-18: missing `state` parameter or bare code MUST be rejected when `expected_state` is non-empty.
+        assert_eq!(read_oauth_code("polarity://oauth/trakt?code=ABCDEFGH1234", "xyz"), None);
+        assert_eq!(read_oauth_code("ABCDEFGH1234", "xyz"), None);
+        assert_eq!(read_oauth_code("ABCDEFGH1234", ""), Some("ABCDEFGH1234".into()));
+        // CORE-22: huge `expires_in` clamps cleanly without u64 multiplication overflow.
+        assert_eq!(clamp_token_life_ms(u64::MAX), 365 * 86_400 * 1000);
+        assert_eq!(clamp_token_life_ms(0), 60 * 1000);
 
         assert_eq!(mal_refusal("GET", "users/@me", &[], &[]), None);
         assert!(mal_refusal("GET", "forum/topics", &[], &[]).is_some());
@@ -1621,5 +1739,142 @@ mod tests {
         assert!(core.tracker_import_library(TrackerService::Mal).await.is_err());
         assert!(core.trackers.load_link(TrackerService::Mal, "local").unwrap().refused);
         assert!(sink.0.load(Ordering::SeqCst) > events_before_refresh);
+    }
+
+    #[tokio::test]
+    async fn singleflights_concurrent_refresh_cas_refused_and_falls_back_null_anilist_titles() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        use crate::core::tests::MemSecrets;
+        use crate::platform::{NoopEventSink, PlatformPaths};
+
+        let refresh_hits = Arc::new(AtomicUsize::new(0));
+        let refresh_hits_srv = refresh_hits.clone();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let rh = refresh_hits_srv.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 4096];
+                    let n = stream.read(&mut buf).await.unwrap_or(0);
+                    let head = String::from_utf8_lossy(&buf[..n]);
+                    let mut parts = head.lines().next().unwrap_or("").split_whitespace();
+                    let (method, path) = (parts.next().unwrap_or("GET"), parts.next().unwrap_or("/"));
+                    let (status, body) = match (method, path) {
+                        ("POST", "/oauth/token") => {
+                            let call = rh.fetch_add(1, Ordering::SeqCst);
+                            tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+                            if call == 0 {
+                                // Single-use refresh token succeeds once, and sends huge expires_in (CORE-22).
+                                (
+                                    200,
+                                    json!({
+                                        "access_token": "ROTATED_TRAKT_TOK",
+                                        "refresh_token": "ROTATED_TRAKT_RT",
+                                        "expires_in": u64::MAX
+                                    })
+                                    .to_string(),
+                                )
+                            } else {
+                                (400, json!({ "error": "invalid_grant" }).to_string())
+                            }
+                        }
+                        ("POST", "/anilist") => (
+                            200,
+                            json!({
+                                "data": {
+                                    "MediaListCollection": {
+                                        "lists": [{
+                                            "entries": [
+                                                { "media": { "id": 1001, "title": { "english": null, "romaji": "Sousou no Frieren", "native": "葬送のフリーレン" } } },
+                                                { "media": { "id": 1002, "title": { "english": "   ", "romaji": null, "native": "進撃の巨人" } } }
+                                            ]
+                                        }]
+                                    }
+                                }
+                            })
+                            .to_string(),
+                        ),
+                        _ => (404, "{}".into()),
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = Arc::new(MemSecrets::default());
+        let core = AppCore::open(
+            PlatformPaths::under(dir.path().to_path_buf()),
+            ArcSecretStore::new(secrets),
+            Arc::new(NoopEventSink),
+        )
+        .unwrap();
+        *core.trackers.base_override.locked() = Some(base);
+        core.configure_trackers(TrackerClientIds {
+            trakt: "a".repeat(64),
+            simkl: "simkl_client_id_123456".into(),
+            anilist: "12345".into(),
+            mal: "malclient123456".into(),
+        });
+
+        // 1. CORE-12: Two concurrent refreshes on an expired single-use refresh token MUST execute
+        //    only 1 HTTP refresh call and both receive the rotated token without marking refused.
+        let stale_link = StoredTrackerLink {
+            service: TrackerService::Trakt,
+            account_id: "u1".into(),
+            account_name: "Ash".into(),
+            access_token: "EXPIRED_TOK".into(),
+            refresh_token: Some("SINGLE_USE_RT".into()),
+            expires_at_ms: now_ms().saturating_sub(5000),
+            refused: false,
+        };
+        core.trackers.save_link("local", &stale_link).unwrap();
+
+        let (r1, r2) = tokio::join!(
+            core.ensure_fresh_tracker_link(TrackerService::Trakt, "local", true),
+            core.ensure_fresh_tracker_link(TrackerService::Trakt, "local", true),
+        );
+        let l1 = r1.unwrap().unwrap();
+        let l2 = r2.unwrap().unwrap();
+        assert_eq!(l1.access_token, "ROTATED_TRAKT_TOK");
+        assert_eq!(l2.access_token, "ROTATED_TRAKT_TOK");
+        assert_eq!(refresh_hits.load(Ordering::SeqCst), 1, "concurrent refresh must singleflight");
+
+        // 2. CORE-12 CAS: stale caller calling mark_tracker_refused with EXPIRED_TOK MUST NOT
+        //    mark the newly rotated ROTATED_TRAKT_TOK refused!
+        core.mark_tracker_refused("local", &stale_link);
+        let after = core.trackers.load_link(TrackerService::Trakt, "local").unwrap();
+        assert_eq!(after.access_token, "ROTATED_TRAKT_TOK");
+        assert!(!after.refused, "stale token refusal must not clobber rotated token");
+
+        // 3. CORE-20: AniList import with `"english": null` falls back to `romaji`, and whitespace
+        //    english + null romaji falls back to `native`.
+        core.trackers
+            .save_link(
+                "local",
+                &StoredTrackerLink {
+                    service: TrackerService::Anilist,
+                    account_id: "42".into(),
+                    account_name: "AshAL".into(),
+                    access_token: "AL_TOK".into(),
+                    refresh_token: None,
+                    expires_at_ms: now_ms() + 3_600_000,
+                    refused: false,
+                },
+            )
+            .unwrap();
+        let imported = core.tracker_import_library(TrackerService::Anilist).await.unwrap();
+        assert_eq!(imported.imported, 2);
+        let lib = core.library();
+        assert_eq!(lib.iter().find(|i| i.id == "anilist:1001").unwrap().name, "Sousou no Frieren");
+        assert_eq!(lib.iter().find(|i| i.id == "anilist:1002").unwrap().name, "進撃の巨人");
     }
 }

@@ -39,6 +39,12 @@ impl CacheKey {
     pub fn to_hex(self) -> String {
         format!("{:016x}{:016x}", self.0, self.1)
     }
+
+    /// Distinct singleflight namespace key for `bypass_fresh` / forced-refresh requests so they
+    /// never coalesce onto non-bypassing SWR flights.
+    pub fn for_bypass(self) -> Self {
+        Self(self.0 ^ 0x517c_c1b7_2722_0a95u64, self.1 ^ 0x94d0_49bb_1331_11ebu64)
+    }
 }
 
 /// Result of looking up a URL in [`ResponseCache`] (legacy `Arc<[u8]>` view).
@@ -84,13 +90,47 @@ fn unix_now_secs() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
 }
 
+#[derive(Default)]
+struct KeyWriteSeq {
+    latest: u64,
+    in_flight: usize,
+}
+
+#[derive(Default)]
+struct DiskSeqState {
+    clear_gen: u64,
+    next_seq: u64,
+    keys: HashMap<CacheKey, KeyWriteSeq>,
+}
+
 struct DiskCache {
     dir: PathBuf,
     max_bytes: usize,
     max_entries: usize,
     writes: AtomicU64,
-    generation: AtomicU64,
+    seq: Mutex<DiskSeqState>,
     io_lock: Mutex<()>,
+}
+
+struct DiskWriteGuard<'a> {
+    disk: &'a DiskCache,
+    key: CacheKey,
+    expected_clear: u64,
+}
+
+impl Drop for DiskWriteGuard<'_> {
+    fn drop(&mut self) {
+        let mut st = self.disk.seq.lock().unwrap_or_else(PoisonError::into_inner);
+        if st.clear_gen != self.expected_clear {
+            return;
+        }
+        if let Some(ks) = st.keys.get_mut(&self.key) {
+            ks.in_flight = ks.in_flight.saturating_sub(1);
+            if ks.in_flight == 0 {
+                st.keys.remove(&self.key);
+            }
+        }
+    }
 }
 
 struct DiskEntry {
@@ -108,7 +148,7 @@ impl DiskCache {
             max_bytes,
             max_entries: max_entries.max(1),
             writes: AtomicU64::new(0),
-            generation: AtomicU64::new(0),
+            seq: Mutex::new(DiskSeqState::default()),
             io_lock: Mutex::new(()),
         }
     }
@@ -144,21 +184,38 @@ impl DiskCache {
         Some(DiskEntry { bytes: body, etag, fresh_unix_s, stale_unix_s })
     }
 
+    fn reserve_write(&self, key: CacheKey) -> (u64, u64) {
+        let mut st = self.seq.lock().unwrap_or_else(PoisonError::into_inner);
+        st.next_seq = st.next_seq.wrapping_add(1).max(1);
+        let my_seq = st.next_seq;
+        let expected_clear = st.clear_gen;
+        let entry = st.keys.entry(key).or_default();
+        entry.latest = my_seq;
+        entry.in_flight = entry.in_flight.saturating_add(1);
+        (expected_clear, my_seq)
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn write_sync(
         &self,
-        expected_gen: u64,
+        expected_clear: u64,
+        my_seq: u64,
         key: CacheKey,
         bytes: &Bytes,
         etag: Option<&str>,
         fresh_unix_s: u64,
         stale_unix_s: u64,
     ) {
+        let _guard = DiskWriteGuard { disk: self, key, expected_clear };
         if bytes.is_empty() || self.max_bytes == 0 || bytes.len() > self.max_bytes / 2 {
             return;
         }
         let _io = self.io_lock.lock().unwrap_or_else(PoisonError::into_inner);
-        if self.generation.load(Ordering::SeqCst) != expected_gen {
-            return;
+        {
+            let st = self.seq.lock().unwrap_or_else(PoisonError::into_inner);
+            if st.clear_gen != expected_clear || st.keys.get(&key).is_none_or(|ks| ks.latest != my_seq) {
+                return;
+            }
         }
         let etag_bytes = etag.map(str::as_bytes).filter(|b| b.len() <= DISK_MAX_ETAG_LEN).unwrap_or(&[]);
         let mut buf = Vec::with_capacity(DISK_HEADER_LEN + etag_bytes.len() + bytes.len());
@@ -205,26 +262,37 @@ impl DiskCache {
         if bytes.is_empty() || self.max_bytes == 0 || bytes.len() > self.max_bytes / 2 {
             return;
         }
-        let expected_gen = self.generation.load(Ordering::SeqCst);
+        let (expected_clear, my_seq) = self.reserve_write(key);
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             let disk = Arc::clone(self);
             handle.spawn_blocking(move || {
-                disk.write_sync(expected_gen, key, &bytes, etag.as_deref(), fresh_unix_s, stale_unix_s);
+                disk.write_sync(expected_clear, my_seq, key, &bytes, etag.as_deref(), fresh_unix_s, stale_unix_s);
             });
         } else {
-            self.write_sync(expected_gen, key, &bytes, etag.as_deref(), fresh_unix_s, stale_unix_s);
+            self.write_sync(expected_clear, my_seq, key, &bytes, etag.as_deref(), fresh_unix_s, stale_unix_s);
         }
     }
 
     fn remove(&self, key: CacheKey) {
         let _io = self.io_lock.lock().unwrap_or_else(PoisonError::into_inner);
-        self.generation.fetch_add(1, Ordering::SeqCst);
+        {
+            let mut st = self.seq.lock().unwrap_or_else(PoisonError::into_inner);
+            st.next_seq = st.next_seq.wrapping_add(1).max(1);
+            let rm_seq = st.next_seq;
+            if let Some(ks) = st.keys.get_mut(&key) {
+                ks.latest = rm_seq;
+            }
+        }
         let _ = std::fs::remove_file(self.path_for(key));
     }
 
     fn clear(&self) {
         let _io = self.io_lock.lock().unwrap_or_else(PoisonError::into_inner);
-        self.generation.fetch_add(1, Ordering::SeqCst);
+        {
+            let mut st = self.seq.lock().unwrap_or_else(PoisonError::into_inner);
+            st.clear_gen = st.clear_gen.wrapping_add(1);
+            st.keys.clear();
+        }
         if let Ok(entries) = std::fs::read_dir(&self.dir) {
             for entry in entries.flatten() {
                 let p = entry.path();
@@ -1336,5 +1404,40 @@ mod tests {
         let cc_combo = parse_cache_control(Some("no-cache, max-age=600, stale-while-revalidate=120"));
         assert_eq!(cc_combo.max_age, Some(Duration::ZERO));
         assert_eq!(cc_combo.stale_while_revalidate, Some(Duration::ZERO));
+    }
+
+    #[test]
+    fn disk_cache_per_key_seq_prevents_stale_overwrite_and_unrelated_remove_drop() {
+        let dir =
+            std::env::temp_dir().join(format!("polar-addon-disk-seq-test-{}-{}", std::process::id(), unix_now_secs()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let disk = Arc::new(DiskCache::new(dir.clone(), 1 << 20, 32));
+        let k1 = CacheKey::for_url("https://addon.example.invalid/k1");
+        let k2 = CacheKey::for_url("https://addon.example.invalid/k2");
+        let now = unix_now_secs();
+
+        // 1. Out-of-order concurrent writes for the same key: newer (v2) lands first, stale (v1) must be skipped.
+        let (cg1, s1) = disk.reserve_write(k1);
+        let (cg2, s2) = disk.reserve_write(k1);
+        disk.write_sync(cg2, s2, k1, &Bytes::from_static(b"newer-v2"), None, now + 60, now + 120);
+        disk.write_sync(cg1, s1, k1, &Bytes::from_static(b"stale-v1"), None, now + 60, now + 120);
+        assert_eq!(disk.read(k1).unwrap().bytes.as_ref(), b"newer-v2");
+
+        // 2. Single-key remove(k2) must NOT drop an in-flight write for unrelated key k1.
+        let (cg_k1, s_k1) = disk.reserve_write(k1);
+        disk.remove(k2);
+        disk.write_sync(cg_k1, s_k1, k1, &Bytes::from_static(b"after-k2-remove"), None, now + 60, now + 120);
+        assert_eq!(disk.read(k1).unwrap().bytes.as_ref(), b"after-k2-remove");
+
+        // 3. Single-key remove(k1) MUST cancel an in-flight write for k1 itself.
+        let (cg_rm, s_rm) = disk.reserve_write(k1);
+        disk.remove(k1);
+        disk.write_sync(cg_rm, s_rm, k1, &Bytes::from_static(b"zombie-after-remove"), None, now + 60, now + 120);
+        assert!(disk.read(k1).is_none());
+
+        // 4. All in-flight tracking entries cleaned up.
+        assert!(disk.seq.lock().unwrap().keys.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

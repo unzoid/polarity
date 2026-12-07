@@ -109,6 +109,20 @@ pub struct RatingsProviders {
     pub mal: bool,
 }
 
+impl RatingsProviders {
+    /// Returns `true` when at least one rating provider is enabled.
+    pub fn any_enabled(&self) -> bool {
+        self.imdb
+            || self.tmdb
+            || self.rotten_tomatoes
+            || self.metacritic
+            || self.trakt
+            || self.letterboxd
+            || self.audience
+            || self.mal
+    }
+}
+
 impl Default for RatingsProviders {
     fn default() -> Self {
         Self {

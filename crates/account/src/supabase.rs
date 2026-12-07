@@ -50,10 +50,33 @@ pub struct SupabaseConfig {
 impl SupabaseConfig {
     pub fn normalized(url: &str, publishable_key: &str) -> Option<Self> {
         let (url, key) = (url.trim().trim_end_matches('/'), publishable_key.trim());
-        let valid_scheme =
-            url.starts_with("https://") || url.starts_with("http://127.0.0.1") || url.starts_with("http://localhost");
-        (!url.is_empty() && !key.is_empty() && valid_scheme)
-            .then(|| Self { url: url.to_owned(), publishable_key: key.to_owned() })
+        if url.is_empty() || key.is_empty() {
+            return None;
+        }
+        let parsed = reqwest::Url::parse(url).ok()?;
+        if !parsed.username().is_empty()
+            || parsed.password().is_some()
+            || parsed.query().is_some()
+            || parsed.fragment().is_some()
+        {
+            return None;
+        }
+        let host = parsed.host_str()?;
+        let valid_scheme = match parsed.scheme() {
+            "https" => true,
+            "http" => {
+                let norm = host.trim_start_matches('[').trim_end_matches(']').trim_end_matches('.');
+                norm.eq_ignore_ascii_case("localhost")
+                    || norm.parse::<std::net::IpAddr>().is_ok_and(|ip| match ip {
+                        std::net::IpAddr::V4(v4) => v4.is_loopback(),
+                        std::net::IpAddr::V6(v6) => {
+                            v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+                        }
+                    })
+            }
+            _ => false,
+        };
+        valid_scheme.then(|| Self { url: url.to_owned(), publishable_key: key.to_owned() })
     }
 }
 
@@ -1562,6 +1585,33 @@ mod tests {
         ];
         for (code, expected) in cases {
             assert_eq!(map_pg_error(400, &json!({ "code": "P0001", "message": code })), expected);
+        }
+    }
+
+    #[test]
+    fn supabase_config_validates_url_forbids_userinfo_and_restricts_http_to_exact_loopback() {
+        for ok in [
+            "https://project.supabase.co",
+            "https://project.supabase.co/",
+            "http://127.0.0.1:54321",
+            "http://localhost:54321",
+            "http://[::1]:54321",
+        ] {
+            assert!(SupabaseConfig::normalized(ok, "pk_test").is_some(), "expected ok for {ok}");
+        }
+        for bad in [
+            "",
+            "http://localhost.attacker.example",
+            "http://127.0.0.1.nip.io",
+            "http://localhost@attacker.example",
+            "https://user:pass@project.supabase.co",
+            "http://project.supabase.co",
+            "http://192.168.1.10:54321",
+            "https://project.supabase.co?foo=bar",
+            "https://project.supabase.co#frag",
+            "ftp://project.supabase.co",
+        ] {
+            assert!(SupabaseConfig::normalized(bad, "pk_test").is_none(), "expected None for {bad}");
         }
     }
 }

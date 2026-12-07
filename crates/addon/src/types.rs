@@ -768,9 +768,19 @@ fn de_lenient_subtitles<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Re
         fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
             let mut out = Vec::with_capacity(seq.size_hint().unwrap_or(0).min(1024));
             while let Some(raw) = seq.next_element::<serde_json::Value>()? {
-                if let Ok(sub) = serde_json::from_value::<Subtitle>(raw) {
-                    if !sub.url.trim().is_empty() {
-                        out.push(sub);
+                if let Ok(mut sub) = serde_json::from_value::<Subtitle>(raw) {
+                    let trimmed = sub.url.trim();
+                    if let Ok(parsed) = reqwest::Url::parse(trimmed) {
+                        if matches!(parsed.scheme(), "http" | "https")
+                            && parsed.username().is_empty()
+                            && parsed.password().is_none()
+                            && !crate::net_guard::is_always_blocked_url(&parsed)
+                        {
+                            if trimmed.len() != sub.url.len() {
+                                sub.url = trimmed.to_owned();
+                            }
+                            out.push(sub);
+                        }
                     }
                 }
             }
@@ -979,6 +989,10 @@ mod tests {
                 {"id": "missing-url"},
                 {"id": "null-url", "url": null, "lang": "eng"},
                 {"id": "empty-url", "url": "   ", "lang": "eng"},
+                {"id": "file-url", "url": "file:///etc/passwd", "lang": "eng"},
+                {"id": "imds-url", "url": "http://169.254.169.254/latest/meta-data/", "lang": "eng"},
+                {"id": "imds-v6", "url": "http://[fd00:ec2::254]/latest/meta-data/", "lang": "eng"},
+                {"id": "creds-url", "url": "https://user:pass@subs.example.invalid/c.srt", "lang": "eng"},
                 {"id": "2", "url": "https://subs.example.invalid/b.srt", "lang": "eng"}
             ]
         }"#;

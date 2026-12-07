@@ -534,23 +534,29 @@ impl Space {
                 let dirty_lib = &mut self.dirty.as_mut().expect("dirty initialized above").library;
                 dirty_lib.insert(old_id.clone());
                 dirty_lib.insert(id.clone());
-                let at = links_at.max(item.changed_at());
+                let old_changed_at = item.changed_at();
+                let at = links_at.max(old_changed_at);
                 let gone = self.removed.entry(old_id).or_default();
                 *gone = (*gone).max(at);
-                if self.removed.get(&id).is_some_and(|&gone| gone >= item.changed_at()) {
+                if self.removed.get(&id).is_some_and(|&gone| gone >= old_changed_at) {
                     continue;
                 }
                 item.id = id.clone();
-                item.updated_at = at;
                 if let Some(kept) = self.library.get(&id) {
-                    // One ms past the old id's removal: `unkey` tells a merge from a move by it.
-                    item.updated_at = at + 1;
+                    let kept_changed_at = kept.changed_at();
+                    // One ms past the old id's removal (`at`) without ever regressing `kept_changed_at`:
+                    // `unkey` tells a merge from a move by `updated_at > old_id_removed_at`.
+                    item.updated_at = at.saturating_add(1).max(kept_changed_at);
                     item.added_at = item.added_at.min(kept.added_at);
-                    if kept.changed_at() >= item.changed_at() {
+                    if kept_changed_at >= old_changed_at {
                         item.name = kept.name.clone();
                         item.poster = kept.poster.clone().or(item.poster);
                         item.ty = kept.ty.clone();
+                    } else if item.poster.is_none() {
+                        item.poster = kept.poster.clone();
                     }
+                } else {
+                    item.updated_at = at;
                 }
                 self.removed.remove(&id);
                 self.library.insert(id, item);
@@ -979,5 +985,73 @@ pub(crate) mod tests {
         assert_eq!(s.prune_finished_streams(0.92), 1);
         assert!(s.progress["tt0000001:1:1"].stream.is_none());
         assert!(s.progress["tt0000001:1:2"].stream.is_some());
+    }
+
+    #[test]
+    fn rekey_preserves_canonical_metadata_timestamp_and_poster() {
+        // Case 1: canonical `kept` is newer than alias `item`, while `links_at` is newer than `kept`.
+        // Rekey must keep `kept`'s name, poster, ty, and NOT clobber with alias metadata!
+        let mut s = Space::default();
+        let mut canon = item("tt0000001", 100);
+        canon.name = "Canonical Show".into();
+        canon.poster = Some("https://img.example.com/canon.jpg".into());
+        canon.ty = "series".into();
+        canon.updated_at = 500;
+        s.library.insert(canon.id.clone(), canon);
+
+        let mut alias = item("anilist:42", 200);
+        alias.name = "Alias Stub".into();
+        alias.poster = None;
+        alias.ty = "anime".into();
+        alias.updated_at = 200;
+        s.library.insert(alias.id.clone(), alias);
+
+        s.link_anime(link(42, "tt0000001", None, 600));
+        let merged = &s.library["tt0000001"];
+        assert_eq!(merged.name, "Canonical Show");
+        assert_eq!(merged.poster.as_deref(), Some("https://img.example.com/canon.jpg"));
+        assert_eq!(merged.ty, "series");
+        assert_eq!(merged.added_at, 100);
+        assert!(merged.updated_at >= 601);
+
+        // Case 2: `kept.changed_at()` (900) is newer than `links_at` (600) — must NEVER regress `changed_at()`.
+        let mut s2 = Space::default();
+        let mut canon2 = item("tt0000002", 100);
+        canon2.name = "Newer Canon".into();
+        canon2.poster = Some("https://img.example.com/c2.jpg".into());
+        canon2.updated_at = 900;
+        s2.library.insert(canon2.id.clone(), canon2);
+
+        let mut alias2 = item("anilist:43", 200);
+        alias2.name = "Older Alias".into();
+        alias2.poster = None;
+        alias2.updated_at = 250;
+        s2.library.insert(alias2.id.clone(), alias2);
+
+        s2.link_anime(link(43, "tt0000002", None, 600));
+        let merged2 = &s2.library["tt0000002"];
+        assert_eq!(merged2.name, "Newer Canon");
+        assert_eq!(merged2.poster.as_deref(), Some("https://img.example.com/c2.jpg"));
+        assert_eq!(merged2.changed_at(), 900);
+
+        // Case 3: alias is strictly newer than `kept` (800 > 500) but lacks a poster — must preserve `kept.poster`!
+        let mut s3 = Space::default();
+        let mut canon3 = item("tt0000003", 100);
+        canon3.name = "Old Canon".into();
+        canon3.poster = Some("https://img.example.com/c3.jpg".into());
+        canon3.updated_at = 500;
+        s3.library.insert(canon3.id.clone(), canon3);
+
+        let mut alias3 = item("anilist:44", 150);
+        alias3.name = "Newer Alias".into();
+        alias3.poster = None;
+        alias3.updated_at = 800;
+        s3.library.insert(alias3.id.clone(), alias3);
+
+        s3.link_anime(link(44, "tt0000003", None, 600));
+        let merged3 = &s3.library["tt0000003"];
+        assert_eq!(merged3.name, "Newer Alias");
+        assert_eq!(merged3.poster.as_deref(), Some("https://img.example.com/c3.jpg"));
+        assert_eq!(merged3.updated_at, 801);
     }
 }

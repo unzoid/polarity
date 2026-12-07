@@ -13,10 +13,18 @@ use crate::cache::{
     CacheDirectives, CacheKey, ResponseCache, Singleflight,
 };
 use crate::fanout::{execute_hedged, is_transient_error, AddonHealth, HealthConfig};
+use crate::net_guard::{
+    is_allowed_subtitle_url, is_always_blocked_url, is_non_public_host_literal, public_redirect_policy,
+    public_to_private_redirect_policy, NoMetadataIpResolver, PublicIpResolver,
+};
 use crate::types::*;
+
+const MAX_HTTP_REDIRECTS: usize = 10;
 
 /// Shared HTTP/2 + rustls client pool reused across add-ons, metadata indexers and enrichers
 /// so cold start avoids duplicate TLS handshakes and saves file descriptors/RAM on low-RAM TVs.
+/// Pins DNS via [`NoMetadataIpResolver`] and blocks metadata/link-local targets and
+/// public-to-private redirects while preserving direct local/LAN add-on installs.
 static SHARED_HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(5))
@@ -29,14 +37,42 @@ static SHARED_HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
         .http2_keep_alive_while_idle(true)
         .pool_idle_timeout(Duration::from_secs(300))
         .pool_max_idle_per_host(8)
+        .dns_resolver(Arc::new(NoMetadataIpResolver::default()))
+        .redirect(public_to_private_redirect_policy(MAX_HTTP_REDIRECTS))
         .user_agent(concat!("polarity/", env!("CARGO_PKG_VERSION")))
         .build()
         .expect("http client")
 });
 
+/// Strictly public HTTP/2 + rustls client pool that pins DNS to globally routable public IPs via
+/// [`PublicIpResolver`] and blocks any redirect to non-public/local/metadata addresses.
+static PUBLIC_HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(20))
+        .tcp_nodelay(true)
+        .tcp_keepalive(Duration::from_secs(30))
+        .http2_adaptive_window(true)
+        .http2_keep_alive_interval(Duration::from_secs(25))
+        .http2_keep_alive_timeout(Duration::from_secs(10))
+        .http2_keep_alive_while_idle(true)
+        .pool_idle_timeout(Duration::from_secs(300))
+        .pool_max_idle_per_host(8)
+        .dns_resolver(Arc::new(PublicIpResolver::default()))
+        .redirect(public_redirect_policy(MAX_HTTP_REDIRECTS, false))
+        .user_agent(concat!("polarity/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .expect("public http client")
+});
+
 /// Returns a cheap handle (`Arc`-backed) to Polarity's shared HTTP/2 connection pool.
 pub fn shared_http_client() -> reqwest::Client {
     SHARED_HTTP.clone()
+}
+
+/// Returns a cheap handle (`Arc`-backed) to Polarity's strictly public-IP-pinned HTTP/2 pool.
+pub fn public_http_client() -> reqwest::Client {
+    PUBLIC_HTTP.clone()
 }
 
 type BodyValidator = fn(&[u8]) -> Result<(), String>;
@@ -321,6 +357,7 @@ impl Drop for HalfOpenGuard {
 #[derive(Clone)]
 pub struct AddonClient {
     http: reqwest::Client,
+    public_http: reqwest::Client,
     cache: Arc<ResponseCache>,
     parsed_streams: Arc<ParsedStreamCache>,
     singleflight: Arc<Singleflight<Bytes>>,
@@ -347,6 +384,7 @@ impl AddonClient {
     pub fn with_health_config(http: reqwest::Client, health_cfg: HealthConfig) -> Self {
         Self {
             http,
+            public_http: public_http_client(),
             cache: Arc::new(ResponseCache::new(DEFAULT_CACHE_BYTES, DEFAULT_CACHE_ENTRIES)),
             parsed_streams: Arc::new(ParsedStreamCache::new(DEFAULT_PARSED_STREAM_ENTRIES)),
             singleflight: Arc::new(Singleflight::new()),
@@ -359,6 +397,7 @@ impl AddonClient {
     pub fn without_cache(http: reqwest::Client) -> Self {
         Self {
             http,
+            public_http: public_http_client(),
             cache: Arc::new(ResponseCache::new(0, 1)),
             parsed_streams: Arc::new(ParsedStreamCache::new(0)),
             singleflight: Arc::new(Singleflight::new()),
@@ -433,10 +472,15 @@ impl AddonClient {
             return;
         }
         let futs = origins.into_iter().map(|origin| {
-            let http = self.http.clone();
+            let client = self.clone();
             async move {
                 let target = format!("{origin}/");
-                let _ = http.head(&target).timeout(PRECONNECT_TIMEOUT).send().await;
+                if let Ok(parsed) = reqwest::Url::parse(&target) {
+                    if !is_always_blocked_url(&parsed) {
+                        let http = if is_non_public_host_literal(&parsed) { &client.http } else { &client.public_http };
+                        let _ = http.head(parsed).timeout(PRECONNECT_TIMEOUT).send().await;
+                    }
+                }
             }
         });
         futures::future::join_all(futs).await;
@@ -566,12 +610,36 @@ impl AddonClient {
             .collect();
         let url = resource_url(base, "subtitles", ty, id, &extra);
         let raw: SubtitlesResponse = self.get_json(&url, POLICY_SUBTITLES, budget).await?;
-        Ok(raw.subtitles)
+        Ok(raw.subtitles.into_iter().filter(|s| is_allowed_subtitle_url(&s.url, Some(base))).collect())
     }
 
-    /// Raw bytes of a file (subtitles), with caching, singleflight and the client's timeouts.
+    /// Raw bytes of a file (subtitles), with caching, singleflight, SSRF/DNS-pinning guards, and
+    /// the client's timeouts.
     pub async fn fetch_bytes(&self, url: &str) -> Result<Vec<u8>, AddonError> {
-        let bytes = self.fetch_cached_bytes(url, FILE_MAX, POLICY_FILE, DEFAULT_REQUEST_BUDGET).await?;
+        let parsed = reqwest::Url::parse(url.trim()).map_err(|_| AddonError::Decode("invalid url".into()))?;
+        if !matches!(parsed.scheme(), "http" | "https")
+            || !parsed.username().is_empty()
+            || parsed.password().is_some()
+            || is_always_blocked_url(&parsed)
+        {
+            return Err(AddonError::Decode("blocked file url".into()));
+        }
+        let bytes = self.fetch_cached_bytes(parsed.as_str(), FILE_MAX, POLICY_FILE, DEFAULT_REQUEST_BUDGET).await?;
+        Ok(bytes.to_vec())
+    }
+
+    /// Raw bytes of a strictly public file (blocks loopback, LAN, local domains, metadata, and
+    /// public-to-private redirects/DNS rebinding).
+    pub async fn fetch_public_bytes(&self, url: &str) -> Result<Vec<u8>, AddonError> {
+        let parsed = reqwest::Url::parse(url.trim()).map_err(|_| AddonError::Decode("invalid url".into()))?;
+        if !matches!(parsed.scheme(), "http" | "https")
+            || !parsed.username().is_empty()
+            || parsed.password().is_some()
+            || is_non_public_host_literal(&parsed)
+        {
+            return Err(AddonError::Decode("blocked non-public file url".into()));
+        }
+        let bytes = self.fetch_cached_bytes(parsed.as_str(), FILE_MAX, POLICY_FILE, DEFAULT_REQUEST_BUDGET).await?;
         Ok(bytes.to_vec())
     }
 
@@ -634,10 +702,11 @@ impl AddonClient {
         stale_streams: Option<Arc<[Stream]>>,
         cached_etag: Option<String>,
     ) -> Result<Arc<[Stream]>, AddonError> {
+        let flight_key = if bypass_cache { key.for_bypass() } else { key };
         let res = self
             .stream_singleflight
             .run(
-                key,
+                flight_key,
                 || {
                     let cached_etag = cached_etag.clone();
                     async move {
@@ -899,11 +968,12 @@ impl AddonClient {
         cached_etag: Option<String>,
         validate: Option<BodyValidator>,
     ) -> Result<Bytes, AddonError> {
-        self.singleflight
+        let flight_key = if policy.bypass_fresh { key.for_bypass() } else { key };
+        let res = self
+            .singleflight
             .run(
-                key,
+                flight_key,
                 || {
-                    let stale_bytes = stale_bytes.clone();
                     let cached_etag = cached_etag.clone();
                     async move {
                         if !policy.bypass_fresh {
@@ -916,9 +986,6 @@ impl AddonClient {
                             self.health.before_request_forced(&health_key, budget)
                         } else {
                             let Some(b) = self.health.before_request(&health_key, budget) else {
-                                if let Some(stale) = stale_bytes {
-                                    return Ok(stale);
-                                }
                                 return Err(AddonError::Decode("addon temporarily unavailable (circuit open)".into()));
                             };
                             b
@@ -954,9 +1021,6 @@ impl AddonClient {
                                     if let Some(bytes) = self.cache.take_and_remove_bytes(key) {
                                         return Ok(bytes);
                                     }
-                                    if let Some(stale) = stale_bytes {
-                                        return Ok(stale);
-                                    }
                                     return Err(AddonError::Decode("304 Not Modified without cached body".into()));
                                 };
                                 let persist_disk = !cc.private;
@@ -968,9 +1032,6 @@ impl AddonClient {
                                     persist_disk,
                                 ) {
                                     return Ok(bytes);
-                                }
-                                if let Some(stale) = stale_bytes {
-                                    return Ok(stale);
                                 }
                                 // Cached body was evicted while conditional request was in flight:
                                 // retry once unconditionally without If-None-Match.
@@ -995,9 +1056,6 @@ impl AddonClient {
                                 if let Some(validate_fn) = validate {
                                     if let Err(err) = validate_fn(&bytes) {
                                         self.health.record_failure(&health_key, false);
-                                        if let Some(stale) = stale_bytes {
-                                            return Ok(stale);
-                                        }
                                         return Err(AddonError::Decode(err));
                                     }
                                 }
@@ -1007,9 +1065,6 @@ impl AddonClient {
                             }
                             Err(e) => {
                                 self.health.record_failure(&health_key, is_transient_error(&e));
-                                if let Some(stale) = stale_bytes {
-                                    return Ok(stale);
-                                }
                                 Err(e)
                             }
                         }
@@ -1017,7 +1072,17 @@ impl AddonClient {
                 },
                 AddonError::Decode,
             )
-            .await
+            .await;
+        match res {
+            Ok(bytes) => Ok(bytes),
+            Err(e) => {
+                if let Some(stale) = stale_bytes {
+                    Ok(stale)
+                } else {
+                    Err(e)
+                }
+            }
+        }
     }
 
     fn store_body(&self, key: CacheKey, bytes: &Bytes, etag: Option<String>, cc: CacheDirectives, policy: CachePolicy) {
@@ -1044,6 +1109,14 @@ impl AddonClient {
         if_none_match: Option<&str>,
         timeout: Duration,
     ) -> Result<RawFetch, AddonError> {
+        let parsed = reqwest::Url::parse(url).map_err(|_| AddonError::Decode("invalid addon url".into()))?;
+        if !matches!(parsed.scheme(), "http" | "https") {
+            return Err(AddonError::Decode("unsupported addon url scheme".into()));
+        }
+        if is_always_blocked_url(&parsed) {
+            return Err(AddonError::Decode("blocked metadata or link-local address".into()));
+        }
+        let http = if is_non_public_host_literal(&parsed) { &self.http } else { &self.public_http };
         let started = Instant::now();
         let mut attempt = 0u8;
         let res = loop {
@@ -1051,7 +1124,7 @@ impl AddonClient {
             if remaining.is_zero() {
                 return Err(AddonError::Decode("addon request timed out".into()));
             }
-            let mut req = self.http.get(url).timeout(remaining);
+            let mut req = http.get(parsed.clone()).timeout(remaining);
             if let Some(etag) = if_none_match {
                 req = req.header(header::IF_NONE_MATCH, etag);
             }
@@ -1870,5 +1943,84 @@ mod tests {
         // manifest_fresh must NOT fall back to the cached manifest when upstream returns 500.
         assert!(block(client.manifest_fresh(&url)).is_err());
         assert_eq!(step.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn addon_client_blocks_metadata_targets_and_redirects_and_isolates_bypass_fresh_flights() {
+        let client = AddonClient::new();
+        for blocked in [
+            "http://169.254.169.254/latest/meta-data/",
+            "http://100.100.100.200/latest/meta-data/",
+            "http://[fd00:ec2::254]/latest/meta-data/",
+            "http://0.0.0.0:8080/manifest.json",
+            "http://metadata.google.internal/computeMetadata/v1/",
+            "file:///etc/hosts",
+        ] {
+            assert!(block(client.manifest(blocked)).is_err(), "manifest must reject {blocked}");
+            assert!(block(client.fetch_bytes(blocked)).is_err(), "fetch_bytes must reject {blocked}");
+        }
+        assert!(block(client.fetch_public_bytes("http://127.0.0.1:8080/sub.srt")).is_err());
+
+        // Local server redirecting to cloud metadata must be rejected by SHARED_HTTP redirect policy.
+        let redir_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let redir_base = format!("http://{}", redir_listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            if let Ok((mut sock, _)) = redir_listener.accept() {
+                let _ = sock.read(&mut [0u8; 4096]);
+                let _ = sock.write_all(
+                    b"HTTP/1.1 302 Found\r\nLocation: http://169.254.169.254/latest/meta-data/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            }
+        });
+        assert!(block(client.fetch_bytes(&format!("{redir_base}/sub.srt"))).is_err());
+
+        // CORE-28: racing manifest_fresh (bypass_fresh=true) alongside an in-flight SWR revalidation
+        // (with stale_bytes = Some(old)) that fails with 500 must NOT silently return the stale manifest!
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let hits_srv = Arc::clone(&hits);
+            tokio::spawn(async move {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                loop {
+                    let Ok((mut sock, _)) = listener.accept().await else { return };
+                    let hits_srv = Arc::clone(&hits_srv);
+                    tokio::spawn(async move {
+                        let mut buf = [0u8; 4096];
+                        let _ = sock.read(&mut buf).await;
+                        let n = hits_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        if n == 0 {
+                            let body = r#"{"id":"a","version":"1","name":"StaleManifest"}"#;
+                            let reply = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nCache-Control: max-age=0, stale-while-revalidate=60\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                                body.len()
+                            );
+                            let _ = sock.write_all(reply.as_bytes()).await;
+                        } else {
+                            tokio::time::sleep(Duration::from_millis(60)).await;
+                            let _ = sock
+                                .write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                                .await;
+                        }
+                    });
+                }
+            });
+
+            let c = AddonClient::new();
+            let url = format!("{base}/manifest.json");
+            // Seed cache with immediately stale entry (max-age=0, swr=60).
+            let m0 = c.manifest(&url).await.unwrap();
+            assert_eq!(m0.name, "StaleManifest");
+            // Trigger background SWR revalidation (stale_bytes = Some(old)) that will fail with 500 after 60ms.
+            let m_swr = c.manifest(&url).await.unwrap();
+            assert_eq!(m_swr.name, "StaleManifest");
+            // Immediately race manifest_fresh while background SWR is still in flight.
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            let fresh_res = c.manifest_fresh(&url).await;
+            assert!(fresh_res.is_err(), "manifest_fresh must fail instead of returning stale SWR bytes");
+        });
     }
 }
