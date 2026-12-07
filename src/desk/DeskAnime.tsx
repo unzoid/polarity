@@ -13,7 +13,7 @@ import { joinFacts } from "../lib/format";
 import { useNavigation } from "../lib/router";
 import { usePref } from "../lib/settings";
 import type { AnimeItem } from "../lib/types";
-import { lazyNamed, prefersReducedMotion, sizedArt, useNearViewport, useOffscreenMark } from "../lib/ui";
+import { dismissDepth, lazyNamed, prefersReducedMotion, sizedArt, useNearViewport, useOffscreenMark } from "../lib/ui";
 import { IconPlay } from "../phone/icons";
 import { useArtTint } from "../phone/tint";
 import { TopBar } from "./Bar";
@@ -23,6 +23,7 @@ import { LandscapeSkeletons, Row } from "./Rows";
 export { useOpenAnimeItem };
 const ListDialog = lazyNamed(() => import("./ListDialog"), "ListDialog");
 const ADVANCE_MS = 9000;
+const BILLBOARD_BLOCKERS = ".dk-layer, .dk-pushed, .player-layer, .t3s, .ph-sources-overlay, .ph-play-pending, .dk-cmd-panel, .dk-pick-dlg, .dk-list";
 
 export const DeskAnime = memo(function DeskAnime({ chrome }: { chrome: Chrome }) {
   const scroller = useRef<HTMLDivElement>(null), hub = useAnimeHub("desk"), animeTitles = usePref("animeTitles"), { navigate } = useNavigation();
@@ -118,7 +119,12 @@ const AnimeBillboard = memo(function AnimeBillboard({
       if (timer || document.hidden || !visible) return;
       timer = window.setInterval(() => {
         const page = cardRef.current?.closest<HTMLElement>(".dk-tab-page");
-        const free = !hovered.current && !document.hidden && page?.dataset.active === "true" && !document.querySelector(".dk-layer, .dk-pushed, .player-layer, .t3s");
+        const free =
+          !hovered.current &&
+          !document.hidden &&
+          page?.dataset.active === "true" &&
+          dismissDepth() === 0 &&
+          !document.querySelector(BILLBOARD_BLOCKERS);
         if (free) go(1);
       }, ADVANCE_MS);
     };

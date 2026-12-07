@@ -78,7 +78,7 @@ export const NavBar = memo(function NavBar({ root, pages, homeView, onHomeView, 
       </nav>
       <span className="dk-flex" data-tauri-drag-region />
       <div className="dk-nav-actions">
-        <NavSearch onSearch={at === "search"} />
+        <NavSearch onSearch={at === "search" && pages.length === 1} />
         <QueueDrawer />
         <DownloadsButton />
         <Notifications />
@@ -158,7 +158,8 @@ export function NavSearch({ onSearch }: { onSearch: boolean }) {
         <button
           type="button" className="dk-nav-search-btn" aria-label={shown ? "Focus search" : "Search"} aria-expanded={shown}
           onClick={() => {
-            if (!shown) { setOpen(true); tab({ name: "search" }); requestAnimationFrame(() => input.current?.focus()); }
+            if (!onSearch) tab({ name: "search" });
+            if (!shown) { setOpen(true); requestAnimationFrame(() => input.current?.focus()); }
             else input.current?.focus();
           }}
         >
@@ -185,6 +186,11 @@ export function NavSearch({ onSearch }: { onSearch: boolean }) {
           if (e.key === "Enter") {
             const q = text.trim();
             if (q) addRecentSearch(q);
+            if (!onSearch) {
+              e.preventDefault();
+              tab({ name: "search" });
+              return;
+            }
             const firstHit = document.querySelector<HTMLElement>(".dk-search .dk-poster, .dk-search .dk-search-person");
             if (firstHit) {
               e.preventDefault();

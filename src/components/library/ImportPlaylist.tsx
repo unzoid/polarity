@@ -1,5 +1,5 @@
 import { Dialog } from "@base-ui/react/dialog";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "../../lib/api";
 import { errorMessage } from "../../lib/errors";
 import { createPlaylistOf, isLetterboxdListLink, listFilms, matchFilm, MAX_PLAYLISTS, yearOf, type LetterboxdFilm } from "../../lib/library";
@@ -27,6 +27,14 @@ export function ImportPlaylistDialog({ open, onClose, onCreated }: { open: boole
   const run = useRef(0);
   const phone = useFormFactor().form === "phone";
 
+  useEffect(() => {
+    if (!open) {
+      run.current++;
+      setStep(null);
+    }
+  }, [open]);
+  useEffect(() => () => { run.current++; }, []);
+
   const reset = () => { run.current++; setStep(null); setError(null); setRead(null); };
   const close = () => { reset(); setLink(""); onClose(); };
 
@@ -48,7 +56,7 @@ export function ImportPlaylistDialog({ open, onClose, onCreated }: { open: boole
         entries.map((e) =>
           search(async () => {
             if (!live()) return;
-            const m = await matchFilm(e.film, api.searchMovies).catch(() => ({ choose: [] as MetaPreview[] }));
+            const m = await matchFilm(e.film, (q, y) => (live() ? api.searchMovies(q, y) : Promise.resolve([]))).catch(() => ({ choose: [] as MetaPreview[] }));
             if ("found" in m) e.found = m.found;
             else e.choices = m.choose;
             if (live()) setStep(`Finding films… ${(++done).toLocaleString()} of ${entries.length.toLocaleString()}`);

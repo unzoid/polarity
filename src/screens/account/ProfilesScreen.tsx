@@ -11,7 +11,7 @@ import { AVATAR_GROUPS, AVATARS, nextAvatar, useAccount, type AvatarId, type Pro
 import { hasPin } from "../../lib/account/profileRules";
 import { errorMessage } from "../../lib/errors";
 import { canPreloadChunks, prefersReducedMotion } from "../../lib/ui";
-import { isTvMode } from "../../tv/tvMode";
+import { isTvMode, useTvMode } from "../../tv/tvMode";
 import { AccountShell } from "./AccountShell";
 import { flyToNavbar, waitForNavbarTarget } from "./profileHandoff";
 
@@ -199,6 +199,7 @@ const IconPickerGroup = memo(function IconPickerGroup({
   takenSet: ReadonlySet<string>;
   onPick: (id: AvatarId) => void;
 }) {
+  const tv = useTvMode();
   const [stop, setStop] = useState<AvatarId | undefined>(undefined);
   const activeStop = stop ?? (group.items.some((a) => a.id === current) ? current : group.items[0]?.id);
   return (
@@ -213,7 +214,7 @@ const IconPickerGroup = memo(function IconPickerGroup({
             role="radio"
             aria-checked={a.id === current}
             aria-label={a.id}
-            tabIndex={a.id === activeStop ? 0 : -1}
+            tabIndex={tv || a.id === activeStop ? 0 : -1}
             className="icon-choice"
             onFocus={() => setStop((prev) => (prev === a.id ? prev : a.id))}
             onClick={() => onPick(a.id)}

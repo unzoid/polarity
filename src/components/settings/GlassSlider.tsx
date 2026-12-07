@@ -7,7 +7,7 @@ import type { SliderTrackProps } from "../SliderField";
  * `GlassScene` (SettingsOverlay.tsx); without its engine (or WebGL2) it's the same slider without the lens. The
  * filled part of the track is the accent colour; the number beside it is still SliderField's.
  */
-export function SettingsGlassSlider({ label, value, min, max, step, onValueChange, onValueCommit }: SliderTrackProps) {
+export function SettingsGlassSlider({ label, value, min, max, step, disabled, onValueChange, onValueCommit }: SliderTrackProps) {
   return (
     <GlassSlider
       className="slider-field-slider"
@@ -16,6 +16,7 @@ export function SettingsGlassSlider({ label, value, min, max, step, onValueChang
       min={min}
       max={max}
       step={step}
+      disabled={disabled}
       tint="var(--accent)"
       onValueChange={onValueChange}
       onValueCommit={onValueCommit}

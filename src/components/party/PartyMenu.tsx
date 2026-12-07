@@ -123,18 +123,31 @@ export function PartyRoomPane({ party, onGo, now, autoFocus }: { party: PartySta
 export function PartyInviteFriends({ party }: { party: PartyState }) {
   const { entries, presence } = useFriends();
   const [sent, setSent] = useState<Record<string, "busy" | "sent">>({});
+  const sentRef = useRef<Record<string, "busy" | "sent">>({});
   const [error, setError] = useState<string | null>(null);
   if (party.knocking) return null;
   const invitees = entries.filter((e) => e.state === "accepted" && !!presence[e.id] && presence[e.id]?.party !== party.code);
   if (!invitees.length) return null;
 
-  const clearId = (id: string) => setSent(({ [id]: _, ...rest }) => rest);
+  const clearId = (id: string) => {
+    delete sentRef.current[id];
+    setSent(({ [id]: _, ...rest }) => rest);
+  };
   const inviteOne = (id: string) => {
+    if (sentRef.current[id]) return;
+    sentRef.current[id] = "busy";
     setError(null);
     setSent((s) => ({ ...s, [id]: "busy" }));
     friends.invite(id).then(
-      () => (setSent((s) => ({ ...s, [id]: "sent" })), window.setTimeout(() => clearId(id), 4000)),
-      (e) => (setError(errorMessage(e)), clearId(id)),
+      () => {
+        sentRef.current[id] = "sent";
+        setSent((s) => ({ ...s, [id]: "sent" }));
+        window.setTimeout(() => clearId(id), 4000);
+      },
+      (e) => {
+        setError(errorMessage(e));
+        clearId(id);
+      },
     );
   };
 
@@ -148,7 +161,7 @@ export function PartyInviteFriends({ party }: { party: PartyState }) {
             <li key={f.id} className="party-invite-row">
               <Avatar id={f.avatar} className="party-invite-avatar" />
               <span className="party-invite-name">{f.name}</span>
-              <Button variant="glass" size="sm" busy={st === "busy"} disabled={st === "sent"} onClick={() => inviteOne(f.id)}>
+              <Button variant="glass" size="sm" busy={st === "busy"} disabled={st === "busy" || st === "sent"} onClick={() => inviteOne(f.id)}>
                 {st === "sent" ? "Invited" : "Invite"}
               </Button>
             </li>
@@ -213,16 +226,19 @@ function PartyNowPlaying({ party, backdrop }: { party: PartyState; backdrop?: bo
 }
 
 function PartyStreamButtons({ party, onGo }: { party: PartyState; onGo?: () => void }) {
-  const { media, onRoomVideo, go } = usePartyStreamNav(party, onGo);
+  const { media, onRoomVideo, go, confirm } = usePartyStreamNav(party, onGo);
   if (!media) return null;
   return (
-    <div className="party-buttons party-stream">
-      {onRoomVideo ? (
-        <Button variant="glass" onClick={syncNow}>Sync Now</Button>
-      ) : (
-        <Button variant="primary" onClick={go}><Play size={16} fill="currentColor" /> Go to the Current Stream</Button>
-      )}
-    </div>
+    <>
+      <div className="party-buttons party-stream">
+        {onRoomVideo ? (
+          <Button variant="glass" onClick={syncNow}>Sync Now</Button>
+        ) : (
+          <Button variant="primary" onClick={go}><Play size={16} fill="currentColor" /> Go to the Current Stream</Button>
+        )}
+      </div>
+      {confirm}
+    </>
   );
 }
 

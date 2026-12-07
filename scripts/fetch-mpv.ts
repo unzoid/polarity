@@ -14,9 +14,9 @@ const dev = args.includes("--dev");
 const fromAt = args.indexOf("--from");
 let from = fromAt >= 0 ? args[fromAt + 1] : undefined;
 
-const fail = (message: string): never => {
+const fail: (message: string) => never = (message) => {
   console.error(`\nfetch-mpv: ${message}\n`);
-  process.exit(1);
+  return process.exit(1) as never;
 };
 if (fromAt >= 0 && !from) fail("--from needs the out folder of a scripts/windows-mpv.sh build");
 

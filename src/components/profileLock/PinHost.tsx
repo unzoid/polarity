@@ -25,35 +25,49 @@ export function PinHost() {
     return () => { window.clearTimeout(t); cancelIdle?.(); };
   }, []);
 
-  useEffect(() => setPinAsker((request) => new Promise<PinAnswer>((resolve) => {
-    current.current?.resolve(null);
-    const next = { id: ++asked, request, resolve };
-    current.current = next;
-    setPending(next);
-  })), []);
+  useEffect(() => {
+    const unregister = setPinAsker((request) => new Promise<PinAnswer>((resolve) => {
+      current.current?.resolve(null);
+      const next = { id: ++asked, request, resolve };
+      current.current = next;
+      setPending(next);
+    }));
+    return () => {
+      unregister();
+      const p = current.current;
+      current.current = null;
+      p?.resolve(null);
+    };
+  }, []);
 
-  const finish = (answer: PinAnswer) => {
+  const finish = (answer: PinAnswer, id?: number) => {
     const p = current.current;
+    if (!p || (id !== undefined && p.id !== id)) return;
     current.current = null;
     setPending(null);
-    p?.resolve(answer);
+    p.resolve(answer);
   };
 
+  const pendingId = pending?.id;
   const tray = useFormFactor().form === "phone" && !tv;
-  useDismiss(!!pending && !tray, () => finish(null));
+  useDismiss(!!pending && !tray, () => finish(null, pendingId));
 
   const request = pending?.request;
   const lastRequest = useRef(request);
   if (request) lastRequest.current = request;
   const shown = request ?? lastRequest.current;
   const whoOf = (r?: PinRequest) => (r?.kind === "check" && r.profiles.length === 1 ? r.profiles[0] : null);
-  const flow = pending && <Suspense fallback={null}><PinFlow key={pending.id} request={pending.request} onDone={finish} /></Suspense>;
+  const flow = pending && (
+    <Suspense fallback={null}>
+      <PinFlow key={pending.id} request={pending.request} onDone={(answer) => finish(answer, pending.id)} />
+    </Suspense>
+  );
 
   if (tray) {
     const shownWho = whoOf(shown);
     return (
       <FamilyTray
-        open={!!pending} onClose={() => finish(null)} title={shown?.title ?? ""} stepKey={String(pending?.id ?? "pin")}
+        open={!!pending} onClose={() => finish(null, pendingId)} title={shown?.title ?? ""} stepKey={String(pending?.id ?? "pin")}
         heroIcon={shownWho ? <Avatar id={shownWho.avatar} className="ft-pin-avatar" /> : <span className="ft-pin-lock"><Lock size={20} /></span>}
       >
         {shown?.text && <p className="ft-desc">{shown.text}</p>}
@@ -64,7 +78,7 @@ export function PinHost() {
 
   const who = whoOf(request);
   return (
-    <Dialog.Root open={!!pending} onOpenChange={(open) => !open && finish(null)}>
+    <Dialog.Root open={!!pending} onOpenChange={(open) => !open && finish(null, pendingId)}>
       <Dialog.Portal>
         <Dialog.Backdrop className="party-dialog-scrim" />
         <Dialog.Popup className="party-dialog pin-dialog" data-tv={tv || undefined} data-nav-scope={tv || undefined}>

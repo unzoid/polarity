@@ -1,8 +1,8 @@
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import { useAccount } from "../../lib/account";
 import { errorMessage } from "../../lib/errors";
 import { friends, setFriendsOpen, useFriends, useFriendsOpen, useWatching } from "../../lib/friends";
-import { joinParty, useParty, usePartySurface } from "../../lib/party";
+import { getParty, joinParty, leaveParty, useParty, usePartySurface } from "../../lib/party";
 import { lazyNamed, usePresence } from "../../lib/ui";
 import { useTvMode } from "../../tv/tvMode";
 import { Avatar } from "../Avatar";
@@ -47,17 +47,64 @@ function InviteToast({ tv }: { tv: boolean }) {
   const { shown, leaving } = usePresence(surface ? null : invite, TOAST_OUT_MS);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  useEffect(() => { setError(null); setBusy(false); }, [invite?.id]);
+  const tokenSeq = useRef(0);
+  const attemptRef = useRef<{ token: number; inviteId: number; party: string } | null>(null);
+
+  useEffect(() => {
+    const active = attemptRef.current;
+    if (active && active.inviteId !== invite?.id) {
+      attemptRef.current = null;
+      const p = getParty();
+      if (p?.knocking && p.code === active.party) leaveParty();
+    }
+    setError(null);
+    setBusy(false);
+  }, [invite?.id]);
+
+  useEffect(() => () => {
+    const active = attemptRef.current;
+    attemptRef.current = null;
+    if (active) {
+      const p = getParty();
+      if (p?.knocking && p.code === active.party) leaveParty();
+    }
+  }, []);
+
   if (!shown) return null;
   const watchingTitle = presence[shown.from]?.watching?.title;
   const join = () => {
-    if (!profile || busy) return;
+    if (!profile || busy || attemptRef.current) return;
+    const token = ++tokenSeq.current;
+    const targetId = shown.id;
+    const targetParty = shown.party;
+    attemptRef.current = { token, inviteId: targetId, party: targetParty };
     setBusy(true);
     setError(null);
-    joinParty(shown.party, profile).then(
-      () => { friends.dismissInvite(shown.id); setFriendsOpen(false); },
-      (e: unknown) => { setBusy(false); setError(errorMessage(e)); },
+    joinParty(targetParty, profile).then(
+      () => {
+        if (attemptRef.current?.token !== token) return;
+        attemptRef.current = null;
+        friends.dismissInvite(targetId);
+        setFriendsOpen(false);
+      },
+      (e: unknown) => {
+        if (attemptRef.current?.token !== token) return;
+        attemptRef.current = null;
+        setBusy(false);
+        setError(errorMessage(e));
+      },
     );
+  };
+  const dismiss = () => {
+    const active = attemptRef.current;
+    if (active && active.inviteId === shown.id) {
+      attemptRef.current = null;
+      const p = getParty();
+      if (p?.knocking && p.code === active.party) leaveParty();
+    }
+    setBusy(false);
+    setError(null);
+    friends.dismissInvite(shown.id);
   };
   return (
     <Toast
@@ -67,7 +114,7 @@ function InviteToast({ tv }: { tv: boolean }) {
         !tv && (
           <>
             <Button size="sm" variant="primary" className="toast-action" busy={busy} disabled={busy} onClick={join}>Join</Button>
-            <IconButton label="Dismiss" onClick={() => friends.dismissInvite(shown.id)}>
+            <IconButton label="Dismiss" onClick={dismiss}>
               <Close size={18} />
             </IconButton>
           </>

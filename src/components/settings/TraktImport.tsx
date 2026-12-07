@@ -18,13 +18,18 @@ export const traktSummaryText = watchedSummaryText;
 export function TraktImport({ space }: { space: string | null }) {
   return (
     <ServiceImport<TraktImportPreview>
+      space={space}
       intro="Add your Trakt watchlist to your library, and mark the films and episodes you've watched on Trakt. Nothing is removed, and importing again adds only what's new."
       readLabel="Import from Trakt…" readStep="Reading your Trakt account…"
       libraryLabel="Add the watchlist to the library" watchedLabel="Mark watched films and episodes"
       failImport="Couldn't import from Trakt. Try again." previewText={traktPreviewText}
       read={async () => { const live = await liveTraktLink(space); if (!live) throw new TraktSignedOut(); return readTraktImport(live.token); }}
       readError={(e) => e instanceof TraktSignedOut ? "Trakt no longer accepts this sign-in. Unlink, then sign in again." : "Couldn't read your Trakt account. Check your connection."}
-      run={async (preview, choice) => { const plan = planTraktImport(preview, choice); return traktSummaryText(await api.importLibrary(plan.library, plan.progress)); }}
+      run={async (preview, choice, _setStep, targetSpace, isActive) => {
+        if (!isActive()) return "";
+        const plan = planTraktImport(preview, choice);
+        return traktSummaryText(await api.importLibrary(plan.library, plan.progress, targetSpace));
+      }}
       counts={simpleServiceCounts}
     />
   );
