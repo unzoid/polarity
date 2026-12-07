@@ -90,13 +90,14 @@ async function restyleAss(mpv: MpvMedia, saved: SubtitleStyle) {
   else giveAss(mpv, "scale", dialogueOverrides(header ?? parseAssHeader(""), look).join(","));
 }
 
-export function applySubtitleStyleToMpv(mpv: MpvMedia, saved: SubtitleStyle, delay: number) {
+export function applySubtitleStyleToMpv(mpv: MpvMedia, saved: SubtitleStyle, delay: number, lift = 0) {
   const style = complete(saved);
   const codec = mpv.playing("sub")?.codec;
   if (codec === "ass" || codec === "ssa") void restyleAss(mpv, style);
   else { assRuns.set(mpv, (assRuns.get(mpv) ?? 0) + 1); giveAss(mpv, "scale", ""); }
+  const subPos = lift > 0 ? 100 - Math.min(60, style.raise + lift) : 100 - style.raise;
   const props: [string, unknown][] = [
-    ["sub-font", style.font], ["sub-scale", style.size / 100], ["sub-pos", 100 - style.raise],
+    ["sub-font", style.font], ["sub-scale", style.size / 100], ["sub-pos", subPos],
     ["sub-color", mpvColor(style.color, style.opacity)], ["sub-border-size", OUTLINE_PX[style.outline]],
     ["sub-border-color", mpvColor(style.outlineColor, style.opacity)], ["sub-shadow-offset", shadowOffset(style)],
     ["sub-back-color", mpvColor("#000000", style.background)], ["sub-delay", delay],
@@ -258,23 +259,56 @@ export function Stepper({ value, step, min, max, format, onChange, label }: { va
   const holdDelay = useRef<number>(undefined);
   const holdTick = useRef<number>(undefined);
   const heldFired = useRef(false);
-  const stopHold = () => { window.clearTimeout(holdDelay.current); window.clearInterval(holdTick.current); holdDelay.current = holdTick.current = undefined; };
-  useEffect(() => stopHold, []);
+  const heldReset = useRef<number>(undefined);
+  const stopHold = (resetHeld = false) => {
+    window.clearTimeout(holdDelay.current);
+    window.clearInterval(holdTick.current);
+    holdDelay.current = holdTick.current = undefined;
+    if (resetHeld) {
+      window.clearTimeout(heldReset.current);
+      heldReset.current = undefined;
+      heldFired.current = false;
+    } else if (heldFired.current) {
+      window.clearTimeout(heldReset.current);
+      heldReset.current = window.setTimeout(() => {
+        heldReset.current = undefined;
+        heldFired.current = false;
+      }, 0);
+    }
+  };
+  useEffect(() => () => stopHold(true), []);
+  useEffect(() => {
+    if (value <= min || value >= max) stopHold(true);
+  }, [value, min, max]);
   const startHold = (dir: -1 | 1) => {
-    stopHold();
-    heldFired.current = false;
+    stopHold(true);
     holdDelay.current = window.setTimeout(() => {
       heldFired.current = true;
       holdTick.current = window.setInterval(() => {
         const next = clamp(latest.current.value + dir * step);
-        if (next === latest.current.value) return stopHold();
+        if (next === latest.current.value) return stopHold(true);
         latest.current.value = next;
         latest.current.onChange(next);
       }, 75);
     }, 350);
   };
   const btn = (dir: -1 | 1, disabled: boolean, prefix: string, icon: ReactNode) => (
-    <button type="button" aria-label={`${prefix} ${label.toLowerCase()}`} disabled={disabled} onPointerDown={(e) => e.button === 0 && startHold(dir)} onPointerUp={stopHold} onPointerLeave={stopHold} onPointerCancel={stopHold} onClick={() => { if (heldFired.current) heldFired.current = false; else onChange(clamp(value + dir * step)); }}>
+    <button
+      type="button"
+      aria-label={`${prefix} ${label.toLowerCase()}`}
+      disabled={disabled}
+      onPointerDown={(e) => e.button === 0 && !disabled && startHold(dir)}
+      onPointerUp={() => stopHold(false)}
+      onPointerLeave={() => stopHold(true)}
+      onPointerCancel={() => stopHold(true)}
+      onClick={() => {
+        if (heldFired.current) {
+          window.clearTimeout(heldReset.current);
+          heldReset.current = undefined;
+          heldFired.current = false;
+        } else onChange(clamp(value + dir * step));
+      }}
+    >
       {icon}
     </button>
   );
@@ -289,15 +323,46 @@ export function Stepper({ value, step, min, max, format, onChange, label }: { va
 
 export function Swatches({ value, options, onChange, label }: { value: string; options: { value: string; label: string }[]; onChange: (v: string) => void; label?: string }) {
   const isCustom = !options.some((o) => o.value.toUpperCase() === value.toUpperCase());
+  const [draft, setDraft] = useState<string | null>(null);
   const timer = useRef<number>(undefined);
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+  useEffect(() => {
+    setDraft(null);
+  }, [value]);
   useEffect(() => () => window.clearTimeout(timer.current), []);
+  const shown = draft ?? value;
+  const shownCustom = !options.some((o) => o.value.toUpperCase() === shown.toUpperCase());
   return (
     <div className="sub-swatches" role="radiogroup" aria-label={label}>
       {options.map((o) => (
-        <button key={o.value} role="radio" aria-checked={o.value.toUpperCase() === value.toUpperCase()} aria-label={o.label} title={o.label} className="sub-swatch" style={{ "--swatch": o.value } as CSSProperties} onClick={() => onChange(o.value)} />
+        <button
+          key={o.value}
+          role="radio"
+          aria-checked={o.value.toUpperCase() === shown.toUpperCase()}
+          aria-label={o.label}
+          title={o.label}
+          className="sub-swatch"
+          style={{ "--swatch": o.value } as CSSProperties}
+          onClick={() => {
+            window.clearTimeout(timer.current);
+            setDraft(null);
+            onChange(o.value);
+          }}
+        />
       ))}
-      <label className="sub-swatch sub-swatch-custom" data-custom={isCustom} title="Custom color" style={isCustom ? ({ "--swatch": value } as CSSProperties) : undefined}>
-        <input type="color" aria-label="Custom color" value={isCustom ? value.toLowerCase() : "#ff7a59"} onChange={(e) => { window.clearTimeout(timer.current); timer.current = window.setTimeout(() => onChange(e.target.value.toUpperCase()), 120); }} />
+      <label className="sub-swatch sub-swatch-custom" data-custom={shownCustom} title="Custom color" style={shownCustom ? ({ "--swatch": shown } as CSSProperties) : undefined}>
+        <input
+          type="color"
+          aria-label="Custom color"
+          value={draft ? draft.toLowerCase() : isCustom ? value.toLowerCase() : "#ff7a59"}
+          onChange={(e) => {
+            const next = e.target.value.toUpperCase();
+            setDraft(next);
+            window.clearTimeout(timer.current);
+            timer.current = window.setTimeout(() => onChangeRef.current(next), 120);
+          }}
+        />
       </label>
     </div>
   );

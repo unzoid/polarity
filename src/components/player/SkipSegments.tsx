@@ -99,7 +99,8 @@ function segmentsFromChapters(chapters: MpvChapter[], duration: number): Partial
 function activeKind(s: SkipSegments | undefined, t: number): ActiveSkip["kind"] | null {
   if (!s) return null;
   const within = (sp?: Span | null) => !!sp && t >= sp.start && t < sp.end - MIN_LEFT;
-  return within(s.intro) ? "intro" : within(s.recap) ? "recap" : s.postCredits && within(s.outro) ? "credits" : null;
+  const inCredits = !!s.postCredits && !!s.outro && t >= s.outro.start && t < Math.min(s.outro.end, s.postCredits.start) - MIN_LEFT;
+  return within(s.intro) ? "intro" : within(s.recap) ? "recap" : inCredits ? "credits" : null;
 }
 
 const skipFor = (s: SkipSegments, kind: ActiveSkip["kind"]): ActiveSkip =>
