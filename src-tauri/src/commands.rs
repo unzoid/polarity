@@ -1073,13 +1073,19 @@ pub enum Playable {
     Unsupported { reason: String },
 }
 
-/// True when `url` looks like a local filesystem or UNC path (including leading/trailing spaces).
+/// True when `url` looks like a local filesystem, rooted, drive-prefixed, UNC, or `file:` path
+/// (including leading/trailing spaces).
 pub fn is_local_or_unc(url: &str) -> bool {
     let trimmed = url.trim();
+    let bytes = trimmed.as_bytes();
+    let has_windows_drive = bytes.first().is_some_and(u8::is_ascii_alphabetic) && bytes.get(1) == Some(&b':');
+    let is_file_scheme = bytes.get(..5).is_some_and(|p| p.eq_ignore_ascii_case(b"file:"));
     crate::downloads::is_local(url)
         || crate::downloads::is_local(trimmed)
-        || trimmed.starts_with(r"\\")
-        || trimmed.starts_with("//")
+        || trimmed.starts_with('/')
+        || trimmed.starts_with('\\')
+        || has_windows_drive
+        || is_file_scheme
 }
 
 /// Turn a stream into something playable: a link, a torrent, or a YouTube video opened outside.
@@ -2549,6 +2555,12 @@ mod tests {
             r"\\host\share\video.mkv",
             "  //host/share/video.mkv  ",
             "/etc/hosts",
+            r"\Windows\win.ini",
+            r"C:\Windows\win.ini",
+            "C:/Windows/win.ini",
+            "C:relative.mkv",
+            "file:///etc/hosts",
+            "FILE:///C:/Windows/win.ini",
         ] {
             let s = Stream { url: Some(unowned.into()), ..Default::default() };
             assert!(
@@ -2556,6 +2568,9 @@ mod tests {
                 "expected unowned local path to be rejected: {unowned}"
             );
         }
+        // Standard web stream URLs pass through unchanged.
+        let web = Stream { url: Some("https://cdn.example.com/movie.mkv".into()), ..Default::default() };
+        assert!(matches!(resolve(web), Playable::Url { ref url } if url == "https://cdn.example.com/movie.mkv"));
         // Owned existing path succeeds; owned missing path reports missing download.
         let s_owned = Stream { url: Some(existing.clone()), ..Default::default() };
         assert!(matches!(resolve_with(s_owned, |p| p == existing), Playable::Url { ref url } if url == &existing));
