@@ -55,7 +55,7 @@ pub async fn mpv_thumb(state: State<'_, AppState>, time_s: f64, duration_s: f64)
     let Some(source) = source else {
         return Ok(ThumbResponse::Unavailable { reason: ThumbUnavailable::NoSource });
     };
-    Ok(state.mpv.thumbs.grab(source, time_s, duration_s).await)
+    Ok(state.mpv.thumbs.grab(source, time_s, duration_s, &state.mpv.buffering).await)
 }
 
 /// Whether autocrop's lookahead reads ahead in the video playing now, or
@@ -74,21 +74,12 @@ pub fn player_system_bars(hidden: bool) {
     let _ = hidden;
 }
 
-/// Keep the screen from dimming and locking while a video plays, and let it again when it stops. On
-/// a Mac a display-sleep activity (macos/power.m), since libmpv drawing through the render API
-/// doesn't hold one itself. Android's comes through the page's bridge (src/lib/platform/back.ts);
-/// Windows' mpv process holds its own.
+/// Keep the screen from dimming and locking while a video plays, and let it again when it stops.
+/// Backed by `crate::keep_awake` (macOS IOKit + NSProcessInfo + DeclareUserActivity; Windows
+/// `SetThreadExecutionState`; Android uses the JS bridge in `src/lib/platform/back.ts`).
 #[tauri::command]
 pub fn player_keep_awake(on: bool) {
-    #[cfg(target_os = "macos")]
-    {
-        extern "C" {
-            fn polar_macos_set_keep_awake(on: std::ffi::c_int);
-        }
-        unsafe { polar_macos_set_keep_awake(on.into()) }
-    }
-    #[cfg(not(target_os = "macos"))]
-    let _ = on;
+    crate::keep_awake::set_frontend(on);
 }
 
 /// Hide the pointer over the playing video while the controls are hidden, and show it again. On a
@@ -136,17 +127,23 @@ pub async fn mpv_warm(
 ) -> Result<(), CmdError> {
     state.mpv.touch();
     state.mpv.ensure(&app, &window, user_config.unwrap_or(false)).await.map_err(CmdError::Player)?;
-    if state.mpv.active_owner.load(Ordering::Acquire) == 0 {
-        state.mpv.schedule_idle_shutdown(&app);
-    }
+    let _life = state.mpv.lifecycle_lock.lock().await;
+    maybe_schedule_idle_locked(&app, &state.mpv);
     Ok(())
 }
 
-/// Schedule idle shutdown if mpv was started/warmed and nobody currently owns playback (MEDIUM-1).
-fn maybe_schedule_idle_on_abort(app: &AppHandle, mpv: &Mpv) {
+/// Schedule idle shutdown while the caller already holds `mpv.lifecycle_lock`.
+fn maybe_schedule_idle_locked(app: &AppHandle, mpv: &Mpv) {
     if mpv.is_connected() && mpv.active_owner.load(Ordering::Acquire) == 0 {
         mpv.schedule_idle_shutdown(app);
     }
+}
+
+/// Schedule idle shutdown if mpv was started/warmed and nobody currently owns playback (serialized
+/// under `lifecycle_lock` so it can never race past an active `mpv_load`'s `touch()`).
+async fn maybe_schedule_idle_on_abort(app: &AppHandle, mpv: &Mpv) {
+    let _life = mpv.lifecycle_lock.lock().await;
+    maybe_schedule_idle_locked(app, mpv);
 }
 
 /// Load `url` (optionally starting at `start` seconds) and play. With `probe_id`,
@@ -223,7 +220,7 @@ pub async fn mpv_load(
             Err(err) => {
                 // Don't leave a cold-started mpv running indefinitely when the link check fails.
                 if ensured.is_ok() {
-                    maybe_schedule_idle_on_abort(&app, &state.mpv);
+                    maybe_schedule_idle_on_abort(&app, &state.mpv).await;
                 }
                 return Err(err);
             }
@@ -233,12 +230,12 @@ pub async fn mpv_load(
     };
     // Where the check ended up must still be a web link (it refuses redirects off the web itself).
     if !local && !is_web_url(&url) {
-        maybe_schedule_idle_on_abort(&app, &state.mpv);
+        maybe_schedule_idle_on_abort(&app, &state.mpv).await;
         return Err(CmdError::Unsupported(ONLY_ALLOWED.into()));
     }
     // The link check and starting mpv took a while: a player picked since then is the one to load.
     if !state.mpv.turns.wanted(owner) {
-        maybe_schedule_idle_on_abort(&app, &state.mpv);
+        maybe_schedule_idle_on_abort(&app, &state.mpv).await;
         return Ok(());
     }
 
@@ -256,7 +253,7 @@ pub async fn mpv_load(
     let (load, probe) = {
         let _life = state.mpv.lifecycle_lock.lock().await;
         if !state.mpv.turns.wanted(owner) {
-            maybe_schedule_idle_on_abort(&app, &state.mpv);
+            maybe_schedule_idle_locked(&app, &state.mpv);
             return Ok(());
         }
         state.mpv.touch();
@@ -267,13 +264,14 @@ pub async fn mpv_load(
             let _ = apply_tune(&app, &state.mpv, desired).await;
         }
         if !state.mpv.turns.wanted(owner) {
-            maybe_schedule_idle_on_abort(&app, &state.mpv);
+            maybe_schedule_idle_locked(&app, &state.mpv);
             return Ok(());
         }
         // A new file is measured afresh (autocrop): drop the last one's crop.
         let load = state.mpv.loads.fetch_add(1, Ordering::SeqCst) + 1;
         state.mpv.ahead_notify.notify_one();
         state.mpv.held.store(false, Ordering::SeqCst);
+        state.mpv.buffering.store(false, Ordering::Release);
         state.mpv.playhead.store(f64::NAN.to_bits(), Ordering::SeqCst);
         *state.mpv.source.locked() = Some(SourceInfo {
             load,
@@ -295,6 +293,8 @@ pub async fn mpv_load(
 
         state.mpv.turns.opened(owner);
         state.mpv.set_active_owner(owner);
+        // Cancel any idle shutdown timer AFTER setting `active_owner` (and after `apply_tune().await`).
+        state.mpv.touch();
         let loaded = load_paused(
             &state,
             &url,
@@ -321,7 +321,7 @@ pub async fn mpv_load(
                 state.mpv.turns.stopped_by(owner);
                 state.mpv.clear_active_owner(owner);
             }
-            maybe_schedule_idle_on_abort(&app, &state.mpv);
+            maybe_schedule_idle_locked(&app, &state.mpv);
             return Err(err);
         }
 
@@ -739,6 +739,8 @@ pub async fn mpv_stop(app: AppHandle, state: State<'_, AppState>, owner: Option<
     }
     state.mpv.turns.stopped_by(owner);
     state.mpv.clear_active_owner(owner);
+    state.mpv.buffering.store(false, Ordering::Release);
+    crate::keep_awake::set_native_mpv(false);
     state.mpv.thumbs.stop();
     super::preroll::stop_ahead(&state.mpv);
     *state.mpv.source.locked() = None;

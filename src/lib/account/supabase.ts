@@ -41,6 +41,12 @@ export function createSupabaseBackend(url: string, key: string): AccountBackend 
 
   const toUser = (u: User): AccountUser => ({ id: u.id, email: u.email ?? "", ...(u.new_email && { newEmail: u.new_email }) });
   const session = async () => (await db.auth.getSession()).data.session;
+  const requireSession = async () => {
+    const { data, error } = await db.auth.getSession();
+    if (error) throw authError(error);
+    if (!data.session?.access_token) throw err("unknown", EXPIRED_MSG);
+    return data.session;
+  };
   const unwrap = async <R extends { data: unknown; error: unknown }>(p: PromiseLike<R>, map: (e: never) => AccountError) => {
     const res = await p;
     if (res.error) throw map(res.error as never);
@@ -48,6 +54,10 @@ export function createSupabaseBackend(url: string, key: string): AccountBackend 
   };
   const okAuth = <R extends { data: unknown; error: AuthError | null }>(p: PromiseLike<R>) => unwrap(p, authError);
   const okDb = <R extends { data: unknown; error: PostgrestError | null }>(p: PromiseLike<R>) => unwrap(p, dbError);
+  const authedDb = async <R extends { data: unknown; error: PostgrestError | null }>(run: () => PromiseLike<R>) => {
+    await requireSession();
+    return okDb(run());
+  };
   const okPasskey = async <T,>(p: PromiseLike<{ data: T; error: unknown }>, elapsed?: number): Promise<T> => {
     const { data, error } = await p;
     if (error) throw passkeyError(error, elapsed);
@@ -70,7 +80,7 @@ export function createSupabaseBackend(url: string, key: string): AccountBackend 
     if (!started) throw err("unknown", startErr);
     return okPasskey(verify(started.challenge_id, (await handoffPasskey(mode, started.options, signal)) as never));
   };
-  const call = async <T = void,>(fn: string, args: Record<string, unknown> = {}): Promise<T> => (await okDb(db.rpc(fn, args))) as T;
+  const call = async <T = void,>(fn: string, args: Record<string, unknown> = {}): Promise<T> => (await authedDb(() => db.rpc(fn, args))) as T;
   const pRpc = <T = void,>(fn: string) => (p: string) => call<T>(fn, { p });
   const poRpc = (fn: string) => (p: string, other: string) => call(fn, { p, other });
   const dropCh = (c: RealtimeChannel) => db.removeChannel(c).catch(() => {});
@@ -100,9 +110,10 @@ export function createSupabaseBackend(url: string, key: string): AccountBackend 
   const pullSince = (cursor: string | null) => (cursor ? new Date(Date.parse(cursor) - PULL_OVERLAP_MS).toISOString() : null);
   const readFriendSettings = async (p: string) => listOf(await call<unknown[]>("friend_settings", { p }), toFriendSettings)[0] ?? null;
   const prof = async (run: (cols: string) => PromiseLike<{ data: unknown; error: PostgrestError | null }>) =>
-    toProfile((await okDb(withLockColumns(run))) as unknown as ProfileRow);
+    toProfile((await authedDb(() => withLockColumns(run))) as unknown as ProfileRow);
 
   async function paginatedPull(table: string, key: string, profileId: string, since: string | null, columns = "*"): Promise<unknown[]> {
+    await requireSession();
     const out: unknown[] = [];
     for (let from = 0; ; from += PAGE) {
       let q = db.from(table).select(columns).eq("profile_id", profileId);
@@ -387,11 +398,11 @@ export function createSupabaseBackend(url: string, key: string): AccountBackend 
     },
 
     profiles: {
-      list: async () => ((await okDb(withLockColumns((c) => db.from("profiles").select(c).order("position").order("created_at")))) as unknown as ProfileRow[]).map(toProfile),
+      list: async () => ((await authedDb(() => withLockColumns((c) => db.from("profiles").select(c).order("position").order("created_at")))) as unknown as ProfileRow[]).map(toProfile),
       create: (input) => prof((c) => db.from("profiles").insert(input).select(c).single()),
       update: (id, patch) => prof((c) => db.from("profiles").update(patch).eq("id", id).select(c).single()),
-      setLock: async (id, patch) => toProfile((await okDb(db.from("profiles").update(lockToRow(patch)).eq("id", id).select(PROFILE_LOCK_COLUMNS).single())) as unknown as ProfileRow),
-      remove: async (id) => void (await okDb(db.from("profiles").delete().eq("id", id))),
+      setLock: async (id, patch) => toProfile((await authedDb(() => db.from("profiles").update(lockToRow(patch)).eq("id", id).select(PROFILE_LOCK_COLUMNS).single())) as unknown as ProfileRow),
+      remove: async (id) => void (await authedDb(() => db.from("profiles").delete().eq("id", id))),
     },
 
     sync: {
@@ -413,6 +424,7 @@ export function createSupabaseBackend(url: string, key: string): AccountBackend 
         };
       },
       async push(profileId, { library, progress, links }) {
+        await requireSession();
         let full: PushResult["full"];
         const send = async (kind: keyof SyncChanges, table: string, rows: object[], onConflict: string) => {
           for (let i = 0; i < rows.length; i += 500) {
@@ -436,11 +448,11 @@ export function createSupabaseBackend(url: string, key: string): AccountBackend 
 
     settings: {
       async get(profileId) {
-        const data = await okDb(db.from("profile_settings").select("data, updated_at").eq("profile_id", profileId).maybeSingle());
+        const data = await authedDb(() => db.from("profile_settings").select("data, updated_at").eq("profile_id", profileId).maybeSingle());
         return data && isRecord(data.data) ? { data: data.data, updatedAt: count(data.updated_at) ?? 0 } : null;
       },
       async put(profileId, { data, updatedAt }) {
-        const rows = await okDb(db.from("profile_settings").upsert({ profile_id: profileId, data, updated_at: updatedAt }, { onConflict: "profile_id" }).select("updated_at"));
+        const rows = await authedDb(() => db.from("profile_settings").upsert({ profile_id: profileId, data, updated_at: updatedAt }, { onConflict: "profile_id" }).select("updated_at"));
         return rows.length ? (count(rows[0].updated_at) ?? updatedAt) : null;
       },
     },
@@ -451,6 +463,7 @@ export function createSupabaseBackend(url: string, key: string): AccountBackend 
         return { playlists: listOf(rows, fromPlaylistRow), cursor: newestSynced(rows, cursor) };
       },
       async push(profileId, playlists) {
+        await requireSession();
         const rows = playlists.map((p) => ({ id: p.id, profile_id: profileId, name: p.name, items: toHex(p.items), deleted: p.deleted, updated_at: p.updatedAt }));
         for (let i = 0; i < rows.length; i += 200) await okDb(db.from("playlists").upsert(rows.slice(i, i + 200), { onConflict: "profile_id,id" }));
       },

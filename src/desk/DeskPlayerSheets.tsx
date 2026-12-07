@@ -1,9 +1,9 @@
-import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent, type ReactNode, type RefObject } from "react";
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode, type RefObject } from "react";
 import { DownloadButton } from "../components/DownloadButton";
 import { Info, Instant } from "../components/icons";
 import { Img } from "../components/Img";
 import { BookmarksPopover } from "../components/player/BookmarksPopover";
-import { ChapterList } from "../components/player/ChapterList";
+import { formatChapterDetail, resolveActiveChapterId } from "../components/player/ChapterList";
 import { isMpv, type MediaLike, type MpvChapter } from "../components/player/mpvMedia";
 import type { OptionItem } from "../components/player/OptionsOverlay";
 import { useStepSlider } from "../components/player/SpeedLine";
@@ -21,7 +21,7 @@ import { os } from "../lib/platform";
 import type { useSourceFilters } from "../lib/playback";
 import { EMPTY_AB_LOOP, type AbLoopState, type VideoBookmark } from "../lib/playback/bookmarks";
 import { SLEEP_CHOICES, type SleepChoice } from "../lib/playback/sleepTimer";
-import { DEFAULT_VIDEO_ADJUST, type VideoAdjust } from "../lib/playback/videoFilters";
+import { buildChapterList, DEFAULT_VIDEO_ADJUST, type VideoAdjust } from "../lib/playback/videoFilters";
 import type { ContentType, Meta, Progress, SkipSegments, SubtitleStyle, Video } from "../lib/types";
 import { useLayer } from "../lib/ui";
 import { appleCornerPath } from "../lib/ui/cornerSmoothing";
@@ -76,6 +76,7 @@ export interface DeskPlayerSheetsProps {
   onSetAbB?: (time?: number) => void;
   onClearAbLoop?: () => void;
   onSeekTo?: (t: number) => void;
+  onSeekChapter?: (t: number) => void;
   onBookmarkAdded?: (bookmark: VideoBookmark) => void;
   chapters?: readonly MpvChapter[];
   segments?: SkipSegments | null;
@@ -554,22 +555,72 @@ function DeskBookmarksSheet({ p, open }: { p: DeskPlayerSheetsProps; open: boole
 }
 
 function DeskChaptersSheet({ p, open }: { p: DeskPlayerSheetsProps; open: boolean }) {
-  const currentTime = useMediaTime(p.media, (t) => Math.floor(t.current));
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const seekingOwnRef = useRef(false);
+  const [picked, setPicked] = useState<{ id: string; time: number } | null>(null);
   const duration = useMediaTime(p.media, (t) => (Number.isFinite(t.duration) && t.duration > 0 ? Math.floor(t.duration) : 0));
+  const items = useMemo(
+    () => buildChapterList(p.chapters ?? EMPTY_CHAPTERS, duration, p.segments),
+    [p.chapters, duration, p.segments],
+  );
+  const options = useMemo(
+    () => items.map((ch) => ({ id: ch.id, label: ch.title, detail: formatChapterDetail(ch) })),
+    [items],
+  );
+  const activeId = useMediaTime(p.media, (t) => resolveActiveChapterId(items, t.current, picked));
+
+  useEffect(() => {
+    if (!open) setPicked(null);
+  }, [open]);
+
+  // Clear the keyframe-snap hold immediately if the viewer seeks externally (scrubber, hotkeys, etc.).
+  useEffect(() => {
+    const media = p.media;
+    if (!media) return;
+    const onSeeking = () => {
+      if (!seekingOwnRef.current) setPicked(null);
+    };
+    media.addEventListener("seeking", onSeeking);
+    return () => media.removeEventListener("seeking", onSeeking);
+  }, [p.media]);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    const list = scrollRef.current;
+    const checked = list?.querySelector<HTMLElement>('[aria-checked="true"]');
+    if (list && checked) {
+      list.scrollTop = Math.max(0, checked.offsetTop - list.clientHeight / 2 + checked.offsetHeight / 2);
+    }
+  }, [open]);
+
+  const onSelect = useCallback(
+    (id: string) => {
+      const ch = items.find((item) => item.id === id);
+      if (!ch) return;
+      setPicked({ id: ch.id, time: ch.time });
+      seekingOwnRef.current = true;
+      try {
+        (p.onSeekChapter ?? p.onSeekTo)?.(ch.time);
+      } finally {
+        seekingOwnRef.current = false;
+      }
+    },
+    [items, p.onSeekChapter, p.onSeekTo],
+  );
 
   return (
     <DeskSheet open={open} side="right" kind="chapters" label="Chapters" media={p.media} instant={p.instant} onClose={p.onClose}>
       {() => (
         <>
           <div className="dk-pl-drawer-head"><h2 className="dk-pl-drawer-title">Chapters</h2></div>
-          <div className="dk-pl-ep-scroll dk-pl-chapters-scroll" data-nav-scroll="center" data-nav-group>
-            <ChapterList
-              chapters={p.chapters ?? EMPTY_CHAPTERS}
-              currentTime={currentTime}
-              duration={duration}
-              segments={p.segments}
-              open={open}
-              onSeek={(t) => p.onSeekTo?.(t)}
+          <div ref={scrollRef} className="dk-pl-ep-scroll" data-nav-scroll="center" data-nav-group>
+            <TrackRadioList
+              className="dk-pl-simple-list"
+              label="Chapters"
+              options={options}
+              value={activeId}
+              onSelect={onSelect}
+              empty="No chapters available."
             />
           </div>
         </>

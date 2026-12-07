@@ -250,6 +250,7 @@ const ResultsList = memo(function ResultsList({
     quickRefiners,
     correctedTitle,
     disambiguation,
+    applyDisambiguation,
     pivot,
     unifiedTop,
     movies,
@@ -260,6 +261,8 @@ const ResultsList = memo(function ResultsList({
     neighborsTitle,
     allowAnime,
     animeLoading,
+    liveFetching,
+    hasViewingLimit,
   } = search;
 
   const hasPivotChipAlready = signals.some((s) => s.kind === "pivot");
@@ -320,14 +323,8 @@ const ResultsList = memo(function ResultsList({
   );
 
   const disambigLine = disambiguation && (
-    <p className="ph-search-correction">
-      <button
-        type="button"
-        onClick={() => {
-          clearSearchPivot();
-          setSearchText(disambiguation.query);
-        }}
-      >
+    <p className="ph-search-correction" role="status">
+      <button type="button" onClick={applyDisambiguation}>
         {disambiguation.label}
       </button>
     </p>
@@ -348,7 +345,7 @@ const ResultsList = memo(function ResultsList({
     );
   }
 
-  if (!ready) {
+  if (!ready || (!unifiedTop.length && !people.length && liveFetching)) {
     return (
       <>
         {typoLine}
@@ -363,7 +360,7 @@ const ResultsList = memo(function ResultsList({
   }
 
   const showingAnimeLoading = allowAnime && animeLoading && !isSemanticMode;
-  const nothing = !unifiedTop.length && !people.length && !showingAnimeLoading;
+  const nothing = !unifiedTop.length && !people.length && !showingAnimeLoading && !liveFetching;
   if (nothing) {
     return (
       <>
@@ -374,8 +371,13 @@ const ResultsList = memo(function ResultsList({
           <p>
             {relaxations.length
               ? "Try relaxing one of these constraints:"
-              : "Try searching for another title, mood, or plot description."}
+              : hasViewingLimit
+                ? "Some titles may be hidden by this profile's viewing limit."
+                : "Try searching for another title, mood, or plot description."}
           </p>
+          {hasViewingLimit && relaxations.length > 0 && (
+            <p>Some titles may be hidden by this profile's viewing limit.</p>
+          )}
           {relaxations.length > 0 && (
             <div className="ph-search-chips ph-search-chips-center">
               {relaxations.map((rel) => (
@@ -506,9 +508,15 @@ const PhoneSearchCard = memo(function PhoneSearchCard({
   const poster =
     entry.kind === "anime" ? <AnimePoster card={entry.anime} /> : <Poster item={entry.item} />;
 
-  if (!semantic || !entry.hit) return poster;
-  const sub = formatHitSubtitle(entry.hit, entry.hydrated);
-  const reasons = formatHitReasons(entry.hit, 2);
+  if (!semantic) return poster;
+  const sub = entry.hit
+    ? formatHitSubtitle(entry.hit, entry.hydrated)
+    : entry.kind === "anime"
+      ? [entry.anime.year, entry.anime.genres?.[0]].filter(Boolean).join(" · ")
+      : [entry.item.releaseInfo?.match(/\d{4}/)?.[0], entry.item.imdbRating ? `★ ${entry.item.imdbRating}` : entry.item.genres?.[0]]
+          .filter(Boolean)
+          .join(" · ");
+  const reasons = entry.hit ? formatHitReasons(entry.hit, 2) : [];
   const title = entry.kind === "anime" ? entry.anime.name : entry.item.name;
   return (
     <div className="ph-search-card">

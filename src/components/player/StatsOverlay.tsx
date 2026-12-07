@@ -24,6 +24,7 @@ import {
   type StatsSourceInfo,
 } from "../../lib/playback/statsHud";
 import { Check, Close, Copy } from "../icons";
+import { useDismiss } from "../../lib/ui";
 import { isMpv, type MediaLike } from "./mpvMedia";
 
 export type { StatsSourceInfo };
@@ -125,6 +126,7 @@ interface RollingDrops {
 }
 
 function StatsOverlayPanel({ media, onClose, sourceInfo, pollMs = DEFAULT_POLL_MS }: StatsOverlayProps) {
+  useDismiss(true, onClose);
   const gradId = useId();
   const [snapshot, setSnapshot] = useState<PlaybackStatsSnapshot | null>(null);
   const [throughputSeries, setThroughputSeries] = useState<number[]>([]);

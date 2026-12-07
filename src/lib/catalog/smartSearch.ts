@@ -7,6 +7,13 @@ import type {
   SmartSignal,
 } from "../types";
 
+declare module "../types" {
+  interface SmartSearchRequest {
+    /** Force literal title matching (used by disambiguation without injecting quotes into the query). */
+    forceLiteral?: boolean;
+  }
+}
+
 /**
  * Smart Search v2 frontend helpers.
  *
@@ -173,4 +180,123 @@ export function appendQueryToken(current: string, token: string): string {
   if (!base) return add;
   if (base.toLowerCase().includes(add.toLowerCase())) return base;
   return `${base} ${add}`;
+}
+
+/** Returns true when a query is explicitly wrapped in matching quotes (`"Dune"`). */
+export function hasWrappingQuotes(query: string): boolean {
+  const t = query.trim();
+  return t.length >= 3 && ((t.startsWith('"') && t.endsWith('"')) || (t.startsWith("'") && t.endsWith("'")));
+}
+
+/** Strips matching outer quotation marks (`"Dune"` -> `Dune`) before live catalog/anime searches. */
+export function stripWrappingQuotes(query: string): string {
+  const t = query.trim();
+  return hasWrappingQuotes(t) ? t.slice(1, -1).trim() : t;
+}
+
+const CANONICAL_NUM_TOKENS: Record<string, string> = {
+  pt: "part",
+  two: "2",
+  ii: "2",
+  three: "3",
+  iii: "3",
+  four: "4",
+  iv: "4",
+};
+
+/** Normalizes diacritics (NFKD), glues apostrophes (`Don't` -> `dont`, `Schindler's` -> `schindlers`), and folds punctuation. */
+export function foldSearchTitle(s: string): string {
+  return s
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/['’`]/g, "")
+    .replace(/&/g, " and ")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+function foldWithoutPossessive(s: string): string {
+  return s
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/([a-z0-9])['’`]s\b/g, "$1")
+    .replace(/['’`]/g, "")
+    .replace(/&/g, " and ")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+function stripLeadingArticle(s: string): string {
+  return s.replace(/^(?:the|a|an)\s+/, "");
+}
+
+function canonicalTitleTokens(folded: string): string[] {
+  if (!folded) return [];
+  return folded.split(" ").map((tok) => CANONICAL_NUM_TOKENS[tok] ?? tok);
+}
+
+function pairMatchTier(nt: string, nq: string): 0 | 1 | 2 | 3 {
+  if (!nq || !nt) return 3;
+
+  const cq = canonicalTitleTokens(nq).join(" ");
+  const ct = canonicalTitleTokens(nt).join(" ");
+  const qHasArticle = /^(?:the|a|an)\s+/.test(nq);
+  const ntNoArt = stripLeadingArticle(nt);
+  const ctNoArt = stripLeadingArticle(ct);
+
+  if (nt === nq || ct === cq || (!qHasArticle && (ntNoArt === nq || ctNoArt === cq))) {
+    return 0;
+  }
+
+  if (
+    nt.startsWith(`${nq} `) ||
+    ct.startsWith(`${cq} `) ||
+    (!qHasArticle && (ntNoArt.startsWith(`${nq} `) || ctNoArt.startsWith(`${cq} `)))
+  ) {
+    return 1;
+  }
+
+  if (` ${nt} `.includes(` ${nq} `) || ` ${ct} `.includes(` ${cq} `)) {
+    return 2;
+  }
+
+  const qTokens = canonicalTitleTokens(nq);
+  if (qTokens.length >= 2) {
+    const tSet = new Set(canonicalTitleTokens(nt));
+    if (qTokens.every((w) => tSet.has(w))) return 2;
+  }
+
+  return 3;
+}
+
+/**
+ * Ranks how closely a candidate title matches a literal search query:
+ * - `0`: exact normalized title match (including NFKD diacritics, apostrophes/possessives, leading `the`/`a`/`an`, and `2`↔`two`/`ii`/`pt`↔`part`)
+ * - `1`: word-boundary prefix / franchise subtitle match (`"Dune: Part Two"`, `"Dune: Prophecy"`)
+ * - `2`: whole-phrase or all-query-token title match (`"Frank Herbert's Dune"`, `"Children of Dune"`)
+ * - `3`: non-lexical / weak match
+ */
+export function titleMatchTier(title: string, query: string): 0 | 1 | 2 | 3 {
+  const cleanQ = stripWrappingQuotes(query);
+  const nq = foldSearchTitle(cleanQ);
+  const nt = foldSearchTitle(title);
+  let best = pairMatchTier(nt, nq);
+  if (best === 0) return 0;
+
+  const nqNoPoss = foldWithoutPossessive(cleanQ);
+  const ntNoPoss = foldWithoutPossessive(title);
+  if (nqNoPoss !== nq || ntNoPoss !== nt) {
+    const alt = pairMatchTier(ntNoPoss, nqNoPoss);
+    if (alt < best) best = alt;
+  }
+  return best;
+}
+
+/** Returns true when a Phase A `SmartHit` is a direct title or franchise match rather than a "Similar vibe" neighbor. */
+export function isTitleOrFranchiseSmartHit(hit: SmartHit, query: string): boolean {
+  if (hit.exactTitle) return true;
+  if (hit.matchReasons.some((r) => /exact|typo|franchise|related/i.test(r))) return true;
+  return titleMatchTier(hit.title, query) <= 2;
 }

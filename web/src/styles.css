@@ -56,7 +56,7 @@
 
 /* ==========================================================================
    Design tokens — light ("paper") default + dark ("graphite")
-   Shader tokens (--hz-*, --or-*, --os-*) are plain #rrggbb for WebGL parsing.
+   Shader tokens (--hz-*, --or-*) are plain #rrggbb for WebGL parsing.
    ========================================================================== */
 
 :root {
@@ -125,10 +125,6 @@
   --or-dash-warm: #E0A400;
   --or-dash-cool: #1BA9D1;
 
-  /* OpticalStage tokens (light) */
-  --os-shadow: #2A1640;
-  --os-rim: #FFFFFF;
-
   /* Status badges (light) */
   --beta-bg: #E2F7FC;
   --beta-ink: #0A6A80;
@@ -141,7 +137,7 @@
 
   /* Elevation (light) */
   --shadow-card: 0 1px 2px rgb(42 22 64 / 0.06), 0 12px 32px -12px rgb(42 22 64 / 0.16);
-  --shadow-shot: 0 0 0 1px var(--edge), 0 24px 48px -20px rgb(42 22 64 / 0.28);
+  --stage-drop-shadow: drop-shadow(0 24px 44px rgb(20 19 24 / 0.16)) drop-shadow(0 6px 14px rgb(20 19 24 / 0.08));
 
   /* Layout & motion */
   --space-section: clamp(5rem, 3.5rem + 4vw, 8rem);
@@ -189,9 +185,6 @@
   --or-dash-warm: #FFD048;
   --or-dash-cool: #64E8FF;
 
-  --os-shadow: #000000;
-  --os-rim: #FFFFFF;
-
   --beta-bg: #0C2830;
   --beta-ink: #7FE6FF;
   --progress-bg: #241640;
@@ -202,7 +195,7 @@
   --soon-ink: var(--progress-ink);
 
   --shadow-card: 0 1px 2px rgb(0 0 0 / 0.4), 0 16px 40px -16px rgb(0 0 0 / 0.6);
-  --shadow-shot: 0 0 0 1px var(--edge), 0 32px 64px -24px rgb(0 0 0 / 0.75);
+  --stage-drop-shadow: drop-shadow(0 30px 56px rgb(0 0 0 / 0.52)) drop-shadow(0 8px 18px rgb(0 0 0 / 0.30));
 }
 
 @media (prefers-color-scheme: dark) {
@@ -240,9 +233,6 @@
     --or-dash-warm: #FFD048;
     --or-dash-cool: #64E8FF;
 
-    --os-shadow: #000000;
-    --os-rim: #FFFFFF;
-
     --beta-bg: #0C2830;
     --beta-ink: #7FE6FF;
     --progress-bg: #241640;
@@ -253,7 +243,7 @@
     --soon-ink: var(--progress-ink);
 
     --shadow-card: 0 1px 2px rgb(0 0 0 / 0.4), 0 16px 40px -16px rgb(0 0 0 / 0.6);
-    --shadow-shot: 0 0 0 1px var(--edge), 0 32px 64px -24px rgb(0 0 0 / 0.75);
+    --stage-drop-shadow: drop-shadow(0 30px 56px rgb(0 0 0 / 0.52)) drop-shadow(0 8px 18px rgb(0 0 0 / 0.30));
   }
 }
 

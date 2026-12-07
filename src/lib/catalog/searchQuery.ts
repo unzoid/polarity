@@ -33,6 +33,7 @@ export function launchSimilarSearch(anchorId: string, anchorTitle: string, modif
 }
 
 const activityStore = createStore<SearchActivity>({ phase: "idle", doneSeq: 0 });
+export const getSearchPhase = (): SearchPhase => activityStore.get().phase;
 export function setSearchPhase(phase: SearchPhase, triggerDone = false) {
   const cur = activityStore.get();
   const doneSeq = triggerDone ? cur.doneSeq + 1 : cur.doneSeq;

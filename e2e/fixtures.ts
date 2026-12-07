@@ -106,7 +106,7 @@ export const playTitle = async (page: Page, section: string, name: string) => {
 };
 export const openProfileMenu = async (page: Page, item: string | RegExp) => {
   await page.getByRole("button", { name: /^Profile/ }).click();
-  await page.locator(".profile-pop").getByRole("button", { name: item, ...(typeof item === "string" ? { exact: true } : {}) }).click();
+  await page.locator(".dk-profiles, .profile-pop").getByRole("button", { name: item, ...(typeof item === "string" ? { exact: true } : {}) }).click();
 };
 export const openSettings = async (page: Page, ...sections: string[]) => {
   await openProfileMenu(page, "Settings");
@@ -174,7 +174,7 @@ export const wakeControls = async (page: Page) => {
 
 export const partySurfaces = (page: Page) =>
   page
-    .locator(".party-dialog, .party-link-confirm, .party-popover, .profile-pop:has(.profile-pop-view:not([data-view=list])), .tv-party, .tv-join, .tv-friends, .options-overlay[data-open=true]:has(.party-pane, .party-column), .dk-pl-sheet-layer[data-kind=party][data-open=true]")
+    .locator(".party-dialog, .party-link-confirm, .party-popover, .dk-profiles:has(.dk-profiles-view:not([data-view=list])), .profile-pop:has(.profile-pop-view:not([data-view=list])), .tv-party, .tv-join, .tv-friends, .options-overlay[data-open=true]:has(.party-pane, .party-column), .dk-pl-sheet-layer[data-kind=party][data-open=true]")
     .filter({ visible: true });
 
 export const TALL_LABELS = ["Gypsy Jig Spring", "Ça Ÿ Été Ñ Å"];

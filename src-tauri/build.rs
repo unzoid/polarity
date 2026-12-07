@@ -33,7 +33,7 @@ fn main() {
     }
     if os == "macos" {
         for framework in
-            ["Cocoa", "QuartzCore", "OpenGL", "Security", "UserNotifications", "MediaPlayer", "GameController"]
+            ["Cocoa", "IOKit", "QuartzCore", "OpenGL", "Security", "UserNotifications", "MediaPlayer", "GameController"]
         {
             println!("cargo:rustc-link-lib=framework={framework}");
         }

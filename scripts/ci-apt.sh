@@ -18,6 +18,9 @@ for attempt in 1 2 3; do
     echo "$mirror" | sudo tee "$list" > /dev/null
     echo "Using $mirror"
   fi
+  if [ "$attempt" -gt 1 ]; then
+    sudo DEBIAN_FRONTEND=noninteractive dpkg --configure -a || true
+  fi
   if timeout 300 sudo apt-get $opts update && timeout 900 sudo apt-get $opts install -y "$@"; then
     exit 0
   fi

@@ -52,8 +52,9 @@ pub(crate) fn shared_client(connect_timeout: Duration) -> Option<reqwest::Client
 }
 
 /// How long a successful probe/readiness resolution is memoized so pressing Play right after
-/// `readiness()` skips repeating the full redirect + range chain (0 extra RTTs).
-pub const PROBE_CACHE_TTL: Duration = Duration::from_secs(180);
+/// `readiness()` skips repeating the full redirect + range chain (0 extra RTTs) without holding
+/// onto short-lived signed redirect URLs for minutes.
+pub const PROBE_CACHE_TTL: Duration = Duration::from_secs(45);
 const PROBE_CACHE_MAX: usize = 64;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -81,6 +82,7 @@ fn probe_cache_key(url: &str, headers: &[(String, String)], placeholders: bool) 
 
 #[derive(Clone)]
 struct CachedProbe {
+    input_url: String,
     final_url: String,
     response_event: ProbeEvent,
     expires_at: Instant,
@@ -109,7 +111,7 @@ fn cache_get(key: ProbeCacheKey) -> Option<CachedProbe> {
     Some(entry.clone())
 }
 
-fn cache_put(key: ProbeCacheKey, final_url: String, response_event: ProbeEvent) {
+fn cache_put(key: ProbeCacheKey, input_url: String, final_url: String, response_event: ProbeEvent) {
     let now = Instant::now();
     let mut cache = PROBE_CACHE.lock().unwrap_or_else(PoisonError::into_inner);
     cache.tick = cache.tick.wrapping_add(1);
@@ -122,7 +124,9 @@ fn cache_put(key: ProbeCacheKey, final_url: String, response_event: ProbeEvent) 
             }
         }
     }
-    cache.entries.insert(key, CachedProbe { final_url, response_event, expires_at: now + PROBE_CACHE_TTL, tick });
+    cache
+        .entries
+        .insert(key, CachedProbe { input_url, final_url, response_event, expires_at: now + PROBE_CACHE_TTL, tick });
 }
 
 /// Drops any memoized probe entry for `(url, headers)` (e.g., if playback fails and retries).
@@ -130,6 +134,16 @@ pub fn invalidate(url: &str, headers: &[(String, String)]) {
     let mut cache = PROBE_CACHE.lock().unwrap_or_else(PoisonError::into_inner);
     cache.entries.remove(&probe_cache_key(url, headers, true));
     cache.entries.remove(&probe_cache_key(url, headers, false));
+}
+
+/// Drops every memoized probe entry whose input URL or resolved `final_url` matches `url`.
+/// Called on mid-watch stream errors / premature EOF so retries re-resolve fresh signed URLs.
+pub fn invalidate_url(url: &str) {
+    if url.is_empty() {
+        return;
+    }
+    let mut cache = PROBE_CACHE.lock().unwrap_or_else(PoisonError::into_inner);
+    cache.entries.retain(|_, v| v.input_url != url && v.final_url != url);
 }
 
 /// Clears all memoized probe results.
@@ -237,7 +251,8 @@ impl Probe {
     /// checked too: it's quick, and a self-hosted one is a source like any other.
     pub async fn readiness(&self, url: &str) -> Readiness {
         let Ok(start) = Url::parse(url) else { return Readiness::Unchecked };
-        let key = probe_cache_key(start.as_str(), &self.headers, self.placeholders);
+        let input_url = start.as_str().to_owned();
+        let key = probe_cache_key(&input_url, &self.headers, self.placeholders);
         if cache_get(key).is_some() {
             return Readiness::Ready { ms: 0 };
         }
@@ -248,7 +263,7 @@ impl Probe {
         if matches!(outcome, Readiness::Ready { .. }) {
             if let Ok(final_url) = result {
                 if let Some(resp) = events.iter().rev().find(|e| matches!(e, ProbeEvent::Response { .. })) {
-                    cache_put(key, final_url, resp.clone());
+                    cache_put(key, input_url, final_url, resp.clone());
                 }
             }
         }
@@ -343,7 +358,8 @@ impl Probe {
             on(ProbeEvent::Skipped { reason: "a server on this computer".into() });
             return Ok(url.to_owned());
         }
-        let key = probe_cache_key(start.as_str(), &self.headers, self.placeholders);
+        let input_url = start.as_str().to_owned();
+        let key = probe_cache_key(&input_url, &self.headers, self.placeholders);
         if let Some(hit) = cache_get(key) {
             on(ProbeEvent::Request { host: host_label(&start), attempt: 1 });
             on(hit.response_event);
@@ -358,7 +374,7 @@ impl Probe {
             .await;
         if let (Ok(ref final_url), Some(ProbeEvent::Response { status, .. })) = (&res, &last_event) {
             if (200..300).contains(status) {
-                cache_put(key, final_url.clone(), last_event.unwrap());
+                cache_put(key, input_url, final_url.clone(), last_event.unwrap());
             }
         }
         res
@@ -380,12 +396,18 @@ impl Probe {
             Ok(url.to_string())
         };
         let mut last = None;
+        let mut last_unreachable: Option<Url> = None;
         let mut next_retry_override: Option<Duration> = None;
         let mut start_non_public: Option<bool> = None;
-        for attempt in 0..=self.retry_after.len() {
+        'attempts: for attempt in 0..=self.retry_after.len() {
             if attempt > 0 {
                 let wait = next_retry_override.take().unwrap_or(self.retry_after[attempt - 1]);
                 if Instant::now() + wait >= until {
+                    if last.is_none() {
+                        if let Some(fallback) = last_unreachable.take() {
+                            return Ok(fallback.into());
+                        }
+                    }
                     break;
                 }
                 on(ProbeEvent::Retry { after_ms: wait.as_millis() as u64 });
@@ -417,6 +439,14 @@ impl Probe {
                     Ok(r) => r,
                     Err(e) => {
                         on(ProbeEvent::Unreachable { host: host_label(&url), error: describe(&e), ms: ms(sent) });
+                        // Retry transient connect/TLS/timeout errors within the probe deadline before
+                        // falling back to handing the URL directly to the player.
+                        let can_retry = is_transient_send_error(&e)
+                            && self.retry_after.get(attempt).is_some_and(|wait| Instant::now() + *wait < until);
+                        if can_retry {
+                            last_unreachable = Some(url.clone());
+                            continue 'attempts;
+                        }
                         // Unreachable from here: let the player try, it reports its own error.
                         return Ok(url.into());
                     }
@@ -531,6 +561,12 @@ impl Probe {
                 next_retry_override = retry_after_hdr;
             }
             last = Some(status);
+            last_unreachable = None;
+        }
+        if last.is_none() {
+            if let Some(fallback) = last_unreachable {
+                return Ok(fallback.into());
+            }
         }
         Err(match last {
             Some(s) => {
@@ -543,6 +579,10 @@ impl Probe {
 
 fn ms(since: Instant) -> u64 {
     since.elapsed().as_millis() as u64
+}
+
+fn is_transient_send_error(e: &reqwest::Error) -> bool {
+    e.is_timeout() || e.is_connect() || e.is_request() || e.is_body()
 }
 
 fn same_origin(a: &Url, b: &Url) -> bool {
@@ -1551,6 +1591,71 @@ mod tests {
                     .await
                 );
             }
+        });
+    }
+
+    #[test]
+    fn invalidate_url_matches_input_or_final_url_and_retries_transient_reset() {
+        assert_eq!(PROBE_CACHE_TTL, Duration::from_secs(45));
+        block(async {
+            clear_cache();
+            // 1. Redirector -> signed final URL: invalidate_url(final_url) must evict the cached entry.
+            let target_hits = Arc::new(AtomicUsize::new(0));
+            let target_hits_srv = Arc::clone(&target_hits);
+            let target = serve(move |_, _| {
+                target_hits_srv.fetch_add(1, Ordering::SeqCst);
+                video_206("video/mp4", "3000000000")
+            })
+            .await;
+            let final_url = format!("{target}/signed-cdn.mp4?tok=1");
+            let final_url_srv = final_url.clone();
+            let redir = serve(move |_, _| answer("302 Found", &[("Location", final_url_srv.as_str())])).await;
+            let input_url = format!("{redir}/resolve");
+
+            let probe = Probe { retry_after: vec![], ..Probe::default() };
+            assert!(matches!(probe.readiness(&input_url).await, Readiness::Ready { .. }));
+            assert_eq!(probe.readiness(&input_url).await, Readiness::Ready { ms: 0 });
+            assert_eq!(target_hits.load(Ordering::SeqCst), 1);
+
+            // Invalidating by the resolved final CDN URL must clear the cache keyed by input_url.
+            invalidate_url(&final_url);
+            assert!(matches!(probe.readiness(&input_url).await, Readiness::Ready { .. }));
+            assert_eq!(target_hits.load(Ordering::SeqCst), 2);
+
+            // Invalidating by input URL also works.
+            invalidate_url(&input_url);
+            assert!(matches!(probe.readiness(&input_url).await, Readiness::Ready { .. }));
+            assert_eq!(target_hits.load(Ordering::SeqCst), 3);
+
+            // 2. Transient mid-connect/close error on attempt 1 recovers on retry within deadline.
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let flaky_base = format!("http://{}", listener.local_addr().unwrap());
+            let attempts = Arc::new(AtomicUsize::new(0));
+            let attempts_srv = Arc::clone(&attempts);
+            tokio::spawn(async move {
+                loop {
+                    let Ok((mut sock, _)) = listener.accept().await else { return };
+                    let n = attempts_srv.fetch_add(1, Ordering::SeqCst);
+                    tokio::spawn(async move {
+                        let mut buf = vec![0u8; 4096];
+                        let _ = sock.read(&mut buf).await;
+                        if n == 0 {
+                            // Abrupt close before HTTP headers -> transient send error.
+                            drop(sock);
+                            return;
+                        }
+                        let _ = sock.write_all(video_206("video/x-matroska", "2000000000").as_bytes()).await;
+                        let _ = sock.shutdown().await;
+                    });
+                }
+            });
+            let flaky_url = format!("{flaky_base}/flaky.mkv");
+            let mut events = vec![];
+            let res = quick().check(Url::parse(&flaky_url).unwrap(), &mut |e| events.push(e)).await;
+            assert_eq!(res.unwrap(), flaky_url);
+            assert!(attempts.load(Ordering::SeqCst) >= 2, "must retry transient send error");
+            assert!(events.iter().any(|e| matches!(e, ProbeEvent::Retry { .. })));
+            assert!(matches!(events.last(), Some(ProbeEvent::Response { status: 206, .. })));
         });
     }
 }

@@ -90,7 +90,7 @@ function segmentsFromChapters(chapters: MpvChapter[], duration: number): Partial
     if (OPENING_NAME.test(name)) opening ??= span;
     else if (INTRO_NAME.test(name)) out.intro ??= span;
     else if (RECAP_NAME.test(name)) out.recap ??= span;
-    else if (OUTRO_NAME.test(name)) out.outro ??= span;
+    else if (OUTRO_NAME.test(name) && Number.isFinite(duration) && duration >= 60 && c.time >= duration * 0.7) out.outro ??= span;
   });
   if (opening) out.intro = opening;
   return out;

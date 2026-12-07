@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
-import { canEmbedOtherSites } from "../lib/platform";
+import { canEmbedOtherSites, keepScreenOn } from "../lib/platform";
 import { trailerSourceLabel, useFileTrailer, type TrailerRequest as Open } from "../lib/playback";
 import { createStore } from "../lib/store";
 import { useLayer } from "../lib/ui";
@@ -64,6 +64,16 @@ export function TrailerHost() {
   const url = open && !open.ytFirst ? file.data?.url : undefined;
   const ytId = open && !waiting && !url ? open.ytId : undefined;
   const ytBridge = useYouTubeEmbedBridge(!!ytId && canEmbedOtherSites());
+  const [videoStopped, setVideoStopped] = useState(false);
+  useEffect(() => {
+    setVideoStopped(false);
+  }, [url, open]);
+  const trailerAwake = !!open && ((!!url && !videoStopped) || (!!ytId && canEmbedOtherSites() && ytBridge.ready));
+  useEffect(() => {
+    if (!trailerAwake) return;
+    keepScreenOn(true);
+    return () => keepScreenOn(false);
+  }, [trailerAwake]);
   if (!open) return null;
   return (
     <div
@@ -72,7 +82,19 @@ export function TrailerHost() {
     >
       <div className="trailer-box">
         {url ? (
-          <video className="trailer-video" src={url} autoPlay controls playsInline title={`${open.name} trailer`} />
+          <video
+            className="trailer-video"
+            src={url}
+            autoPlay
+            controls
+            playsInline
+            title={`${open.name} trailer`}
+            onPlay={() => setVideoStopped(false)}
+            onPlaying={() => setVideoStopped(false)}
+            onPause={() => setVideoStopped(true)}
+            onEnded={() => setVideoStopped(true)}
+            onError={() => setVideoStopped(true)}
+          />
         ) : ytId && !canEmbedOtherSites() ? (
           <div className="trailer-video trailer-empty t-body muted">This trailer plays on YouTube.</div>
         ) : ytId && ytBridge.ready ? (

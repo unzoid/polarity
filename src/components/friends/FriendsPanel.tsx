@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState, type ElementType, type ReactNode } from "react";
-import { useProfileMenuHosts } from "../profileSheetHost";
 import { Dialog } from "@base-ui/react/dialog";
+import { Menu, MenuContent, MenuItem, MenuTrigger } from "@ui-sdk/react/menu";
+import { useEffect, useRef, useState, type ElementType, type ReactNode } from "react";
 import { useAccount, type FriendEntry, type FriendPresence } from "../../lib/account";
+import { errorMessage } from "../../lib/errors";
 import {
   formatFriendCode, friendRank, friends, friendStatus, FRIEND_CODE_LENGTH,
   joiningText, normalizeFriendCode, setFriendsOpen, useFriends, useFriendsOpen,
@@ -9,14 +10,14 @@ import {
 import { getParty, joinParty, leaveParty, useParty } from "../../lib/party";
 import { useNavigation } from "../../lib/router";
 import { openSettings } from "../../lib/settings";
-import { errorMessage } from "../../lib/errors";
+import { useDismiss, useFormFactor } from "../../lib/ui";
 import { Avatar } from "../Avatar";
-import { Spinner } from "../Spinner";
 import { Check, Close, Copy, More, Users } from "../icons";
+import { useProfileMenuHosts } from "../profileSheetHost";
+import { Spinner } from "../Spinner";
 import { SwapIcon } from "../SwapIcon";
 import { Button, iconButtonClass } from "../ui/Button";
 import { Tip } from "../ui/Tooltip";
-import { MenuItem, MenuPopup, MenuRoot, MenuTrigger } from "../ui/Menu";
 
 export function FriendsPanel() {
   const open = useFriendsOpen();
@@ -157,16 +158,11 @@ function OwnCode({ code }: { code: string }) {
               <SwapIcon state={copied ? "copied" : "copy"}>{copied ? <Check size={18} /> : <Copy size={18} />}</SwapIcon>
             </button>
           </Tip>
-          <MenuRoot>
-            <Tip content="Friend code options" side="top">
-              <MenuTrigger className={iconButtonClass("plain")} aria-label="Friend code options"><More size={18} /></MenuTrigger>
-            </Tip>
-            <MenuPopup align="end">
-              <MenuItem onClick={() => (setError(null), void friends.newCode().catch((e) => setError(errorMessage(e))))}>
-                New Code (the old one stops working)
-              </MenuItem>
-            </MenuPopup>
-          </MenuRoot>
+          <FriendsMenu label="Friend code options" tip="Friend code options">
+            <MenuItem className="menu-item" onSelect={() => (setError(null), void friends.newCode().catch((e) => setError(errorMessage(e))))}>
+              <span>New Code (the old one stops working)</span>
+            </MenuItem>
+          </FriendsMenu>
         </div>
       </div>
       {error && <p className="friends-code-error" role="alert">{error}</p>}
@@ -224,16 +220,28 @@ function Act({ label, run, variant = "glass", onError }: { label: string; run: (
   );
 }
 
+function FriendsMenu({ label, tip, children }: { label: string; tip?: string; children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const phone = useFormFactor().form === "phone";
+  useDismiss(open && phone, () => setOpen(false));
+  const trigger = <MenuTrigger className={iconButtonClass("plain")} aria-label={label}><More size={18} /></MenuTrigger>;
+  return (
+    <Menu open={open} onOpenChange={setOpen}>
+      {tip ? <Tip content={tip} side="top" disabled={open}>{trigger}</Tip> : trigger}
+      <MenuContent className="menu menu-compact" align="end" sideOffset={6} collisionPadding={12}>
+        {children}
+      </MenuContent>
+    </Menu>
+  );
+}
+
 function MoreMenu({ entry, remove, onError }: { entry: FriendEntry; remove: boolean; onError: ErrorSink }) {
   const run = (fn: () => Promise<unknown>) => (onError(null), void fn().catch((e) => onError(errorMessage(e))));
   return (
-    <MenuRoot>
-      <MenuTrigger className={iconButtonClass("plain")} aria-label={`More for ${entry.name}`}><More size={18} /></MenuTrigger>
-      <MenuPopup align="end">
-        {remove && <MenuItem onClick={() => run(() => friends.remove(entry.id))}>Remove Friend</MenuItem>}
-        <MenuItem onClick={() => run(() => friends.block(entry.id))}>Block</MenuItem>
-      </MenuPopup>
-    </MenuRoot>
+    <FriendsMenu label={`More for ${entry.name}`}>
+      {remove && <MenuItem className="menu-item" onSelect={() => run(() => friends.remove(entry.id))}><span>Remove Friend</span></MenuItem>}
+      <MenuItem className="menu-item" onSelect={() => run(() => friends.block(entry.id))}><span>Block</span></MenuItem>
+    </FriendsMenu>
   );
 }
 

@@ -90,7 +90,7 @@ export function PlayerStatus({
           <div className="player-status-actions">
             {onFix && <Button variant="primary" onClick={onFix} autoFocus={!onSources}>{fixLabel ?? "Fix Playback"}</Button>}
             {onSources && <Button variant={onFix ? "glass" : "primary"} onClick={onSources} autoFocus><Sources size={17} /> Choose Another Source</Button>}
-            {onRetry && state.status === "failed" && !error && <Button variant="glass" onClick={onRetry}>Try Again</Button>}
+            {onRetry && failed && <Button variant="glass" onClick={onRetry}>Try Again</Button>}
             {onSettings && state.status === "failed" && state.settings && <Button variant="glass" onClick={() => onSettings(state.settings!)}>{state.settings === "addons" ? "Open Add-ons" : "Open Settings"}</Button>}
             {onYouTube && <Button variant="primary" onClick={onYouTube} autoFocus><TrailerIcon size={17} /> Open in YouTube</Button>}
             <CopyBtn label="Copy Details" getText={async () => formatReport(steps, { app: await appVersion().catch(() => "unknown"), platform: osName, backend, outcome: message, stage: stageAt })} />

@@ -1,6 +1,6 @@
 import { describe, expect, mock, test } from "bun:test";
 import { act, useState } from "react";
-import { ChapterList } from "../../src/components/player/ChapterList";
+import { ChapterList, resolveActiveChapterId } from "../../src/components/player/ChapterList";
 import { VideoAdjustSettings } from "../../src/components/player/VideoAdjustSettings";
 import {
   DEFAULT_VIDEO_ADJUST,
@@ -138,7 +138,7 @@ describe("ChapterList DOM behavior", () => {
     { title: "Finale", time: 900 },
   ];
 
-  test("highlights active chapter, displays timestamps & durations, and seeks on click", async () => {
+  test("renders Subtitles-style radio rows with checkmark, timestamps, and seeks on click", async () => {
     const onSeek = mock((_t: number) => {});
     const onSelect = mock(() => {});
 
@@ -152,46 +152,35 @@ describe("ChapterList DOM behavior", () => {
       />,
     );
 
-    const rows = [...container.querySelectorAll<HTMLButtonElement>(".va-ch-row")];
+    const rows = [...container.querySelectorAll<HTMLButtonElement>('.va-ch-row[role="radio"]')];
     expect(rows).toHaveLength(4);
-    expect(rows[0].getAttribute("aria-current")).toBeNull();
-    expect(rows[1].getAttribute("aria-current")).toBe("true");
-    expect(rows[1].dataset.active).toBe("true");
+    expect(rows[0].getAttribute("aria-checked")).toBe("false");
+    expect(rows[1].getAttribute("aria-checked")).toBe("true");
+    expect(rows[1].querySelector("svg")).not.toBeNull();
+    expect(rows[0].querySelector("svg")).toBeNull();
     expect(rows[2].textContent).toContain("Chapter 3");
-    expect(rows[1].textContent).toContain("2:00");
-    expect(rows[1].textContent).toContain("5:00");
-    expect(container.textContent).toContain("2 / 4");
+    expect(rows[1].textContent).toContain("2:00 · 5:00");
+    // No toolbar clutter or progress bars.
+    expect(container.querySelector(".va-ch-toolbar")).toBeNull();
+    expect(container.querySelector(".va-ch-progress")).toBeNull();
 
     await click(rows[3]);
     expect(onSeek).toHaveBeenCalledWith(900);
     expect(onSelect).toHaveBeenCalledTimes(1);
   });
 
-  test("prev/next chapter buttons apply the 3-second restart rule", async () => {
-    const onSeek = mock((_t: number) => {});
-
-    // 10s into Chapter 2 (starts at 120) -> Prev restarts Chapter 2 (120), Next goes to Chapter 3 (420).
-    const { container, rerender } = await render(
-      <ChapterList chapters={chapters} currentTime={130} duration={1200} onSeek={onSeek} />,
-    );
-
-    const prevBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Previous chapter"]')!;
-    const nextBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Next chapter"]')!;
-
-    await click(prevBtn);
-    expect(onSeek).toHaveBeenLastCalledWith(120);
-
-    await click(nextBtn);
-    expect(onSeek).toHaveBeenLastCalledWith(420);
-
-    // Within 3s of Chapter 2 start (122s) -> Prev jumps to Chapter 1 (0).
-    await rerender(<ChapterList chapters={chapters} currentTime={122} duration={1200} onSeek={onSeek} />);
-    await click(prevBtn);
-    expect(onSeek).toHaveBeenLastCalledWith(0);
-
-    // At final chapter -> Next is disabled.
-    await rerender(<ChapterList chapters={chapters} currentTime={950} duration={1200} onSeek={onSeek} />);
-    expect(nextBtn.disabled).toBe(true);
+  test("resolveActiveChapterId holds clicked chapter across a preceding-keyframe snap without flicker", () => {
+    const items = [
+      { id: "c0", index: 0, title: "Prologue", time: 0, end: 120, duration: 120, source: "chapter" as const },
+      { id: "c1", index: 1, title: "The Arrival", time: 120, end: 420, duration: 300, source: "chapter" as const },
+      { id: "c2", index: 2, title: "Finale", time: 420, end: 900, duration: 480, source: "chapter" as const },
+    ];
+    // Fast keyframe seek for chapter at 420s landed on preceding keyframe at 417.5s.
+    expect(resolveActiveChapterId(items, 417.5, { id: "c2", time: 420 })).toBe("c2");
+    // Once playback crosses 420s, natural selection agrees.
+    expect(resolveActiveChapterId(items, 421, { id: "c2", time: 420 })).toBe("c2");
+    // Seeking well earlier than the keyframe grace falls back to natural chapter.
+    expect(resolveActiveChapterId(items, 400, { id: "c2", time: 420 })).toBe("c1");
   });
 
   test("falls back to SkipSegments markers when chapters are empty and handles empty state", async () => {
@@ -207,11 +196,10 @@ describe("ChapterList DOM behavior", () => {
       />,
     );
 
-    expect(container.textContent).toContain("Markers");
     expect(container.textContent).toContain("Intro");
     expect(container.textContent).toContain("Credits");
 
-    const active = container.querySelector<HTMLButtonElement>('.va-ch-row[aria-current="true"]')!;
+    const active = container.querySelector<HTMLButtonElement>('.va-ch-row[aria-checked="true"]')!;
     expect(active.textContent).toContain("Intro");
 
     const creditsRow = [...container.querySelectorAll<HTMLButtonElement>(".va-ch-row")].find((r) =>

@@ -349,7 +349,8 @@ impl Tmdb {
     }
 
     /// A search, narrowed to titles released in `year` (any region's release
-    /// for films) when one is given.
+    /// for films) when one is given. Tolerates individual tail lookup failures
+    /// so one flaky/rate-limited item out of 20 never wipes out valid hits.
     pub async fn search(&self, ty: &str, query: &str, year: Option<u16>) -> Result<Vec<MetaPreview>> {
         let path = format!("/search/{}", tmdb_kind(ty));
         let year = year.map(|y| y.to_string());
@@ -358,7 +359,57 @@ impl Tmdb {
             params.push((if ty == "series" { "first_air_date_year" } else { "year" }, y));
         }
         let list: Paged = self.get(&path, &params).await?;
-        self.previews(ty, list.results).await
+        self.search_previews(ty, list.results).await
+    }
+
+    /// Tolerant variant of [`Tmdb::previews`] for live search: skips individual lookup errors
+    /// (falling back to the local Smart Search TMDB→IMDb crosswalk when available) and only fails
+    /// the search if every non-404 lookup failed while producing zero results.
+    async fn search_previews(&self, ty: &str, items: Vec<Item>) -> Result<Vec<MetaPreview>> {
+        let targets: Vec<(u64, Option<String>)> =
+            items.iter().map(|item| (item.id, item.original_language.clone())).collect();
+        let outcomes: Vec<Result<Option<Arc<Lookup>>>> = stream::iter(targets)
+            .map(|(id, lang)| async move {
+                match self.lookup_with_lang(ty, id, lang.as_deref()).await {
+                    Ok(l) => Ok(Some(l)),
+                    Err(IndexError::NotFound) => Ok(None),
+                    Err(e) => Err(e),
+                }
+            })
+            .buffered(IN_FLIGHT)
+            .collect()
+            .await;
+
+        let mut out = Vec::with_capacity(items.len());
+        let mut first_err: Option<IndexError> = None;
+        for (item, res) in items.into_iter().zip(outcomes) {
+            match res {
+                Ok(Some(found)) => {
+                    if let Some(imdb_id) = found.imdb_id.clone() {
+                        let mut preview = item.into_preview(ty, imdb_id, found.logos.clone());
+                        preview.certification = found.certification.clone();
+                        out.push(preview);
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    tracing::warn!("tmdb search lookup failed for {ty}/{}: {e}", item.id);
+                    if let Some(ss) = &self.smart_search {
+                        if let Some(local_imdb) = ss.imdb_id_for_tmdb(ty, item.id).await {
+                            out.push(item.into_preview(ty, local_imdb, Vec::new()));
+                            continue;
+                        }
+                    }
+                    first_err.get_or_insert(e);
+                }
+            }
+        }
+        if out.is_empty() {
+            if let Some(e) = first_err {
+                return Err(e);
+            }
+        }
+        Ok(out)
     }
 
     /// List results with their IMDb ids and logos; titles TMDB has no IMDb id
@@ -1824,5 +1875,58 @@ pub(super) mod tests {
         assert_eq!(hits.load(Ordering::SeqCst) - before, 1);
         assert!(matches!(tmdb.find("movie", "tt9999999").await, Err(IndexError::NotFound)));
         assert_eq!(hits.load(Ordering::SeqCst) - before, 1);
+    }
+
+    #[tokio::test]
+    async fn search_tolerates_partial_lookup_failures_without_wiping_series() {
+        let base = serve_http(|path, _query| match path {
+            "/search/tv" => (
+                "200 OK",
+                json!({
+                    "results": [
+                        { "id": 2190, "name": "South Park", "first_air_date": "1997-08-13" },
+                        { "id": 9998, "name": "Flaky Tail Special" },
+                        { "id": 2191, "name": "South Park: Post Covid", "first_air_date": "2021-11-25" },
+                    ]
+                })
+                .to_string(),
+            ),
+            "/tv/2190" => (
+                "200 OK",
+                json!({
+                    "id": 2190,
+                    "original_language": "en",
+                    "external_ids": { "imdb_id": "tt0121955" },
+                    "images": { "logos": [] },
+                    "content_ratings": { "results": [{ "iso_3166_1": "US", "rating": "TV-MA" }] },
+                })
+                .to_string(),
+            ),
+            "/tv/9998" => ("500 Internal Server Error", String::new()),
+            "/tv/2191" => (
+                "200 OK",
+                json!({
+                    "id": 2191,
+                    "original_language": "en",
+                    "external_ids": { "imdb_id": "tt15005868" },
+                    "images": { "logos": [] },
+                    "content_ratings": { "results": [] },
+                })
+                .to_string(),
+            ),
+            "/search/movie" => ("200 OK", json!({ "results": [{ "id": 9999, "title": "All Broken" }] }).to_string()),
+            "/movie/9999" => ("500 Internal Server Error", String::new()),
+            _ => ("404 Not Found", String::new()),
+        })
+        .await;
+        let tmdb = local(base);
+
+        // One failing tail `/tv/9998` lookup must NOT wipe out South Park (`tt0121955`)!
+        let series = tmdb.search("series", "south park", None).await.unwrap();
+        assert_eq!(preview_ids(&series), ["tt0121955", "tt15005868"]);
+        assert_eq!(series[0].certification.as_deref(), Some("TV-MA"));
+
+        // When EVERY search lookup fails with 5xx, search still surfaces an error instead of silent empty Ok.
+        assert!(tmdb.search("movie", "broken", None).await.is_err());
     }
 }

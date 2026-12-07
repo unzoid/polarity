@@ -278,6 +278,9 @@ struct PieceCache {
     hot: HashMap<u32, Arc<[u8]>>,
     hot_order: VecDeque<u32>,
     hot_bytes: usize,
+    /// Pieces present in `hot` whose disk flush failed and have NOT yet been persisted to disk.
+    /// These entries must NEVER be evicted from `hot` until a subsequent disk flush succeeds.
+    dirty_hot: HashSet<u32>,
 }
 
 impl PieceCache {
@@ -293,6 +296,7 @@ impl PieceCache {
             hot: HashMap::new(),
             hot_order: VecDeque::new(),
             hot_bytes: 0,
+            dirty_hot: HashSet::new(),
         }
     }
 
@@ -325,24 +329,68 @@ impl PieceCache {
         Some((victim_idx, protect))
     }
 
-    fn insert_hot(&mut self, piece_idx: u32, data: Arc<[u8]>) {
+    /// Inserts a verified piece into `hot`, evicting ONLY clean (persisted-to-disk) entries to stay
+    /// within `hot_budget`. Clean pieces are skipped if dirty pieces already fill `hot_budget`;
+    /// dirty pieces are bounded at `2 * hot_budget` so persistent disk errors (e.g. ENOSPC) cannot
+    /// grow RAM unboundedly.
+    fn insert_hot(&mut self, piece_idx: u32, data: Arc<[u8]>, dirty: bool) {
         let len = data.len();
-        if len > self.hot_budget {
+        if !dirty && len > self.hot_budget {
             return;
         }
         if let Some(prev) = self.hot.remove(&piece_idx) {
             self.hot_bytes = self.hot_bytes.saturating_sub(prev.len());
             self.hot_order.retain(|&p| p != piece_idx);
+            self.dirty_hot.remove(&piece_idx);
         }
-        while self.hot_bytes + len > self.hot_budget {
-            let Some(old) = self.hot_order.pop_front() else { break };
-            if let Some(evicted) = self.hot.remove(&old) {
-                self.hot_bytes = self.hot_bytes.saturating_sub(evicted.len());
+        self.evict_clean_hot(len);
+        if !dirty && self.hot_bytes + len > self.hot_budget {
+            // Already persisted to disk; skip caching rather than exceeding `hot_budget`.
+            return;
+        }
+        if dirty {
+            let dirty_cap = self.hot_budget.saturating_mul(2).max(len);
+            while self.hot_bytes + len > dirty_cap {
+                let Some(old) = self.hot_order.pop_front() else { break };
+                self.dirty_hot.remove(&old);
+                if let Some(evicted) = self.hot.remove(&old) {
+                    self.hot_bytes = self.hot_bytes.saturating_sub(evicted.len());
+                }
             }
         }
         self.hot_bytes += len;
         self.hot.insert(piece_idx, data);
         self.hot_order.push_back(piece_idx);
+        if dirty {
+            self.dirty_hot.insert(piece_idx);
+        } else {
+            self.dirty_hot.remove(&piece_idx);
+        }
+    }
+
+    fn evict_clean_hot(&mut self, incoming_len: usize) {
+        while self.hot_bytes + incoming_len > self.hot_budget {
+            let Some(pos) = self.hot_order.iter().position(|idx| !self.dirty_hot.contains(idx)) else {
+                break;
+            };
+            let Some(old) = self.hot_order.remove(pos) else { break };
+            if let Some(evicted) = self.hot.remove(&old) {
+                self.hot_bytes = self.hot_bytes.saturating_sub(evicted.len());
+            }
+        }
+    }
+
+    /// Collects all dirty hot entries in FIFO order so callers can retry persisting them to disk
+    /// outside the cache lock before clearing their dirty marker.
+    fn dirty_hot_entries(&self) -> Vec<(u32, Arc<[u8]>)> {
+        if self.dirty_hot.is_empty() {
+            return Vec::new();
+        }
+        self.hot_order
+            .iter()
+            .filter(|idx| self.dirty_hot.contains(idx))
+            .filter_map(|&idx| self.hot.get(&idx).map(|d| (idx, d.clone())))
+            .collect()
     }
 }
 
@@ -389,7 +437,9 @@ impl StreamStorage {
     }
 
     fn flush_piece_range_with_retry(&self, piece_idx: u32, range_start: usize, bytes: &[u8]) -> anyhow::Result<()> {
-        const BACKOFFS_MS: [u64; 3] = [5, 15, 30];
+        // Generous retry budget (~785 ms total) for transient Windows Defender / AV sharing locks.
+        // Non-transient errors (e.g. ENOSPC, IsADirectory) fail immediately on attempt 0.
+        const BACKOFFS_MS: [u64; 6] = [10, 25, 50, 100, 200, 400];
         let mut attempt = 0;
         loop {
             match self.flush_piece_range(piece_idx, range_start, bytes) {
@@ -401,6 +451,33 @@ impl StreamStorage {
                 Err(e) => return Err(e),
             }
         }
+    }
+
+    /// Inserts a verified piece into `hot`, attempting a single non-sleeping flush for any
+    /// previously dirty hot pieces outside the cache lock before clearing their dirty markers.
+    fn insert_hot_safe(&self, piece_idx: u32, data: Arc<[u8]>, dirty: bool) {
+        if data.is_empty() {
+            return;
+        }
+        let candidates = {
+            let cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+            cache.dirty_hot_entries()
+        };
+        let mut flushed = Vec::new();
+        for (old_idx, old_bytes) in candidates {
+            // Single non-sleeping probe flush so multiple dirty pieces never stall every completion.
+            if self.flush_piece_range(old_idx, 0, &old_bytes).is_ok() {
+                flushed.push((old_idx, old_bytes));
+            }
+        }
+        let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+        for (old_idx, old_bytes) in flushed {
+            // Guard against ABA if `old_idx` was concurrently rewritten while we flushed.
+            if cache.hot.get(&old_idx).is_some_and(|cur| Arc::ptr_eq(cur, &old_bytes)) {
+                cache.dirty_hot.remove(&old_idx);
+            }
+        }
+        cache.insert_hot(piece_idx, data, dirty);
     }
 
     /// Flushes any dirty ranges of an evicted staging piece to disk while holding only its
@@ -458,6 +535,7 @@ impl StreamStorage {
                 if let Some(prev) = cache.hot.remove(&piece_idx) {
                     cache.hot_bytes = cache.hot_bytes.saturating_sub(prev.len());
                     cache.hot_order.retain(|&p| p != piece_idx);
+                    cache.dirty_hot.remove(&piece_idx);
                 }
                 if cache.spilled.contains(&piece_idx) || piece_len > cache.staging_budget {
                     Lookup::Disk
@@ -678,31 +756,27 @@ impl TorrentStorage for StreamStorage {
             self.cache.lock().unwrap_or_else(PoisonError::into_inner).staging.get(&idx).map(|e| e.piece.clone());
 
         if let Some(piece_arc) = staged {
+            let mut flush_err: Option<anyhow::Error> = None;
             let mut fallback_hot: Option<Arc<[u8]>> = None;
             {
                 let guard = piece_arc.lock().unwrap_or_else(PoisonError::into_inner);
                 if !guard.spilled && !guard.data.is_empty() {
-                    // Single contiguous disk flush for the entire verified piece (with brief retry
-                    // on transient Windows sharing/AV locks). Never leak `staging_bytes` on error.
+                    // Single contiguous disk flush for the entire verified piece (with retry
+                    // on transient Windows sharing/AV locks). Never leak `staging_bytes` on error,
+                    // and never silently return Ok(()) when disk persistence fails.
                     if let Err(e) = self.flush_piece_range_with_retry(idx, 0, &guard.data) {
-                        tracing::warn!("disk flush failed for verified piece {idx}, keeping hot in RAM: {e:#}");
+                        tracing::warn!("disk flush failed for verified piece {idx}, pinning dirty in RAM: {e:#}");
                         fallback_hot = Some(Arc::from(guard.data.as_slice()));
+                        flush_err = Some(e);
                     }
                 }
             }
             // Remove from `staging` under `self.cache` lock ONLY (never lock `StagingPiece` or
             // allocate/copy multi-MB buffers while holding `self.cache`).
-            let mut already_hot = false;
             let removed = {
                 let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
                 cache.spilled.remove(&idx);
                 cache.spilling.remove(&idx);
-                if let Some(arc) = fallback_hot.take() {
-                    if !arc.is_empty() {
-                        cache.insert_hot(idx, arc);
-                        already_hot = true;
-                    }
-                }
                 cache.staging.remove(&idx).map(|entry| {
                     cache.staging_bytes = cache.staging_bytes.saturating_sub(entry.len);
                     entry.piece
@@ -710,21 +784,21 @@ impl TorrentStorage for StreamStorage {
             };
             // Drop our extra local clone so `Arc::try_unwrap` succeeds zero-copy when uncontended.
             drop(piece_arc);
-            if !already_hot {
-                if let Some(removed_arc) = removed {
-                    // Extract/copy verified bytes OUTSIDE `self.cache` lock to preserve lock ordering.
-                    let hot_data: Arc<[u8]> = match Arc::try_unwrap(removed_arc) {
-                        Ok(m) => Arc::from(m.into_inner().unwrap_or_else(PoisonError::into_inner).data),
-                        Err(shared) => {
-                            let guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
-                            Arc::from(guard.data.as_slice())
-                        }
-                    };
-                    if !hot_data.is_empty() {
-                        let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
-                        cache.insert_hot(idx, hot_data);
-                    }
+            if let Some(arc) = fallback_hot.take() {
+                self.insert_hot_safe(idx, arc, true);
+                if let Some(e) = flush_err {
+                    return Err(e);
                 }
+            } else if let Some(removed_arc) = removed {
+                // Extract/copy verified bytes OUTSIDE `self.cache` lock to preserve lock ordering.
+                let hot_data: Arc<[u8]> = match Arc::try_unwrap(removed_arc) {
+                    Ok(m) => Arc::from(m.into_inner().unwrap_or_else(PoisonError::into_inner).data),
+                    Err(shared) => {
+                        let guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
+                        Arc::from(guard.data.as_slice())
+                    }
+                };
+                self.insert_hot_safe(idx, hot_data, false);
             }
         } else {
             let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
@@ -772,7 +846,7 @@ impl TorrentStorage for StreamStorage {
 
     fn take(&self) -> anyhow::Result<Box<dyn TorrentStorage>> {
         // Flush any dirty staged/spilling pieces before handing off ownership.
-        let (pending, staging_budget, hot_budget, hot, hot_order, hot_bytes) = {
+        let (pending, staging_budget, hot_budget, hot, hot_order, hot_bytes, mut dirty_hot) = {
             let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
             let mut pending: Vec<(u32, Arc<Mutex<StagingPiece>>)> =
                 cache.staging.drain().map(|(k, e)| (k, e.piece)).collect();
@@ -784,16 +858,27 @@ impl TorrentStorage for StreamStorage {
             let hot = std::mem::take(&mut cache.hot);
             let hot_order = std::mem::take(&mut cache.hot_order);
             let hot_bytes = std::mem::take(&mut cache.hot_bytes);
-            (pending, staging_budget, hot_budget, hot, hot_order, hot_bytes)
+            let dirty_hot = std::mem::take(&mut cache.dirty_hot);
+            (pending, staging_budget, hot_budget, hot, hot_order, hot_bytes, dirty_hot)
         };
         for (idx, piece) in pending {
             self.spill_staging_piece(idx, &piece)?;
+        }
+        // Best-effort persist any dirty hot pieces during handoff; keep still-dirty ones pinned.
+        let dirty_ids: Vec<u32> = dirty_hot.iter().copied().collect();
+        for idx in dirty_ids {
+            if let Some(bytes) = hot.get(&idx) {
+                if self.flush_piece_range_with_retry(idx, 0, bytes).is_ok() {
+                    dirty_hot.remove(&idx);
+                }
+            }
         }
         let files = self.files.iter().map(LazyFile::take_clone).collect();
         let mut new_cache = PieceCache::with_budgets(staging_budget, hot_budget);
         new_cache.hot = hot;
         new_cache.hot_order = hot_order;
         new_cache.hot_bytes = hot_bytes;
+        new_cache.dirty_hot = dirty_hot;
         Ok(Box::new(StreamStorage {
             output_folder: self.output_folder.clone(),
             max_file_bytes: self.max_file_bytes,
@@ -1025,23 +1110,51 @@ mod tests {
         storage.pread_exact(0, 0, &mut out).unwrap();
         assert_eq!(out, piece0);
 
-        // 2. Simulated disk flush failure (directory blocking file creation): staging_bytes must
-        // still drop to 0 and verified bytes remain readable from hot RAM cache.
+        // 2. Simulated disk flush failure (directory blocking file creation): `on_piece_completed`
+        // must propagate the error instead of silently returning Ok(()), `staging_bytes` must still
+        // drop to 0, and verified bytes must stay pinned in `hot` + `dirty_hot` even when hot cache
+        // fills past budget (never silently evicted until disk flush succeeds!).
         let dir_fail = dir.join("fail");
         std::fs::create_dir_all(dir_fail.join("video.mkv")).unwrap(); // directory at file path -> open fails!
-        let storage_fail = make_test_storage(&dir_fail, 2, PL, (2 * PL) as usize);
+        let storage_fail = make_test_storage(&dir_fail, 5, PL, (2 * PL) as usize);
         let piece1: Vec<u8> = (0..PL).map(|i| ((i * 7) % 251) as u8).collect();
         storage_fail.pwrite_all(0, 0, &piece1).unwrap();
         let valid_f0 = storage_fail.lengths.validate_piece_index(0).unwrap();
-        storage_fail.on_piece_completed(valid_f0).unwrap();
+        assert!(
+            storage_fail.on_piece_completed(valid_f0).is_err(),
+            "on_piece_completed must fail when disk persistence fails"
+        );
         {
             let cache = storage_fail.cache.lock().unwrap();
             assert_eq!(cache.staging_bytes, 0, "staging_bytes must not leak on flush failure");
-            assert!(cache.hot.contains_key(&0), "piece must stay hot in RAM when disk flush fails");
+            assert!(cache.hot.contains_key(&0), "piece must stay pinned hot in RAM when disk flush fails");
+            assert!(cache.dirty_hot.contains(&0), "unflushed piece must be marked dirty_hot");
+        }
+        // Filling hot past hot_budget (2 * PL) with more pieces must NOT evict dirty piece 0!
+        for idx in 1..4u32 {
+            let data = vec![(idx as u8) * 17; PL as usize];
+            storage_fail.insert_hot_safe(idx, Arc::from(data), false);
+        }
+        {
+            let cache = storage_fail.cache.lock().unwrap();
+            assert!(cache.hot.contains_key(&0), "dirty piece 0 must never be evicted while unflushed");
+            assert!(cache.dirty_hot.contains(&0));
         }
         let mut out2 = vec![0u8; PL as usize];
         storage_fail.pread_exact(0, 0, &mut out2).unwrap();
         assert_eq!(out2, piece1);
+
+        // Once the disk obstacle clears, inserting another piece flushes piece 0 to disk and
+        // clears its dirty flag so it can be evicted safely without losing bytes.
+        std::fs::remove_dir(dir_fail.join("video.mkv")).unwrap();
+        storage_fail.insert_hot_safe(4, Arc::from(vec![0x55; PL as usize]), false);
+        {
+            let cache = storage_fail.cache.lock().unwrap();
+            assert!(!cache.dirty_hot.contains(&0), "piece 0 should have flushed to disk once unblocked");
+        }
+        let mut out3 = vec![0u8; PL as usize];
+        storage_fail.pread_exact(0, 0, &mut out3).unwrap();
+        assert_eq!(out3, piece1);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

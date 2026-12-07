@@ -1,5 +1,5 @@
 export type HorizonVariant = "hero" | "stage" | "cta" | "header" | "quiet";
-export type HorizonPoles = "spectrum" | "violet" | "cool" | "warm";
+export type HorizonPoles = "spectrum" | "violet";
 
 export type HorizonFieldProps = {
   variant: HorizonVariant;
@@ -12,8 +12,6 @@ export type HorizonFieldProps = {
 const FIELD_PHOTOS: Record<HorizonPoles, string> = {
   spectrum: "/fields/bg-spectrum.webp",
   violet: "/fields/bg-violet.webp",
-  cool: "/fields/bg-cool.webp",
-  warm: "/fields/bg-warm.webp",
 };
 
 const DEFAULT_POLES: Record<HorizonVariant, HorizonPoles> = {

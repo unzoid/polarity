@@ -1,5 +1,10 @@
-import { describe, expect, test } from "bun:test";
-import { keepScreenOn, leaveApp, setImmersive, setPlayerCursorHidden } from "../src/lib/platform/back";
+import { afterEach, describe, expect, jest, test } from "bun:test";
+import { KEEP_AWAKE_RELEASE_GRACE_MS, keepScreenOn, leaveApp, resetKeepScreenOn, setImmersive, setPlayerCursorHidden } from "../src/lib/platform/back";
+
+afterEach(() => {
+  jest.useRealTimers();
+  resetKeepScreenOn();
+});
 
 describe("leaving the app at the root (Android Back)", () => {
   test("the activity goes to the background through the bridge; the process isn't ended", async () => {
@@ -68,5 +73,43 @@ describe("window changes go to the app's own message channel when the shell has 
     expect(posted).toEqual(["leave", "immersive:on", "immersive:off"]);
     expect(interfaceCalls).toEqual([]);
     expect(quit).toBe(0);
+  });
+});
+
+describe("desktop/macOS keepScreenOn refcounting and release grace", () => {
+  test("sends player_keep_awake via native bridge, refcounts overlapping callers, and cancels release across remount grace", async () => {
+    jest.useFakeTimers();
+    const sent: [string, { on: boolean }][] = [];
+    const send = async (command: string, args: { on: boolean }) => void sent.push([command, args]);
+
+    // First acquire sends on:true immediately; nested acquire increments refcount without duplicate IPC.
+    keepScreenOn(true, {}, send);
+    keepScreenOn(true, {}, send);
+    expect(sent).toEqual([["player_keep_awake", { on: true }]]);
+
+    // Dropping one of two refs does not release even after grace expires.
+    keepScreenOn(false, {}, send);
+    jest.advanceTimersByTime(KEEP_AWAKE_RELEASE_GRACE_MS + 50);
+    expect(sent).toEqual([["player_keep_awake", { on: true }]]);
+
+    // Episode-switch remount: release last ref then re-acquire within grace -> never drops assertion!
+    keepScreenOn(false, {}, send);
+    jest.advanceTimersByTime(Math.floor(KEEP_AWAKE_RELEASE_GRACE_MS / 2));
+    keepScreenOn(true, {}, send);
+    jest.advanceTimersByTime(KEEP_AWAKE_RELEASE_GRACE_MS + 50);
+    expect(sent).toEqual([["player_keep_awake", { on: true }]]);
+
+    // Final release emits on:false only after KEEP_AWAKE_RELEASE_GRACE_MS.
+    keepScreenOn(false, {}, send);
+    jest.advanceTimersByTime(KEEP_AWAKE_RELEASE_GRACE_MS - 10);
+    expect(sent).toEqual([["player_keep_awake", { on: true }]]);
+    jest.advanceTimersByTime(20);
+    expect(sent).toEqual([["player_keep_awake", { on: true }], ["player_keep_awake", { on: false }]]);
+  });
+
+  test("logs rejected player_keep_awake IPC without throwing", async () => {
+    const failing = () => Promise.reject(new Error("power assertion failed"));
+    expect(() => keepScreenOn(true, {}, failing)).not.toThrow();
+    await Promise.resolve();
   });
 });

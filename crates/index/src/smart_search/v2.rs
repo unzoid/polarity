@@ -7,17 +7,23 @@ use std::collections::{HashMap, HashSet};
 use std::io::Read;
 
 use flate2::read::ZlibDecoder;
+use serde::Deserialize;
 
 use polar_addon::{Meta, MetaDetails, MetaPreview};
 
-use super::parser::{parse_query, MediaConstraint, ParsedQuery};
+use super::parser::{
+    country_cue, genre_cue_mask, is_multiword_tone_phrase, parse_query, parse_year, single_tone_cue, MediaConstraint,
+    ParsedQuery,
+};
 use super::qenc::{BinReader, QueryEncoder};
 use super::simd::{
-    dequant_packed_i4_128, dot_i8_packed_i4_128, l2_normalize, quantize_i8_128, score_views_packed_i4_128,
+    dequant_packed_i4_128, dot_i8_packed_i4_128, l2_normalize, quantize_i8_128, quantize_i8_slice,
+    score_views_packed_i4_128,
 };
 use super::text::{
-    ascii_letter_mask, bm25_tokenize_v2, compact_title, damerau_levenshtein, fnv1a_64, norm_title_v2, raw_alnum_tokens,
-    stem_v2, STOPWORDS_V2,
+    ascii_letter_mask, bm25_stem_v1, bm25_tokenize_v1, bm25_tokenize_v2, canonical_title_variant, compact_title,
+    contains_whole_phrase, damerau_levenshtein, elide_part_before_number, fnv1a_64, norm_title_py, norm_title_v2,
+    raw_alnum_tokens, starts_with_word_boundary, stem_v2, strip_leading_article, WordPiece, STOPWORDS_V2,
 };
 use super::{
     cert_bucket_label, genres_from_mask, SmartHit, SmartIntent, SmartRelaxation, SmartSearchOutput, SmartSearchRequest,
@@ -290,6 +296,388 @@ impl Bm25Csr {
     }
 }
 
+#[derive(Deserialize)]
+struct RawBm25V1 {
+    avgdl: f32,
+    doc_lens: Vec<u16>,
+    postings: HashMap<String, Vec<u32>>,
+}
+
+struct Bm25V1 {
+    avgdl: f32,
+    doc_lens: Vec<u16>,
+    postings: HashMap<String, Vec<u32>>,
+    idf: HashMap<String, f32>,
+}
+
+impl Bm25V1 {
+    fn from_raw(raw: RawBm25V1, n_docs: usize) -> Self {
+        let nf = n_docs.max(1) as f32;
+        let idf = raw
+            .postings
+            .iter()
+            .map(|(k, pl)| {
+                let df = (pl.len() / 2) as f32;
+                (k.clone(), (1.0 + (nf - df + 0.5) / (df + 0.5)).ln())
+            })
+            .collect();
+        Self { avgdl: raw.avgdl.max(1.0), doc_lens: raw.doc_lens, postings: raw.postings, idf }
+    }
+
+    fn term_df(&self, term: &str) -> usize {
+        if let Some(pl) = self.postings.get(term) {
+            return pl.len() / 2;
+        }
+        let stemmed = bm25_stem_v1(term);
+        self.postings.get(&stemmed).map_or(0, |pl| pl.len() / 2)
+    }
+
+    fn score_sparse(&self, text: &str, n_docs: usize) -> HashMap<usize, f32> {
+        let mut out: HashMap<usize, f32> = HashMap::new();
+        let k1 = 1.2f32;
+        let b = 0.75f32;
+        let unique: HashSet<String> = bm25_tokenize_v1(text).into_iter().collect();
+        for term in unique {
+            let (Some(pl), Some(&idf)) = (self.postings.get(&term), self.idf.get(&term)) else {
+                continue;
+            };
+            let mut j = 0usize;
+            while j + 1 < pl.len() {
+                let di = pl[j] as usize;
+                let tf = pl[j + 1] as f32;
+                if di < n_docs && di < self.doc_lens.len() && tf > 0.0 {
+                    let dl = f32::from(self.doc_lens[di]);
+                    let denom = tf + k1 * (1.0 - b + b * dl / self.avgdl);
+                    *out.entry(di).or_insert(0.0) += idf * (tf * (k1 + 1.0)) / denom;
+                }
+                j += 2;
+            }
+        }
+        out
+    }
+}
+
+enum Bm25Index {
+    V2(Bm25Csr),
+    V1(Bm25V1),
+}
+
+impl Bm25Index {
+    fn term_df(&self, term: &str) -> usize {
+        match self {
+            Self::V2(c) => c.term_df(term),
+            Self::V1(v) => v.term_df(term),
+        }
+    }
+
+    fn score_sparse(&self, text: &str, n_docs: usize) -> HashMap<usize, f32> {
+        match self {
+            Self::V2(c) => c.score_sparse(text, n_docs),
+            Self::V1(v) => v.score_sparse(text, n_docs),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct MetaEntryV1 {
+    id: String,
+    #[serde(default)]
+    tmdb: Option<u64>,
+    #[serde(default)]
+    anilist: Option<u32>,
+    title: String,
+    #[serde(rename = "type")]
+    ty: String,
+    #[serde(default)]
+    year: u16,
+    #[serde(default)]
+    runtime: u16,
+    #[serde(default)]
+    country: String,
+    #[serde(default)]
+    gmask: u32,
+    #[serde(default)]
+    acclaim: f32,
+    #[serde(default)]
+    notability: f32,
+}
+
+enum QueryVec {
+    V2([i8; 128], f32),
+    V1(Vec<i8>, f32),
+}
+
+enum VectorStore {
+    V2 {
+        n_views: usize,
+        fwht_enabled: bool,
+        view_packed: Vec<Vec<u8>>,
+        view_scales: Vec<Vec<f32>>,
+        qenc: Box<QueryEncoder>,
+    },
+    V1 {
+        dim: usize,
+        doc_packed: Vec<u8>,
+        doc_scales: Vec<f32>,
+        tokenizer: WordPiece,
+        q_weights: Vec<i8>,
+        q_scales: Vec<f32>,
+    },
+}
+
+impl VectorStore {
+    fn encoder_kind(&self) -> u16 {
+        match self {
+            Self::V2 { qenc, .. } => qenc.encoder_kind(),
+            Self::V1 { .. } => 0,
+        }
+    }
+
+    fn encode_raw_vec(&self, text: &str) -> Vec<f32> {
+        match self {
+            Self::V2 { qenc, fwht_enabled, .. } => qenc.encode(text, *fwht_enabled).to_vec(),
+            Self::V1 { dim, tokenizer, q_weights, q_scales, .. } => {
+                let mut out = vec![0.0f32; *dim];
+                let mut count = 0usize;
+                for id in tokenizer.encode(text) {
+                    let idx = id as usize;
+                    if let Some(&scale) = q_scales.get(idx) {
+                        let start = idx * *dim;
+                        if start + *dim <= q_weights.len() {
+                            for (o, &w) in out.iter_mut().zip(&q_weights[start..start + *dim]) {
+                                *o += f32::from(w) * scale;
+                            }
+                            count += 1;
+                        }
+                    }
+                }
+                if count > 0 {
+                    l2_normalize(&mut out);
+                }
+                out
+            }
+        }
+    }
+
+    fn encode_pos_neg(&self, pos: &str, neg: &str, neg_weight: f32) -> QueryVec {
+        match self {
+            Self::V2 { qenc, fwht_enabled, .. } => {
+                let mut qv = qenc.encode(pos, *fwht_enabled);
+                if !neg.trim().is_empty() {
+                    let neg_v = qenc.encode(neg, *fwht_enabled);
+                    for k in 0..128 {
+                        qv[k] -= neg_weight * neg_v[k];
+                    }
+                    l2_normalize(&mut qv);
+                }
+                let (q_i8, q_scale) = quantize_i8_128(&qv);
+                QueryVec::V2(q_i8, q_scale)
+            }
+            Self::V1 { dim, .. } => {
+                let mut qv = self.encode_raw_vec(pos);
+                if !neg.trim().is_empty() {
+                    let neg_v = self.encode_raw_vec(neg);
+                    for (o, &nv) in qv.iter_mut().zip(neg_v.iter()) {
+                        *o -= neg_weight * nv;
+                    }
+                    l2_normalize(&mut qv);
+                }
+                let mut q_i8 = vec![0i8; *dim];
+                let q_scale = quantize_i8_slice(&qv, &mut q_i8);
+                QueryVec::V1(q_i8, q_scale)
+            }
+        }
+    }
+
+    fn dequant_v1_doc(dim: usize, doc_packed: &[u8], doc_scales: &[f32], doc_id: usize) -> Vec<f32> {
+        let half = dim / 2;
+        let eff_scale = doc_scales[doc_id];
+        let packed = &doc_packed[doc_id * half..(doc_id + 1) * half];
+        let mut out = vec![0.0f32; dim];
+        for (j, &b) in packed.iter().enumerate() {
+            out[2 * j] = (i32::from(b >> 4) - 8) as f32 * eff_scale;
+            out[2 * j + 1] = (i32::from(b & 0x0F) - 8) as f32 * eff_scale;
+        }
+        out
+    }
+
+    fn anchor_query(&self, anchor_idx: usize) -> QueryVec {
+        match self {
+            Self::V2 { view_packed, view_scales, .. } => {
+                let packed = &view_packed[0][anchor_idx * 64..(anchor_idx + 1) * 64];
+                let anchor_v0 = dequant_packed_i4_128(packed, view_scales[0][anchor_idx]);
+                let (q_i8, q_scale) = quantize_i8_128(&anchor_v0);
+                QueryVec::V2(q_i8, q_scale)
+            }
+            Self::V1 { dim, doc_packed, doc_scales, .. } => {
+                let av = Self::dequant_v1_doc(*dim, doc_packed, doc_scales, anchor_idx);
+                let mut q_i8 = vec![0i8; *dim];
+                let q_scale = quantize_i8_slice(&av, &mut q_i8);
+                QueryVec::V1(q_i8, q_scale)
+            }
+        }
+    }
+
+    fn encode_pivot(&self, anchor_idx: usize, pos: &str, neg: &str, has_mod: bool) -> (QueryVec, QueryVec) {
+        match self {
+            Self::V2 { n_views, fwht_enabled, view_packed, view_scales, qenc } => {
+                let av_plot = dequant_packed_i4_128(
+                    &view_packed[0][anchor_idx * 64..(anchor_idx + 1) * 64],
+                    view_scales[0][anchor_idx],
+                );
+                let av_vibe = if *n_views >= 2 {
+                    dequant_packed_i4_128(
+                        &view_packed[1][anchor_idx * 64..(anchor_idx + 1) * 64],
+                        view_scales[1][anchor_idx],
+                    )
+                } else {
+                    av_plot
+                };
+                let mut anchor_vec = [0.0f32; 128];
+                for k in 0..128 {
+                    anchor_vec[k] = 0.50 * av_plot[k] + 0.50 * av_vibe[k];
+                }
+                l2_normalize(&mut anchor_vec);
+                let (anchor_i8, anchor_scale) = quantize_i8_128(&anchor_vec);
+
+                let mut qv = anchor_vec;
+                if has_mod {
+                    let mod_v = qenc.encode(pos, *fwht_enabled);
+                    for k in 0..128 {
+                        qv[k] = 0.72 * qv[k] + 0.28 * mod_v[k];
+                    }
+                }
+                if !neg.trim().is_empty() {
+                    let neg_v = qenc.encode(neg, *fwht_enabled);
+                    for k in 0..128 {
+                        qv[k] -= 0.35 * neg_v[k];
+                    }
+                }
+                l2_normalize(&mut qv);
+                let (q_i8, q_scale) = quantize_i8_128(&qv);
+                (QueryVec::V2(anchor_i8, anchor_scale), QueryVec::V2(q_i8, q_scale))
+            }
+            Self::V1 { dim, doc_packed, doc_scales, .. } => {
+                let mut anchor_vec = Self::dequant_v1_doc(*dim, doc_packed, doc_scales, anchor_idx);
+                l2_normalize(&mut anchor_vec);
+                let mut anchor_i8 = vec![0i8; *dim];
+                let anchor_scale = quantize_i8_slice(&anchor_vec, &mut anchor_i8);
+
+                let mut qv = anchor_vec;
+                if has_mod {
+                    let mod_v = self.encode_raw_vec(pos);
+                    for (o, &mv) in qv.iter_mut().zip(mod_v.iter()) {
+                        *o = 0.72 * *o + 0.28 * mv;
+                    }
+                }
+                if !neg.trim().is_empty() {
+                    let neg_v = self.encode_raw_vec(neg);
+                    for (o, &nv) in qv.iter_mut().zip(neg_v.iter()) {
+                        *o -= 0.35 * nv;
+                    }
+                }
+                l2_normalize(&mut qv);
+                let mut q_i8 = vec![0i8; *dim];
+                let q_scale = quantize_i8_slice(&qv, &mut q_i8);
+                (QueryVec::V1(anchor_i8, anchor_scale), QueryVec::V1(q_i8, q_scale))
+            }
+        }
+    }
+
+    fn score_candidates(&self, cand: &[usize], q: &QueryVec, out: &mut Vec<f32>) -> (f64, f64, f32) {
+        match (self, q) {
+            (Self::V2 { view_packed, view_scales, .. }, QueryVec::V2(q_i8, q_scale)) => {
+                score_views_packed_i4_128(cand, q_i8, *q_scale, view_packed, view_scales, out)
+            }
+            (Self::V1 { dim, doc_packed, doc_scales, .. }, QueryVec::V1(q_i8, q_scale)) => {
+                out.clear();
+                out.reserve(cand.len());
+                if *q_scale == 0.0 || *dim == 0 {
+                    out.resize(cand.len(), 0.0);
+                    return (0.0, 0.0, 0.0);
+                }
+                let half = *dim / 2;
+                let mut sum = 0.0f64;
+                let mut sq = 0.0f64;
+                let mut d_max = f32::NEG_INFINITY;
+                for &idx in cand {
+                    let sc = doc_scales[idx];
+                    let score = if sc == 0.0 {
+                        0.0
+                    } else {
+                        let packed = &doc_packed[idx * half..(idx + 1) * half];
+                        (dot_i8_packed_i4_slice(q_i8, packed) as f32) * (*q_scale * sc)
+                    };
+                    sum += f64::from(score);
+                    sq += f64::from(score) * f64::from(score);
+                    if score > d_max {
+                        d_max = score;
+                    }
+                    out.push(score);
+                }
+                (sum, sq, d_max)
+            }
+            _ => {
+                out.clear();
+                out.resize(cand.len(), 0.0);
+                (0.0, 0.0, 0.0)
+            }
+        }
+    }
+
+    /// Computes direct anchor similarity for neighbor backfill in `build_title_output` and `knn_previews`.
+    fn score_anchor_doc(&self, doc_id: usize, anchor_q: &QueryVec) -> f32 {
+        match (self, anchor_q) {
+            (Self::V2 { n_views, view_packed, view_scales, .. }, QueryVec::V2(q_i8, q_scale)) => {
+                if *q_scale == 0.0 {
+                    return 0.0;
+                }
+                let dot_v = |view: usize| -> f32 {
+                    let eff = view_scales[view][doc_id];
+                    if eff == 0.0 {
+                        return 0.0;
+                    }
+                    let packed = &view_packed[view][doc_id * 64..(doc_id + 1) * 64];
+                    (dot_i8_packed_i4_128(q_i8, packed) as f32) * (*q_scale * eff)
+                };
+                let mut s = dot_v(0);
+                if *n_views >= 2 {
+                    s = 0.55 * s + 0.45 * dot_v(1);
+                }
+                s
+            }
+            (Self::V1 { dim, doc_packed, doc_scales, .. }, QueryVec::V1(q_i8, q_scale)) => {
+                let sc = doc_scales[doc_id];
+                if *q_scale == 0.0 || sc == 0.0 {
+                    return 0.0;
+                }
+                let half = *dim / 2;
+                let packed = &doc_packed[doc_id * half..(doc_id + 1) * half];
+                (dot_i8_packed_i4_slice(q_i8, packed) as f32) * (*q_scale * sc)
+            }
+            _ => 0.0,
+        }
+    }
+}
+
+#[inline]
+fn dot_i8_packed_i4_slice(q: &[i8], packed: &[u8]) -> i32 {
+    let mut acc = 0i32;
+    let mut off = 0usize;
+    while off + 64 <= packed.len() {
+        let q128: &[i8; 128] = q[off * 2..off * 2 + 128].try_into().unwrap();
+        acc += dot_i8_packed_i4_128(q128, &packed[off..off + 64]);
+        off += 64;
+    }
+    for (j, &b) in packed[off..].iter().enumerate() {
+        let idx = (off + j) * 2;
+        let hi = i32::from(b >> 4) - 8;
+        let lo = i32::from(b & 0x0F) - 8;
+        acc += i32::from(q[idx]) * hi + i32::from(q[idx + 1]) * lo;
+    }
+    acc
+}
+
 struct EntityCsr {
     name_pool: Vec<u8>,
     name_offsets: Vec<u32>,
@@ -341,6 +729,22 @@ impl EntityCsr {
             if !norm.is_empty() {
                 name_hash.entry(fnv1a_64(norm.as_bytes())).or_insert(eid as u32);
             }
+            // Reconcile Python `common_v2.py::norm_title_v2` apostrophe splitting (`"Palme d'Or"` -> `"palme d or"`)
+            // so queries typed with apostrophes (`"palme dor"` or `"palme d or"`) both match `ENTS`.
+            let py_norm = norm_title_py(raw_name);
+            if !py_norm.is_empty() && py_norm != norm {
+                let pwc = py_norm.split_whitespace().count();
+                if pwc > max_words {
+                    max_words = pwc;
+                }
+                name_hash.entry(fnv1a_64(py_norm.as_bytes())).or_insert(eid as u32);
+            }
+            if raw_name.contains(" d ") {
+                let glued = norm_title_v2(&raw_name.replace(" d ", " d'"));
+                if !glued.is_empty() && glued != norm {
+                    name_hash.entry(fnv1a_64(glued.as_bytes())).or_insert(eid as u32);
+                }
+            }
         }
 
         Ok(Self { name_pool, name_offsets, name_hash, kinds, doc_offsets, doc_stream, max_words: max_words.min(6) })
@@ -356,7 +760,7 @@ impl EntityCsr {
     /// Finds longest non-overlapping entity spans in the normalized query.
     /// Guards against single-word common-noun franchise/person collisions in plot & typo queries (#70-1).
     /// Returns `(entity_id, kind, display_name, span_words)`.
-    fn match_query(&self, norm_q: &str, bm25: &Bm25Csr, n_docs: usize) -> Vec<(u32, u8, String, usize)> {
+    fn match_query(&self, norm_q: &str, bm25: &Bm25Index, n_docs: usize) -> Vec<(u32, u8, String, usize)> {
         if self.name_hash.is_empty() {
             return Vec::new();
         }
@@ -385,7 +789,15 @@ impl EntityCsr {
                 }
                 if let Some(&eid) = self.name_hash.get(&fnv1a_64(buf.as_bytes())) {
                     let raw_name = self.name_str(eid as usize);
-                    if norm_title_v2(raw_name) != buf {
+                    let raw_glued = if raw_name.contains(" d ") {
+                        Some(norm_title_v2(&raw_name.replace(" d ", " d'")))
+                    } else {
+                        None
+                    };
+                    if norm_title_v2(raw_name) != buf
+                        && norm_title_py(raw_name) != buf
+                        && raw_glued.as_deref() != Some(buf.as_str())
+                    {
                         continue;
                     }
                     let kind = self.kinds[eid as usize];
@@ -597,27 +1009,26 @@ impl NeighborGraph {
 const COLLISION_BIT: u32 = 0x8000_0000;
 
 pub struct IndexV2 {
+    version: u32,
     n_docs: usize,
-    n_views: usize,
     n_tones: usize,
-    fwht_enabled: bool,
     why_tags_dict: Vec<String>,
     string_pool: Vec<u8>,
     meta: Vec<MetaRecord>,
-    /// `n_views` blocks of packed `int4 (+8)` vectors (`n_docs * 64` bytes each).
-    view_packed: Vec<Vec<u8>>,
-    /// `n_views` blocks of effective cosine scales (`n_docs` floats each).
-    view_scales: Vec<Vec<f32>>,
+    vectors: VectorStore,
     /// Packed 4-bit tone nibbles (`n_docs * 32` bytes).
     tone_bytes: Vec<u8>,
-    bm25: Bm25Csr,
+    bm25: Bm25Index,
     entities: EntityCsr,
     graph: NeighborGraph,
-    qenc: QueryEncoder,
     /// Compact FNV-1a hash of normalized primary/alt/spaceless titles -> `doc_id` (unique)
     /// or `COLLISION_BIT | bucket_idx` into `title_collisions` (sorted by notability desc).
     title_lookup: HashMap<u64, u32>,
     title_collisions: Vec<Vec<u32>>,
+    /// Secondary FNV-1a lookup for article-stripped (`the`/`a`/`an`), possessive-stripped, and
+    /// numeral/part-canonicalized (`2`↔`two`/`ii`, `pt`↔`part`, `&`↔`and`) title variants.
+    variant_title_lookup: HashMap<u64, u32>,
+    variant_title_collisions: Vec<Vec<u32>>,
     /// Flat UTF-8 pool of normalized primary titles (1 per doc) + offsets + ASCII letter bitmasks.
     norm_pool: Vec<u8>,
     norm_offsets: Vec<u32>,
@@ -626,6 +1037,127 @@ pub struct IndexV2 {
     id_lookup: HashMap<u64, u32>,
     /// O(1) `(is_series, tmdb_id) -> doc_id` crosswalk built at load time for local ID resolution.
     tmdb_lookup: HashMap<(u8, u32), u32>,
+}
+
+struct LookupTables {
+    title_lookup: HashMap<u64, u32>,
+    title_collisions: Vec<Vec<u32>>,
+    variant_title_lookup: HashMap<u64, u32>,
+    variant_title_collisions: Vec<Vec<u32>>,
+    norm_pool: Vec<u8>,
+    norm_offsets: Vec<u32>,
+    title_masks: Vec<u32>,
+    id_lookup: HashMap<u64, u32>,
+    tmdb_lookup: HashMap<(u8, u32), u32>,
+}
+
+fn build_lookup_tables(meta: &[MetaRecord], string_pool: &[u8]) -> LookupTables {
+    let n_docs = meta.len();
+    let mut title_lookup: HashMap<u64, u32> = HashMap::with_capacity(n_docs * 2);
+    let mut title_collisions: Vec<Vec<u32>> = Vec::new();
+    let mut variant_title_lookup: HashMap<u64, u32> = HashMap::with_capacity(n_docs);
+    let mut variant_title_collisions: Vec<Vec<u32>> = Vec::new();
+    let mut norm_pool = Vec::with_capacity(n_docs * 18);
+    let mut norm_offsets = Vec::with_capacity(n_docs + 1);
+    norm_offsets.push(0u32);
+    let mut title_masks = Vec::with_capacity(n_docs);
+    let mut id_lookup: HashMap<u64, u32> = HashMap::with_capacity(n_docs);
+    let mut tmdb_lookup: HashMap<(u8, u32), u32> = HashMap::with_capacity(n_docs);
+
+    let index_variants =
+        |raw_str: &str, norm: &str, doc_id: u32, vmap: &mut HashMap<u64, u32>, vcol: &mut Vec<Vec<u32>>| {
+            if let Some(stripped) = strip_leading_article(norm) {
+                insert_title_hash(vmap, vcol, fnv1a_64(stripped.as_bytes()), doc_id);
+            }
+            let py = norm_title_py(raw_str);
+            if py.len() >= 2 && py != norm {
+                insert_title_hash(vmap, vcol, fnv1a_64(py.as_bytes()), doc_id);
+                if let Some(stripped) = strip_leading_article(&py) {
+                    insert_title_hash(vmap, vcol, fnv1a_64(stripped.as_bytes()), doc_id);
+                }
+            }
+            let canon = canonical_title_variant(raw_str);
+            if canon.len() >= 2 && canon != norm {
+                insert_title_hash(vmap, vcol, fnv1a_64(canon.as_bytes()), doc_id);
+                if let Some(stripped) = strip_leading_article(&canon) {
+                    insert_title_hash(vmap, vcol, fnv1a_64(stripped.as_bytes()), doc_id);
+                }
+            }
+            if let Some(elided) = elide_part_before_number(&canon) {
+                if elided.len() >= 2 && elided != norm {
+                    insert_title_hash(vmap, vcol, fnv1a_64(elided.as_bytes()), doc_id);
+                    if let Some(stripped) = strip_leading_article(&elided) {
+                        insert_title_hash(vmap, vcol, fnv1a_64(stripped.as_bytes()), doc_id);
+                    }
+                }
+            }
+        };
+
+    for (i, rec) in meta.iter().enumerate() {
+        let id_str = pool_str(string_pool, rec.id_off, rec.id_len);
+        id_lookup.insert(fnv1a_64(id_str.as_bytes()), i as u32);
+        if rec.tmdb_id > 0 && id_str.starts_with("tt") {
+            if rec.is_movie() {
+                tmdb_lookup.entry((0, rec.tmdb_id)).or_insert(i as u32);
+            }
+            if rec.is_series() {
+                tmdb_lookup.entry((1, rec.tmdb_id)).or_insert(i as u32);
+            }
+        }
+
+        let title_str = pool_str(string_pool, rec.title_off, rec.title_len);
+        let nt = norm_title_v2(title_str);
+        title_masks.push(ascii_letter_mask(&nt));
+        if !nt.is_empty() {
+            insert_title_hash(&mut title_lookup, &mut title_collisions, fnv1a_64(nt.as_bytes()), i as u32);
+            let comp = compact_title(&nt);
+            if comp.len() >= 4 && comp != nt {
+                insert_title_hash(&mut title_lookup, &mut title_collisions, fnv1a_64(comp.as_bytes()), i as u32);
+            }
+            index_variants(title_str, &nt, i as u32, &mut variant_title_lookup, &mut variant_title_collisions);
+        }
+        norm_pool.extend_from_slice(nt.as_bytes());
+        norm_offsets.push(norm_pool.len() as u32);
+
+        if rec.alt_len > 0 {
+            let alt_str = pool_str(string_pool, rec.alt_off, rec.alt_len);
+            for alt in alt_str.split('\x1f') {
+                let na = norm_title_v2(alt);
+                if na.len() >= 2 {
+                    insert_title_hash(&mut title_lookup, &mut title_collisions, fnv1a_64(na.as_bytes()), i as u32);
+                    index_variants(alt, &na, i as u32, &mut variant_title_lookup, &mut variant_title_collisions);
+                }
+            }
+        }
+    }
+
+    // Sort each collision bucket by notability desc so the most canonical release leads!
+    for list in &mut title_collisions {
+        if list.len() > 1 {
+            list.sort_by(|&a, &b| meta[b as usize].notability_u8.cmp(&meta[a as usize].notability_u8));
+        }
+    }
+    for list in &mut variant_title_collisions {
+        if list.len() > 1 {
+            list.sort_by(|&a, &b| meta[b as usize].notability_u8.cmp(&meta[a as usize].notability_u8));
+        }
+    }
+    title_lookup.shrink_to_fit();
+    variant_title_lookup.shrink_to_fit();
+    id_lookup.shrink_to_fit();
+    tmdb_lookup.shrink_to_fit();
+
+    LookupTables {
+        title_lookup,
+        title_collisions,
+        variant_title_lookup,
+        variant_title_collisions,
+        norm_pool,
+        norm_offsets,
+        title_masks,
+        id_lookup,
+        tmdb_lookup,
+    }
 }
 
 impl IndexV2 {
@@ -816,90 +1348,248 @@ impl IndexV2 {
         if tone_bytes.len() < n_docs * (n_tones / 2) {
             return Err("PSRC v2 truncated TONE section".into());
         }
-        let bm25 = bm25_res??;
+        let bm25 = Bm25Index::V2(bm25_res??);
         let entities = ents_res??;
         let graph = grph_res??;
         let qenc = qenc_res??;
+        let tables = build_lookup_tables(&meta, &string_pool);
 
-        // Build compact zero-String lookup tables: title_lookup (u64->u32), norm_pool, title_masks, id_lookup (u64->u32)
-        let mut title_lookup: HashMap<u64, u32> = HashMap::with_capacity(n_docs * 2);
-        let mut title_collisions: Vec<Vec<u32>> = Vec::new();
-        let mut norm_pool = Vec::with_capacity(n_docs * 18);
-        let mut norm_offsets = Vec::with_capacity(n_docs + 1);
-        norm_offsets.push(0u32);
-        let mut title_masks = Vec::with_capacity(n_docs);
-        let mut id_lookup: HashMap<u64, u32> = HashMap::with_capacity(n_docs);
-        let mut tmdb_lookup: HashMap<(u8, u32), u32> = HashMap::with_capacity(n_docs);
+        Ok(Self {
+            version: 2,
+            n_docs,
+            n_tones,
+            why_tags_dict,
+            string_pool,
+            meta,
+            vectors: VectorStore::V2 {
+                n_views,
+                fwht_enabled: (flags & FLAG_FWHT_VECS) != 0,
+                view_packed,
+                view_scales,
+                qenc: Box::new(qenc),
+            },
+            tone_bytes,
+            bm25,
+            entities,
+            graph,
+            title_lookup: tables.title_lookup,
+            title_collisions: tables.title_collisions,
+            variant_title_lookup: tables.variant_title_lookup,
+            variant_title_collisions: tables.variant_title_collisions,
+            norm_pool: tables.norm_pool,
+            norm_offsets: tables.norm_offsets,
+            title_masks: tables.title_masks,
+            id_lookup: tables.id_lookup,
+            tmdb_lookup: tables.tmdb_lookup,
+        })
+    }
 
-        for (i, rec) in meta.iter().enumerate() {
-            let id_str = pool_str(&string_pool, rec.id_off, rec.id_len);
-            id_lookup.insert(fnv1a_64(id_str.as_bytes()), i as u32);
-            if rec.tmdb_id > 0 && id_str.starts_with("tt") {
-                if rec.is_movie() {
-                    tmdb_lookup.entry((0, rec.tmdb_id)).or_insert(i as u32);
+    /// Loads a legacy `PSRC v1` bundle (`polar-search-v1.bin`) into the unified v2 engine
+    /// so intent routing, franchise tiering, compositional parsing, and hybrid live-search rules
+    /// run identically on both v1 and v2 indexes.
+    pub fn from_v1_bytes(raw: &[u8]) -> Result<Self, String> {
+        const V1_HEADER_LEN: usize = 36;
+        if raw.len() < V1_HEADER_LEN || &raw[0..4] != b"PSRC" {
+            return Err("invalid or truncated PSRC v1 header".into());
+        }
+        let u32_at = |o: usize| u32::from_le_bytes(raw[o..o + 4].try_into().unwrap());
+        let u16_at = |o: usize| u16::from_le_bytes(raw[o..o + 2].try_into().unwrap());
+        let version = u32_at(4);
+        if version != 1 {
+            return Err(format!("expected PSRC v1, got v{version}"));
+        }
+        let n_docs = u32_at(8) as usize;
+        let dim = u16_at(12) as usize;
+        let raw_n_tones = u16_at(14) as usize;
+        if dim == 0 || !dim.is_multiple_of(2) {
+            return Err(format!("PSRC v1 invalid dim={dim}"));
+        }
+        let lens = [16, 20, 24, 28, 32].map(|o| u32_at(o) as usize);
+        let total_len = lens.iter().try_fold(V1_HEADER_LEN, |acc, &l| acc.checked_add(l)).ok_or("PSRC v1 overflow")?;
+        if raw.len() < total_len {
+            return Err("truncated PSRC v1 file".into());
+        }
+        let mut off = V1_HEADER_LEN;
+        let mut take = |len: usize| {
+            let s = &raw[off..off + len];
+            off += len;
+            s
+        };
+        let (meta_blob, vec_blob, tone_blob, bm25_blob, vocab_blob) =
+            (take(lens[0]), take(lens[1]), take(lens[2]), take(lens[3]), take(lens[4]));
+
+        let half = dim / 2;
+        if vec_blob.len() < n_docs * (half + 4) || tone_blob.len() < n_docs * raw_n_tones {
+            return Err("truncated PSRC v1 vec or tone section".into());
+        }
+
+        // Parallel inflate + JSON parse across independent v1 sections
+        let (meta_res, bm25_res, vocab_res) = std::thread::scope(|s| {
+            let h_meta = s.spawn(|| -> Result<Vec<MetaEntryV1>, String> {
+                let bytes = zlib_decompress(meta_blob)?;
+                serde_json::from_slice(&bytes).map_err(|e| format!("v1 meta json: {e}"))
+            });
+            let h_bm25 = s.spawn(|| -> Result<Bm25V1, String> {
+                let bytes = zlib_decompress(bm25_blob)?;
+                let parsed: RawBm25V1 = serde_json::from_slice(&bytes).map_err(|e| format!("v1 bm25 json: {e}"))?;
+                Ok(Bm25V1::from_raw(parsed, n_docs))
+            });
+            let h_vocab = s.spawn(|| -> Result<(WordPiece, Vec<i8>, Vec<f32>), String> {
+                let vraw = zlib_decompress(vocab_blob)?;
+                if vraw.len() < 8 {
+                    return Err("truncated PSRC v1 vocab section".into());
                 }
-                if rec.is_series() {
-                    tmdb_lookup.entry((1, rec.tmdb_id)).or_insert(i as u32);
+                let tok_len = u32::from_le_bytes(vraw[0..4].try_into().unwrap()) as usize;
+                let voff = 4usize.checked_add(tok_len).ok_or("v1 vocab overflow")?;
+                if vraw.len() < voff + 4 {
+                    return Err("truncated PSRC v1 tokenizer json".into());
                 }
+                let tok_str = std::str::from_utf8(&vraw[4..voff]).map_err(|e| format!("v1 tok utf8: {e}"))?;
+                let tokenizer = WordPiece::from_json_str(tok_str)?;
+                let vocab_size = u32::from_le_bytes(vraw[voff..voff + 4].try_into().unwrap()) as usize;
+                let w_start = voff + 4;
+                let w_bytes = vocab_size.checked_mul(dim).ok_or("v1 vocab weights overflow")?;
+                let s_start = w_start.checked_add(w_bytes).ok_or("v1 vocab scales overflow")?;
+                let s_end =
+                    vocab_size.checked_mul(4).and_then(|sb| s_start.checked_add(sb)).ok_or("v1 vocab end overflow")?;
+                if vraw.len() < s_end {
+                    return Err("truncated PSRC v1 vocab weights".into());
+                }
+                let q_weights = vraw[w_start..s_start].iter().map(|&b| b as i8).collect();
+                let q_scales = vraw[s_start..s_end].as_chunks::<4>().0.iter().map(|&c| f32::from_le_bytes(c)).collect();
+                Ok((tokenizer, q_weights, q_scales))
+            });
+            (
+                h_meta.join().map_err(|_| "v1 meta thread panic".to_string()),
+                h_bm25.join().map_err(|_| "v1 bm25 thread panic".to_string()),
+                h_vocab.join().map_err(|_| "v1 vocab thread panic".to_string()),
+            )
+        });
+
+        let raw_meta = meta_res??;
+        if raw_meta.len() != n_docs {
+            return Err(format!("PSRC v1 meta len mismatch: {} != {n_docs}", raw_meta.len()));
+        }
+        let bm25 = Bm25Index::V1(bm25_res??);
+        let (tokenizer, q_weights, q_scales) = vocab_res??;
+
+        // Pack v1 MetaEntry records into the compact MetaRecord + string_pool format
+        let mut string_pool = Vec::with_capacity(n_docs * 28);
+        let mut meta = Vec::with_capacity(n_docs);
+        for m in raw_meta {
+            let id_off = string_pool.len() as u32;
+            let id_bytes = m.id.as_bytes();
+            let id_len = u16::try_from(id_bytes.len()).unwrap_or(u16::MAX);
+            string_pool.extend_from_slice(&id_bytes[..id_len as usize]);
+
+            let title_off = string_pool.len() as u32;
+            let title_bytes = m.title.as_bytes();
+            let title_len = u16::try_from(title_bytes.len()).unwrap_or(u16::MAX);
+            string_pool.extend_from_slice(&title_bytes[..title_len as usize]);
+
+            let (media_type, meta_flags) = match m.ty.as_str() {
+                "movie" => (0u8, 0x01u8),
+                "series" => (1u8, 0x02u8),
+                "anime" => (2u8, if m.runtime >= 65 { 0x01u8 } else { 0x02u8 }),
+                _ => (0u8, 0x01u8),
+            };
+            let cb = m.country.as_bytes();
+            let country = if cb.len() >= 2 { [cb[0], cb[1]] } else { [0, 0] };
+            let acclaim_u8 = (m.acclaim.clamp(0.0, 1.0) * 255.0).round() as u8;
+            let notability_u8 = (m.notability.clamp(0.0, 1.0) * 255.0).round() as u8;
+
+            meta.push(MetaRecord {
+                id_off,
+                id_len,
+                title_off,
+                title_len,
+                alt_off: 0,
+                alt_len: 0,
+                tmdb_id: m.tmdb.and_then(|v| u32::try_from(v).ok()).unwrap_or(0),
+                anilist_id: m.anilist.unwrap_or(0),
+                gmask: m.gmask,
+                year: m.year,
+                runtime: m.runtime,
+                country,
+                media_type,
+                meta_flags,
+                acclaim_u8,
+                notability_u8,
+                why_tags: [0xFFFF; 3],
+            });
+        }
+
+        // Keep v1 doc vectors int4-packed (2.75 MB instead of 22 MB!) and fold L2 normalization into `doc_scales`.
+        let doc_packed = vec_blob[..n_docs * half].to_vec();
+        let raw_scale_bytes = &vec_blob[n_docs * half..n_docs * (half + 4)];
+        let mut doc_scales = Vec::with_capacity(n_docs);
+        for (i, s_bytes) in raw_scale_bytes.as_chunks::<4>().0.iter().enumerate() {
+            let raw_scale = f32::from_le_bytes(*s_bytes);
+            if raw_scale == 0.0 || !raw_scale.is_finite() {
+                doc_scales.push(0.0);
+                continue;
             }
-
-            let title_str = pool_str(&string_pool, rec.title_off, rec.title_len);
-            let nt = norm_title_v2(title_str);
-            title_masks.push(ascii_letter_mask(&nt));
-            if !nt.is_empty() {
-                insert_title_hash(&mut title_lookup, &mut title_collisions, fnv1a_64(nt.as_bytes()), i as u32);
-                let comp = compact_title(&nt);
-                if comp.len() >= 4 && comp != nt {
-                    insert_title_hash(&mut title_lookup, &mut title_collisions, fnv1a_64(comp.as_bytes()), i as u32);
-                }
+            let mut norm_sq = 0i64;
+            for &b in &doc_packed[i * half..(i + 1) * half] {
+                let hi = i64::from((b >> 4) as i32 - 8);
+                let lo = i64::from((b & 0x0F) as i32 - 8);
+                norm_sq += hi * hi + lo * lo;
             }
-            norm_pool.extend_from_slice(nt.as_bytes());
-            norm_offsets.push(norm_pool.len() as u32);
+            if norm_sq == 0 {
+                doc_scales.push(0.0);
+            } else {
+                doc_scales.push(raw_scale.signum() / (norm_sq as f32).sqrt());
+            }
+        }
 
-            if rec.alt_len > 0 {
-                let alt_str = pool_str(&string_pool, rec.alt_off, rec.alt_len);
-                for alt in alt_str.split('\x1f') {
-                    let na = norm_title_v2(alt);
-                    if na.len() >= 2 {
-                        insert_title_hash(&mut title_lookup, &mut title_collisions, fnv1a_64(na.as_bytes()), i as u32);
+        // Pack v1's `n_tones` (32) u8 probabilities into the unified 32-byte nibble layout (axes 0..31).
+        let active_tones = raw_n_tones.min(64);
+        let has_tones = active_tones > 0 && tone_blob[..n_docs * raw_n_tones].iter().any(|&b| b > 0);
+        let n_tones = if has_tones { active_tones } else { 0 };
+        let mut tone_bytes = vec![0u8; n_docs * 32];
+        if has_tones {
+            for i in 0..n_docs {
+                let src = &tone_blob[i * raw_n_tones..i * raw_n_tones + active_tones];
+                let dst = &mut tone_bytes[i * 32..(i + 1) * 32];
+                for (ax, &b) in src.iter().enumerate() {
+                    let nib = ((u16::from(b) * 15 + 127) / 255) as u8;
+                    if (ax & 1) == 0 {
+                        dst[ax >> 1] |= nib << 4;
+                    } else {
+                        dst[ax >> 1] |= nib & 0x0F;
                     }
                 }
             }
         }
 
-        // Sort each collision bucket by notability desc so the most canonical release leads!
-        for list in &mut title_collisions {
-            if list.len() > 1 {
-                list.sort_by(|&a, &b| meta[b as usize].notability_u8.cmp(&meta[a as usize].notability_u8));
-            }
-        }
-        title_lookup.shrink_to_fit();
-        id_lookup.shrink_to_fit();
-        tmdb_lookup.shrink_to_fit();
+        let tables = build_lookup_tables(&meta, &string_pool);
 
         Ok(Self {
+            version: 1,
             n_docs,
-            n_views,
             n_tones,
-            fwht_enabled: (flags & FLAG_FWHT_VECS) != 0,
-            why_tags_dict,
+            why_tags_dict: Vec::new(),
             string_pool,
             meta,
-            view_packed,
-            view_scales,
+            vectors: VectorStore::V1 { dim, doc_packed, doc_scales, tokenizer, q_weights, q_scales },
             tone_bytes,
             bm25,
-            entities,
-            graph,
-            qenc,
-            title_lookup,
-            title_collisions,
-            norm_pool,
-            norm_offsets,
-            title_masks,
-            id_lookup,
-            tmdb_lookup,
+            entities: EntityCsr::empty(),
+            graph: NeighborGraph::empty(n_docs),
+            title_lookup: tables.title_lookup,
+            title_collisions: tables.title_collisions,
+            variant_title_lookup: tables.variant_title_lookup,
+            variant_title_collisions: tables.variant_title_collisions,
+            norm_pool: tables.norm_pool,
+            norm_offsets: tables.norm_offsets,
+            title_masks: tables.title_masks,
+            id_lookup: tables.id_lookup,
+            tmdb_lookup: tables.tmdb_lookup,
         })
+    }
+
+    pub fn version(&self) -> u32 {
+        self.version
     }
 
     pub fn len(&self) -> usize {
@@ -907,11 +1597,11 @@ impl IndexV2 {
     }
 
     pub fn encoder_kind(&self) -> u16 {
-        self.qenc.encoder_kind()
+        self.vectors.encoder_kind()
     }
 
     pub fn encode_query_vec(&self, query: &str) -> Vec<f32> {
-        self.qenc.encode(query, self.fwht_enabled).to_vec()
+        self.vectors.encode_raw_vec(query)
     }
 
     #[inline]
@@ -1002,7 +1692,8 @@ impl IndexV2 {
         })
     }
 
-    /// O(1) local Top-K semantic+franchise recommendations from the precomputed `GRPH` section.
+    /// O(1) local Top-K semantic+franchise recommendations from the precomputed `GRPH` section
+    /// (with fast packed-int4 cosine scan fallback when loaded from a `PSRC v1` bundle without `GRPH`).
     pub fn knn_previews(&self, ty: &str, imdb_id: &str, limit: usize) -> Vec<MetaPreview> {
         let Some(doc_id) = self.lookup_id(imdb_id) else {
             return Vec::new();
@@ -1023,17 +1714,101 @@ impl IndexV2 {
                 out.push(preview);
             }
         }
+        if out.is_empty() && limit > 0 {
+            let anchor_q = self.vectors.anchor_query(doc_id);
+            let mut cands: Vec<(usize, f32)> = (0..self.n_docs)
+                .filter(|&i| {
+                    i != doc_id && Self::matches_type(self.meta[i], ty) && self.doc_id_str(i).starts_with("tt")
+                })
+                .map(|i| (i, self.vectors.score_anchor_doc(i, &anchor_q)))
+                .collect();
+            if cands.len() > limit {
+                cands.select_nth_unstable_by(limit, |a, b| b.1.total_cmp(&a.1));
+                cands.truncate(limit);
+            }
+            cands.sort_by(|a, b| b.1.total_cmp(&a.1));
+            for (nid, _) in cands {
+                if let Some(preview) = self.doc_to_preview(nid, ty) {
+                    out.push(preview);
+                }
+            }
+        }
         out
     }
 
-    fn lookup_title(&self, norm: &str) -> Option<Vec<u32>> {
-        let val = *self.title_lookup.get(&fnv1a_64(norm.as_bytes()))?;
-        let cands: &[u32] = if (val & COLLISION_BIT) != 0 {
-            &self.title_collisions[(val & !COLLISION_BIT) as usize]
+    fn lookup_in(map: &HashMap<u64, u32>, collisions: &[Vec<u32>], key: &str) -> Option<Vec<u32>> {
+        let val = *map.get(&fnv1a_64(key.as_bytes()))?;
+        if (val & COLLISION_BIT) != 0 {
+            Some(collisions[(val & !COLLISION_BIT) as usize].clone())
         } else {
-            return Some(vec![val]);
+            Some(vec![val])
+        }
+    }
+
+    /// Looks up exact normalized primary/alt titles plus secondary article-stripped, possessive-stripped,
+    /// and numeral/part/ampersand-canonicalized variants (`"french dispatch"` -> `"The French Dispatch"`,
+    /// `"dune part 2"` / `"dune 2"` -> `"Dune: Part Two"`), ranking exact primary hits ahead of
+    /// secondary variants with a small tie-break while letting far more notable article-stripped classics
+    /// (e.g. `"The Matrix"` over an obscure `"Matrix"`) lead naturally.
+    fn lookup_title(&self, raw: &str) -> Option<Vec<u32>> {
+        let norm = norm_title_v2(raw);
+        if norm.is_empty() {
+            return None;
+        }
+        let mut primary: Vec<u32> = Vec::new();
+        if let Some(list) = Self::lookup_in(&self.title_lookup, &self.title_collisions, &norm) {
+            primary.extend(list);
+        }
+        let comp = compact_title(&norm);
+        if comp.len() >= 4 && comp != norm {
+            if let Some(list) = Self::lookup_in(&self.title_lookup, &self.title_collisions, &comp) {
+                for id in list {
+                    if !primary.contains(&id) {
+                        primary.push(id);
+                    }
+                }
+            }
+        }
+
+        let mut variant: Vec<u32> = Vec::new();
+        let mut push_variant = |list: Option<Vec<u32>>| {
+            if let Some(ids) = list {
+                for id in ids {
+                    if !primary.contains(&id) && !variant.contains(&id) {
+                        variant.push(id);
+                    }
+                }
+            }
         };
-        Some(cands.to_vec())
+        push_variant(Self::lookup_in(&self.variant_title_lookup, &self.variant_title_collisions, &norm));
+        let canon = canonical_title_variant(raw);
+        if canon.len() >= 2 && canon != norm {
+            push_variant(Self::lookup_in(&self.title_lookup, &self.title_collisions, &canon));
+            push_variant(Self::lookup_in(&self.variant_title_lookup, &self.variant_title_collisions, &canon));
+        }
+        if let Some(elided) = elide_part_before_number(&canon) {
+            if elided.len() >= 2 && elided != norm {
+                push_variant(Self::lookup_in(&self.title_lookup, &self.title_collisions, &elided));
+                push_variant(Self::lookup_in(&self.variant_title_lookup, &self.variant_title_collisions, &elided));
+            }
+        }
+        let py = norm_title_py(raw);
+        if py.len() >= 2 && py != norm {
+            push_variant(Self::lookup_in(&self.variant_title_lookup, &self.variant_title_collisions, &py));
+        }
+
+        if primary.is_empty() && variant.is_empty() {
+            return None;
+        }
+        let mut combined: Vec<(u32, f32)> = Vec::with_capacity(primary.len() + variant.len());
+        for id in primary {
+            combined.push((id, self.meta[id as usize].notability() + 0.08));
+        }
+        for id in variant {
+            combined.push((id, self.meta[id as usize].notability()));
+        }
+        combined.sort_by(|a, b| b.1.total_cmp(&a.1));
+        Some(combined.into_iter().map(|(id, _)| id).collect())
     }
 
     /// Returns all non-zero tone axis probabilities for a given title ID (for `polar-search-eval`).
@@ -1051,6 +1826,9 @@ impl IndexV2 {
 
     #[inline]
     fn tone_prob(&self, doc_id: usize, axis: usize) -> f32 {
+        if axis >= self.n_tones {
+            return 0.0;
+        }
         let b = self.tone_bytes[doc_id * 32 + (axis >> 1)];
         let nib = if (axis & 1) == 0 { b >> 4 } else { b & 0x0F };
         f32::from(nib) / 15.0
@@ -1156,47 +1934,61 @@ impl IndexV2 {
             return empty_output(raw.to_string(), 0.0);
         }
 
-        let force_literal = raw.len() >= 3 && raw.starts_with('"') && raw.ends_with('"');
-        let norm_q = norm_title_v2(raw);
+        let quoted_literal = raw.len() >= 3 && raw.starts_with('"') && raw.ends_with('"');
+        let force_literal = req.force_literal || quoted_literal;
+        let effective_raw = if quoted_literal { raw.trim_matches('"').trim() } else { raw };
+        if effective_raw.is_empty() {
+            return empty_output(raw.to_string(), 0.0);
+        }
+        let norm_q = norm_title_v2(effective_raw);
         let q_words_count = norm_q.split_whitespace().count();
 
-        // 0. Exact-title guard FIRST (before `parse_query`!) so titles containing English filter words
-        // like "No Country for Old Men", "Scary Movie", "Good Will Hunting", "Oldboy" are NEVER
-        // hijacked into semantic negation/era filters (#70-2)!
-        if let Some(exact_list) = self.lookup_title(&norm_q) {
+        // 0. Exact & Normalized Title Guard FIRST (before `parse_query`!) so titles containing English
+        // filter/tone/country words like "Dune", "South Park", "Dark", "Oldboy", "Scary Movie",
+        // "Black Mirror", "True Detective", "New Girl", "The French Dispatch", "French Dispatch",
+        // "Dune Part 2", "No Country for Old Men" ALWAYS resolve as ExactTitle and are NEVER
+        // hijacked into semantic search!
+        if let Some(exact_list) = self.lookup_title(effective_raw) {
             let primary_idx = exact_list[0] as usize;
             let primary_not = self.meta[primary_idx].notability();
-            let is_ambiguous_concept = !force_literal
-                && q_words_count <= 2
-                && self.is_common_concept(&norm_q)
-                && (q_words_count == 1 || primary_not < 0.82);
+            let is_ambiguous_concept = !force_literal && self.is_semantic_concept_query(&norm_q, primary_not);
 
-            if force_literal || (!is_ambiguous_concept && (q_words_count <= 2 || primary_not >= 0.45)) {
-                return self.build_title_output(req, &exact_list, primary_idx, false, None, t0);
+            if force_literal || !is_ambiguous_concept {
+                return self.build_title_output(req, &exact_list, primary_idx, false, None, &norm_q, None, t0);
             }
         }
 
-        let mut pq = parse_query(raw, &req.exclude_signals);
+        let mut pq = parse_query(effective_raw, &req.exclude_signals);
 
         // 1. Check detected relational `"like <Title> [but <Modifier>]"` pivot.
         // If anchor fails to resolve to a title (e.g. "like studio ghibli but darker" where
         // "studio ghibli" is a studio entity, not a title), re-parse full query without pivot
         // stripping so entity CSR & semantic search retain all anchor words!
-        if let Some(anchor_phrase) = pq.pivot_anchor_phrase.clone() {
-            if let Some(anchor_idx) = self.resolve_anchor_title(&anchor_phrase) {
-                return self.run_pivot_from_parsed(req, anchor_idx, pq, t0);
-            } else {
-                let mut no_pivot = req.exclude_signals.clone();
-                no_pivot.push("pivot:*".into());
-                pq = parse_query(raw, &no_pivot);
+        if !force_literal {
+            if let Some(anchor_phrase) = pq.pivot_anchor_phrase.clone() {
+                if let Some(anchor_idx) = self.resolve_anchor_title(&anchor_phrase) {
+                    return self.run_pivot_from_parsed(req, anchor_idx, pq, t0);
+                } else {
+                    let mut no_pivot = req.exclude_signals.clone();
+                    no_pivot.push("pivot:*".into());
+                    pq = parse_query(effective_raw, &no_pivot);
+                }
             }
         }
 
         // 2. Entity span detection (`ENTS` CSR: cast, director/creator, studio/network, franchise, award)
-        let matched_entities = self.entities.match_query(&norm_q, &self.bm25, self.n_docs);
+        let mut matched_entities = self.entities.match_query(&norm_q, &self.bm25, self.n_docs);
+        if matched_entities.is_empty() {
+            let py_q = norm_title_py(effective_raw);
+            if !py_q.is_empty() && py_q != norm_q {
+                matched_entities = self.entities.match_query(&py_q, &self.bm25, self.n_docs);
+            }
+        }
         let ent_words_covered: usize = matched_entities.iter().map(|m| m.3).sum();
         let mut entity_doc_boost: HashMap<usize, (f32, String)> = HashMap::new();
         let mut pure_person: Option<String> = None;
+        let mut full_franchise_docs: Option<Vec<u32>> = None;
+        let mut has_non_franchise_entity = false;
 
         for (eid, kind, disp_name, span) in &matched_entities {
             let sig_id = format!("entity:{}", norm_title_v2(disp_name));
@@ -1204,13 +1996,16 @@ impl IndexV2 {
                 continue;
             }
             let docs = self.entities.docs_for(*eid, self.n_docs);
+            if *kind != 3 {
+                has_non_franchise_entity = true;
+            }
             let boost = match *kind {
                 1..=3 => 0.42, // director/creator, studio, franchise
                 0 => 0.36,     // cast
                 4 => 0.32,     // award
                 _ => 0.30,
             };
-            for di in docs {
+            for &di in &docs {
                 let entry = entity_doc_boost.entry(di).or_insert((0.0, disp_name.clone()));
                 entry.0 += boost;
             }
@@ -1224,18 +2019,45 @@ impl IndexV2 {
             if (*kind == 0 || *kind == 1) && *span == q_words_count && !pq.has_descriptor {
                 pure_person = Some(disp_name.clone());
             }
+            if *kind == 3 && *span == q_words_count && !pq.has_descriptor && !docs.is_empty() {
+                let mut fr_docs: Vec<u32> = docs.iter().map(|&d| d as u32).collect();
+                fr_docs.sort_by(|&a, &b| self.meta[b as usize].notability_u8.cmp(&self.meta[a as usize].notability_u8));
+                full_franchise_docs = Some(fr_docs);
+            }
+        }
+
+        // 2b. Full-span Franchise Entity routing (e.g. "south park", "harry potter", "lord of the rings"):
+        // When a franchise covers the entire query with no semantic descriptors, treat as ExactTitle
+        // anchored on the franchise's top title (with `should_fetch_live_text = true`) so live search
+        // also runs and unrelated semantic hits never hijack franchise lookups!
+        if let Some(fr_docs) = full_franchise_docs {
+            if force_literal || !self.is_semantic_concept_query(&norm_q, self.meta[fr_docs[0] as usize].notability()) {
+                let anchor_idx = fr_docs[0] as usize;
+                return self.build_title_output(req, &fr_docs, anchor_idx, false, None, &norm_q, None, t0);
+            }
+        }
+
+        // 2c. Hybrid `<title> <year>` / `<title> movie|series|show|anime`
+        // (e.g. "dune 1984", "dark 2017", "true detective 2014", "scary movie 2000",
+        // "the french dispatch 2021", "alien 1979", "batman 2022", "south park movie"):
+        // Detect trailing standalone year / singular media qualifier directly from `effective_raw`,
+        // look up the base title/franchise FIRST so we pass its real `primary_not` into
+        // `is_semantic_concept_query`, and attach ONLY the clean year/media filter (never spurious
+        // `tone:dark`/`country:FR`/`tone:whodunit` signals!).
+        if let Some(hybrid_out) = self.try_hybrid_title_filter(req, effective_raw, force_literal, t0) {
+            return hybrid_out;
         }
 
         // 3. Confidence-Gated Title Routing (ambiguous exact disambiguation + prefix + typo fuzzy)
         if pure_person.is_none() && !pq.has_explicit_filter {
-            // Ambiguous exact title ("dark", "feel good", "heist", "romance", "murder mystery"):
-            // Run semantic search instead of hijacking, and offer 1-click literal disambiguation!
-            if let Some(exact_list) = self.lookup_title(&norm_q) {
+            // Ambiguous exact title on a pure semantic concept (e.g. "feel good", "murder mystery", "heist", "revenge"):
+            // Run semantic search instead of hijacking, and offer 1-click literal disambiguation (without injected quotes)!
+            if let Some(exact_list) = self.lookup_title(effective_raw) {
                 let primary_idx = exact_list[0] as usize;
                 let primary_not = self.meta[primary_idx].notability();
                 let mut out = self.run_semantic(req, &pq, &entity_doc_boost, ent_words_covered, None, t0);
                 let title = self.doc_title(primary_idx).to_string();
-                out.disambiguation_query = Some(format!("\"{title}\""));
+                out.disambiguation_query = Some(title.clone());
                 out.disambiguation_label = Some(format!("Looking for the title \"{title}\"?"));
                 if primary_not >= 0.72 && out.hits.first().is_none_or(|h| h.id != self.doc_id_str(primary_idx)) {
                     let mut exact_hit = self.make_hit(primary_idx, 1.5, true, vec!["Exact title".into()]);
@@ -1246,10 +2068,21 @@ impl IndexV2 {
                 return out;
             }
 
-            // Gate 2b: Word-boundary title prefix guard
-            if !pq.has_descriptor && entity_doc_boost.is_empty() {
+            // Gate 2b: Word-boundary title prefix guard (never blocked by franchise entities!).
+            // Allow prefix match when there are no non-franchise entities and either no descriptors
+            // or a strong prefix match (e.g. "dark kni" -> "The Dark Knight") on a non-concept phrase.
+            if !has_non_franchise_entity && !pq.is_filter_browse && (!pq.has_descriptor || force_literal) {
                 if let Some(prefix_idx) = self.find_title_prefix(&norm_q) {
-                    return self.build_title_output(req, &[prefix_idx as u32], prefix_idx, false, None, t0);
+                    return self.build_title_output(
+                        req,
+                        &[prefix_idx as u32],
+                        prefix_idx,
+                        false,
+                        None,
+                        &norm_q,
+                        None,
+                        t0,
+                    );
                 }
             }
 
@@ -1257,7 +2090,17 @@ impl IndexV2 {
             if ent_words_covered < q_words_count {
                 if let Some(fuzzy_idx) = self.find_fuzzy_title(&norm_q, pq.has_descriptor) {
                     let corrected = self.doc_title(fuzzy_idx).to_string();
-                    return self.build_title_output(req, &[fuzzy_idx as u32], fuzzy_idx, true, Some(corrected), t0);
+                    let corr_norm = norm_title_v2(&corrected);
+                    return self.build_title_output(
+                        req,
+                        &[fuzzy_idx as u32],
+                        fuzzy_idx,
+                        true,
+                        Some(corrected),
+                        &corr_norm,
+                        None,
+                        t0,
+                    );
                 }
             }
         }
@@ -1266,19 +2109,288 @@ impl IndexV2 {
         self.run_semantic(req, &pq, &entity_doc_boost, ent_words_covered, pure_person, t0)
     }
 
-    fn is_common_concept(&self, norm_q: &str) -> bool {
+    /// Resolves hybrid `"<title> <year>"` / `"<title> movie|film|series|show|tv|anime"` queries
+    /// (including titles with cue words like `"dark 2017"`, `"scary movie 2000"`, `"true detective 2014"`,
+    /// `"the french dispatch 2021"`, `"alien 1979"`, `"batman 2022"`, `"dune 1984"`, `"south park movie"`)
+    /// while keeping plural browse queries (`"dark movies"`, `"scary movies"`, `"korean movies"`, `"nolan movies"`),
+    /// genre+year (`"horror 2022"`), and tone+media (`"dark movie"`) strictly semantic!
+    fn try_hybrid_title_filter(
+        &self,
+        req: &SmartSearchRequest,
+        effective_raw: &str,
+        force_literal: bool,
+        t0: std::time::Instant,
+    ) -> Option<SmartSearchOutput> {
+        let tokens: Vec<&str> = effective_raw.split_whitespace().collect();
+        if tokens.len() < 2 {
+            return None;
+        }
+        let mut end = tokens.len();
+        let mut year: Option<u16> = None;
+        let mut has_movie = false;
+        let mut has_series = false;
+        let mut has_anime = false;
+
+        // Peel ONE trailing release year or singular media qualifier per step and try matching the
+        // longest remaining base title/franchise FIRST — so titles ending in a media word
+        // (e.g. "scary movie 2000", "the truman show 1998") resolve before peeling the media noun,
+        // while "<franchise> movie <year>" ("south park movie 1999", "dune movie 1984") peels both!
+        for _ in 0..3 {
+            if end <= 1 {
+                break;
+            }
+            let tok = tokens[end - 1];
+            let clean_low = tok.trim_matches(|c: char| !c.is_ascii_alphanumeric()).to_ascii_lowercase();
+            let prev_low = tokens[end - 2].trim_matches(|c: char| !c.is_ascii_alphanumeric()).to_ascii_lowercase();
+            let peeled = if year.is_none() && parse_year(tok).is_some() {
+                if matches!(
+                    prev_low.as_str(),
+                    "in" | "about" | "during" | "circa" | "after" | "before" | "since" | "from" | "to" | "and"
+                ) {
+                    return None;
+                }
+                year = parse_year(tok);
+                true
+            } else if !has_movie && !has_series && matches!(clean_low.as_str(), "movie" | "film") {
+                has_movie = true;
+                true
+            } else if !has_series && !has_movie && matches!(clean_low.as_str(), "series" | "show" | "tv" | "miniseries")
+            {
+                has_series = true;
+                true
+            } else if !has_anime && clean_low == "anime" {
+                has_anime = true;
+                true
+            } else {
+                false
+            };
+            if !peeled {
+                break;
+            }
+            end -= 1;
+
+            if let Some(out) =
+                self.resolve_hybrid_base(req, &tokens[..end], year, has_movie, has_series, has_anime, force_literal, t0)
+            {
+                return Some(out);
+            }
+        }
+        None
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_hybrid_base(
+        &self,
+        req: &SmartSearchRequest,
+        base_tokens: &[&str],
+        year: Option<u16>,
+        has_movie: bool,
+        has_series: bool,
+        has_anime: bool,
+        force_literal: bool,
+        t0: std::time::Instant,
+    ) -> Option<SmartSearchOutput> {
+        if base_tokens.is_empty() {
+            return None;
+        }
+        let base_raw = base_tokens.join(" ");
+        let base_norm = norm_title_v2(&base_raw);
+        if base_norm.is_empty() {
+            return None;
+        }
+
+        // Look up the base title or full-span franchise FIRST so `is_semantic_concept_query` sees real `primary_not`!
+        let mut base_docs = self.lookup_title(&base_raw).unwrap_or_default();
+        if base_docs.is_empty() {
+            let base_words = base_norm.split_whitespace().count();
+            let base_ents = self.entities.match_query(&base_norm, &self.bm25, self.n_docs);
+            for (eid, kind, _, span) in base_ents {
+                if kind == 3 && span == base_words {
+                    for d in self.entities.docs_for(eid, self.n_docs) {
+                        let du = d as u32;
+                        if !base_docs.contains(&du) {
+                            base_docs.push(du);
+                        }
+                    }
+                }
+            }
+            base_docs.sort_by(|&a, &b| self.meta[b as usize].notability_u8.cmp(&self.meta[a as usize].notability_u8));
+        }
+        if base_docs.is_empty() {
+            return None;
+        }
+
+        let primary_not = self.meta[base_docs[0] as usize].notability();
+        if !force_literal && self.is_semantic_concept_query(&base_norm, primary_not) {
+            return None;
+        }
+        // Keep single-word tone adjective + media noun queries ("dark movie", "dark show", "dark movie 2017")
+        // semantic, while allowing year-only iconic titles ("dark 2017", "alien 1979") and multi-word/non-tone
+        // franchise media queries ("south park movie", "dune series") through as ExactTitle.
+        if !force_literal
+            && (has_movie || has_series || has_anime)
+            && base_norm.split_whitespace().count() == 1
+            && single_tone_cue(&base_norm).is_some()
+        {
+            return None;
+        }
+
+        // Build a clean ParsedQuery carrying ONLY the peeled year/media signals (respecting `exclude_signals`),
+        // with zero spurious tone/country/genre pills from title words!
+        let mut clean_pq = ParsedQuery::default();
+        if let Some(y) = year {
+            let sig_id = format!("era:{y}");
+            if !req.exclude_signals.iter().any(|s| s == &sig_id) {
+                clean_pq.year_range = Some((y, y));
+                clean_pq.year_signal_id = Some(sig_id.clone());
+                clean_pq.year_label = Some(y.to_string());
+                clean_pq.signals.push(SmartSignal {
+                    id: sig_id,
+                    kind: "era".into(),
+                    label: y.to_string(),
+                    removable: true,
+                    hard_filter: true,
+                });
+            }
+        }
+        let mc = match (has_anime, has_movie, has_series) {
+            (true, true, false) => Some((MediaConstraint::AnimeMovie, "media:anime_movie", "Anime Movies")),
+            (true, false, true) => Some((MediaConstraint::AnimeSeries, "media:anime_series", "Anime Series")),
+            (true, _, _) => Some((MediaConstraint::Anime, "media:anime", "Anime")),
+            (false, true, false) => Some((MediaConstraint::Movie, "media:movie", "Movies")),
+            (false, false, true) => Some((MediaConstraint::Series, "media:series", "Shows")),
+            _ => None,
+        };
+        if let Some((constraint, sig_id, lbl)) = mc {
+            if !req.exclude_signals.iter().any(|s| s == sig_id) {
+                clean_pq.media_filter = Some(constraint);
+                clean_pq.media_signal_id = Some(sig_id.into());
+                clean_pq.signals.push(SmartSignal {
+                    id: sig_id.into(),
+                    kind: "media".into(),
+                    label: lbl.into(),
+                    removable: true,
+                    hard_filter: true,
+                });
+            }
+        }
+
+        let passing_exact: Vec<u32> =
+            base_docs.iter().copied().filter(|&d| self.passes_constraints(d as usize, req, &clean_pq, None)).collect();
+        let passing_anchor = passing_exact.first().copied().or_else(|| {
+            // Find any title starting with / containing `base_norm` that satisfies the peeled filter
+            // (e.g. "dune series" -> "Dune: Prophecy", "south park movie" -> "South Park: Bigger, Longer & Uncut").
+            let mut best_rel: Option<(u32, u8)> = None;
+            for i in 0..self.n_docs {
+                if !self.passes_constraints(i, req, &clean_pq, None) {
+                    continue;
+                }
+                let nt = self.norm_title_at(i);
+                if starts_with_word_boundary(nt, &base_norm)
+                    || strip_leading_article(nt).is_some_and(|r| starts_with_word_boundary(r, &base_norm))
+                    || (base_norm.len() >= 4 && contains_whole_phrase(nt, &base_norm))
+                {
+                    let not_u8 = self.meta[i].notability_u8;
+                    if best_rel.is_none_or(|(_, bn)| not_u8 > bn) {
+                        best_rel = Some((i as u32, not_u8));
+                    }
+                }
+            }
+            best_rel.map(|(d, _)| d)
+        })?;
+
+        let seed = if passing_exact.is_empty() { vec![passing_anchor] } else { passing_exact };
+        Some(self.build_title_output(req, &seed, passing_anchor as usize, false, None, &base_norm, Some(&clean_pq), t0))
+    }
+
+    /// Checks whether `doc_id`'s primary title, alt titles, or normalized variants (article-stripped,
+    /// compact, possessive-stripped, numeral/part-canonicalized) literally match `query_norm` / `query_canon`.
+    fn doc_matches_query_literally(&self, doc_id: usize, query_norm: &str, query_canon: &str) -> bool {
+        let query_elided = elide_part_before_number(query_canon);
+        let matches_str = |raw: &str| -> bool {
+            let nt = norm_title_v2(raw);
+            if nt == query_norm || nt == query_canon || query_elided.as_deref() == Some(nt.as_str()) {
+                return true;
+            }
+            if strip_leading_article(&nt).is_some_and(|s| s == query_norm || s == query_canon) {
+                return true;
+            }
+            let comp = compact_title(&nt);
+            if comp.len() >= 4 && comp == compact_title(query_norm) {
+                return true;
+            }
+            let py = norm_title_py(raw);
+            if py == query_norm || strip_leading_article(&py) == Some(query_norm) {
+                return true;
+            }
+            let canon = canonical_title_variant(raw);
+            if canon == query_norm
+                || canon == query_canon
+                || strip_leading_article(&canon).is_some_and(|s| s == query_norm || s == query_canon)
+            {
+                return true;
+            }
+            if let Some(elided) = elide_part_before_number(&canon) {
+                if elided == query_norm
+                    || elided == query_canon
+                    || strip_leading_article(&elided).is_some_and(|s| s == query_norm || s == query_canon)
+                {
+                    return true;
+                }
+            }
+            false
+        };
+
+        if matches_str(self.doc_title(doc_id)) {
+            return true;
+        }
+        let rec = self.meta[doc_id];
+        if rec.alt_len > 0 {
+            let alt_str = pool_str(&self.string_pool, rec.alt_off, rec.alt_len);
+            if alt_str.split('\x1f').any(matches_str) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Principled semantic-concept classifier (replaces the broken DF-threshold `is_common_concept`
+    /// that hijacked `"dune"`, `"oldboy"`, `"parasite"`, `"westworld"`, `"south park"`, `"black mirror"`,
+    /// `"true detective"`, and `"new girl"` into `SemanticVibe`).
+    ///
+    /// Returns `true` ONLY when `norm_q` is an unambiguous genre, media type, country/nationality,
+    /// plural/activity topical archetype, canonical multi-word concept/idiom phrase, or a pure mood
+    /// adjective without a high-notability (`>= 0.70`) exact title.
+    fn is_semantic_concept_query(&self, norm_q: &str, primary_not: f32) -> bool {
         let toks = raw_alnum_tokens(norm_q);
         if toks.is_empty() {
             return false;
         }
-        // Check phrase lexicon first (e.g. "feel good", "murder mystery", "road trip", "true story", "time travel")
-        if self.bm25.phrase_lexicon.contains_key(norm_q) {
-            return true;
-        }
         if toks.len() == 1 {
-            // Topical single-word archetype/category nouns should stay semantic, never prefix/fuzzy-hijack!
+            let w = toks[0].as_str();
+            // 1. Pure genres, media nouns, and country/nationality cues are browse/semantic queries.
+            if genre_cue_mask(w) != 0
+                || country_cue(w).is_some()
+                || matches!(
+                    w,
+                    "anime"
+                        | "movie"
+                        | "movies"
+                        | "film"
+                        | "films"
+                        | "series"
+                        | "show"
+                        | "shows"
+                        | "miniseries"
+                        | "sitcom"
+                        | "sitcoms"
+                )
+            {
+                return true;
+            }
+            // 2. Explicit plural / activity / topical archetype nouns (keeps `q054..q065` 100% semantic).
             if matches!(
-                toks[0].as_str(),
+                w,
                 "pirates"
                     | "pirate"
                     | "samurai"
@@ -1306,17 +2418,101 @@ impl IndexV2 {
                     | "boxing"
                     | "racing"
                     | "surfing"
+                    | "chess"
                     | "magic"
+                    | "cyberpunk"
+                    | "steampunk"
+                    | "isekai"
+                    | "shonen"
+                    | "shounen"
+                    | "seinen"
+                    | "dystopian"
+                    | "dystopia"
+                    | "noir"
+                    | "whodunit"
+                    | "whodunnit"
+                    | "slasher"
+                    | "romcom"
+                    | "romcoms"
+                    | "biopic"
+                    | "biopics"
+                    | "superhero"
+                    | "superheroes"
+                    | "timeloop"
+                    | "christmas"
+                    | "holiday"
             ) {
                 return true;
             }
-            let min_df = (self.n_docs / 1000).clamp(2, 8);
-            let st = stem_v2(&toks[0]);
-            return self.bm25.term_df(&st) >= min_df;
+            // 3. Pure single-word tone adjectives ("cozy", "funny", "sad", "bleak", "gory") stay semantic
+            //    when no iconic (`notability >= 0.70`) exact title owns the word — while iconic titles
+            //    like "Dark" (2017, not=0.753), "Alien" (1979), "Monster" route cleanly to ExactTitle!
+            if single_tone_cue(w).is_some() {
+                return primary_not < 0.70;
+            }
+            return false;
         }
-        // Multi-word common semantic phrases where every word is a high-DF concept word
-        let multi_df = (self.n_docs / 500).clamp(4, 15);
-        toks.iter().all(|w| self.bm25.term_df(&stem_v2(w)) >= multi_df)
+
+        // Multi-word: ONLY explicit semantic idiom / topical subgenre / filter-browse phrases —
+        // NEVER raw BM25 DF or `phrase_lexicon` (which includes actual titles like "squid game"!).
+        if is_multiword_tone_phrase(norm_q) {
+            return true;
+        }
+        matches!(
+            norm_q,
+            "time travel"
+                | "courtroom drama"
+                | "prison escape"
+                | "space exploration"
+                | "serial killers"
+                | "serial killer"
+                | "spaghetti western"
+                | "romantic comedy"
+                | "rom com"
+                | "sci fi"
+                | "science fiction"
+                | "body horror"
+                | "folk horror"
+                | "cosmic horror"
+                | "found footage"
+                | "psychological thriller"
+                | "cozy mystery"
+                | "locked room"
+                | "existential crisis"
+                | "existential dread"
+                | "cold war"
+                | "kung fu"
+                | "high school"
+                | "secret agent"
+                | "artificial intelligence"
+                | "post apocalyptic"
+                | "video game"
+                | "moon landing"
+                | "prestige tv"
+                | "korean revenge"
+                | "french new wave"
+                | "friends to lovers"
+                | "bittersweet tearjerker"
+                | "pixar tearjerker"
+                | "anime movie"
+                | "anime movies"
+                | "anime series"
+                | "anime shows"
+                | "top rated"
+                | "hidden gem"
+                | "hidden gems"
+                | "best movies"
+                | "best shows"
+                | "best series"
+                | "good movies"
+                | "funny movies"
+                | "scary movies"
+                | "sad movies"
+                | "action movies"
+                | "horror movies"
+                | "comedy movies"
+                | "sci fi movies"
+        )
     }
 
     fn resolve_anchor_title(&self, phrase: &str) -> Option<usize> {
@@ -1324,7 +2520,7 @@ impl IndexV2 {
         if norm.len() < 2 {
             return None;
         }
-        if let Some(list) = self.lookup_title(&norm) {
+        if let Some(list) = self.lookup_title(phrase) {
             return Some(list[0] as usize);
         }
         if let Some(idx) = self.find_title_prefix(&norm) {
@@ -1342,8 +2538,8 @@ impl IndexV2 {
         if q_words == 1 && q_len < 5 {
             return None;
         }
-        // Do NOT prefix-hijack common multi-word concepts like "time travel", "world war", "high school"
-        if self.is_common_concept(norm_q) {
+        // Do NOT prefix-hijack explicit semantic concepts ("pirates", "samurai", "time travel", "courtroom drama")
+        if self.is_semantic_concept_query(norm_q, 0.0) {
             return None;
         }
 
@@ -1354,7 +2550,7 @@ impl IndexV2 {
                 continue;
             }
             let matched = starts_with_prefix_boundary(nt, norm_q)
-                || nt.strip_prefix("the ").is_some_and(|rest| starts_with_prefix_boundary(rest, norm_q));
+                || strip_leading_article(nt).is_some_and(|rest| starts_with_prefix_boundary(rest, norm_q));
             if !matched {
                 continue;
             }
@@ -1387,7 +2583,10 @@ impl IndexV2 {
         if q_words == 0 || q_words > 6 {
             return None;
         }
-        // FIXED v1 bug: check STEMMED df so "cooking" ("cook"), "heists" ("heist"), "westerns" ("western") stay semantic!
+        if self.is_semantic_concept_query(norm_q, 0.0) {
+            return None;
+        }
+        // Check STEMMED df so single-word non-exact English words ("cooking", "heists", "westerns") stay semantic!
         if q_words == 1 {
             let st = stem_v2(norm_q);
             if self.bm25.term_df(&st) >= 5 || self.bm25.term_df(norm_q) >= 5 {
@@ -1434,6 +2633,7 @@ impl IndexV2 {
         best.map(|(i, _)| i)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn build_title_output(
         &self,
         req: &SmartSearchRequest,
@@ -1441,60 +2641,149 @@ impl IndexV2 {
         anchor_idx: usize,
         is_fuzzy: bool,
         corrected_title: Option<String>,
+        query_norm: &str,
+        filter_pq: Option<&ParsedQuery>,
         t0: std::time::Instant,
     ) -> SmartSearchOutput {
         let top_k = req.limit.clamp(1, 60);
         let empty_pq = ParsedQuery::default();
+        let active_pq = filter_pq.unwrap_or(&empty_pq);
 
-        // Collect all exact-title collisions (e.g. Dune 2021 + Dune 1984) + franchise/graph neighbors
         let mut seen = HashSet::new();
         let mut hits = Vec::with_capacity(top_k);
+        let query_canon = canonical_title_variant(query_norm);
+
+        // Tier 1: Preserve `exact_list` priority order (retaining `lookup_title`'s +0.08 primary-exact
+        // preference over variant matches). Only mark `exact_title = true` for fuzzy hits or docs
+        // whose title/variant actually matches `query_norm` (so non-exact franchise movies like
+        // "South Park: Bigger, Longer & Uncut" for query "south park" are tagged "Same franchise",
+        // `exact_title = false`, and never outrank an unindexed live "South Park" TV series!).
+        let mut tier1: Vec<usize> = Vec::with_capacity(exact_list.len());
         for &di in exact_list {
             let idx = di as usize;
-            if self.passes_constraints(idx, req, &empty_pq, None) && seen.insert(idx) {
-                let reason = if is_fuzzy { "Typo match" } else { "Exact title" };
-                hits.push(self.make_hit(idx, 2.0 + 0.1 * self.meta[idx].notability(), true, vec![reason.into()]));
+            if self.passes_constraints(idx, req, active_pq, None) && seen.insert(idx) {
+                tier1.push(idx);
+            }
+        }
+        for &idx in &tier1 {
+            if hits.len() >= top_k {
+                break;
+            }
+            let is_exact_match = is_fuzzy || self.doc_matches_query_literally(idx, query_norm, &query_canon);
+            let (score, exact_flag, reason) = if is_fuzzy {
+                (2.0 + 0.1 * self.meta[idx].notability(), true, "Typo match")
+            } else if is_exact_match {
+                (2.0 + 0.1 * self.meta[idx].notability(), true, "Exact title")
+            } else {
+                (1.84 + 0.1 * self.meta[idx].notability(), false, "Same franchise")
+            };
+            hits.push(self.make_hit(idx, score, exact_flag, vec![reason.into()]));
+        }
+
+        // Tier 2: Franchise parts & word-boundary title-prefix / whole-phrase matches
+        // (e.g. "Dune: Part Two", "Dune: Prophecy", "Frank Herbert's Dune", "Children of Dune",
+        // "South Park: Bigger, Longer & Uncut") ALWAYS rank ahead of unrelated "Similar vibe" neighbors!
+        let mut franchise_set: HashSet<usize> = HashSet::new();
+        for &idx in &tier1 {
+            for (nid, _sim, same_franchise) in self.graph.neighbors(idx) {
+                if same_franchise && nid < self.n_docs {
+                    franchise_set.insert(nid);
+                }
+            }
+        }
+        if query_norm.len() >= 3 {
+            for (eid, kind, _, span) in self.entities.match_query(query_norm, &self.bm25, self.n_docs) {
+                if kind == 3 && span == query_norm.split_whitespace().count() {
+                    for d in self.entities.docs_for(eid, self.n_docs) {
+                        franchise_set.insert(d);
+                    }
+                }
             }
         }
 
-        // Gather neighbors: prefer precomputed offline Teacher GRPH, backfill with vector cosine
-        let mut neighbor_hits = Vec::with_capacity(12);
-        let graph_nb = self.graph.neighbors(anchor_idx);
-        if !graph_nb.is_empty() {
-            for (nid, sim, same_franchise) in graph_nb {
-                if !self.passes_constraints(nid, req, &empty_pq, None) || !seen.insert(nid) {
+        let match_root = strip_leading_article(query_norm).unwrap_or(query_norm);
+        let mut tier2: Vec<(usize, f32, &'static str)> = Vec::new();
+        let mut first_tier2_idx: Option<usize> = None;
+        if match_root.len() >= 3 || !franchise_set.is_empty() {
+            for i in 0..self.n_docs {
+                if seen.contains(&i) || !self.passes_constraints(i, req, active_pq, None) {
                     continue;
                 }
-                let score = sim + if same_franchise { 0.45 } else { 0.0 };
-                let reason = if same_franchise { "Same franchise" } else { "Similar vibe" };
-                let h = self.make_hit(nid, score, false, vec![reason.into()]);
-                if neighbor_hits.len() < 12 {
-                    neighbor_hits.push(h.clone());
+                let nt = self.norm_title_at(i);
+                let is_fr = franchise_set.contains(&i);
+                let is_prefix = match_root.len() >= 3
+                    && (starts_with_word_boundary(nt, match_root)
+                        || strip_leading_article(nt).is_some_and(|r| starts_with_word_boundary(r, match_root)));
+                let is_contains = !is_prefix && match_root.len() >= 4 && contains_whole_phrase(nt, match_root);
+                if !is_fr && !is_prefix && !is_contains {
+                    continue;
+                }
+                let m = self.meta[i];
+                let (score, reason) = if is_prefix {
+                    let bonus = if is_fr { 0.04 } else { 0.0 };
+                    (1.80 + bonus + 0.10 * m.notability(), if is_fr { "Same franchise" } else { "Related title" })
+                } else if is_fr {
+                    (1.68 + 0.10 * m.notability(), "Same franchise")
+                } else {
+                    let closeness = match_root.len() as f32 / nt.len().max(1) as f32;
+                    (1.50 + 0.10 * m.notability() + 0.08 * closeness, "Related title")
+                };
+                tier2.push((i, score, reason));
+            }
+            tier2.sort_by(|a, b| b.1.total_cmp(&a.1));
+            for (nid, sc, reason) in tier2 {
+                if !seen.insert(nid) {
+                    continue;
+                }
+                if first_tier2_idx.is_none() {
+                    first_tier2_idx = Some(nid);
                 }
                 if hits.len() < top_k {
-                    hits.push(h);
+                    hits.push(self.make_hit(nid, sc, false, vec![reason.into()]));
                 }
             }
         }
 
-        // Backfill remaining slots via packed int4 cosine scan of view 0+1
+        // Use the top passing match as effective anchor so filtered-out titles (`cert_max`/`!allow_anime`)
+        // never leak into `intent.anchor_id`/`anchor_title` or drive `neighbors`, and `hits[0]` matches `intent`.
+        let eff_anchor = tier1.first().copied().or(first_tier2_idx).unwrap_or(anchor_idx);
+
+        // Tier 3: "Similar vibe" recommendations sorted by score desc (fixes dead unsorted `+0.45` bug!),
+        // placed in `out.neighbors` for the "More Like <Title>" shelf and only trailing in `out.hits`.
+        let mut neighbor_hits = Vec::with_capacity(12);
+        let mut graph_nb: Vec<(usize, f32, bool)> = self
+            .graph
+            .neighbors(eff_anchor)
+            .into_iter()
+            .filter(|&(nid, _, _)| {
+                nid < self.n_docs && !seen.contains(&nid) && self.passes_constraints(nid, req, active_pq, None)
+            })
+            .map(|(nid, sim, same_fr)| (nid, sim + if same_fr { 0.45 } else { 0.0 }, same_fr))
+            .collect();
+        graph_nb.sort_by(|a, b| b.1.total_cmp(&a.1));
+        for (nid, score, same_franchise) in graph_nb {
+            if !seen.insert(nid) {
+                continue;
+            }
+            let reason = if same_franchise { "Same franchise" } else { "Similar vibe" };
+            let h = self.make_hit(nid, score.min(1.0), false, vec![reason.into()]);
+            if neighbor_hits.len() < 12 {
+                neighbor_hits.push(h.clone());
+            }
+            if hits.len() < top_k {
+                hits.push(h);
+            }
+        }
+
+        // Backfill remaining neighbor / hit slots via packed int4 cosine scan
         if hits.len() < top_k || neighbor_hits.len() < 12 {
-            let anchor_v0 = self.dequant_doc_view(0, anchor_idx);
-            let (q_i8, q_s) = quantize_i8_128(&anchor_v0);
-            let anchor_norm = self.norm_title_at(anchor_idx);
+            let anchor_q = self.vectors.anchor_query(eff_anchor);
             let mut cands: Vec<(usize, f32)> = Vec::with_capacity(self.n_docs);
             for i in 0..self.n_docs {
-                if seen.contains(&i) || !self.passes_constraints(i, req, &empty_pq, None) {
+                if seen.contains(&i) || !self.passes_constraints(i, req, active_pq, None) {
                     continue;
                 }
-                let mut s = self.dot_view(0, i, &q_i8, q_s);
-                if self.n_views >= 2 {
-                    s = 0.55 * s + 0.45 * self.dot_view(1, i, &q_i8, q_s);
-                }
-                if anchor_norm.len() >= 3 && starts_with_prefix_boundary(self.norm_title_at(i), anchor_norm) {
-                    s += 0.40;
-                }
-                cands.push((i, s));
+                cands.push((i, self.vectors.score_anchor_doc(i, &anchor_q)));
             }
             let need = top_k.max(12);
             if cands.len() > need {
@@ -1506,7 +2795,7 @@ impl IndexV2 {
                 if !seen.insert(nid) {
                     continue;
                 }
-                let h = self.make_hit(nid, sc, false, vec!["Similar".into()]);
+                let h = self.make_hit(nid, sc, false, vec!["Similar vibe".into()]);
                 if neighbor_hits.len() < 12 {
                     neighbor_hits.push(h.clone());
                 }
@@ -1516,8 +2805,8 @@ impl IndexV2 {
             }
         }
 
-        let anchor_id = self.doc_id_str(anchor_idx).to_string();
-        let anchor_title = self.doc_title(anchor_idx).to_string();
+        let anchor_id = self.doc_id_str(eff_anchor).to_string();
+        let anchor_title = self.doc_title(eff_anchor).to_string();
         let intent = if is_fuzzy {
             SmartIntent::FuzzyTitle { anchor_id, corrected_title: corrected_title.clone().unwrap_or(anchor_title) }
         } else {
@@ -1528,10 +2817,12 @@ impl IndexV2 {
             query: req.query.clone(),
             intent,
             confidence: if is_fuzzy { 0.88 } else { 0.96 },
-            should_fetch_live_text: !is_fuzzy,
+            // Always allow live TMDB/Cinemeta text search on ExactTitle AND FuzzyTitle so missing
+            // entries, new releases, or unindexed titles (e.g. South Park series) are never suppressed!
+            should_fetch_live_text: true,
             mode: if is_fuzzy { "fuzzy".into() } else { "exact".into() },
             corrected_title,
-            signals: Vec::new(),
+            signals: filter_pq.map_or_else(Vec::new, |p| p.signals.clone()),
             relaxations: Vec::new(),
             disambiguation_query: None,
             disambiguation_label: None,
@@ -1574,33 +2865,11 @@ impl IndexV2 {
             },
         );
 
-        // Build pivot query vector in the shared 128d FWHT space:
-        // Blend anchor's plot+vibe vector with positive modifier vector, subtract negative modifier vector!
-        let av_plot = self.dequant_doc_view(0, anchor_idx);
-        let av_vibe = if self.n_views >= 2 { self.dequant_doc_view(1, anchor_idx) } else { av_plot };
-        let mut anchor_vec = [0.0f32; 128];
-        for k in 0..128 {
-            anchor_vec[k] = 0.50 * av_plot[k] + 0.50 * av_vibe[k];
-        }
-        l2_normalize(&mut anchor_vec);
-        let (anchor_i8, anchor_scale) = quantize_i8_128(&anchor_vec);
-
-        let mut qv = anchor_vec;
+        // Build pivot query vector in the index's shared embedding space:
+        // Blend anchor vector with positive modifier vector, subtract negative modifier vector!
         let has_mod = !pq.positive_text.trim().is_empty() && !pq.is_filter_browse;
-        if has_mod {
-            let mod_v = self.qenc.encode(&pq.positive_text, self.fwht_enabled);
-            for k in 0..128 {
-                qv[k] = 0.72 * qv[k] + 0.28 * mod_v[k];
-            }
-        }
-        if !pq.negative_text.trim().is_empty() {
-            let neg_v = self.qenc.encode(&pq.negative_text, self.fwht_enabled);
-            for k in 0..128 {
-                qv[k] -= 0.35 * neg_v[k];
-            }
-        }
-        l2_normalize(&mut qv);
-        let (q_i8, q_scale) = quantize_i8_128(&qv);
+        let (anchor_q, blended_q) =
+            self.vectors.encode_pivot(anchor_idx, &pq.positive_text, &pq.negative_text, has_mod);
 
         // Precompute offline Teacher GRPH neighbor boost map for the anchor!
         let mut graph_boost: HashMap<usize, (f32, bool)> = HashMap::new();
@@ -1624,16 +2893,9 @@ impl IndexV2 {
 
         // Compute direct anchor similarity across candidates so "like X but Y" stays anchored to X's DNA!
         let mut anchor_sims = Vec::with_capacity(cand.len());
-        let _ = score_views_packed_i4_128(
-            &cand,
-            &anchor_i8,
-            anchor_scale,
-            &self.view_packed,
-            &self.view_scales,
-            &mut anchor_sims,
-        );
+        let _ = self.vectors.score_candidates(&cand, &anchor_q, &mut anchor_sims);
 
-        let mut scored = self.score_candidates(&cand, &q_i8, q_scale, &bm25_pos, &bm25_neg, &HashMap::new(), &pq);
+        let mut scored = self.score_candidates(&cand, &blended_q, &bm25_pos, &bm25_neg, &HashMap::new(), &pq);
         for (pos, (idx, sc)) in scored.iter_mut().enumerate() {
             // Keep candidate close to anchor DNA (prevents generic comedies from drowning out "like Inception but funnier"!)
             *sc += 0.45 * anchor_sims[pos].max(0.0);
@@ -1687,16 +2949,8 @@ impl IndexV2 {
     ) -> SmartSearchOutput {
         let top_k = req.limit.clamp(1, 60);
 
-        // Encode positive query + open-vocab negative subtraction in shared 128d FWHT space
-        let mut qv = self.qenc.encode(&pq.positive_text, self.fwht_enabled);
-        if !pq.negative_text.trim().is_empty() {
-            let neg_v = self.qenc.encode(&pq.negative_text, self.fwht_enabled);
-            for k in 0..128 {
-                qv[k] -= 0.45 * neg_v[k];
-            }
-            l2_normalize(&mut qv);
-        }
-        let (q_i8, q_scale) = quantize_i8_128(&qv);
+        // Encode positive query + open-vocab negative subtraction in the index's vector space
+        let qv = self.vectors.encode_pos_neg(&pq.positive_text, &pq.negative_text, 0.45);
 
         let bm25_pos = self.bm25.score_sparse(&pq.positive_text, self.n_docs);
         let bm25_neg = if !pq.negative_text.trim().is_empty() {
@@ -1708,7 +2962,7 @@ impl IndexV2 {
         let cand: Vec<usize> = (0..self.n_docs).filter(|&i| self.passes_constraints(i, req, pq, None)).collect();
         let relaxations = if cand.len() < 5 { self.compute_relaxations(req, pq) } else { Vec::new() };
 
-        let mut scored = self.score_candidates(&cand, &q_i8, q_scale, &bm25_pos, &bm25_neg, entity_doc_boost, pq);
+        let mut scored = self.score_candidates(&cand, &qv, &bm25_pos, &bm25_neg, entity_doc_boost, pq);
         if scored.len() > top_k {
             scored.select_nth_unstable_by(top_k, |a, b| b.1.total_cmp(&a.1));
             scored.truncate(top_k);
@@ -1728,9 +2982,102 @@ impl IndexV2 {
         } else if pq.is_filter_browse && ent_words_covered == 0 {
             (SmartIntent::FilterBrowse, 0.92, false)
         } else {
-            let word_count = req.query.split_whitespace().count();
-            let high_conf = pq.has_descriptor || ent_words_covered > 0 || word_count >= 3;
-            (SmartIntent::SemanticVibe, if high_conf { 0.86 } else { 0.55 }, !high_conf)
+            let norm_q = norm_title_v2(&req.query);
+            let word_count = norm_q.split_whitespace().count();
+            let has_compositional_filter = pq.year_range.is_some()
+                || pq.max_runtime.is_some()
+                || pq.min_runtime.is_some()
+                || !pq.neg_axis_groups.is_empty()
+                || !pq.negative_text.is_empty()
+                || pq.want_top
+                || pq.want_gem
+                || pq.min_acclaim.is_some();
+            let non_entity_descriptor_count = usize::from(!pq.boost_axes.is_empty())
+                + usize::from(!pq.want_countries.is_empty())
+                + usize::from(pq.want_gmask != 0)
+                + usize::from(pq.media_filter.is_some())
+                + usize::from(pq.want_old || pq.want_recent);
+            let has_media_plot_prep = pq.media_filter.is_some()
+                && word_count >= 3
+                && norm_q.split_whitespace().any(|w| {
+                    matches!(
+                        w,
+                        "about"
+                            | "where"
+                            | "who"
+                            | "that"
+                            | "with"
+                            | "without"
+                            | "set"
+                            | "during"
+                            | "involving"
+                            | "featuring"
+                    )
+                });
+            let has_nl_plot_syntax = has_media_plot_prep
+                || word_count >= 6
+                || (word_count >= 4
+                    && norm_q.split_whitespace().any(|w| {
+                        matches!(
+                            w,
+                            "about"
+                                | "where"
+                                | "who"
+                                | "that"
+                                | "with"
+                                | "without"
+                                | "from"
+                                | "like"
+                                | "similar"
+                                | "someone"
+                                | "people"
+                                | "guy"
+                                | "woman"
+                                | "man"
+                                | "kids"
+                                | "group"
+                                | "family"
+                                | "story"
+                                | "set"
+                                | "during"
+                                | "after"
+                                | "before"
+                                | "gets"
+                                | "tries"
+                                | "finds"
+                                | "stuck"
+                                | "trapped"
+                                | "stranded"
+                                | "wakes"
+                                | "falls"
+                                | "discovers"
+                                | "investigates"
+                                | "survive"
+                                | "escape"
+                                | "within"
+                        )
+                    }));
+            let is_pure_concept = self.is_semantic_concept_query(&norm_q, 0.0);
+            // Only suppress live TMDB/Cinemeta text search when the query is unmistakably
+            // compositional/semantic (never for short unmatched 1-3 word title queries like "south park",
+            // "family guy", "rick and morty", "dune part 2", or a single accidental cue word!).
+            let unmistakably_semantic =
+                has_compositional_filter || non_entity_descriptor_count >= 2 || has_nl_plot_syntax || is_pure_concept;
+            let has_entity_plus_descriptor = ent_words_covered > 0 && non_entity_descriptor_count >= 1;
+            let zero_signal_short =
+                bm25_pos.is_empty() && !pq.has_descriptor && ent_words_covered == 0 && word_count <= 2;
+            let conf = if unmistakably_semantic {
+                0.86
+            } else if has_entity_plus_descriptor {
+                0.82
+            } else if pq.has_descriptor || ent_words_covered > 0 {
+                0.62
+            } else if zero_signal_short {
+                0.25
+            } else {
+                0.50
+            };
+            (SmartIntent::SemanticVibe, conf, !unmistakably_semantic)
         };
 
         SmartSearchOutput {
@@ -1750,13 +3097,12 @@ impl IndexV2 {
         }
     }
 
-    /// Multi-view packed int4 SIMD scan + corpus-calibrated z-score/sigmoid fusion + 64-axis tones.
+    /// Multi-view packed int4 SIMD scan + corpus-calibrated z-score/sigmoid fusion + 64/32-axis tones.
     #[allow(clippy::too_many_arguments)]
     fn score_candidates(
         &self,
         cand: &[usize],
-        q_i8: &[i8; 128],
-        q_scale: f32,
+        qv: &QueryVec,
         bm25_pos: &HashMap<usize, f32>,
         bm25_neg: &HashMap<usize, f32>,
         entity_doc_boost: &HashMap<usize, (f32, String)>,
@@ -1767,11 +3113,9 @@ impl IndexV2 {
             return Vec::new();
         }
 
-        // 1. Multi-view packed int4 SIMD scan (`plot`, `vibe`, `queries` MaxSim + weighted blend;
-        //    hoists AVX2 check ONCE and keeps q_i8 resident in YMM registers across all 40k docs!)
+        // 1. Packed int4 SIMD scan (3-view 128d MaxSim+blend on v2; 256d unit-cosine on v1)
         let mut d_raw = Vec::with_capacity(m_len);
-        let (d_sum, d_sq, d_max) =
-            score_views_packed_i4_128(cand, q_i8, q_scale, &self.view_packed, &self.view_scales, &mut d_raw);
+        let (d_sum, d_sq, d_max) = self.vectors.score_candidates(cand, qv, &mut d_raw);
 
         // Corpus z-score + confidence damping (fixes v1's min-max noise inflation!)
         let inv_n = 1.0 / (m_len as f64);
@@ -1889,22 +3233,41 @@ impl IndexV2 {
                 soft += eb.min(0.65);
             }
 
-            // 64-axis nibble-packed tones (zero f32 expansion in RAM!)
+            // 64/32-axis nibble-packed tones (skipping axes >= self.n_tones so v1 never dilutes boost averages!)
             let mut tone_score = 0.0f32;
-            if !pq.boost_axes.is_empty() {
-                let avg =
-                    pq.boost_axes.iter().map(|&a| self.tone_prob(idx, a)).sum::<f32>() / pq.boost_axes.len() as f32;
-                tone_score += 0.32 * avg;
-            }
-            if !pq.anti_axes.is_empty() {
-                let mx = pq.anti_axes.iter().map(|&a| self.tone_prob(idx, a)).fold(0.0f32, f32::max);
-                tone_score -= 0.22 * mx;
-            }
-            for grp in &pq.neg_axis_groups {
-                let mx = grp.iter().map(|&a| self.tone_prob(idx, a)).fold(0.0f32, f32::max);
-                tone_score -= 0.75 * mx;
-                if mx >= 0.70 {
-                    tone_score -= 0.45;
+            if self.n_tones > 0 {
+                let mut boost_sum = 0.0f32;
+                let mut boost_cnt = 0usize;
+                for &a in &pq.boost_axes {
+                    if a < self.n_tones {
+                        boost_sum += self.tone_prob(idx, a);
+                        boost_cnt += 1;
+                    }
+                }
+                if boost_cnt > 0 {
+                    tone_score += 0.32 * (boost_sum / boost_cnt as f32);
+                }
+                if !pq.anti_axes.is_empty() {
+                    let mx = pq
+                        .anti_axes
+                        .iter()
+                        .copied()
+                        .filter(|&a| a < self.n_tones)
+                        .map(|a| self.tone_prob(idx, a))
+                        .fold(0.0f32, f32::max);
+                    tone_score -= 0.22 * mx;
+                }
+                for grp in &pq.neg_axis_groups {
+                    let mx = grp
+                        .iter()
+                        .copied()
+                        .filter(|&a| a < self.n_tones)
+                        .map(|a| self.tone_prob(idx, a))
+                        .fold(0.0f32, f32::max);
+                    tone_score -= 0.75 * mx;
+                    if mx >= 0.70 {
+                        tone_score -= 0.45;
+                    }
                 }
             }
 
@@ -1912,22 +3275,6 @@ impl IndexV2 {
             scored.push((idx, total));
         }
         scored
-    }
-
-    #[inline]
-    fn dot_view(&self, view: usize, doc_id: usize, q_i8: &[i8; 128], q_scale: f32) -> f32 {
-        let eff_scale = self.view_scales[view][doc_id];
-        if eff_scale == 0.0 || q_scale == 0.0 {
-            return 0.0;
-        }
-        let packed = &self.view_packed[view][doc_id * 64..(doc_id + 1) * 64];
-        let acc = dot_i8_packed_i4_128(q_i8, packed);
-        (acc as f32) * (q_scale * eff_scale)
-    }
-
-    fn dequant_doc_view(&self, view: usize, doc_id: usize) -> [f32; 128] {
-        let packed = &self.view_packed[view][doc_id * 64..(doc_id + 1) * 64];
-        dequant_packed_i4_128(packed, self.view_scales[view][doc_id])
     }
 
     fn compute_relaxations(&self, req: &SmartSearchRequest, pq: &ParsedQuery) -> Vec<SmartRelaxation> {

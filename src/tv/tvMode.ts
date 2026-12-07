@@ -31,7 +31,7 @@ function apply() {
   else delete document.documentElement.dataset.tv;
 }
 apply();
-if (on && inShell) void appWindow.setFullscreen(true);
+if (on && inShell) void appWindow.setFullscreen(true).catch(() => {});
 
 /**
  * Something inside the page going fullscreen and back takes the window out of
@@ -40,8 +40,12 @@ if (on && inShell) void appWindow.setFullscreen(true);
 if (inShell && typeof document !== "undefined") {
   const reassert = async () => {
     if (!on) return;
-    if ((await appWindow.isMinimized()) || (await appWindow.isFullscreen())) return;
-    if (on) await appWindow.setFullscreen(true);
+    try {
+      if ((await appWindow.isMinimized()) || (await appWindow.isFullscreen())) return;
+      if (on) await appWindow.setFullscreen(true);
+    } catch {
+      /* ignore window state errors while transitioning */
+    }
   };
   document.addEventListener("fullscreenchange", () => {
     if (document.fullscreenElement) return;
@@ -55,7 +59,7 @@ export function setTvMode(next: boolean) {
   on = next;
   storeLocal(KEY, next ? "1" : "0");
   apply();
-  if (inShell) void appWindow.setFullscreen(next);
+  if (inShell) void appWindow.setFullscreen(next).catch(() => {});
   listeners.forEach((l) => l());
 }
 

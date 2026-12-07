@@ -3,10 +3,15 @@ import { beforeEach, describe, expect, test } from "bun:test";
 import {
   appendQueryToken,
   applyHydration,
+  foldSearchTitle,
   formatHitReasons,
   formatHitSubtitle,
+  hasWrappingQuotes,
+  isTitleOrFranchiseSmartHit,
   quickRefinersFor,
   smartHitToAnimeItem,
+  stripWrappingQuotes,
+  titleMatchTier,
   viewingLimitToCertMax,
 } from "../src/lib/catalog/smartSearch";
 import { buildTasteProfile, impressionPenalty, loadImpressions, pickForMe, recordImpressions, scoreCandidate, serendipityScore } from "../src/lib/catalog/taste";
@@ -89,6 +94,42 @@ describe("Smart Search v2 Helpers (Rust-authoritative signals & hydration)", () 
     expect(refs.some((r) => r.id === "ref:anime")).toBe(false);
     expect(appendQueryToken("cozy thriller", "under 100m")).toBe("cozy thriller under 100m");
     expect(appendQueryToken("cozy under 100m", "under 100m")).toBe("cozy under 100m");
+  });
+
+  test("ranks exact, franchise prefix, phrase/all-token, and non-lexical title tiers cleanly", () => {
+    expect(hasWrappingQuotes('"Dune"')).toBe(true);
+    expect(hasWrappingQuotes("'Dark'")).toBe(true);
+    expect(hasWrappingQuotes("Dune")).toBe(false);
+    expect(stripWrappingQuotes('"Dune"')).toBe("Dune");
+    expect(foldSearchTitle("South Park: Bigger, Longer & Uncut")).toBe("south park bigger longer and uncut");
+
+    // Tier 0: exact matches (incl. leading "the ", numeral equivalence 2 <-> two / ii, pt <-> part)
+    expect(titleMatchTier("Dune", "dune")).toBe(0);
+    expect(titleMatchTier("The French Dispatch", "french dispatch")).toBe(0);
+    expect(titleMatchTier("Dune: Part Two", "dune part 2")).toBe(0);
+    expect(titleMatchTier("Dune: Part II", "dune pt 2")).toBe(0);
+    expect(titleMatchTier("South Park", "south park")).toBe(0);
+
+    // Tier 1: word-boundary prefix / franchise subtitles
+    expect(titleMatchTier("Dune: Part Two", "dune")).toBe(1);
+    expect(titleMatchTier("Dune: Prophecy", "dune")).toBe(1);
+    expect(titleMatchTier("South Park: Bigger, Longer & Uncut", "south park")).toBe(1);
+    expect(titleMatchTier("Inside Out 2", "inside out")).toBe(1);
+
+    // Tier 2: whole-phrase / all-token matches
+    expect(titleMatchTier("Frank Herbert's Dune", "dune")).toBe(2);
+    expect(titleMatchTier("Children of Dune", "dune")).toBe(2);
+    expect(titleMatchTier("El Camino: A Breaking Bad Movie", "breaking bad")).toBe(2);
+
+    // Tier 3: unrelated / semantic neighbors must NEVER qualify as title/franchise hits
+    expect(titleMatchTier("Blade Runner 2049", "dune")).toBe(3);
+    expect(titleMatchTier("Arrival", "dune")).toBe(3);
+    expect(titleMatchTier("Family Guy", "south park")).toBe(3);
+
+    expect(isTitleOrFranchiseSmartHit(hit({ title: "Dune", exactTitle: true, matchReasons: ["Exact title"] }), "dune")).toBe(true);
+    expect(isTitleOrFranchiseSmartHit(hit({ title: "Dune: Part Two", exactTitle: false, matchReasons: ["Same franchise"] }), "dune")).toBe(true);
+    expect(isTitleOrFranchiseSmartHit(hit({ title: "Blade Runner 2049", exactTitle: false, matchReasons: ["Similar vibe"] }), "dune")).toBe(false);
+    expect(isTitleOrFranchiseSmartHit(hit({ title: "Arrival", exactTitle: false, matchReasons: ["Similar"] }), "dune")).toBe(false);
   });
 });
 

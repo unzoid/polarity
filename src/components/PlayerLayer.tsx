@@ -1,4 +1,4 @@
-import { Suspense, useEffect, useState, type ReactNode } from "react";
+import { Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import { LIMIT_NOTICE, useTitleVerdict, useViewingLimit } from "../lib/catalog";
 import { isFileId } from "../lib/localFiles";
 import { useMeta } from "../lib/net";
@@ -68,10 +68,17 @@ export function usePlayerLayer(current: Route) {
  */
 function PlayGate({ type, metaId, onBack, children }: { type: ContentType; metaId: string; onBack: () => void; children: ReactNode }) {
   const titled = !isLinkId(metaId) && !isFileId(metaId);
-  const limited = useViewingLimit().limit !== null;
+  const viewing = useViewingLimit();
+  const limited = viewing.limit !== null;
   const { data: meta, isError } = useMeta(type, metaId, titled && limited);
   const verdict = useTitleVerdict(meta, !!meta || isError);
-  if (!titled || verdict === "show") return children;
+  const gateKey = `${metaId}|${viewing.limit ?? ""}|${viewing.hideUnrated ? 1 : 0}`;
+  const admittedRef = useRef<string | null>(null);
+  if (!titled || verdict === "show") {
+    if (titled) admittedRef.current = gateKey;
+    return children;
+  }
+  if (admittedRef.current === gateKey) return children;
   if (verdict === "wait") return null;
   return (
     <div className="player-limit">

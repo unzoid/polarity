@@ -441,9 +441,13 @@ export function useSource(
       void refreshStreams(qc, type, videoId);
     },
     next: () => {
-      const current = candidates?.[attempt];
+      const list = candidatesRef.current;
+      const current = list?.[attempt];
       if (current) clearBingeGroup(metaId, current.stream.behaviorHints?.bingeGroup);
-      if (halted.current || !candidates || attempt + 1 >= candidates.length) return false;
+      if (halted.current || !list || attempt + 1 >= list.length) {
+        if (!halted.current && pickedFrom.current?.fromPartial) failedTailRef.current = true;
+        return false;
+      }
       setAttempt((a) => a + 1);
       return true;
     },

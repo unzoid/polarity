@@ -61,7 +61,17 @@ export const DeskSearch = memo(function DeskSearch({ active, chrome }: { active:
 
   const search = useUnifiedSearch({ text, pivot, publishPhase: true });
   const phase = search.hasQuery ? activity.phase : "idle";
-  const showDoneRing = phase === "settled" && activity.doneSeq > 0;
+  const [ringSeq, setRingSeq] = useState(0);
+  const seenDoneSeq = useRef(activity.doneSeq);
+  useEffect(() => {
+    if (phase === "settled" && activity.doneSeq > seenDoneSeq.current) {
+      seenDoneSeq.current = activity.doneSeq;
+      setRingSeq(activity.doneSeq);
+    } else if (phase !== "settled") {
+      seenDoneSeq.current = activity.doneSeq;
+      setRingSeq(0);
+    }
+  }, [phase, activity.doneSeq]);
 
   useEffect(() => {
     if (!search.hasQuery) setSearchPhase("idle");
@@ -78,8 +88,8 @@ export const DeskSearch = memo(function DeskSearch({ active, chrome }: { active:
       {chrome === "tabs" && (
         <header className="dk-bar dk-search-bar" data-tauri-drag-region>
           <label className="dk-field" data-phase={phase !== "idle" ? phase : undefined} style={spectrumStyle}>
-            {phase === "searching" && <span className="dk-search-beam" aria-hidden />}
-            {showDoneRing && <span key={activity.doneSeq} className="dk-search-done-ring" aria-hidden />}
+            <span className="dk-search-beam" aria-hidden />
+            {ringSeq > 0 && <span key={ringSeq} className="dk-search-done-ring" onAnimationEnd={() => setRingSeq(0)} aria-hidden />}
             <IconSearch size={22} />
             <input
               ref={input}
@@ -255,6 +265,7 @@ const Results = memo(function Results({ search }: { search: ReturnType<typeof us
     quickRefiners,
     correctedTitle,
     disambiguation,
+    applyDisambiguation,
     pivot,
     unifiedTop,
     movies,
@@ -265,6 +276,8 @@ const Results = memo(function Results({ search }: { search: ReturnType<typeof us
     neighborsTitle,
     allowAnime,
     animeLoading,
+    liveFetching,
+    hasViewingLimit,
   } = search;
 
   const typoLine = correctedTitle && (
@@ -287,10 +300,7 @@ const Results = memo(function Results({ search }: { search: ReturnType<typeof us
       <button
         type="button"
         className="dk-text-btn"
-        onClick={() => {
-          clearSearchPivot();
-          setSearchText(disambiguation.query);
-        }}
+        onClick={applyDisambiguation}
       >
         {disambiguation.label}
       </button>
@@ -379,7 +389,8 @@ const Results = memo(function Results({ search }: { search: ReturnType<typeof us
     );
   }
 
-  if (!ready) {
+  const totalCount = unifiedTop.length;
+  if (!ready || (!totalCount && !people.length && liveFetching)) {
     return (
       <>
         {typoLine}
@@ -391,7 +402,6 @@ const Results = memo(function Results({ search }: { search: ReturnType<typeof us
     );
   }
 
-  const totalCount = unifiedTop.length;
   if (!totalCount && !people.length && !animeLoading) {
     return (
       <>
@@ -404,8 +414,13 @@ const Results = memo(function Results({ search }: { search: ReturnType<typeof us
               ? "Try relaxing one of the constraints below:"
               : signals.length
                 ? "Click × on a filter pill above to broaden your search."
-                : "Try a different title, mood, or plot description."}
+                : hasViewingLimit
+                  ? "Some titles may be hidden by this profile's viewing limit."
+                  : "Try a different title, mood, or plot description."}
           </p>
+          {hasViewingLimit && (relaxations.length > 0 || signals.length > 0) && (
+            <p>Some titles may be hidden by this profile's viewing limit.</p>
+          )}
           {relaxations.length > 0 && (
             <div className="dk-search-relax dk-search-relax-center">
               {relaxations.map((rel) => (
@@ -441,41 +456,49 @@ const Results = memo(function Results({ search }: { search: ReturnType<typeof us
         ? { id: intent.anchorId, title: intent.correctedTitle }
         : null;
 
+  const scopeTabs = tabs.length > 2 && (
+    <div className="dk-search-scopes" role="tablist" aria-label="Filter results">
+      {tabs.map((t) => (
+        <button
+          key={t.id}
+          type="button"
+          role="tab"
+          aria-selected={activeScope === t.id}
+          className="dk-search-scope"
+          onClick={() => setScope(t.id)}
+        >
+          <span>{t.label}</span>
+          {t.count > 0 && <span className="dk-search-scope-n tabular">{t.count}</span>}
+        </button>
+      ))}
+    </div>
+  );
+
+  const primaryShowsPeopleFirst = activeScope === "all" && people.length > 0 && peopleLeads;
+
   return (
     <div onClickCapture={(e) => (e.target as HTMLElement).closest(".dk-poster, .dk-search-person") && query && addRecentSearch(query)}>
       {typoLine}
       {disambigLine}
       {signalsBar}
       {relaxBar}
-      {tabs.length > 2 && (
-        <div className="dk-search-scopes" role="tablist" aria-label="Filter results">
-          {tabs.map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              role="tab"
-              aria-selected={activeScope === t.id}
-              className="dk-search-scope"
-              onClick={() => setScope(t.id)}
-            >
-              <span>{t.label}</span>
-              {t.count > 0 && <span className="dk-search-scope-n tabular">{t.count}</span>}
-            </button>
-          ))}
-        </div>
-      )}
-      <div key={activeScope} className="dk-search-view">
+      <div className="dk-search-results">
         {activeScope === "all" && (
           <>
-            {people.length > 0 && peopleLeads && <PeopleStrip people={people} />}
+            {primaryShowsPeopleFirst && <PeopleStrip people={people} action={scopeTabs} />}
             {unifiedTop.length > 0 && (
-              <GridBlock title={pivot?.anchorTitle ? `Similar to ${pivot.anchorTitle}` : "Top Results"} semantic={isSemanticMode}>
-                {unifiedTop.map((entry) => (
-                  <SearchCard key={entry.kind === "anime" ? `anime:${entry.id}` : entry.id} entry={entry} semantic={isSemanticMode} />
+              <GridBlock
+                title={pivot?.anchorTitle ? `Similar to ${pivot.anchorTitle}` : "Top Results"}
+                action={!primaryShowsPeopleFirst ? scopeTabs : undefined}
+                busy={liveFetching}
+                semantic={isSemanticMode}
+              >
+                {unifiedTop.map((entry, idx) => (
+                  <SearchCard key={entry.kind === "anime" ? `anime:${entry.id}` : entry.id} entry={entry} semantic={isSemanticMode} eager={idx < 14} />
                 ))}
               </GridBlock>
             )}
-            {people.length > 0 && !peopleLeads && <PeopleStrip people={people} />}
+            {people.length > 0 && !peopleLeads && <PeopleStrip people={people} action={unifiedTop.length === 0 ? scopeTabs : undefined} />}
             {neighbors.length > 0 && neighborsTitle && (
               <GridBlock
                 title={neighborsTitle}
@@ -500,46 +523,52 @@ const Results = memo(function Results({ search }: { search: ReturnType<typeof us
           </>
         )}
         {activeScope === "series" && series.length > 0 && (
-          <GridBlock title="Shows" semantic={isSemanticMode}>
-            {series.map((entry) => (
-              <SearchCard key={entry.id} entry={entry} semantic={isSemanticMode} />
+          <GridBlock title="Shows" action={scopeTabs} semantic={isSemanticMode}>
+            {series.map((entry, idx) => (
+              <SearchCard key={entry.id} entry={entry} semantic={isSemanticMode} eager={idx < 14} />
             ))}
           </GridBlock>
         )}
         {activeScope === "movie" && movies.length > 0 && (
-          <GridBlock title="Movies" semantic={isSemanticMode}>
-            {movies.map((entry) => (
-              <SearchCard key={entry.id} entry={entry} semantic={isSemanticMode} />
+          <GridBlock title="Movies" action={scopeTabs} semantic={isSemanticMode}>
+            {movies.map((entry, idx) => (
+              <SearchCard key={entry.id} entry={entry} semantic={isSemanticMode} eager={idx < 14} />
             ))}
           </GridBlock>
         )}
         {activeScope === "anime" && (
-          <GridBlock title="Anime" semantic={isSemanticMode}>
+          <GridBlock title="Anime" action={scopeTabs} semantic={isSemanticMode}>
             {animeItems.length ? (
-              animeItems.map((entry) => <SearchCard key={`anime:${entry.id}`} entry={entry} semantic={isSemanticMode} />)
+              animeItems.map((entry, idx) => <SearchCard key={`anime:${entry.id}`} entry={entry} semantic={isSemanticMode} eager={idx < 14} />)
             ) : (
               <PosterSkeletons count={7} />
             )}
           </GridBlock>
         )}
-        {activeScope === "people" && people.length > 0 && <PeopleStrip people={people} grid />}
+        {activeScope === "people" && people.length > 0 && <PeopleStrip people={people} grid action={scopeTabs} />}
       </div>
     </div>
   );
 });
 
-const SearchCard = memo(function SearchCard({ entry, semantic }: { entry: UnifiedSearchEntry; semantic: boolean }) {
+const SearchCard = memo(function SearchCard({ entry, semantic, eager = false }: { entry: UnifiedSearchEntry; semantic: boolean; eager?: boolean }) {
   const poster =
     entry.kind === "anime" ? (
-      <AnimePoster anime={entry.anime} />
+      <AnimePoster anime={entry.anime} eager={eager} />
     ) : (
-      <Poster item={entry.item} />
+      <Poster item={entry.item} eager={eager} />
     );
 
-  if (!semantic || !entry.hit) return poster;
+  if (!semantic) return poster;
 
-  const sub = formatHitSubtitle(entry.hit, entry.hydrated);
-  const reasons = formatHitReasons(entry.hit, 2);
+  const sub = entry.hit
+    ? formatHitSubtitle(entry.hit, entry.hydrated)
+    : entry.kind === "anime"
+      ? [entry.anime.year, entry.anime.genres?.[0]].filter(Boolean).join(" · ")
+      : [entry.item.releaseInfo?.match(/\d{4}/)?.[0], entry.item.imdbRating ? `★ ${entry.item.imdbRating}` : entry.item.genres?.[0]]
+          .filter(Boolean)
+          .join(" · ");
+  const reasons = entry.hit ? formatHitReasons(entry.hit, 2) : [];
   const title = entry.kind === "anime" ? entry.anime.name : entry.item.name;
 
   return (
@@ -556,12 +585,13 @@ const SearchCard = memo(function SearchCard({ entry, semantic }: { entry: Unifie
   );
 });
 
-const PeopleStrip = memo(function PeopleStrip({ people, grid = false }: { people: PersonHit[]; grid?: boolean }) {
+const PeopleStrip = memo(function PeopleStrip({ people, grid = false, action }: { people: PersonHit[]; grid?: boolean; action?: ReactNode }) {
   const { navigate } = useNavigation();
   return (
     <section className="dk-search-people-block">
       <h2 className="dk-row-title">
         <span className="dk-row-name">People</span>
+        {action}
       </h2>
       <div className={grid ? "dk-search-people dk-search-people-grid" : "dk-search-people"}>
         {people.slice(0, grid ? 30 : 12).map((p) => (
@@ -583,7 +613,7 @@ const PeopleStrip = memo(function PeopleStrip({ people, grid = false }: { people
   );
 });
 
-const AnimePoster = memo(function AnimePoster({ anime }: { anime: AnimeItem }) {
+const AnimePoster = memo(function AnimePoster({ anime, eager = false }: { anime: AnimeItem; eager?: boolean }) {
   const { navigate } = useNavigation();
   const { animeTitles } = usePrefs();
   const title = animeItemName(anime, animeTitles);
@@ -610,8 +640,9 @@ const AnimePoster = memo(function AnimePoster({ anime }: { anime: AnimeItem }) {
         <Img
           src={src}
           fallbacks={anime.poster && anime.background ? [anime.background] : undefined}
+          keepPreviousKey={anime.id}
           alt=""
-          loading="lazy"
+          loading={eager ? "eager" : "lazy"}
           decoding="async"
           draggable={false}
           onFail={() => setFailedSrc(src)}

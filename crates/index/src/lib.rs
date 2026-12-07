@@ -400,12 +400,13 @@ impl Indexer {
                     Backend::Tmdb(t) => t.search(ty, query, year).await?,
                     Backend::Cinemeta(c) => c.search(ty, query).await?,
                 };
-                let kept = self.inner.catalogs.insert_if_valid(
-                    key.clone(),
-                    Arc::new(metas),
-                    Duration::from_secs(60 * 60),
-                    |old, new| catalog_valid(old, new),
-                );
+                // Short TTL for empty search responses so a transient empty upstream answer never
+                // poisons a valid title query (e.g. "south park") for an entire hour.
+                let ttl = if metas.is_empty() { Duration::from_secs(60) } else { Duration::from_secs(60 * 60) };
+                let kept = self
+                    .inner
+                    .catalogs
+                    .insert_if_valid(key.clone(), Arc::new(metas), ttl, |old, new| catalog_valid(old, new));
                 Ok(kept)
             })
             .await;

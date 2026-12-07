@@ -242,6 +242,17 @@ export function JoinForm({ me, onJoined, slots = false }: { me: Me; onJoined?: (
   return <PartyCodeField me={me} onJoined={onJoined} variant="menu" slots={slots} />;
 }
 
+export function JoinPartyBody({ me, done, className = "profile-sheet-join" }: { me: Me; done: () => void; className?: string }) {
+  return (
+    <div className={className}>
+      <p className="party-dialog-text">Enter the code a friend shared with you.</p>
+      <JoinForm me={me} onJoined={done} />
+      <div className="party-or" aria-hidden><span>or watch a link together</span></div>
+      <LinkForm me={me} onDone={done} />
+    </div>
+  );
+}
+
 export function PartyFaces({ party }: { party: PartyState }) {
   const shown = party.members.slice(0, 3);
   const extra = party.members.length - shown.length;

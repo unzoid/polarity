@@ -411,16 +411,32 @@ describe("DeskPlayerSheets power-user sheets", () => {
           media,
           options: "chapters",
           chapters,
-          onSeekTo: (t) => seeks.push(t),
+          onSeekChapter: (t) => {
+            seeks.push(t);
+            media.currentTime = t;
+            media.dispatchEvent(new Event("seeking"));
+          },
         })}
       />,
     );
 
     expect(container.querySelector('.dk-pl-sheet[data-kind="chapters"]')).not.toBeNull();
-    expect(container.querySelector(".va-chapters")).not.toBeNull();
-    const finaleBtn = [...container.querySelectorAll<HTMLButtonElement>(".va-ch-row")].find((el) => el.textContent?.includes("Finale"))!;
+    // Matches Subtitles TrackRadioList rows rather than custom toolbar/progress cards.
+    expect(container.querySelector(".va-chapters")).toBeNull();
+    const chapterRows = [...container.querySelectorAll<HTMLButtonElement>('.dk-pl-track-row[role="radio"]')];
+    expect(chapterRows).toHaveLength(3);
+    const finaleBtn = chapterRows.find((el) => el.textContent?.includes("Finale"))!;
+    expect(finaleBtn.getAttribute("aria-checked")).toBe("false");
     await click(finaleBtn);
     expect(seeks.at(-1)).toBe(600);
+    // Selection updates immediately on "seeking" without waiting for a delayed "timeupdate".
+    expect(finaleBtn.getAttribute("aria-checked")).toBe("true");
+    // Even if a fast keyframe seek lands slightly before the chapter start, selection doesn't flicker back.
+    await act(async () => {
+      media.currentTime = 597.5;
+      media.dispatchEvent(new Event("timeupdate"));
+    });
+    expect(finaleBtn.getAttribute("aria-checked")).toBe("true");
 
     await rerender(
       <DeskPlayerSheets

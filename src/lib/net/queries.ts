@@ -269,8 +269,15 @@ export const useSettings = () => useQuery({ queryKey: keys.settings, queryFn: ap
 
 export const useSearch = (query: string) =>
   useQuery({
-    queryKey: keys.search(query), queryFn: () => api.search(query),
-    enabled: query.trim().length >= searchMinLength(query.trim()), placeholderData: keepPreviousData,
+    queryKey: keys.search(query),
+    queryFn: () => api.search(query),
+    enabled: query.trim().length >= searchMinLength(query.trim()),
+    placeholderData: keepPreviousData,
+    staleTime: ({ state }) => {
+      const d = state.data;
+      if (!d || (d.movies.length === 0 && d.series.length === 0 && (d.people?.length ?? 0) === 0)) return 0;
+      return 5 * 60_000;
+    },
     select: useWithinLimit((r: SearchResults, keep) => ({ ...r, movies: keep(r.movies), series: keep(r.series) })),
   });
 
@@ -303,7 +310,7 @@ export function smartSearchV2Key(req: SmartSearchRequest): string {
   const q = req.query.trim();
   const ex = req.excludeSignals?.length ? [...req.excludeSignals].sort().join(",") : "";
   const piv = req.pivot ? `${req.pivot.anchorId}:${req.pivot.modifier.trim()}` : "";
-  return `${q}\0${req.limit ?? 36}\0${req.allowAnime === false ? 0 : 1}\0${req.certMax ?? ""}\0${req.hideUnrated ? 1 : 0}\0${ex}\0${piv}`;
+  return `${q}\0${req.limit ?? 36}\0${req.allowAnime === false ? 0 : 1}\0${req.certMax ?? ""}\0${req.hideUnrated ? 1 : 0}\0${ex}\0${piv}\0${req.forceLiteral ? 1 : 0}`;
 }
 
 /** Smart Search v2: Rust-authoritative intent, removable signals, relaxations, match reasons, and neighbors. */
@@ -314,7 +321,11 @@ export const useSmartSearchV2 = (req: SmartSearchRequest, enabled: boolean) => {
     queryFn: () => api.smartSearchV2(req),
     enabled,
     placeholderData: keepPreviousData,
-    staleTime: 10 * 60_000,
+    staleTime: ({ state }) => {
+      const d = state.data;
+      if (!d || (d.confidence === 0 && d.hits.length === 0)) return 0;
+      return 10 * 60_000;
+    },
     retry: false,
   });
 };

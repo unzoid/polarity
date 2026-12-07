@@ -276,7 +276,13 @@ export function TvSearch() {
   const [genre, setGenre] = useState<string | null>(null);
   const resultsRef = useRef<HTMLDivElement>(null);
   const cancelFocus = useRef<(() => void) | undefined>(undefined);
-  useEffect(() => () => cancelFocus.current?.(), []);
+  useEffect(
+    () => () => {
+      cancelFocus.current?.();
+      clearSearchPivot();
+    },
+    [],
+  );
 
   const focusResults = useCallback(() => {
     cancelFocus.current?.();
@@ -288,6 +294,7 @@ export function TvSearch() {
 
   const openGenre = useCallback(
     (g: string) => {
+      clearSearchPivot();
       setGenre(g);
       focusResults();
     },
@@ -299,6 +306,10 @@ export function TvSearch() {
   useBack(active && !!genre, () => {
     setGenre(null);
     focusResults();
+  });
+
+  useBack(active && !genre && !!pivot, () => {
+    clearSearchPivot();
   });
 
   // Enter (or a recent/vibe search): search now, and go to the first result once it's in.
@@ -322,6 +333,7 @@ export function TvSearch() {
       <TvSearchInputPane
         active={active}
         text={text}
+        pivotTitle={pivot?.anchorTitle ?? undefined}
         onChangeText={(next) => {
           setText(next);
           if (next) clearGenre();
@@ -337,6 +349,7 @@ export function TvSearch() {
         pendingFocus={pendingFocus}
         resultsRef={resultsRef}
         onOpenGenre={openGenre}
+        onSetText={setText}
         onPickQuery={(q) => {
           clearSearchPivot();
           setGenre(null);
@@ -351,12 +364,14 @@ export function TvSearch() {
 function TvSearchInputPane({
   active,
   text,
+  pivotTitle,
   onChangeText,
   onSubmitQuery,
   onApplyToken,
 }: {
   active: boolean;
   text: string;
+  pivotTitle?: string;
   onChangeText: (next: string) => void;
   onSubmitQuery: (q: string) => void;
   onApplyToken: (token: string) => void;
@@ -390,7 +405,7 @@ function TvSearchInputPane({
         text={text}
         onChange={onChangeText}
         onSubmit={handleSubmit}
-        placeholder="Titles, vibes, or describe a plot"
+        placeholder={pivotTitle ? `Refine like ${pivotTitle}…` : "Titles, vibes, or describe a plot"}
         active={active}
         max={MAX_QUERY}
       />
@@ -429,6 +444,7 @@ const TvSearchResultsPane = memo(function TvSearchResultsPane({
   pendingFocus,
   resultsRef,
   onOpenGenre,
+  onSetText,
   onPickQuery,
 }: {
   text: string;
@@ -438,11 +454,12 @@ const TvSearchResultsPane = memo(function TvSearchResultsPane({
   pendingFocus: RefObject<string | null>;
   resultsRef: RefObject<HTMLDivElement | null>;
   onOpenGenre: (g: string) => void;
+  onSetText: (next: string) => void;
   onPickQuery: (q: string) => void;
 }) {
   const { navigate } = useNavigation();
   const animeEnabled = usePref("animeEnabled");
-  const search = useUnifiedSearch({ text, pivot });
+  const search = useUnifiedSearch({ text, pivot, onSetText });
   const {
     query,
     hasQuery: searching,
@@ -455,6 +472,8 @@ const TvSearchResultsPane = memo(function TvSearchResultsPane({
     relaxations,
     applyRelaxation,
     correctedTitle,
+    disambiguation,
+    applyDisambiguation,
     unifiedTop,
     movies,
     series,
@@ -466,6 +485,8 @@ const TvSearchResultsPane = memo(function TvSearchResultsPane({
     animeLoading,
     animeTitle,
     animeGenre,
+    liveFetching,
+    hasViewingLimit,
   } = search;
 
   const suggestions = useTrendingPicks(18, true);
@@ -492,7 +513,18 @@ const TvSearchResultsPane = memo(function TvSearchResultsPane({
     anime: allowAnime && (animeLoading || animeOnly.length > 0) && <TvAnimeRail key="anime" title={animeTitle} items={animeOnly} shape="poster" />,
   };
 
-  const empty = searching && ready && !isError && !typedGenre && !animeGenre && !unifiedTop.length && !people.length && !animeLoading && !animeOnly.length && addonsQuiet;
+  const empty =
+    searching &&
+    ready &&
+    !liveFetching &&
+    !isError &&
+    !typedGenre &&
+    !animeGenre &&
+    !unifiedTop.length &&
+    !people.length &&
+    !animeLoading &&
+    !animeOnly.length &&
+    addonsQuiet;
 
   useEffect(() => {
     if (pendingFocus.current !== query || !ready) return;
@@ -538,6 +570,13 @@ const TvSearchResultsPane = memo(function TvSearchResultsPane({
           </button>
         </div>
       )}
+      {searching && disambiguation && (
+        <div className="tv-search-banner">
+          <button type="button" className="tv-signal-chip" onClick={applyDisambiguation}>
+            {disambiguation.label}
+          </button>
+        </div>
+      )}
       {searching && (signals.length > 0 || !!pivot) && (
         <div className="tv-search-signals" role="group" aria-label="Detected search filters">
           {pivot && !signals.some((s) => s.kind === "pivot") && (
@@ -564,7 +603,9 @@ const TvSearchResultsPane = memo(function TvSearchResultsPane({
           )}
         </div>
       )}
-      {searching && !ready && !isError && <TvItemsRail title="Top Results" items={undefined} shape="poster" />}
+      {searching && (!ready || (liveFetching && !unifiedTop.length && !people.length)) && !isError && (
+        <TvItemsRail title="Top Results" items={undefined} shape="poster" />
+      )}
       {searching && isError && (
         <EmptyState variant="tv" action={{ label: "Try Again", onClick: () => void refetch() }}>
           Couldn't load search results.
@@ -617,7 +658,10 @@ const TvSearchResultsPane = memo(function TvSearchResultsPane({
       )}
       {empty && (
         <div className="tv-search-empty">
-          <EmptyState variant="tv">Nothing found for “{query || pivot?.anchorTitle}”.</EmptyState>
+          <EmptyState variant="tv">
+            Nothing found for “{query || pivot?.anchorTitle}”.
+            {hasViewingLimit ? " Some titles may be hidden by this profile's viewing limit." : ""}
+          </EmptyState>
           {relaxations.length > 0 && (
             <div className="tv-search-signals">
               {relaxations.map((rel) => (

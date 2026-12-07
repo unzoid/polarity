@@ -13,7 +13,7 @@ import { keys, queryClient, useSettings } from "./lib/net";
 import { useNotifications } from "./lib/notifications";
 import { appWindow, formFactor, guardTaps, isDesktop, longPressMenus, onLongPress, openContextMenu, os } from "./lib/platform";
 import { rootTab, RouterProvider, useRouter, type Route } from "./lib/router";
-import { actionFor, getPrefs, openSettings, uiFontOf, usePref, useSettingsOverlay } from "./lib/settings";
+import { actionFor, closeSettings, getPrefs, openSettings, uiFontOf, usePref, useSettingsOverlay } from "./lib/settings";
 import { applyAccent, resolveAccent, resolveScheme, useSystemPrefersLight } from "./lib/theme";
 import type { Settings as SettingsT } from "./lib/types";
 import { canPreloadChunks, lazyNamed, useFormFactor, usePresence, whenIdle } from "./lib/ui";
@@ -73,7 +73,7 @@ function loadDeferredStyles() {
 
 /** Starts loading only the active shell chunk in parallel with boot init (no waterfall). */
 export function preloadActiveShell() {
-  if (isTvMode()) return;
+  if (isTvMode()) return TvApp.preload().catch(() => {});
   if (formFactor().form === "phone") return LazyPhoneApp.preload().catch(() => {});
   return LazyDeskApp.preload().catch(() => {});
 }
@@ -181,7 +181,8 @@ export function App() {
   const tv = useTvMode();
   const desk = useDeskUi();
   const { data: settings } = useSettings();
-  const scheme = tv ? "dark" : resolveScheme(settings?.colorScheme, useSystemPrefersLight());
+  const systemLight = useSystemPrefersLight();
+  const scheme = tv ? "dark" : resolveScheme(settings?.colorScheme, systemLight);
   const nativeFrame = isDesktop && os === "windows" && desk;
 
   useLayoutEffect(() => {
@@ -262,9 +263,14 @@ function GateScreen() {
   const { data: settings, isFetched } = useSettings();
   const tv = useTvMode();
   const profileKey = profile?.id ?? (status === "guest" ? "guest" : "");
+  const prevProfileKey = useRef(profileKey);
   useEffect(() => {
     clearEpisodeBatchUndo();
     clearDismissedContinue();
+    if (prevProfileKey.current && prevProfileKey.current !== profileKey) {
+      void import("./lib/party").then((m) => m.leaveParty()).catch(() => {});
+    }
+    prevProfileKey.current = profileKey;
   }, [profileKey]);
   const shell = <div className="account-shell" />;
   switch (status) {
@@ -310,11 +316,11 @@ function NotificationsHost() {
 /** Isolated leaf so router navigation never re-renders MainApp. */
 function AnimeRouteGuard() {
   const animeEnabled = usePref("animeEnabled");
-  const { stack, tab } = useRouter();
+  const { stack, current, tab } = useRouter();
   const inAnime = rootTab(stack).name === "anime";
   useEffect(() => {
-    if (inAnime && !animeEnabled) tab({ name: "home" });
-  }, [inAnime, animeEnabled, tab]);
+    if (inAnime && !animeEnabled && current.name !== "player") tab({ name: "home" });
+  }, [inAnime, animeEnabled, current.name, tab]);
   return null;
 }
 
@@ -409,8 +415,13 @@ function MainApp() {
   useEffect(() => (longPressMenus ? onLongPress((held) => openContextMenu(held)) : undefined), []);
   useEffect(() => guardTaps(), []);
   useEffect(() => {
+    if (tv) closeSettings();
+  }, [tv]);
+
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || actionFor(e, "app") !== "toggleTv") return;
+      const target = e.target as HTMLElement | null;
+      if (e.defaultPrevented || target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target?.isContentEditable || actionFor(e, "app") !== "toggleTv") return;
       e.preventDefault();
       setTvMode(!isTvMode());
     };

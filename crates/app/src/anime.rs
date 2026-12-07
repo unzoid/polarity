@@ -201,9 +201,12 @@ pub async fn anime_browse(
     let search_q = Some(query.search.trim()).filter(|s| !s.is_empty());
     if let (Some(q), true, Some(smart)) = (search_q, query.page <= 1, smart) {
         let direct = smart.search_detailed(q, 24).await;
+        let is_title_intent = matches!(
+            direct.intent,
+            polar_index::SmartIntent::ExactTitle { .. } | polar_index::SmartIntent::FuzzyTitle { .. }
+        );
         let smart_future = async {
-            if (direct.mode == "fuzzy" || direct.mode == "exact") && direct.hits.iter().any(|h| h.media_type == "anime")
-            {
+            if is_title_intent || direct.hits.iter().any(|h| h.media_type == "anime") {
                 direct.hits
             } else {
                 smart.search(&format!("{q} anime"), 24).await

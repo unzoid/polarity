@@ -862,11 +862,19 @@ impl AppCore {
         let idx = self.indexer();
         let (movies, series, people) =
             tokio::join!(idx.search("movie", q), idx.search("series", q), idx.search_people(q));
-        Ok(SearchResults {
-            movies: movies.unwrap_or_default(),
-            series: series.unwrap_or_default(),
-            people: people.unwrap_or_default(),
-        })
+        let (movies, series) = match (movies, series) {
+            (Ok(m), Ok(s)) => (m, s),
+            (Ok(m), Err(e)) if !m.is_empty() => {
+                tracing::warn!("series search failed, returning movies only: {e}");
+                (m, Vec::new())
+            }
+            (Err(e), Ok(s)) if !s.is_empty() => {
+                tracing::warn!("movie search failed, returning series only: {e}");
+                (Vec::new(), s)
+            }
+            (Ok(_), Err(e)) | (Err(e), Ok(_)) | (Err(e), Err(_)) => return Err(e.into()),
+        };
+        Ok(SearchResults { movies, series, people: people.unwrap_or_default() })
     }
 
     pub async fn smart_search_v2(&self, req: &polar_index::SmartSearchRequest) -> polar_index::SmartSearchOutput {

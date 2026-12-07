@@ -11,6 +11,7 @@ mod disk;
 mod downloads;
 mod episode_ratings;
 mod external_player;
+pub(crate) mod keep_awake;
 mod keychain;
 mod letterboxd;
 mod library_export;
@@ -441,6 +442,7 @@ pub fn run() {
         .run(|app, event| {
             // Never leave an orphaned mpv behind, nor a change unwritten, nor a torrent cache.
             if let tauri::RunEvent::Exit = event {
+                keep_awake::clear_all();
                 let state = app.state::<AppState>();
                 state.mpv.kill();
                 let _ = state.core().flush();

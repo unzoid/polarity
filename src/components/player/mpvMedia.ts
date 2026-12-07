@@ -19,10 +19,22 @@ export interface MpvTrack {
 }
 export interface StepDetail { text: string; tone?: StepTone; stage?: StartStage; key?: string; }
 
-const SEEK_STALE_MS = 1000, SEEK_LANDED_S = 1, STEP_TIMEOUT_MS = 1500, STEP_POLL_MS = 25;
+const SEEK_STALE_MS = 3500, SEEK_LANDED_S = 1, STEP_TIMEOUT_MS = 1500, STEP_POLL_MS = 25;
 const REMOTE_HTTP_RE = /^https?:\/\//i;
 const LOOPBACK_RE = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i;
 const needsProbe = (url: string) => REMOTE_HTTP_RE.test(url) && !LOOPBACK_RE.test(url);
+
+/**
+ * Returns true when an EOF occurs well before the known duration (or on an unknown/zero duration after
+ * playback has progressed), indicating a dropped/truncated network stream rather than a normal end.
+ */
+export function isPrematureEof(time: number, dur: number): boolean {
+  if (!Number.isFinite(time) || time < 0) return false;
+  if (Number.isFinite(dur) && dur > 60) {
+    return time < dur - Math.max(30, dur * 0.05);
+  }
+  return (!Number.isFinite(dur) || dur <= 0) && time > 0;
+}
 let made = 0;
 const newOwner = () => Date.now() * 1000 + (made++ % 1000);
 const FRAME_COUNTS: Record<string, string> = {
@@ -32,10 +44,14 @@ const FRAME_COUNTS: Record<string, string> = {
 };
 
 export class MpvMedia extends MediaAdapter {
-  private isPaused = true; private buffering = false; private isEnded = false; private cacheEnd = 0;
+  private isPaused = true; private buffering = false; private isSeeking = false; private isEnded = false; private cacheEnd = 0;
+  private lastBufferPct = -1;
   private loaded = false; private fileLoaded = false; private playbackStarted = false;
   private staleAudio = false; private running = false; private ipcReady = false; private stepping = false;
   private held = false; private reportedTracks = false; private turn = 0; private seekAt = 0;
+  private seekSeq = 0;
+  private seekAcked = false;
+  private seekMode: "exact" | "keyframes" = "exact";
   private seenLoad = 0;
   private minLoad = 0;
   private early = new Map<string, unknown>();
@@ -50,7 +66,7 @@ export class MpvMedia extends MediaAdapter {
   chapters: MpvChapter[] = [];
   aid: number | "no" | "auto" | null = null;
   sid: number | "no" | "auto" | null = null;
-  error: { code: number; message: string; playerExited?: boolean } | null = null;
+  error: { code: number; message: string; playerExited?: boolean; prematureEof?: boolean } | null = null;
 
   attach(): Promise<() => void> {
     const p = Promise.all([
@@ -78,10 +94,14 @@ export class MpvMedia extends MediaAdapter {
   }
 
   load(url: string, start?: number, headers: Record<string, string> | null = null, link = false, startPaused = false) {
-    this.loaded = this.fileLoaded = this.playbackStarted = this.isEnded = this.held = this.reportedTracks = false;
+    this.loaded = this.fileLoaded = this.playbackStarted = this.isEnded = this.isSeeking = this.held = this.reportedTracks = false;
     this.ipcReady = false;
+    this.cacheEnd = 0;
+    this.lastBufferPct = -1;
     this.minLoad = this.seenLoad > 0 ? this.seenLoad + 1 : 0;
     this.seekTarget = this.error = null;
+    this.seekAcked = false;
+    this.seekSeq++;
     this.frameCounts = {};
     this.fileFormat = undefined;
     this.time = start ?? 0; this.stamp = performance.now(); this.dur = NaN;
@@ -274,11 +294,31 @@ export class MpvMedia extends MediaAdapter {
 
   playing(type: "audio" | "sub") { return playingTrack(this.tracks, type, type === "audio" ? this.aid : this.sid); }
 
-  get currentTime() { return this.interpolated(!this.isPaused && !this.held && !this.buffering && !this.isEnded); }
-  set currentTime(t: number) {
+  get currentTime() { return this.interpolated(!this.isPaused && !this.held && !this.buffering && !this.isSeeking && !this.isEnded); }
+  set currentTime(t: number) { this.applySeek(t, "exact"); }
+  /** Jumps straight to the nearest keyframe (used for chapter navigation so high-bitrate streams seek without multi-second exact frame decoding). */
+  seekFast(t: number) { this.applySeek(t, "keyframes"); }
+  private applySeek(t: number, mode: "exact" | "keyframes") {
     if (this.isEnded && Number.isFinite(this.dur) && t < this.dur) this.isEnded = false;
-    this.time = t; this.stamp = this.seekAt = performance.now(); this.seekTarget = t;
-    void this.command("seek", t, "absolute+exact").catch(() => { if (this.seekTarget === t) this.seekTarget = null; });
+    this.time = t;
+    this.stamp = this.seekAt = performance.now();
+    this.seekTarget = t;
+    this.seekMode = mode;
+    this.isSeeking = true;
+    this.seekAcked = false;
+    const seq = ++this.seekSeq;
+    void this.command("seek", t, mode === "keyframes" ? "absolute+keyframes" : "absolute+exact").then(
+      () => {
+        if (this.seekSeq === seq) this.seekAcked = true;
+      },
+      () => {
+        if (this.seekSeq === seq) {
+          this.seekTarget = null;
+          this.isSeeking = false;
+          this.seekAcked = false;
+        }
+      },
+    );
     this.emit("seeking");
   }
   get paused() { return this.isPaused; }
@@ -300,7 +340,10 @@ export class MpvMedia extends MediaAdapter {
 
   private note(text: string) { this.dispatchEvent(new CustomEvent<string>("watch", { detail: text })); }
   private step(text: string, tone?: StepTone, stage?: StartStage, key?: string) { this.dispatchEvent(new CustomEvent<StepDetail>("step", { detail: { text, tone, stage, key } })); }
-  private fail(message: string, playerExited = false) { this.error = { code: 4, message, playerExited }; this.emit("error"); }
+  private fail(message: string, playerExited = false, prematureEof = false) {
+    this.error = { code: 4, message, playerExited, ...(prematureEof ? { prematureEof: true } : {}) };
+    this.emit("error");
+  }
 
   private canEmitPlaying() {
     return this.running && this.fileLoaded && this.playbackStarted && !this.isPaused && !this.buffering;
@@ -323,8 +366,10 @@ export class MpvMedia extends MediaAdapter {
       case "time-pos":
         if (typeof data !== "number") break;
         if (this.seekTarget != null) {
-          if (Math.abs(data - this.seekTarget) > SEEK_LANDED_S && performance.now() - this.seekAt < SEEK_STALE_MS) break;
+          const far = Math.abs(data - this.seekTarget) > SEEK_LANDED_S;
+          if (far && (this.isSeeking || performance.now() - this.seekAt < SEEK_STALE_MS)) break;
           this.seekTarget = null;
+          this.isSeeking = false;
         }
         this.time = data; this.stamp = performance.now();
         if (this.fileLoaded && !this.playbackStarted && data > 0) {
@@ -362,12 +407,57 @@ export class MpvMedia extends MediaAdapter {
         else if (this.canEmitPlaying()) this.emit("playing");
         break;
       case "seeking":
-        if (data === true) this.emit("waiting");
-        else if (this.canEmitPlaying()) this.emit("playing");
+        if (data === true) {
+          this.isSeeking = true;
+          this.stamp = performance.now();
+          this.emit("waiting");
+        } else {
+          // Ignore a stale `seeking=false` emitted for a superseded seek while a newer seek IPC is still in flight.
+          if (this.seekTarget != null && !this.seekAcked && performance.now() - this.seekAt < SEEK_STALE_MS) break;
+          const wasSeeking = this.isSeeking;
+          this.isSeeking = false;
+          if (this.seekMode === "keyframes") this.seekTarget = null;
+          this.stamp = performance.now();
+          if (wasSeeking) {
+            this.emit("seeked");
+            if (this.isPaused && this.loaded) this.emit("canplay");
+          }
+          if (this.canEmitPlaying()) this.emit("playing");
+        }
         break;
-      case "eof-reached": if (data === true && this.loaded) { this.isEnded = true; this.emit("ended"); } else if (data === false) this.isEnded = false; break;
-      case "demuxer-cache-time": if (typeof data === "number") this.cacheEnd = data; break;
-      case "cache-buffering-state": if (typeof data === "number" && (data < 100 || this.buffering)) this.step(`Buffering ${Math.round(data)}%`, "info", "player", "buffer"); break;
+      case "eof-reached":
+        if (data === true && this.loaded) {
+          const at = this.currentTime;
+          if (isPrematureEof(at, this.dur)) {
+            if (!this.error) {
+              this.time = at; this.stamp = performance.now();
+              this.step("Stream ended unexpectedly", "warn", "player");
+              this.fail("Stream ended unexpectedly.", false, true);
+            }
+          } else if (!this.isEnded && !this.error) {
+            this.isEnded = true;
+            this.emit("ended");
+          }
+        } else if (data === false) {
+          this.isEnded = false;
+        }
+        break;
+      case "demuxer-cache-time":
+        if (typeof data === "number") {
+          const prev = this.cacheEnd;
+          this.cacheEnd = data;
+          if (!this.playbackStarted && data > prev + 0.1) this.emit("progress");
+        }
+        break;
+      case "cache-buffering-state":
+        if (typeof data === "number") {
+          if (data < 100 || this.buffering) this.step(`Buffering ${Math.round(data)}%`, "info", "player", "buffer");
+          if (!this.playbackStarted && data > this.lastBufferPct && data > 0) {
+            this.lastBufferPct = data;
+            this.emit("progress");
+          }
+        }
+        break;
       case "file-format": if (typeof data === "string" && data) { this.fileFormat = data; this.step(`Container: ${data}`, "info", "player"); } break;
       case "track-list":
         this.tracks = Array.isArray(data) ? (data as MpvTrack[]) : [];
@@ -398,22 +488,62 @@ export class MpvMedia extends MediaAdapter {
         this.emit("loadedmetadata");
         if (this.ipcReady || !this.isPaused) this.emit("canplay");
       }
+      this.emit("progress");
     }
     if (e.event === "playback-restart") {
       this.fileLoaded = true;
       this.playbackStarted = true;
+      const finishedSeek = this.isSeeking && (this.seekAcked || performance.now() - this.seekAt >= SEEK_STALE_MS);
+      if (finishedSeek) {
+        this.isSeeking = false;
+        if (this.seekMode === "keyframes") this.seekTarget = null;
+      }
       if (!this.loaded) {
         this.loaded = true;
         this.emit("loadedmetadata");
       }
+      if (finishedSeek) this.emit("seeked");
       if (this.ipcReady || !this.isPaused) this.emit("canplay");
       if (this.canEmitPlaying()) this.emit("playing");
     }
-    if (e.event === "end-file" && e.reason === "error") {
-      this.step(`mpv couldn't play it: ${e.file_error ?? "unknown error"}`, "fail", "player");
-      this.fail(e.file_error ?? "mpv couldn't open this file");
+    if (e.event === "end-file") {
+      if (e.reason === "error") {
+        if (!this.error) {
+          this.step(`mpv couldn't play it: ${e.file_error ?? "unknown error"}`, "fail", "player");
+          this.fail(e.file_error ?? "mpv couldn't open this file");
+        }
+      } else if (e.reason === "eof") {
+        const at = this.currentTime;
+        if (!this.loaded || isPrematureEof(at, this.dur)) {
+          if (!this.error) {
+            this.time = at; this.stamp = performance.now();
+            this.step("Stream ended unexpectedly", "warn", "player");
+            this.fail(e.file_error ?? "Stream ended unexpectedly.", false, true);
+          }
+        } else if (!this.isEnded && !this.error) {
+          this.isEnded = true;
+          this.emit("ended");
+        }
+      } else if (e.reason === "unknown") {
+        if (!this.error) {
+          this.step(`Stream stopped unexpectedly${e.file_error ? `: ${e.file_error}` : ""}`, "fail", "player");
+          this.fail(e.file_error ?? "Stream stopped unexpectedly.", false, this.loaded);
+        }
+      }
     }
-    if (e.event === "shutdown") { this.step("mpv stopped unexpectedly", "fail", "player"); this.fail("The player stopped unexpectedly.", true); }
+    if (e.event === "shutdown") {
+      const hadError = !!this.error;
+      this.running = false;
+      this.ipcReady = false;
+      this.fileLoaded = false;
+      this.playbackStarted = false;
+      this.seenLoad = 0;
+      this.minLoad = 0;
+      if (!hadError) {
+        this.step("mpv stopped unexpectedly", "fail", "player");
+        this.fail("The player stopped unexpectedly.", true);
+      }
+    }
   }
 }
 

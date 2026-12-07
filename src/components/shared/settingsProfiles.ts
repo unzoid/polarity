@@ -1,8 +1,15 @@
 import { useEffect, useLayoutEffect, useState, type RefObject } from "react";
+import { api } from "../../lib/api";
+import { warnFailed } from "../../lib/errors";
+import { feedbackContext, feedbackUrl } from "../../lib/feedback";
 import { useFriends } from "../../lib/friends";
 import { prefersReducedMotion } from "../../lib/ui";
 import { appVersion } from "../../lib/updater";
 import { flyToNavbar, hasNavbarTarget } from "../../screens/account/profileHandoff";
+
+export function reportProblem() {
+  void appVersion().catch(() => undefined).then((v) => api.openExternal(feedbackUrl("bug", feedbackContext(v)))).catch(warnFailed("Opening the bug report form"));
+}
 
 export function usePendingFriendCount() {
   const { entries, invites } = useFriends();
