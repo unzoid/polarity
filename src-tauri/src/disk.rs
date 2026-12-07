@@ -30,7 +30,11 @@ impl DiskUsage {
     }
 
     /// True when the disk is below the 512 MiB safety floor, or at/above 95% full with under 10 GiB free.
+    /// Returns `false` if `total == 0` (unknown/virtual filesystem capacity fails open).
     pub fn is_full(self) -> bool {
+        if self.total == 0 {
+            return false;
+        }
         self.free < MIN_FREE_RESERVE_BYTES
             || (self.used_ratio() >= MAX_DISK_USED_RATIO && self.free < MAX_RESERVE_CAP_BYTES)
     }
@@ -55,6 +59,20 @@ pub fn is_disk_full(dir: &Path) -> bool {
 }
 
 #[cfg(unix)]
+fn usage_from_statvfs(f_frsize: u64, f_bsize: u64, f_bavail: u64, f_blocks: u64) -> Option<DiskUsage> {
+    let unit = if f_frsize > 0 { f_frsize } else { f_bsize };
+    if unit == 0 {
+        return None;
+    }
+    let total = f_blocks.checked_mul(unit)?;
+    if total == 0 {
+        return None;
+    }
+    let free = f_bavail.checked_mul(unit)?;
+    Some(DiskUsage { free, total })
+}
+
+#[cfg(unix)]
 fn usage(dir: &Path) -> Option<DiskUsage> {
     use std::os::unix::ffi::OsStrExt;
     let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
@@ -65,12 +83,7 @@ fn usage(dir: &Path) -> Option<DiskUsage> {
     }
     let stat = unsafe { stat.assume_init() };
     #[allow(clippy::unnecessary_cast)] // the field types differ between platforms
-    let frsize = stat.f_frsize as u64;
-    #[allow(clippy::unnecessary_cast)]
-    let free = (stat.f_bavail as u64).checked_mul(frsize)?;
-    #[allow(clippy::unnecessary_cast)]
-    let total = (stat.f_blocks as u64).checked_mul(frsize)?;
-    Some(DiskUsage { free, total })
+    usage_from_statvfs(stat.f_frsize as u64, stat.f_bsize as u64, stat.f_bavail as u64, stat.f_blocks as u64)
 }
 
 #[cfg(windows)]
@@ -82,7 +95,7 @@ fn usage(dir: &Path) -> Option<DiskUsage> {
     let mut total = 0u64;
     // SAFETY: `path` is NUL-terminated UTF-16; the last optional out-param may be null.
     let ok = unsafe { GetDiskFreeSpaceExW(path.as_ptr(), &mut available, &mut total, std::ptr::null_mut()) };
-    (ok != 0).then_some(DiskUsage { free: available, total })
+    (ok != 0 && total > 0).then_some(DiskUsage { free: available, total })
 }
 
 #[cfg(not(any(unix, windows)))]
@@ -112,5 +125,17 @@ mod tests {
         assert!(DiskUsage { free: 5 * gib, total: 100 * gib }.is_full());
         // 4 GiB disk with 400 MiB free (< 512 MiB reserve): full!
         assert!(DiskUsage { free: 400 * 1024 * 1024, total: 4 * gib }.is_full());
+        // Unknown / virtual mount (total == 0) fails open.
+        assert!(!DiskUsage { free: 0, total: 0 }.is_full());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn statvfs_falls_back_to_bsize_and_rejects_zero_capacity() {
+        assert_eq!(usage_from_statvfs(0, 4096, 100, 1000), Some(DiskUsage { free: 409_600, total: 4_096_000 }));
+        assert_eq!(usage_from_statvfs(512, 4096, 100, 1000), Some(DiskUsage { free: 51_200, total: 512_000 }));
+        assert_eq!(usage_from_statvfs(0, 0, 100, 1000), None);
+        assert_eq!(usage_from_statvfs(4096, 4096, 0, 0), None);
+        assert_eq!(usage_from_statvfs(u64::MAX, 4096, 1, 2), None);
     }
 }

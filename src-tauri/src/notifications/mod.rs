@@ -108,9 +108,18 @@ pub async fn notifications_request() -> Permission {
     "denied"
 }
 
+fn sanitize_id(id: &str) -> Result<String, String> {
+    let clean = id.replace('\0', "");
+    if clean.trim().is_empty() {
+        return Err("notification id must not be empty".into());
+    }
+    Ok(clean)
+}
+
 #[tauri::command]
 pub async fn notifications_show(note: Note) -> Result<(), String> {
-    let note = Note { title: clip(&note.title), body: clip(&note.body), ..note };
+    let id = sanitize_id(&note.id)?;
+    let note = Note { id, title: clip(&note.title), body: clip(&note.body), ..note };
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     return system::show(note).await;
     #[allow(unreachable_code)]
@@ -148,5 +157,14 @@ mod tests {
         assert_eq!(clip("a\u{0}b\nc"), "abc");
         let long = "é".repeat(400);
         assert_eq!(clip(&long).chars().count(), polar_app::notifications::MAX_TEXT + 1);
+    }
+
+    #[test]
+    fn empty_or_nul_only_notification_id_is_rejected() {
+        for bad in ["", "   ", "\0", "\0\0", " \0 \t "] {
+            assert!(sanitize_id(bad).is_err(), "expected empty/NUL id to be rejected: {bad:?}");
+        }
+        assert_eq!(sanitize_id("ep-1").unwrap(), "ep-1");
+        assert_eq!(sanitize_id("ep\0-1").unwrap(), "ep-1");
     }
 }

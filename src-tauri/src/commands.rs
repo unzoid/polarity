@@ -16,8 +16,10 @@ use serde::Serialize;
 use tauri::State;
 
 use crate::downloads::Downloads;
+use crate::local_files::LocalFiles;
 use crate::locks::Locked;
 use crate::store::{now, InstalledAddon, LibraryItem, Progress, Settings};
+use crate::ttl_cache::SingleflightCache;
 use crate::AppState;
 
 /// How a command fails. It crosses IPC as `{ code, message }` (src/lib/errors.ts).
@@ -1071,19 +1073,48 @@ pub enum Playable {
     Unsupported { reason: String },
 }
 
+/// True when `url` looks like a local filesystem or UNC path (including leading/trailing spaces).
+pub fn is_local_or_unc(url: &str) -> bool {
+    let trimmed = url.trim();
+    crate::downloads::is_local(url)
+        || crate::downloads::is_local(trimmed)
+        || trimmed.starts_with(r"\\")
+        || trimmed.starts_with("//")
+}
+
 /// Turn a stream into something playable: a link, a torrent, or a YouTube video opened outside.
 #[tauri::command]
-pub async fn resolve_stream(stream: Stream) -> Result<Playable> {
-    if stream.url.as_deref().is_some_and(crate::downloads::is_local) {
-        return tokio::task::spawn_blocking(move || resolve(stream)).await.map_err(|e| CmdError::Other(e.to_string()));
+pub async fn resolve_stream(
+    downloads: State<'_, Arc<Downloads>>,
+    local_files: State<'_, Arc<LocalFiles>>,
+    stream: Stream,
+) -> Result<Playable> {
+    if let Some(url) = stream.url.as_deref().filter(|u| !u.trim().is_empty()) {
+        if is_local_or_unc(url) {
+            if !(downloads.owns(url) || local_files.owns(url)) {
+                return Ok(Playable::Unsupported { reason: "This file isn't available to Polarity.".into() });
+            }
+            return tokio::task::spawn_blocking(move || resolve_with(stream, |_| true))
+                .await
+                .map_err(|e| CmdError::Other(e.to_string()));
+        }
     }
     Ok(resolve(stream))
 }
 
 pub fn resolve(stream: Stream) -> Playable {
+    resolve_with(stream, |_| false)
+}
+
+pub fn resolve_with(stream: Stream, owns_local: impl FnOnce(&str) -> bool) -> Playable {
     if let Some(url) = stream.url.filter(|u| !u.trim().is_empty()) {
-        if crate::downloads::is_local(&url) && !std::path::Path::new(&url).exists() {
-            return Playable::Unsupported { reason: "This download is no longer on this device.".into() };
+        if is_local_or_unc(&url) {
+            if !owns_local(&url) {
+                return Playable::Unsupported { reason: "This file isn't available to Polarity.".into() };
+            }
+            if !std::path::Path::new(&url).exists() {
+                return Playable::Unsupported { reason: "This download is no longer on this device.".into() };
+            }
         }
         return Playable::Url { url };
     }
@@ -1119,17 +1150,57 @@ pub fn addons_bundled() -> Vec<String> {
     crate::BUNDLED_ADDONS.iter().map(|u| u.to_string()).collect()
 }
 
-#[tauri::command]
-pub async fn addon_preview(state: State<'_, AppState>, url: String) -> Result<Manifest> {
-    if !url.starts_with("https://") || !(url.ends_with("/manifest.json") || url.contains("/manifest.json?")) {
+/// Validates an add-on preview URL (e.g. from `stremio://` deep links): strictly public `https`,
+/// no credentials or fragments, and path ending in `/manifest.json`.
+fn validate_addon_preview_url(url: &str) -> Result<reqwest::Url> {
+    let trimmed = url.trim();
+    if trimmed.contains('#') {
         return Err(CmdError::Unsupported("Not an add-on's address".into()));
     }
-    Ok(state.addons.manifest(&url).await?)
+    let parsed = reqwest::Url::parse(trimmed).map_err(|_| CmdError::Unsupported("Not an add-on's address".into()))?;
+    if parsed.scheme() != "https"
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.fragment().is_some()
+        || !parsed.path().ends_with("/manifest.json")
+        || polar_addon::net_guard::is_non_public_host_literal(&parsed)
+    {
+        return Err(CmdError::Unsupported("Not an add-on's address".into()));
+    }
+    Ok(parsed)
+}
+
+/// Validates a manual add-on install URL (preserving direct local/LAN installs while requiring
+/// `http(s)`, no credentials, `/manifest.json` path, and blocking metadata/link-local addresses).
+fn validate_addon_install_url(url: &str) -> Result<reqwest::Url> {
+    let manifest_url = polar_addon::normalize_manifest_url(url);
+    let parsed = reqwest::Url::parse(manifest_url.trim())
+        .map_err(|_| CmdError::Unsupported("Not an add-on's address".into()))?;
+    if !matches!(parsed.scheme(), "http" | "https")
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || !parsed.path().ends_with("/manifest.json")
+        || polar_addon::net_guard::is_always_blocked_url(&parsed)
+    {
+        return Err(CmdError::Unsupported("Not an add-on's address".into()));
+    }
+    Ok(parsed)
+}
+
+#[tauri::command]
+pub async fn addon_preview(state: State<'_, AppState>, url: String) -> Result<Manifest> {
+    let parsed = validate_addon_preview_url(&url)?;
+    // `parsed` is lexically public, so `AddonClient::manifest` routes through `PUBLIC_HTTP`
+    // (enforcing `PublicIpResolver` DNS pinning and `public_redirect_policy`).
+    Ok(state.addons.manifest(parsed.as_str()).await?)
 }
 
 #[tauri::command]
 pub async fn addon_install(state: State<'_, AppState>, url: String) -> Result<InstalledAddon> {
-    let manifest_url = polar_addon::normalize_manifest_url(&url);
+    let parsed = validate_addon_install_url(&url)?;
+    let manifest_url = parsed.to_string();
+    // `AddonClient::manifest_fresh` enforces `PublicIpResolver` + public redirects on public hosts,
+    // and `NoMetadataIpResolver` + no-metadata/public-to-private redirects on direct local/LAN hosts.
     let mut manifest = state.addons.manifest_fresh(&manifest_url).await?;
     manifest.behavior_hints.get_or_insert_with(Default::default);
     let mut addon = InstalledAddon { manifest_url, manifest, disabled: false };
@@ -1357,6 +1428,178 @@ pub fn settings_reset(state: State<'_, AppState>) -> Result<SettingsView> {
 
 // --- Subtitles & Pictures ------------------------------------------------
 
+const SUBTITLE_VTT_CACHE_MAX: usize = 32;
+const SUBTITLE_VTT_TTL: Duration = Duration::from_secs(15 * 60);
+
+fn subtitle_vtt_cache() -> &'static SingleflightCache<String, String> {
+    static CACHE: OnceLock<SingleflightCache<String, String>> = OnceLock::new();
+    CACHE.get_or_init(|| SingleflightCache::new(SUBTITLE_VTT_CACHE_MAX))
+}
+
+fn validate_subtitle_url(url: &str) -> Result<reqwest::Url> {
+    let parsed = reqwest::Url::parse(url.trim()).map_err(|_| CmdError::Unsupported("invalid subtitle url".into()))?;
+    if !matches!(parsed.scheme(), "http" | "https")
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || polar_addon::net_guard::is_non_public_host_literal(&parsed)
+    {
+        return Err(CmdError::Unsupported("blocked subtitle url".into()));
+    }
+    Ok(parsed)
+}
+
+fn is_rejected_subtitle_content_type(ct: &str) -> bool {
+    let lower = ct.trim().to_ascii_lowercase();
+    let mime = lower.split(';').next().unwrap_or("").trim();
+    mime == "text/html"
+        || mime == "application/xhtml+xml"
+        || mime == "application/json"
+        || mime.ends_with("+json")
+        || mime == "application/javascript"
+        || mime == "text/javascript"
+        || mime == "application/pdf"
+        || mime == "application/zip"
+        || mime == "application/gzip"
+        || mime.starts_with("image/")
+        || mime.starts_with("video/")
+        || mime.starts_with("audio/")
+}
+
+fn is_cue_timestamp(raw: &str) -> bool {
+    let mut parts = raw.split(':');
+    let Some(first) = parts.next() else { return false };
+    let Some(second) = parts.next() else { return false };
+    let (sec_frac, has_hours) = match (parts.next(), parts.next()) {
+        (None, _) => (second, false),
+        (Some(third), None) => (third, true),
+        (Some(_), Some(_)) => return false,
+    };
+    if has_hours {
+        if first.is_empty() || first.len() > 3 || !first.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        if second.len() != 2 || !second.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+    } else if first.len() != 2 || !first.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    let Some((sec, frac)) = sec_frac.split_once('.').or_else(|| sec_frac.split_once(',')) else {
+        return false;
+    };
+    sec.len() == 2
+        && sec.bytes().all(|b| b.is_ascii_digit())
+        && (1..=3).contains(&frac.len())
+        && frac.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn is_cue_timing_line(line: &str) -> bool {
+    let Some((left, right)) = line.split_once("-->") else {
+        return false;
+    };
+    let start = left.trim();
+    let end = right.trim().split_ascii_whitespace().next().unwrap_or("");
+    is_cue_timestamp(start) && is_cue_timestamp(end)
+}
+
+fn decode_subtitle_preview(bytes: &[u8]) -> Option<String> {
+    if bytes.is_empty() {
+        return None;
+    }
+    match bytes {
+        [0xFF, 0xFE, rest @ ..] => {
+            let iter = rest.as_chunks::<2>().0.iter().map(|&p| u16::from_le_bytes(p));
+            let mut out = String::with_capacity(rest.len() / 2);
+            for ch in char::decode_utf16(iter) {
+                out.push(ch.unwrap_or(char::REPLACEMENT_CHARACTER));
+            }
+            Some(out)
+        }
+        [0xFE, 0xFF, rest @ ..] => {
+            let iter = rest.as_chunks::<2>().0.iter().map(|&p| u16::from_be_bytes(p));
+            let mut out = String::with_capacity(rest.len() / 2);
+            for ch in char::decode_utf16(iter) {
+                out.push(ch.unwrap_or(char::REPLACEMENT_CHARACTER));
+            }
+            Some(out)
+        }
+        _ => {
+            // Non-UTF-16 binary payloads (NUL bytes or common archive/media/doc headers) are not subtitles.
+            if bytes.contains(&0)
+                || bytes.starts_with(b"\x1f\x8b")
+                || bytes.starts_with(b"PK\x03\x04")
+                || bytes.starts_with(b"%PDF")
+                || bytes.starts_with(b"\x89PNG")
+                || bytes.starts_with(b"\xff\xd8\xff")
+                || bytes.starts_with(b"GIF8")
+            {
+                return None;
+            }
+            match std::str::from_utf8(bytes) {
+                Ok(s) => Some(s.to_owned()),
+                Err(_) => Some(bytes.iter().map(|&b| b as char).collect()),
+            }
+        }
+    }
+}
+
+/// Validates that `bytes` represent a WebVTT or SRT subtitle payload (rejecting HTML, JSON,
+/// binary files, and arbitrary text) before converting to WebVTT and caching.
+fn validate_and_convert_subtitle(bytes: &[u8]) -> Result<String> {
+    let decoded = decode_subtitle_preview(bytes)
+        .ok_or_else(|| CmdError::Unsupported("response is not a valid subtitle file".into()))?;
+    let stripped = decoded.trim_start_matches('\u{feff}').trim_start();
+    if stripped.is_empty() {
+        return Err(CmdError::Unsupported("subtitle file is empty".into()));
+    }
+    if let Some(after) = stripped.strip_prefix("WEBVTT") {
+        let valid_header = after.is_empty() || matches!(after.as_bytes()[0], b' ' | b'\t' | b'\r' | b'\n');
+        if valid_header {
+            return Ok(polar_addon::subs::to_vtt(bytes));
+        }
+    }
+    if stripped.starts_with('<') || stripped.starts_with('{') || stripped.starts_with('[') {
+        return Err(CmdError::Unsupported("response is not a valid subtitle file".into()));
+    }
+    if !stripped.lines().any(is_cue_timing_line) {
+        return Err(CmdError::Unsupported("response is not a valid subtitle file".into()));
+    }
+    Ok(polar_addon::subs::to_vtt(bytes))
+}
+
+async fn fetch_subtitle_vtt_with(client: &reqwest::Client, url: reqwest::Url) -> Result<String> {
+    let mut res = client
+        .get(url)
+        .timeout(Duration::from_secs(20))
+        .send()
+        .await
+        .map_err(|e| CmdError::Addon(polar_addon::AddonError::from(e)))?
+        .error_for_status()
+        .map_err(|e| CmdError::Addon(polar_addon::AddonError::from(e)))?;
+    if let Some(ct) = res.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()) {
+        if is_rejected_subtitle_content_type(ct) {
+            return Err(CmdError::Unsupported("response is not a valid subtitle file".into()));
+        }
+    }
+    if res.content_length().is_some_and(|len| len > polar_addon::client::FILE_MAX as u64) {
+        return Err(CmdError::Unsupported("subtitle file is too large".into()));
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = res.chunk().await.map_err(|e| CmdError::Addon(polar_addon::AddonError::from(e)))? {
+        if bytes.len().saturating_add(chunk.len()) > polar_addon::client::FILE_MAX {
+            return Err(CmdError::Unsupported("subtitle file is too large".into()));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    validate_and_convert_subtitle(&bytes)
+}
+
+fn picture_log_host(url: &str) -> String {
+    reqwest::Url::parse(url.trim())
+        .map(|u| polar_addon::net_guard::host_label(&u))
+        .unwrap_or_else(|_| "unknown host".into())
+}
+
 #[tauri::command]
 pub async fn subtitles(
     state: State<'_, AppState>,
@@ -1369,7 +1612,7 @@ pub async fn subtitles(
         size: video_size.filter(|n| *n > 0),
         name: filename.map(|n| n.trim().to_owned()).filter(|n| !n.is_empty()),
     };
-    Ok(fetch_subtitles(&state.addons, &active(&state), &state.subtitle_urls, &ty, &video_id, &file, false).await)
+    Ok(fetch_subtitles(&state.addons, &active(&state), &state.subtitle_urls, &ty, &video_id, &file, true).await)
 }
 
 #[tauri::command]
@@ -1377,7 +1620,15 @@ pub async fn subtitle_vtt(state: State<'_, AppState>, url: String) -> Result<Str
     if !state.subtitle_urls.was_offered(&url) {
         return Err(CmdError::Unsupported("not a subtitle an addon offered".into()));
     }
-    Ok(polar_addon::subs::to_vtt(&state.addons.fetch_bytes(&url).await?))
+    let parsed = validate_subtitle_url(&url)?;
+    let key = parsed.to_string();
+    subtitle_vtt_cache()
+        .get_or_try_fetch(key, move || async move {
+            let client = polar_addon::public_http_client();
+            let vtt = fetch_subtitle_vtt_with(&client, parsed).await?;
+            Ok((vtt, SUBTITLE_VTT_TTL))
+        })
+        .await
 }
 
 #[tauri::command]
@@ -1385,7 +1636,7 @@ pub async fn picture_bytes(state: State<'_, AppState>, url: String) -> Result<ta
     match state.pictures().fetch(&url).await {
         Ok(bytes) => Ok(tauri::ipc::Response::new(bytes)),
         Err(reason) => {
-            let host = reqwest::Url::parse(&url).ok().and_then(|u| u.host_str().map(str::to_owned)).unwrap_or_default();
+            let host = picture_log_host(&url);
             tracing::warn!(target: "polar", "logo: no picture from {host} to measure: {reason}");
             Err(CmdError::Upstream(reason))
         }
@@ -2287,6 +2538,165 @@ mod tests {
             ..Default::default()
         };
         assert!(matches!(resolve(s), Playable::Torrent {}));
+    }
+
+    #[test]
+    fn resolve_rejects_unowned_local_and_unc_paths_without_probing_filesystem() {
+        let existing = std::env::temp_dir().to_string_lossy().into_owned();
+        for unowned in [
+            existing.as_str(),
+            "//host/share/video.mkv",
+            r"\\host\share\video.mkv",
+            "  //host/share/video.mkv  ",
+            "/etc/hosts",
+        ] {
+            let s = Stream { url: Some(unowned.into()), ..Default::default() };
+            assert!(
+                matches!(resolve(s), Playable::Unsupported { ref reason } if reason.contains("not available") || reason.contains("isn't available")),
+                "expected unowned local path to be rejected: {unowned}"
+            );
+        }
+        // Owned existing path succeeds; owned missing path reports missing download.
+        let s_owned = Stream { url: Some(existing.clone()), ..Default::default() };
+        assert!(matches!(resolve_with(s_owned, |p| p == existing), Playable::Url { ref url } if url == &existing));
+        let missing =
+            std::env::temp_dir().join("polar-definitely-missing-file-12345.mkv").to_string_lossy().into_owned();
+        let s_missing = Stream { url: Some(missing.clone()), ..Default::default() };
+        assert!(matches!(
+            resolve_with(s_missing, |p| p == missing),
+            Playable::Unsupported { ref reason } if reason.contains("no longer on this device")
+        ));
+    }
+
+    #[test]
+    fn addon_preview_and_install_url_validation() {
+        assert!(validate_addon_preview_url("https://addon.example.com/manifest.json").is_ok());
+        assert!(validate_addon_preview_url("https://addon.example.com/v1/manifest.json?cfg=1").is_ok());
+        for bad_preview in [
+            "http://addon.example.com/manifest.json",
+            "https://addon.example.com/?x=/manifest.json?",
+            "https://addon.example.com/manifest.json#frag",
+            "https://user:pass@addon.example.com/manifest.json",
+            "https://127.0.0.1/manifest.json",
+            "https://localhost/manifest.json",
+            "https://192.168.1.10/manifest.json",
+            "https://169.254.169.254/manifest.json",
+            "https://[fd00:ec2::254]/manifest.json",
+            "https://nas.local/manifest.json",
+            "https://metadata.goog/manifest.json",
+        ] {
+            assert!(validate_addon_preview_url(bad_preview).is_err(), "preview must reject {bad_preview}");
+        }
+
+        // Manual addon_install preserves direct local/LAN installs while rejecting metadata/creds/non-http.
+        assert!(validate_addon_install_url("https://addon.example.com/manifest.json").is_ok());
+        assert!(validate_addon_install_url("http://127.0.0.1:7000/manifest.json").is_ok());
+        assert!(validate_addon_install_url("http://192.168.1.20:7000").is_ok());
+        assert!(validate_addon_install_url("http://nas.local:7000/manifest.json").is_ok());
+        for bad_install in [
+            "file:///etc/passwd",
+            "http://user:pass@127.0.0.1:7000/manifest.json",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://[fd00:ec2::254]/manifest.json",
+            "http://100.100.100.200/manifest.json",
+            "http://0.1.2.3/manifest.json",
+            "http://metadata.goog/manifest.json",
+            "http://metadata.google.internal/manifest.json",
+            "http://[fe80::1]/manifest.json",
+        ] {
+            assert!(validate_addon_install_url(bad_install).is_err(), "install must reject {bad_install}");
+        }
+    }
+
+    #[test]
+    fn subtitle_url_and_payload_validation() {
+        assert!(validate_subtitle_url("https://subs.example.com/track.srt").is_ok());
+        assert!(validate_subtitle_url("http://subs.example.com/track.vtt").is_ok());
+        for bad in [
+            "file:///etc/passwd",
+            "http://127.0.0.1:8080/a.srt",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://[fd00:ec2::254]/a.srt",
+            "http://192.168.1.5/a.srt",
+            "http://nas.local/a.srt",
+            "https://user:pass@subs.example.com/a.srt",
+            "https://metadata.goog/a.srt",
+        ] {
+            assert!(validate_subtitle_url(bad).is_err(), "subtitle url must reject {bad}");
+        }
+
+        let srt = b"1\r\n00:00:01,000 --> 00:00:02,500\r\nHello world\r\n";
+        let vtt = validate_and_convert_subtitle(srt).expect("valid srt");
+        assert!(vtt.starts_with("WEBVTT\n\n"));
+        assert!(validate_and_convert_subtitle(b"WEBVTT\n\n00:01.000 --> 00:02.000\nHi\n").is_ok());
+        assert!(validate_and_convert_subtitle(b"\xef\xbb\xbfWEBVTT\r\n\r\n").is_ok());
+        // UTF-16LE SRT
+        let u16_srt: Vec<u8> = [0xFF, 0xFE]
+            .into_iter()
+            .chain("1\r\n00:00:01,000 --> 00:00:02,000\r\nHi\r\n".encode_utf16().flat_map(u16::to_le_bytes))
+            .collect();
+        assert!(validate_and_convert_subtitle(&u16_srt).is_ok());
+
+        for non_sub in [
+            &b"<!DOCTYPE html><html><!-- comment --><body>err</body></html>"[..],
+            b"<html><body>502 Bad Gateway</body></html>",
+            b"{\"error\":\"not found\",\"note\":\"a --> b\"}",
+            b"[1, 2, 3]",
+            b"ami-id\nhostname\niam/security-credentials/\n",
+            b"WEBVTT_NOT_REALLY\nsecret",
+            b"\x89PNG\r\n\x1a\n00:00:01,000 --> 00:00:02,000",
+            b"   ",
+        ] {
+            assert!(validate_and_convert_subtitle(non_sub).is_err(), "must reject non-subtitle payload");
+        }
+    }
+
+    #[tokio::test]
+    async fn fetch_subtitle_vtt_rejects_html_json_and_non_subtitle_http_responses() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let client = reqwest::Client::new();
+        for (content_type, body, should_succeed) in [
+            ("text/plain; charset=utf-8", "1\r\n00:00:01,000 --> 00:00:02,000\r\nHello\r\n", true),
+            ("text/vtt", "WEBVTT\n\n00:01.000 --> 00:02.000\nHi\n", true),
+            ("text/html; charset=utf-8", "WEBVTT\n\n00:01.000 --> 00:02.000\nHi\n", false),
+            ("application/json", "{\"secret\":\"token\"}", false),
+            ("text/plain", "ami-id\nhostname\n", false),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let ct = content_type.to_owned();
+            let payload = body.to_owned();
+            let srv = tokio::spawn(async move {
+                if let Ok((mut sock, _)) = listener.accept().await {
+                    let mut buf = [0u8; 1024];
+                    let _ = sock.read(&mut buf).await;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                        payload.len()
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                }
+            });
+            let url = reqwest::Url::parse(&format!("http://{addr}/sub.srt")).unwrap();
+            let res = fetch_subtitle_vtt_with(&client, url).await;
+            assert_eq!(res.is_ok(), should_succeed, "ct={content_type} body={body:?} got {res:?}");
+            srv.abort();
+        }
+    }
+
+    #[test]
+    fn picture_log_host_redacts_private_ips_and_local_domains() {
+        assert_eq!(picture_log_host("https://192.168.1.50/logo.png"), "a device on your network");
+        assert_eq!(picture_log_host("https://nas.local/logo.png"), "a device on your network");
+        assert_eq!(picture_log_host("https://router.lan/logo.png"), "a device on your network");
+        assert_eq!(picture_log_host("https://svc.internal/logo.png"), "a device on your network");
+        assert_eq!(picture_log_host("https://media.home.arpa/logo.png"), "a device on your network");
+        assert_eq!(picture_log_host("https://127.0.0.1:8096/logo.png"), "this computer");
+        assert_eq!(picture_log_host("https://[::ffff:192.168.1.50]/logo.png"), "a device on your network");
+        assert_eq!(picture_log_host("https://cdn.example.com/logo.png"), "cdn.example.com");
+        assert_eq!(picture_log_host("not a url"), "unknown host");
     }
 
     #[test]

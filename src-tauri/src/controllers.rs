@@ -95,13 +95,22 @@ pub fn watch(app: AppHandle) {
     /// first), and how often. Only while its notice is likely on screen.
     const BATTERY_WATCH: Duration = Duration::from_secs(12);
     const BATTERY_EVERY: Duration = Duration::from_secs(1);
+    /// Guard against tight CPU spin if `next_event_blocking(None)` returns `None` immediately
+    /// (e.g. closed backend channel or OS event source failure).
+    const FAST_NONE_THRESHOLD: Duration = Duration::from_millis(5);
+    const FAST_NONE_BACKOFF: Duration = Duration::from_millis(50);
+    const MAX_CONSECUTIVE_FAST_NONES: u32 = 16;
 
     std::thread::Builder::new()
         .name("controllers".into())
         .spawn(move || {
             let mut gilrs = match Gilrs::new() {
                 Ok(g) => g,
-                Err(gilrs::Error::NotImplemented(g)) => g,
+                Err(gilrs::Error::NotImplemented(_)) => {
+                    // Leave `connected` as `None` so the frontend falls back to the WebView Gamepad API.
+                    tracing::info!("controller detection not implemented on this platform");
+                    return;
+                }
                 Err(e) => {
                     tracing::warn!("controller detection unavailable: {e}");
                     return;
@@ -112,10 +121,14 @@ pub fn watch(app: AppHandle) {
             let mut watch_battery = (!initial.is_empty()).then(|| Instant::now() + BATTERY_WATCH);
             *state.connected.locked() = Some(initial);
             let mut battery_read = Instant::now();
+            let mut consecutive_fast_nones = 0u32;
 
             loop {
                 // Sleep indefinitely when idle; only wake every BATTERY_EVERY while the post-connect battery window is active.
-                if let Some(ev) = gilrs.next_event_blocking(watch_battery.map(|_| BATTERY_EVERY)) {
+                let timeout = watch_battery.map(|_| BATTERY_EVERY);
+                let before_wait = Instant::now();
+                if let Some(ev) = gilrs.next_event_blocking(timeout) {
+                    consecutive_fast_nones = 0;
                     match ev.event {
                         EventType::Connected => {
                             let c = info(&gilrs, ev.id);
@@ -139,6 +152,20 @@ pub fn watch(app: AppHandle) {
                         }
                         _ => {}
                     }
+                } else if timeout.is_none() {
+                    if before_wait.elapsed() < FAST_NONE_THRESHOLD {
+                        consecutive_fast_nones += 1;
+                        if consecutive_fast_nones >= MAX_CONSECUTIVE_FAST_NONES {
+                            tracing::warn!("controller watcher stopping after repeated empty blocking reads");
+                            *state.connected.locked() = None;
+                            return;
+                        }
+                        std::thread::sleep(FAST_NONE_BACKOFF);
+                    } else {
+                        consecutive_fast_nones = 0;
+                    }
+                } else {
+                    consecutive_fast_nones = 0;
                 }
 
                 // Read the charge again, at most once a second (a stick held keeps events coming).

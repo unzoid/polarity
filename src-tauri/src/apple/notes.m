@@ -77,34 +77,41 @@ __attribute__((constructor)) static void polar_notes_early(void) {
         [NSNotificationCenter.defaultCenter addObserverForName:name
                                                         object:nil
                                                          queue:nil
-                                                    usingBlock:^(NSNotification *n) { set_delegate(); }];
+                                                    usingBlock:^(NSNotification *n) { (void)n; set_delegate(); }];
     }
 }
 
 void polar_notes_start(void) {
-    dispatch_async(dispatch_get_main_queue(), ^{ set_delegate(); });
+    @autoreleasepool {
+        dispatch_async(dispatch_get_main_queue(), ^{ set_delegate(); });
+    }
 }
 
 void polar_notes_permission(void *ctx, polar_notes_done done) {
-    if (!bundled()) {
-        done(ctx, 2);
-        return;
+    @autoreleasepool {
+        if (!bundled()) {
+            done(ctx, 2);
+            return;
+        }
+        [UNUserNotificationCenter.currentNotificationCenter getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *s) {
+            done(ctx, status_of(s.authorizationStatus));
+        }];
     }
-    [UNUserNotificationCenter.currentNotificationCenter getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *s) {
-        done(ctx, status_of(s.authorizationStatus));
-    }];
 }
 
 void polar_notes_request(void *ctx, polar_notes_done done) {
-    if (!bundled()) {
-        done(ctx, 2);
-        return;
+    @autoreleasepool {
+        if (!bundled()) {
+            done(ctx, 2);
+            return;
+        }
+        UNAuthorizationOptions options = UNAuthorizationOptionAlert | UNAuthorizationOptionSound;
+        [UNUserNotificationCenter.currentNotificationCenter requestAuthorizationWithOptions:options
+                                                                         completionHandler:^(BOOL granted, NSError *error) {
+            (void)error;
+            done(ctx, granted ? 1 : 2);
+        }];
     }
-    UNAuthorizationOptions options = UNAuthorizationOptionAlert | UNAuthorizationOptionSound;
-    [UNUserNotificationCenter.currentNotificationCenter requestAuthorizationWithOptions:options
-                                                                     completionHandler:^(BOOL granted, NSError *error) {
-        done(ctx, granted ? 1 : 2);
-    }];
 }
 
 static UNNotificationRequest *request_for(NSString *ident, NSString *title, NSString *body, NSString *payload,
@@ -120,28 +127,34 @@ static UNNotificationRequest *request_for(NSString *ident, NSString *title, NSSt
 static NSString *string(const char *s) { return s ? [NSString stringWithUTF8String:s] : nil; }
 
 void polar_notes_show(const char *ident, const char *title, const char *body, const char *payload) {
-    if (!bundled() || !ident) return;
-    UNNotificationRequest *r = request_for(string(ident), string(title), string(body), string(payload), nil);
-    [UNUserNotificationCenter.currentNotificationCenter addNotificationRequest:r withCompletionHandler:nil];
+    @autoreleasepool {
+        if (!bundled() || !ident) return;
+        NSString *identStr = string(ident);
+        if (!identStr.length) return;
+        UNNotificationRequest *r = request_for(identStr, string(title), string(body), string(payload), nil);
+        [UNUserNotificationCenter.currentNotificationCenter addNotificationRequest:r withCompletionHandler:nil];
+    }
 }
 
 // Replaces every planned note with these: a JSON array of {id, title, body, payload, at (ms since 1970)}.
 void polar_notes_plan(const char *json) {
-    if (!bundled() || !json) return;
-    NSData *data = [NSData dataWithBytes:json length:strlen(json)];
-    id list = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-    UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
-    [center removeAllPendingNotificationRequests];
-    if (![list isKindOfClass:NSArray.class]) return;
-    NSTimeInterval now = NSDate.date.timeIntervalSince1970;
-    for (id n in list) {
-        if (![n isKindOfClass:NSDictionary.class]) continue;
-        id ident = n[@"id"], title = n[@"title"], body = n[@"body"], payload = n[@"payload"], at = n[@"at"];
-        if (![ident isKindOfClass:NSString.class] || ![at isKindOfClass:NSNumber.class]) continue;
-        NSTimeInterval wait = [at doubleValue] / 1000.0 - now;
-        if (wait < 1) continue;
-        UNTimeIntervalNotificationTrigger *trigger = [UNTimeIntervalNotificationTrigger triggerWithTimeInterval:wait repeats:NO];
-        NSString *(^text)(id) = ^NSString *(id v) { return [v isKindOfClass:NSString.class] ? v : @""; };
-        [center addNotificationRequest:request_for(ident, text(title), text(body), text(payload), trigger) withCompletionHandler:nil];
+    @autoreleasepool {
+        if (!bundled() || !json) return;
+        NSData *data = [NSData dataWithBytes:json length:strlen(json)];
+        id list = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+        UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
+        [center removeAllPendingNotificationRequests];
+        if (![list isKindOfClass:NSArray.class]) return;
+        NSTimeInterval now = NSDate.date.timeIntervalSince1970;
+        for (id n in list) {
+            if (![n isKindOfClass:NSDictionary.class]) continue;
+            id ident = n[@"id"], title = n[@"title"], body = n[@"body"], payload = n[@"payload"], at = n[@"at"];
+            if (![ident isKindOfClass:NSString.class] || ![(NSString *)ident length] || ![at isKindOfClass:NSNumber.class]) continue;
+            NSTimeInterval wait = [at doubleValue] / 1000.0 - now;
+            if (wait < 1) continue;
+            UNTimeIntervalNotificationTrigger *trigger = [UNTimeIntervalNotificationTrigger triggerWithTimeInterval:wait repeats:NO];
+            NSString *(^text)(id) = ^NSString *(id v) { return [v isKindOfClass:NSString.class] ? v : @""; };
+            [center addNotificationRequest:request_for(ident, text(title), text(body), text(payload), trigger) withCompletionHandler:nil];
+        }
     }
 }

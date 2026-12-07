@@ -48,7 +48,11 @@ fn c(text: &str) -> CString {
 }
 
 pub async fn show(note: Note) -> Result<(), String> {
-    let (id, title, body, payload) = (c(&note.id), c(&note.title), c(&note.body), c(&note.payload));
+    let id = c(&note.id);
+    if id.as_bytes().is_empty() {
+        return Err("notification id must not be empty".into());
+    }
+    let (title, body, payload) = (c(&note.title), c(&note.body), c(&note.payload));
     unsafe { polar_notes_show(id.as_ptr(), title.as_ptr(), body.as_ptr(), payload.as_ptr()) };
     Ok(())
 }

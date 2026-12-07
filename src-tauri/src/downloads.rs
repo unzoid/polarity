@@ -2,15 +2,22 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
+use polar_addon::net_guard::{
+    is_always_blocked_url, is_blocked_error, is_non_public_host_literal, is_redirect_blocked, NoMetadataIpResolver,
+    PublicIpResolver, DEFAULT_DNS_TIMEOUT,
+};
 use polar_addon::Stream;
 use polar_app::downloads::{part_path, DownloadsManager, StartDownloadRequest};
 use polar_app::platform::EventSink;
+use reqwest::{header, Url};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
 
-use crate::commands::{resolve, CmdError, Playable, Result};
+use crate::commands::{is_local_or_unc, resolve, CmdError, Playable, Result};
+use crate::local_files::LocalFiles;
 
 #[cfg(test)]
 pub use polar_app::downloads::DownloadState;
@@ -45,6 +52,113 @@ fn proxy_headers(stream: &Stream) -> HashMap<String, String> {
         .unwrap_or_default()
 }
 
+const MAX_DOWNLOAD_REDIRECTS: usize = 10;
+const DOWNLOAD_PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(12);
+
+fn build_preflight_client(public_only: bool) -> reqwest::Client {
+    let builder = reqwest::Client::builder()
+        .user_agent("mpv")
+        .connect_timeout(DEFAULT_DNS_TIMEOUT)
+        .timeout(DOWNLOAD_PREFLIGHT_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none());
+    let builder = if public_only {
+        builder.dns_resolver(Arc::new(PublicIpResolver::default()))
+    } else {
+        builder.dns_resolver(Arc::new(NoMetadataIpResolver::default()))
+    };
+    builder.build().expect("download preflight http client")
+}
+
+fn preflight_client(public_only: bool) -> &'static reqwest::Client {
+    static PUBLIC: OnceLock<reqwest::Client> = OnceLock::new();
+    static LOCAL: OnceLock<reqwest::Client> = OnceLock::new();
+    if public_only {
+        PUBLIC.get_or_init(|| build_preflight_client(true))
+    } else {
+        LOCAL.get_or_init(|| build_preflight_client(false))
+    }
+}
+
+fn same_origin(a: &Url, b: &Url) -> bool {
+    a.scheme() == b.scheme() && a.host_str() == b.host_str() && a.port_or_known_default() == b.port_or_known_default()
+}
+
+fn is_sensitive_auth_header(name: &str) -> bool {
+    name.eq_ignore_ascii_case("authorization")
+        || name.eq_ignore_ascii_case("cookie")
+        || name.eq_ignore_ascii_case("proxy-authorization")
+}
+
+fn parse_download_url(url: &str) -> Result<Url> {
+    if !polar_player::allow::is_web_url(url) {
+        return Err(CmdError::Unsupported("Only direct HTTP/HTTPS video sources can be downloaded.".into()));
+    }
+    let parsed = Url::parse(url.trim()).map_err(|_| CmdError::Unsupported("The source link isn't valid.".into()))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(CmdError::Unsupported("Only direct HTTP/HTTPS video sources can be downloaded.".into()));
+    }
+    if is_always_blocked_url(&parsed) {
+        return Err(CmdError::Unsupported("The source points to a blocked address. Choose another source.".into()));
+    }
+    Ok(parsed)
+}
+
+/// Validates the download URL and resolves its redirect chain with DNS pinning and
+/// public-to-private / metadata SSRF protection before handing the resolved URL to `DownloadsManager`.
+async fn validate_and_resolve_download_url(url: &str, headers: &[(String, String)]) -> Result<String> {
+    let start = parse_download_url(url)?;
+    let origin_is_local = is_non_public_host_literal(&start);
+    let client = preflight_client(!origin_is_local);
+    let mut start_non_public: Option<bool> = origin_is_local.then_some(true);
+    let mut current = start.clone();
+    let mut hops = 0usize;
+
+    loop {
+        let mut req = client.get(current.clone()).header(header::RANGE, "bytes=0-0");
+        let cross_origin = !same_origin(&start, &current);
+        for (k, v) in headers {
+            if cross_origin && is_sensitive_auth_header(k) {
+                continue;
+            }
+            req = req.header(k.as_str(), v.as_str());
+        }
+        let res = match req.send().await {
+            Ok(r) => r,
+            Err(e) if is_blocked_error(&e) => {
+                return Err(CmdError::Unsupported(
+                    "The source points to a blocked address. Choose another source.".into(),
+                ));
+            }
+            Err(_) => {
+                return Err(CmdError::Upstream("Couldn't reach the source to start the download.".into()));
+            }
+        };
+        let next = res
+            .status()
+            .is_redirection()
+            .then(|| res.headers().get(header::LOCATION)?.to_str().ok().and_then(|l| current.join(l).ok()))
+            .flatten();
+        let Some(next) = next else {
+            return Ok(current.into());
+        };
+        if !matches!(next.scheme(), "http" | "https") {
+            return Err(CmdError::Unsupported(
+                "The source redirected to an unsupported link. Choose another source.".into(),
+            ));
+        }
+        if is_redirect_blocked(&start, &mut start_non_public, &next, DEFAULT_DNS_TIMEOUT).await {
+            return Err(CmdError::Unsupported(
+                "The source redirected to a private or blocked address. Choose another source.".into(),
+            ));
+        }
+        hops += 1;
+        if hops > MAX_DOWNLOAD_REDIRECTS {
+            return Err(CmdError::Unsupported("The source redirected too many times. Choose another source.".into()));
+        }
+        current = next;
+    }
+}
+
 type Shared<'a> = State<'a, Arc<Downloads>>;
 
 #[tauri::command(async)]
@@ -53,9 +167,21 @@ pub fn downloads_list(downloads: Shared<'_>) -> Vec<Download> {
 }
 
 #[tauri::command]
-pub async fn download_start(downloads: Shared<'_>, req: DownloadRequest) -> Result<Download> {
+pub async fn download_start(
+    downloads: Shared<'_>,
+    local_files: State<'_, Arc<LocalFiles>>,
+    req: DownloadRequest,
+) -> Result<Download> {
+    if let Some(raw_url) = req.stream.url.as_deref().filter(|u| !u.trim().is_empty()) {
+        if is_local_or_unc(raw_url) {
+            if downloads.owns(raw_url) || local_files.owns(raw_url) {
+                return Err(CmdError::Unsupported("This is already on your device.".into()));
+            }
+            return Err(CmdError::Unsupported("This file isn't available to Polarity.".into()));
+        }
+    }
     let url = match resolve(req.stream.clone()) {
-        Playable::Url { url } if !is_local(&url) => url,
+        Playable::Url { url } if !is_local_or_unc(&url) => url,
         Playable::Url { .. } => return Err(CmdError::Unsupported("This is already on your device.".into())),
         Playable::External { .. } => {
             return Err(CmdError::Unsupported("This source plays in a browser and can't be downloaded.".into()))
@@ -65,6 +191,9 @@ pub async fn download_start(downloads: Shared<'_>, req: DownloadRequest) -> Resu
         }
         Playable::Unsupported { reason } => return Err(CmdError::Unsupported(reason)),
     };
+    let raw_headers = proxy_headers(&req.stream);
+    let playback_headers = polar_player::headers::playback_headers(&raw_headers);
+    let url = validate_and_resolve_download_url(&url, &playback_headers).await?;
     let start_req = StartDownloadRequest {
         meta_id: req.meta_id,
         ty: req.ty,
@@ -79,7 +208,7 @@ pub async fn download_start(downloads: Shared<'_>, req: DownloadRequest) -> Resu
         thumbnail: req.thumbnail,
         quality: req.quality,
         url,
-        headers: proxy_headers(&req.stream),
+        headers: raw_headers,
     };
     Ok(downloads.inner().start(start_req)?)
 }
@@ -91,6 +220,10 @@ pub fn download_pause(downloads: Shared<'_>, id: String) {
 
 #[tauri::command]
 pub async fn download_resume(downloads: Shared<'_>, id: String) -> Result<()> {
+    if let Some(item) = downloads.get(&id) {
+        let playback_headers = polar_player::headers::playback_headers(&item.headers);
+        let _ = validate_and_resolve_download_url(&item.url, &playback_headers).await?;
+    }
     downloads.inner().resume(&id);
     Ok(())
 }
@@ -232,4 +365,98 @@ pub fn manage(app: &AppHandle, app_data: &Path, events: Arc<dyn EventSink>) -> t
     tauri::async_runtime::spawn_blocking(move || bg.reconcile_missing_files());
     app.manage(mgr.clone());
     Ok(mgr)
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    use super::*;
+
+    #[test]
+    fn parse_download_url_blocks_metadata_unspecified_and_non_web() {
+        for bad in [
+            "file:///etc/passwd",
+            "//host/share/video.mkv",
+            r"\\host\share\video.mkv",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://100.100.100.200/latest/meta-data/",
+            "http://[fd00:ec2::254]/latest/meta-data/",
+            "http://[fe80::1]/video.mkv",
+            "http://0.1.2.3/video.mkv",
+            "http://metadata.goog/computeMetadata/v1/",
+            "http://metadata.google.internal/computeMetadata/v1/",
+        ] {
+            assert!(parse_download_url(bad).is_err(), "expected download url to reject {bad}");
+        }
+        assert!(parse_download_url("https://cdn.example.com/video.mkv").is_ok());
+        assert!(parse_download_url("http://192.168.1.20:8096/video.mkv").is_ok());
+        assert!(parse_download_url("http://127.0.0.1:8080/video.mkv").is_ok());
+    }
+
+    #[tokio::test]
+    async fn download_preflight_blocks_redirects_to_metadata_and_non_http() {
+        for location in [
+            "http://169.254.169.254/latest/meta-data/",
+            "http://100.100.100.200/latest/meta-data/",
+            "http://[fd00:ec2::254]/latest/meta-data/",
+            "http://0.1.2.3/secret",
+            "http://metadata.goog/computeMetadata/v1/",
+            "file:///etc/passwd",
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let loc = location.to_owned();
+            let srv = tokio::spawn(async move {
+                if let Ok((mut sock, _)) = listener.accept().await {
+                    let mut buf = [0u8; 1024];
+                    let _ = sock.read(&mut buf).await;
+                    let resp = format!(
+                        "HTTP/1.1 302 Found\r\nLocation: {loc}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                }
+            });
+            let url = format!("http://{addr}/start.mkv");
+            let err = validate_and_resolve_download_url(&url, &[]).await.expect_err("redirect must be blocked");
+            assert!(matches!(err, CmdError::Unsupported(_)), "unexpected err for {location}: {err}");
+            srv.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn download_preflight_follows_allowed_local_redirect() {
+        let final_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let final_addr = final_listener.local_addr().unwrap();
+        let final_srv = tokio::spawn(async move {
+            if let Ok((mut sock, _)) = final_listener.accept().await {
+                let mut buf = [0u8; 1024];
+                let _ = sock.read(&mut buf).await;
+                let resp = "HTTP/1.1 206 Partial Content\r\nContent-Length: 1\r\nConnection: close\r\n\r\nx";
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+        let target = format!("http://{final_addr}/movie.mkv");
+
+        let redir_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let redir_addr = redir_listener.local_addr().unwrap();
+        let target_clone = target.clone();
+        let redir_srv = tokio::spawn(async move {
+            if let Ok((mut sock, _)) = redir_listener.accept().await {
+                let mut buf = [0u8; 1024];
+                let _ = sock.read(&mut buf).await;
+                let resp = format!(
+                    "HTTP/1.1 302 Found\r\nLocation: {target_clone}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let start = format!("http://{redir_addr}/resolve");
+        let resolved = validate_and_resolve_download_url(&start, &[]).await.expect("local redirect allowed");
+        assert_eq!(resolved, target);
+        final_srv.abort();
+        redir_srv.abort();
+    }
 }

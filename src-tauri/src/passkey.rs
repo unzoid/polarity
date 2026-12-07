@@ -63,7 +63,7 @@ pub async fn passkey_handoff(
 ) -> Result<String> {
     use tauri_plugin_opener::OpenerExt;
 
-    validate_base_url(&base_url)?;
+    let parsed_base = validate_base_url(&base_url)?;
     validate_mode(&mode)?;
     let options: serde_json::Value =
         serde_json::from_str(&options_json).map_err(|_| CmdError::Unsupported("invalid passkey options".into()))?;
@@ -85,7 +85,7 @@ pub async fn passkey_handoff(
         "state": state,
     });
     let encoded = URL_SAFE_NO_PAD.encode(payload.to_string().as_bytes());
-    let launch_url = format!("{base_url}#{encoded}");
+    let launch_url = format!("{}#{encoded}", parsed_base.as_str());
 
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     let (cancel_tx, cancel_rx) = oneshot::channel();
@@ -132,27 +132,55 @@ fn validate_mode(mode: &str) -> Result<()> {
     }
 }
 
-fn validate_base_url(url: &str) -> Result<()> {
+/// Default relying-party host permitted for WebAuthn passkey handoff in production builds.
+const ALLOWED_RP_HOST: &str = "getpolar.app";
+
+fn parse_clean_url(url: &str) -> Result<reqwest::Url> {
     if url.is_empty() || url.contains('#') || url.bytes().any(|b| b.is_ascii_control() || b == b' ') {
         return Err(CmdError::Unsupported("invalid passkey handoff URL".into()));
     }
-    if let Some(rest) = url.strip_prefix("https://") {
-        let host = rest.split('/').next().unwrap_or("");
-        if !host.is_empty() && !host.contains('@') {
-            return Ok(());
-        }
+    let parsed = reqwest::Url::parse(url).map_err(|_| CmdError::Unsupported("invalid passkey handoff URL".into()))?;
+    if !parsed.username().is_empty() || parsed.password().is_some() || parsed.fragment().is_some() {
+        return Err(CmdError::Unsupported("invalid passkey handoff URL".into()));
     }
-    if let Some(rest) = url.strip_prefix("http://") {
-        let authority = rest.split('/').next().unwrap_or("");
-        if authority == "localhost"
-            || authority
-                .strip_prefix("localhost:")
-                .is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
-        {
-            return Ok(());
+    Ok(parsed)
+}
+
+fn same_origin(a: &reqwest::Url, b: &reqwest::Url) -> bool {
+    a.scheme() == b.scheme()
+        && a.host_str().zip(b.host_str()).is_some_and(|(x, y)| x.eq_ignore_ascii_case(y))
+        && a.port_or_known_default() == b.port_or_known_default()
+}
+
+fn validate_base_url(url: &str) -> Result<reqwest::Url> {
+    validate_base_url_with(url, cfg!(debug_assertions), option_env!("VITE_PASSKEY_HANDOFF_URL"))
+}
+
+fn validate_base_url_with(url: &str, allow_localhost: bool, configured_override: Option<&str>) -> Result<reqwest::Url> {
+    let parsed = parse_clean_url(url)?;
+    let Some(host) = parsed.host_str() else {
+        return Err(CmdError::Unsupported("invalid passkey handoff URL".into()));
+    };
+    if parsed.scheme() == "https" {
+        let is_default_rp = host.eq_ignore_ascii_case(ALLOWED_RP_HOST) && parsed.port_or_known_default() == Some(443);
+        let is_configured_rp = configured_override
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(|raw| parse_clean_url(raw).ok())
+            .is_some_and(|cfg_url| cfg_url.scheme() == "https" && same_origin(&parsed, &cfg_url));
+        if is_default_rp || is_configured_rp {
+            return Ok(parsed);
         }
+        return Err(CmdError::Unsupported("passkey handoff URL is not an allowed relying-party origin".into()));
     }
-    Err(CmdError::Unsupported("passkey handoff URL must use https:// or http://localhost".into()))
+    if allow_localhost
+        && parsed.scheme() == "http"
+        && host.eq_ignore_ascii_case("localhost")
+        && parsed.port().is_none_or(|p| p > 0)
+    {
+        return Ok(parsed);
+    }
+    Err(CmdError::Unsupported("passkey handoff URL is not an allowed relying-party origin".into()))
 }
 
 #[cfg(unix)]
@@ -402,7 +430,7 @@ async fn write_html(stream: &mut TcpStream, body: &str) -> std::io::Result<()> {
         stream,
         "200 OK",
         "text/html; charset=utf-8",
-        "Referrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'\r\n",
+        "Referrer-Policy: no-referrer\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: default-src 'none'; frame-ancestors 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'\r\n",
         body,
     )
     .await
@@ -417,7 +445,7 @@ main {{ max-width: 360px; text-align: center; }} .mark {{ display: inline-block;
 </style></head><body><main><svg class="mark" viewBox="0 0 260 100" fill="none" aria-label="Polarity">
 <path d="M13.88 85.08V39.256H22.008V43.672C23.2453 41.9653 24.7813 40.6853 26.616 39.832C28.4933 38.936 30.52 38.488 32.696 38.488C35.768 38.488 38.392 39.2347 40.568 40.728C42.7867 42.2213 44.472 44.2267 45.624 46.744C46.8187 49.2187 47.416 51.9707 47.416 55C47.416 58.0293 46.8187 60.824 45.624 63.384C44.4293 65.944 42.7227 67.992 40.504 69.528C38.328 71.0213 35.7253 71.768 32.696 71.768C30.008 71.768 27.768 71.2133 25.976 70.104C24.2267 68.9947 22.9253 67.8427 22.072 66.648V85.08H13.88ZM30.52 64.6C32.2267 64.6 33.72 64.1733 35 63.32C36.28 62.424 37.2827 61.2507 38.008 59.8C38.7333 58.3493 39.096 56.7493 39.096 55C39.096 52.9947 38.6907 51.3093 37.88 49.944C37.112 48.536 36.0667 47.4693 34.744 46.744C33.464 46.0187 32.056 45.656 30.52 45.656C28.8987 45.656 27.448 46.0613 26.168 46.872C24.888 47.6827 23.864 48.8133 23.096 50.264C22.3707 51.672 22.008 53.2933 22.008 55.128C22.008 56.8773 22.3707 58.4773 23.096 59.928C23.8213 61.3787 24.824 62.5307 26.104 63.384C27.384 64.1947 28.856 64.6 30.52 64.6ZM94.7003 71V26.2H102.892V71H94.7003ZM120.428 71.768C118.551 71.768 116.802 71.384 115.18 70.616C113.559 69.848 112.236 68.76 111.212 67.352C110.231 65.9013 109.74 64.1947 109.74 62.232C109.74 59.8853 110.316 57.9653 111.468 56.472C112.62 54.9787 114.199 53.8693 116.204 53.144C118.252 52.4187 120.535 52.056 123.052 52.056H130.604C130.604 50.6053 130.37 49.3893 129.9 48.408C129.474 47.4267 128.812 46.68 127.916 46.168C127.063 45.6133 125.996 45.336 124.716 45.336C123.223 45.336 121.879 45.6773 120.684 46.36C119.532 47 118.828 48.088 118.572 49.624H110.38C110.594 47.32 111.383 45.336 112.748 43.672C114.114 42.008 115.863 40.728 117.996 39.832C120.13 38.936 122.412 38.488 124.844 38.488C127.831 38.488 130.348 39.0427 132.396 40.152C134.487 41.2613 136.087 42.84 137.196 44.888C138.306 46.8933 138.86 49.2827 138.86 52.056V61.72C138.946 62.6587 139.287 63.2987 139.884 63.64C140.482 63.9813 141.271 64.152 142.252 64.152V71C140.247 71 138.562 70.808 137.196 70.424C135.874 70.04 134.786 69.4853 133.932 68.76C133.079 67.992 132.354 67.032 131.756 65.88C130.775 67.544 129.239 68.952 127.148 70.104C125.1 71.2133 122.86 71.768 120.428 71.768ZM122.796 65.176C124.204 65.176 125.484 64.856 126.636 64.216C127.831 63.576 128.791 62.68 129.516 61.528C130.242 60.376 130.604 59.0533 130.604 57.56V57.304H123.564C122.626 57.304 121.73 57.4533 120.876 57.752C120.023 58.008 119.34 58.4347 118.828 59.032C118.316 59.5867 118.06 60.3547 118.06 61.336C118.06 62.6587 118.508 63.64 119.404 64.28C120.343 64.8773 121.474 65.176 122.796 65.176ZM148.2 71V39.256H156.328V43.992C157.438 42.2 158.846 40.8347 160.552 39.896C162.259 38.9573 164.158 38.488 166.248 38.488V47.064H164.072C161.47 47.064 159.528 47.6827 158.248 48.92C156.968 50.1573 156.328 52.2267 156.328 55.128V71H148.2ZM176.491 35.16C175.041 35.16 173.782 34.648 172.715 33.624C171.691 32.5573 171.179 31.2987 171.179 29.848C171.179 28.3547 171.691 27.096 172.715 26.072C173.782 25.048 175.041 24.536 176.491 24.536C177.985 24.536 179.243 25.048 180.267 26.072C181.291 27.096 181.803 28.3547 181.803 29.848C181.803 31.2987 181.291 32.5573 180.267 33.624C179.243 34.648 177.985 35.16 176.491 35.16ZM172.395 71V39.256H180.587V71H172.395ZM201.055 71C197.642 71 195.061 70.168 193.311 68.504C191.605 66.84 190.751 64.344 190.751 61.016V46.104H186.655V39.256H190.751V31.512H198.943V39.256H206.175V46.104H198.943V61.08C198.943 62.2747 199.263 63.0853 199.903 63.512C200.543 63.9387 201.375 64.152 202.399 64.152H206.175V71H201.055ZM215.957 85.08L222.933 69.528L210.069 39.256H219.221L227.413 60.888L235.797 39.256H244.437L224.597 85.08H215.957Z" fill="white"/>
 <path d="M58.3 26.2H86.2V33.1H70.08L82.49 44.15A16.7 15.95 0 1 1 66.56 40.46L58.3 33.1ZM62.5 55.82a8.6 8.95 0 1 0 17.2 0a8.6 8.95 0 1 0 -17.2 0Z" fill-rule="evenodd" fill="white"/>
-</svg><h1>{title}</h1><p>{note}</p></main><script>try {{ window.close(); }} catch (_e) {{}}</script></body></html>"##
+</svg><h1>{title}</h1><p>{note}</p></main><script>try {{ history.replaceState(null, "", location.pathname); }} catch (_e) {{}} try {{ window.close(); }} catch (_e) {{}}</script></body></html>"##
     )
 }
 
@@ -427,13 +455,50 @@ mod tests {
 
     #[test]
     fn validates_handoff_urls() {
-        assert!(validate_base_url("https://getpolar.app/passkey/").is_ok());
-        assert!(validate_base_url("http://localhost:1420/passkey.html").is_ok());
-        assert!(validate_base_url("http://localhost/passkey").is_ok());
-        assert!(validate_base_url("http://example.com/passkey").is_err());
-        assert!(validate_base_url("https://getpolar.app/passkey#already").is_err());
-        assert!(validate_base_url("javascript:alert(1)").is_err());
-        assert!(validate_base_url("file:///etc/passwd").is_err());
+        // Default RP origin is allowed in both debug and release modes.
+        assert!(validate_base_url_with("https://getpolar.app/passkey/", false, None).is_ok());
+        assert!(validate_base_url_with("https://getpolar.app/passkey/", true, None).is_ok());
+
+        // Plaintext http://localhost is gated to debug builds only.
+        assert!(validate_base_url_with("http://localhost:1420/passkey.html", true, None).is_ok());
+        assert!(validate_base_url_with("http://localhost/passkey", true, None).is_ok());
+        assert!(validate_base_url_with("http://localhost:1420/passkey.html", false, None).is_err());
+        assert!(validate_base_url_with("http://localhost/passkey", false, None).is_err());
+
+        // Configured HTTPS override origin is allowed when matching origin.
+        let custom = Some("https://rp.example.com/passkey/");
+        assert!(validate_base_url_with("https://rp.example.com/passkey/", false, custom).is_ok());
+        assert!(validate_base_url_with("https://other.example.com/passkey/", false, custom).is_err());
+
+        // Malformed, untrusted, non-default port, credentialed, and fragmented URLs are rejected.
+        for bad in [
+            "http://example.com/passkey",
+            "https://evil.example/passkey/",
+            "https://getpolar.app.evil.example/passkey/",
+            "https://getpolar.app:8443/passkey/",
+            "https://user:pass@getpolar.app/passkey/",
+            "https://getpolar.app/passkey#already",
+            "https://getpolar.app/passkey#",
+            "https://?foo",
+            "http://localhost.evil.example/passkey",
+            "http://user@localhost:1420/passkey.html",
+            "http://localhost:0/passkey",
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+        ] {
+            assert!(validate_base_url_with(bad, true, None).is_err(), "expected {bad} to fail in debug");
+            assert!(validate_base_url_with(bad, false, None).is_err(), "expected {bad} to fail in release");
+        }
+    }
+
+    #[test]
+    fn completion_html_scrubs_query_string_before_closing_window() {
+        let html = completion_html("All set", "Return to Polarity.");
+        let scrub_pos = html
+            .find(r#"history.replaceState(null, "", location.pathname)"#)
+            .expect("completion_html must scrub URL query params from browser history");
+        let close_pos = html.find("window.close()").expect("completion_html must attempt window.close()");
+        assert!(scrub_pos < close_pos, "history.replaceState must run before window.close()");
     }
 
     #[test]

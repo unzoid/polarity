@@ -12,7 +12,10 @@ extern "C" {
     fn polar_now_playing_set(
         title: *const c_char,
         subtitle: *const c_char,
-        artwork: *const c_char,
+        artwork_bytes: *const u8,
+        artwork_len: usize,
+        artwork_gen: u64,
+        clear_artwork: c_int,
         playing: c_int,
         position: f64,
         duration: f64,
@@ -20,7 +23,8 @@ extern "C" {
         can_next: c_int,
         can_previous: c_int,
     );
-    fn polar_now_playing_clear();
+    fn polar_now_playing_set_artwork(artwork_gen: u64, artwork_bytes: *const u8, artwork_len: usize);
+    fn polar_now_playing_clear(artwork_gen: u64);
 }
 
 /// Where the remote commands go: set the first time something plays.
@@ -47,20 +51,35 @@ fn c_text(s: &str) -> CString {
     CString::new(s.replace('\0', "")).unwrap_or_default()
 }
 
-pub fn update(app: &AppHandle, now: Option<NowPlaying>) {
+pub fn update(
+    app: &AppHandle,
+    now: Option<&NowPlaying>,
+    artwork_gen: u64,
+    clear_artwork: bool,
+    artwork_bytes: Option<&[u8]>,
+) {
     let _ = APP.set(app.clone());
     let Some(now) = now else {
-        unsafe { polar_now_playing_clear() };
+        // SAFETY: FFI call with plain integer generation.
+        unsafe { polar_now_playing_clear(artwork_gen) };
         return;
     };
     let title = c_text(&now.title);
     let subtitle = c_text(&now.subtitle);
-    let artwork = now.artwork.as_deref().map(c_text);
+    let (art_ptr, art_len) = match artwork_bytes.filter(|b| !b.is_empty()) {
+        Some(bytes) => (bytes.as_ptr(), bytes.len()),
+        None => (std::ptr::null(), 0),
+    };
+    // SAFETY: `title`, `subtitle`, and `art_ptr` (when non-null, valid for `art_len` bytes) remain
+    // alive for the duration of the synchronous FFI call; `now_playing.m` copies them before returning.
     unsafe {
         polar_now_playing_set(
             title.as_ptr(),
             subtitle.as_ptr(),
-            artwork.as_ref().map_or(std::ptr::null(), |a| a.as_ptr()),
+            art_ptr,
+            art_len,
+            artwork_gen,
+            clear_artwork.into(),
             now.playing.into(),
             now.position,
             now.duration,
@@ -69,4 +88,12 @@ pub fn update(app: &AppHandle, now: Option<NowPlaying>) {
             now.can_previous.into(),
         )
     }
+}
+
+pub fn set_artwork(artwork_gen: u64, bytes: &[u8]) {
+    if bytes.is_empty() {
+        return;
+    }
+    // SAFETY: `bytes` is valid for `bytes.len()` bytes during the call and copied synchronously by `now_playing.m`.
+    unsafe { polar_now_playing_set_artwork(artwork_gen, bytes.as_ptr(), bytes.len()) }
 }
