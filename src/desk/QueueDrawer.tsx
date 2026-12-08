@@ -7,6 +7,8 @@ import { memo, useEffect, useRef, useState, type DragEvent } from "react";
 import { createPortal } from "react-dom";
 import { NoticeToast } from "../components/shared/notice";
 import { Tip } from "../components/ui/Tooltip";
+import { useLocale, useT } from "../lib/i18n";
+import { formatDate } from "../lib/i18n/format";
 import { createPlaylistOf } from "../lib/library/playlists";
 import {
   clearQueue,
@@ -68,6 +70,7 @@ function usePrimaryQueueToastHost(): boolean {
 
 /** Floating feedback for queue additions and saved playlists: the title's poster, what happened, and Undo. */
 export const QueueToast = memo(function QueueToast() {
+  const t = useT();
   const isPrimary = usePrimaryQueueToastHost();
   const [toast, setToast] = useState<PlayQueueToast | null>(null);
   // Kept past dismissal so the poster doesn't swap to the glyph while the toast fades out.
@@ -101,7 +104,7 @@ export const QueueToast = memo(function QueueToast() {
         action={(shown) =>
           shown.undoUid
             ? {
-                label: "Undo",
+                label: t("library.queue.undo"),
                 variant: "glass",
                 className: "toast-action",
                 onClick: () => {
@@ -127,6 +130,8 @@ export const QueueToast = memo(function QueueToast() {
 
 /** Compact navbar queue trigger (hidden when empty) and reorderable Up Next popover drawer. */
 export const QueueDrawer = memo(function QueueDrawer() {
+  const t = useT();
+  const { locale } = useLocale();
   const items = usePlayQueue();
   const { navigate } = useNavigation();
   const [open, setOpen] = useState(false);
@@ -157,13 +162,13 @@ export const QueueDrawer = memo(function QueueDrawer() {
 
   const handleSavePlaylist = () => {
     if (!items.length) return;
-    const dateStr = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" }).format(new Date());
-    const created = createPlaylistOf(`Up Next · ${dateStr}`, items.map(queueItemToPreview));
+    const dateStr = formatDate(new Date(), { month: "short", day: "numeric" }, locale);
+    const created = createPlaylistOf(t("library.queue.savedAsPlaylistName", { date: dateStr }), items.map(queueItemToPreview));
     if (created) {
-      const countLabel = created.items.length === 1 ? "1 title" : `${created.items.length} titles`;
-      emitPlayQueueToast("Saved as Playlist", `${created.name} · ${countLabel}`);
+      const countLabel = t("library.itemCount", { count: created.items.length });
+      emitPlayQueueToast(t("library.queue.savedAsPlaylistTitle"), `${created.name} · ${countLabel}`);
     } else {
-      emitPlayQueueToast("Could not save playlist", "Playlist limit reached");
+      emitPlayQueueToast(t("library.queue.saveFailedTitle"), t("library.queue.saveFailedDetail"));
     }
   };
 
@@ -199,16 +204,16 @@ export const QueueDrawer = memo(function QueueDrawer() {
     setOverIdx(null);
   };
 
-  const countText = items.length === 1 ? "1 title" : `${items.length} titles`;
+  const countText = t("library.itemCount", { count: items.length });
 
   return (
     <>
       <QueueToast />
       <Popover open={open} onOpenChange={setOpen}>
-        <Tip content={`Up Next · ${countText}`} side="bottom" disabled={open}>
+        <Tip content={t("library.queue.tip", { count: countText })} side="bottom" disabled={open}>
           <PopoverTrigger
             className="dk-queue-trigger"
-            aria-label={`Up Next queue (${countText})`}
+            aria-label={t("library.queue.triggerAria", { count: countText })}
             data-open={open || undefined}
             onPointerDown={() => {
               openedByPointer.current = true;
@@ -227,34 +232,34 @@ export const QueueDrawer = memo(function QueueDrawer() {
           align="end"
           sideOffset={10}
           collisionPadding={12}
-          aria-label="Up Next queue"
+          aria-label={t("library.queue.panelAria")}
           initialFocus={() =>
             openedByPointer.current ? playAllRef.current?.closest<HTMLElement>(".dk-queue-panel") : playAllRef.current
           }
         >
           <div className="dk-queue-head">
             <div className="dk-queue-heading">
-              <PopoverTitle className="dk-queue-title-main">Up Next</PopoverTitle>
+              <PopoverTitle className="dk-queue-title-main">{t("library.queue.upNext")}</PopoverTitle>
               <span className="dk-queue-count tabular">{countText}</span>
             </div>
             <button type="button" className="dk-queue-clear" onClick={handleClear}>
-              Clear
+              {t("common.clear")}
             </button>
           </div>
           <div className="dk-queue-head-actions">
             <button type="button" ref={playAllRef} className="dk-queue-play-all" onClick={handlePlayQueue}>
               <IconPlay size={13} />
-              <span>Play Queue</span>
+              <span>{t("library.queue.playQueue")}</span>
             </button>
             <button type="button" className="dk-queue-save" onClick={handleSavePlaylist}>
-              <span>Save as Playlist</span>
+              <span>{t("library.queue.saveAsPlaylist")}</span>
             </button>
           </div>
-          <ol className="dk-queue-list" aria-label="Queued titles">
+          <ol className="dk-queue-list" aria-label={t("library.queue.listAria")}>
             {items.map((item, index) => {
               const poster = sizedArt(item.poster, "w185");
               const episodeText = queueEpisodeBadge(item);
-              const sub = episodeText ?? (item.type === "series" ? "Series" : "Movie");
+              const sub = episodeText ?? (item.type === "series" ? t("media.series") : t("media.movie"));
               const dropPos =
                 dragIdx !== null && overIdx === index && dragIdx !== index
                   ? dragIdx > index
@@ -273,7 +278,7 @@ export const QueueDrawer = memo(function QueueDrawer() {
                   onDrop={handleDrop(index)}
                   onDragEnd={handleDragEnd}
                 >
-                  <span className="dk-queue-drag" title="Drag to reorder" aria-hidden>
+                  <span className="dk-queue-drag" title={t("library.queue.dragToReorder")} aria-hidden>
                     <span className="dk-queue-ord tabular">{index + 1}</span>
                     <GripDots />
                   </span>
@@ -285,43 +290,43 @@ export const QueueDrawer = memo(function QueueDrawer() {
                     <span className="dk-queue-sub">{sub}</span>
                   </div>
                   <div className="dk-queue-controls">
-                    <Tip content="Play now" side="top">
+                    <Tip content={t("library.queue.playNow")} side="top">
                       <button
                         type="button"
                         className="dk-queue-act dk-queue-play"
-                        aria-label={`Play ${item.name}`}
+                        aria-label={t("library.queue.playItemAria", { title: item.name })}
                         onClick={() => handlePlayItem(item)}
                       >
                         <IconPlay size={13} />
                       </button>
                     </Tip>
-                    <Tip content="Move up" side="top" disabled={index === 0}>
+                    <Tip content={t("library.queue.moveUp")} side="top" disabled={index === 0}>
                       <button
                         type="button"
                         className="dk-queue-act"
-                        aria-label={`Move ${item.name} up`}
+                        aria-label={t("library.playlist.moveUpAria", { title: item.name })}
                         disabled={index === 0}
                         onClick={() => moveQueueItem(index, index - 1)}
                       >
                         <ChevronUpIcon width={15} height={15} strokeWidth={2} aria-hidden />
                       </button>
                     </Tip>
-                    <Tip content="Move down" side="top" disabled={index === items.length - 1}>
+                    <Tip content={t("library.queue.moveDown")} side="top" disabled={index === items.length - 1}>
                       <button
                         type="button"
                         className="dk-queue-act"
-                        aria-label={`Move ${item.name} down`}
+                        aria-label={t("library.playlist.moveDownAria", { title: item.name })}
                         disabled={index === items.length - 1}
                         onClick={() => moveQueueItem(index, index + 1)}
                       >
                         <ChevronDownIcon width={15} height={15} strokeWidth={2} aria-hidden />
                       </button>
                     </Tip>
-                    <Tip content="Remove" side="top">
+                    <Tip content={t("common.remove")} side="top">
                       <button
                         type="button"
                         className="dk-queue-act dk-queue-remove"
-                        aria-label={`Remove ${item.name} from queue`}
+                        aria-label={t("library.queue.removeItemAria", { title: item.name })}
                         onClick={() => removeFromQueue(item.uid)}
                       >
                         <XMarkIcon width={15} height={15} strokeWidth={2} aria-hidden />

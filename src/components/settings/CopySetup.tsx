@@ -3,12 +3,13 @@ import { useState } from "react";
 import { copySetup, SECRET_KEYS, setupSources, setupSourcesReady, useAccount } from "../../lib/account";
 import { api } from "../../lib/api";
 import { errorMessage } from "../../lib/errors";
+import { useT } from "../../lib/i18n";
 import { useAddons, useSettings } from "../../lib/net";
 import { usePrefs } from "../../lib/settings";
-import { count } from "../shared/settingsImports";
 import { ActionRow, Card } from "./rows";
 
 export function CopySetup() {
+  const t = useT();
   const account = useAccount();
   const { shareSetup } = usePrefs();
   const { data: settings } = useSettings();
@@ -26,7 +27,7 @@ export function CopySetup() {
   const empty = !SECRET_KEYS.some((k) => own[k]) && addons.every((a) => bundled.includes(a.manifestUrl));
   const sources = setupSources(profile.id, others);
   if (!empty || !sources.length) return null;
-  const name = (id: string) => account.profiles.find((p) => p.id === id)?.name ?? "Guest";
+  const name = (id: string) => account.profiles.find((p) => p.id === id)?.name ?? t("account.guestMode");
 
   const copy = async (from: string) => {
     setBusy(from);
@@ -35,22 +36,22 @@ export function CopySetup() {
   };
 
   return (
-    <Card title="Add-ons and Keys" footer="This profile has no add-ons or API keys on this device. Copy a set from here to start with, or add your own: either way they're this profile's from then on.">
+    <Card title={t("settings.account.copySetup.title")} footer={t("settings.account.copySetup.caption")}>
       {sources.map((s) => (
         <ActionRow
           key={s.id}
-          setting="copySetup"
-          title={s.id === "local" ? "From Guest on this device" : `From ${name(s.id)}`}
-          caption={[s.addons && count(s.addons, "add-on"), s.keys && count(s.keys, "API key")].filter(Boolean).join(" · ")}
-          label="Copy"
+          data-setting="copySetup"
+          title={s.id === "local" ? t("settings.account.copySetup.fromGuest") : t("settings.account.copySetup.fromProfile", { name: name(s.id) })}
+          caption={[s.addons && t("settings.import.count.addon", { count: s.addons }), s.keys && t("settings.import.count.apiKey", { count: s.keys })].filter(Boolean).join(" · ")}
+          label={t("common.copy")}
           disabled={!!busy}
           pending={busy === s.id}
-          pendingLabel="Copying…"
+          pendingLabel={t("settings.account.copySetup.copying")}
           onClick={() => void copy(s.id)}
         />
       ))}
       {error && <p className="settings-error">{error}</p>}
-      {failed > 0 && <p className="settings-error">{count(failed, "add-on")} didn't answer and weren't added.</p>}
+      {failed > 0 && <p className="settings-error">{t("settings.account.copySetup.failedAddons", { count: failed })}</p>}
     </Card>
   );
 }

@@ -162,12 +162,32 @@ public enum PolarSVGPath {
 
     /// Returns a SwiftUI `Path` scaled to fit `rect` from the SVG `viewBox`.
     public static func path(from d: String, in rect: CGRect, viewBox: CGSize) -> Path {
-        let raw = cgPath(from: d)
+        path(from: cgPath(from: d), in: rect, viewBox: viewBox)
+    }
+
+    /// Returns a SwiftUI `Path` stretching a pre-parsed `CGPath` from `viewBox` into `rect`.
+    public static func path(from raw: CGPath, in rect: CGRect, viewBox: CGSize) -> Path {
         guard viewBox.width > 0, viewBox.height > 0 else { return Path(raw) }
         let sx = rect.width / viewBox.width
         let sy = rect.height / viewBox.height
         var t = CGAffineTransform(translationX: rect.minX, y: rect.minY)
             .scaledBy(x: sx, y: sy)
+        if let scaled = raw.copy(using: &t) {
+            return Path(scaled)
+        }
+        return Path(raw)
+    }
+
+    /// Returns a SwiftUI `Path` aspect-fit centered inside `rect` from a pre-parsed `CGPath` and `viewBox`.
+    public static func aspectFitPath(from raw: CGPath, in rect: CGRect, viewBox: CGSize) -> Path {
+        guard viewBox.width > 0, viewBox.height > 0, rect.width > 0, rect.height > 0 else {
+            return Path(raw)
+        }
+        let scale = min(rect.width / viewBox.width, rect.height / viewBox.height)
+        let dx = rect.minX + (rect.width - viewBox.width * scale) * 0.5
+        let dy = rect.minY + (rect.height - viewBox.height * scale) * 0.5
+        var t = CGAffineTransform(translationX: dx, y: dy)
+            .scaledBy(x: scale, y: scale)
         if let scaled = raw.copy(using: &t) {
             return Path(scaled)
         }

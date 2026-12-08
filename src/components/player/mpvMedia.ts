@@ -44,10 +44,15 @@ const FRAME_COUNTS: Record<string, string> = {
 };
 
 export class MpvMedia extends MediaAdapter {
-  private isPaused = true; private buffering = false; private isSeeking = false; private isEnded = false; private cacheEnd = 0;
+  private isPaused = true; private buffering = false; private mpvSeeking = false; private seekPending = false;
+  private seekStarted = false; private waitingVisual = false; private isEnded = false; private cacheEnd = 0;
   private lastBufferPct = -1;
+  private lastRawTimePos: number | null = null;
+  private advancingTicksWhileStuck = 0;
+  private stuckRecoveryOrigin: number | null = null;
+  private bufferingAt = 0;
   private loaded = false; private fileLoaded = false; private playbackStarted = false;
-  private staleAudio = false; private running = false; private ipcReady = false; private stepping = false;
+  private staleAudio = false; private running = false; private activeLoad = false; private ipcReady = false; private stepping = false;
   private held = false; private reportedTracks = false; private turn = 0; private seekAt = 0;
   private seekSeq = 0;
   private seekAcked = false;
@@ -79,12 +84,26 @@ export class MpvMedia extends MediaAdapter {
   }
 
   stop() {
-    this.turn++;
+    const turn = ++this.turn;
+    const hadLoad = this.activeLoad || this.running;
+    this.activeLoad = false;
     this.running = false;
     this.ipcReady = false;
     this.fileLoaded = false;
     this.playbackStarted = false;
-    void call("mpv_stop", { owner: this.owner }).catch(() => {});
+    this.buffering = false;
+    this.mpvSeeking = false;
+    this.seekPending = false;
+    this.seekStarted = false;
+    this.seekAcked = false;
+    this.seekTarget = null;
+    this.waitingVisual = false;
+    this.held = false;
+    this.lastRawTimePos = null;
+    this.advancingTicksWhileStuck = 0;
+    this.stuckRecoveryOrigin = null;
+    this.bufferingAt = 0;
+    if (hadLoad) void call("mpv_stop", { owner: this.owner, turn }).catch(() => {});
   }
 
   private enqueue<T>(fn: () => Promise<T>) {
@@ -94,13 +113,19 @@ export class MpvMedia extends MediaAdapter {
   }
 
   load(url: string, start?: number, headers: Record<string, string> | null = null, link = false, startPaused = false) {
-    this.loaded = this.fileLoaded = this.playbackStarted = this.isEnded = this.isSeeking = this.held = this.reportedTracks = false;
+    this.loaded = this.fileLoaded = this.playbackStarted = this.isEnded = this.held = this.reportedTracks = false;
+    this.buffering = this.mpvSeeking = this.seekPending = this.seekStarted = this.seekAcked = false;
+    this.waitingVisual = true;
+    this.activeLoad = true;
     this.ipcReady = false;
     this.cacheEnd = 0;
     this.lastBufferPct = -1;
+    this.lastRawTimePos = null;
+    this.advancingTicksWhileStuck = 0;
+    this.stuckRecoveryOrigin = null;
+    this.bufferingAt = 0;
     this.minLoad = this.seenLoad > 0 ? this.seenLoad + 1 : 0;
     this.seekTarget = this.error = null;
-    this.seekAcked = false;
     this.seekSeq++;
     this.frameCounts = {};
     this.fileFormat = undefined;
@@ -124,7 +149,7 @@ export class MpvMedia extends MediaAdapter {
       const unlisten = needsProbe(url) ? await listenProbe(probeId, (e) => this.step(...probeStep(e))) : null;
       try {
         await call("mpv_load", {
-          url, start, probeId, headers, link, owner: this.owner, userConfig: getPrefs().mpvUserConfig,
+          url, start, probeId, headers, link, owner: this.owner, turn, userConfig: getPrefs().mpvUserConfig,
           ...(Object.keys(initialProps).length ? { initialProps } : {}),
           ...(pausedEarly ? { startPaused: true } : {}),
         });
@@ -140,7 +165,7 @@ export class MpvMedia extends MediaAdapter {
       this.step("Handed to mpv, opening the file", "info", "player");
       this.isPaused = pausedNow; this.stamp = performance.now();
       this.emit(pausedNow ? "pause" : "play");
-      if (this.loaded && pausedNow) this.emit("canplay");
+      if (this.loaded && pausedNow && !this.buffering && !this.mpvSeeking) this.emitCanPlay();
     }).catch((e) => {
       if (turn !== this.turn) return;
       if (sentEarly && !this.ipcReady) {
@@ -149,6 +174,7 @@ export class MpvMedia extends MediaAdapter {
         }
       }
       this.running = false;
+      this.activeLoad = false;
       this.ipcReady = false;
       const message = errorMessage(e), code = errorCode(e);
       this.step(message, "fail", code === "source" ? "server" : "player");
@@ -294,7 +320,8 @@ export class MpvMedia extends MediaAdapter {
 
   playing(type: "audio" | "sub") { return playingTrack(this.tracks, type, type === "audio" ? this.aid : this.sid); }
 
-  get currentTime() { return this.interpolated(!this.isPaused && !this.held && !this.buffering && !this.isSeeking && !this.isEnded); }
+  get isBuffering() { return this.buffering; }
+  get currentTime() { return this.interpolated(!this.isPaused && !this.held && !this.buffering && !this.mpvSeeking && !this.seekPending && !this.isEnded); }
   set currentTime(t: number) { this.applySeek(t, "exact"); }
   /** Jumps straight to the nearest keyframe (used for chapter navigation so high-bitrate streams seek without multi-second exact frame decoding). */
   seekFast(t: number) { this.applySeek(t, "keyframes"); }
@@ -304,8 +331,11 @@ export class MpvMedia extends MediaAdapter {
     this.stamp = this.seekAt = performance.now();
     this.seekTarget = t;
     this.seekMode = mode;
-    this.isSeeking = true;
+    this.seekPending = true;
+    this.seekStarted = false;
     this.seekAcked = false;
+    this.advancingTicksWhileStuck = 0;
+    this.stuckRecoveryOrigin = null;
     const seq = ++this.seekSeq;
     void this.command("seek", t, mode === "keyframes" ? "absolute+keyframes" : "absolute+exact").then(
       () => {
@@ -314,8 +344,13 @@ export class MpvMedia extends MediaAdapter {
       () => {
         if (this.seekSeq === seq) {
           this.seekTarget = null;
-          this.isSeeking = false;
+          this.seekPending = false;
+          this.seekStarted = false;
           this.seekAcked = false;
+          if (this.waitingVisual && !this.mpvSeeking && !this.buffering) {
+            if (this.canEmitPlaying()) this.emitPlaying();
+            else if (this.isPaused && this.loaded) this.emitCanPlay();
+          }
         }
       },
     );
@@ -353,8 +388,23 @@ export class MpvMedia extends MediaAdapter {
     this.emit("error");
   }
 
+  private emitWaiting() {
+    this.waitingVisual = true;
+    this.emit("waiting");
+  }
+
+  private emitCanPlay() {
+    this.waitingVisual = false;
+    this.emit("canplay");
+  }
+
+  private emitPlaying() {
+    this.waitingVisual = false;
+    this.emit("playing");
+  }
+
   private canEmitPlaying() {
-    return this.running && this.fileLoaded && this.playbackStarted && !this.isPaused && !this.buffering;
+    return this.running && this.fileLoaded && this.playbackStarted && !this.isPaused && !this.buffering && !this.mpvSeeking;
   }
 
   private acceptMessage(owner?: number, load?: number): boolean {
@@ -371,27 +421,78 @@ export class MpvMedia extends MediaAdapter {
     if (!this.acceptMessage(e.owner, e.load)) return;
     const { name, data, held = false } = e;
     switch (name) {
-      case "time-pos":
+      case "time-pos": {
         if (typeof data !== "number") break;
+        const now = performance.now();
+        let recoveredSeek = false;
+        let recoveredBuffering = false;
+        if ((this.mpvSeeking || this.buffering) && !this.isPaused) {
+          const dt = this.lastRawTimePos != null ? data - this.lastRawTimePos : 0;
+          const maxStep = 2.0 * Math.max(1, this.rate);
+          if (dt > 0.02 && dt < maxStep) {
+            const seekReady = !this.mpvSeeking || now - this.seekAt >= SEEK_STALE_MS;
+            const bufReady = !this.buffering || now - this.bufferingAt >= 1000;
+            if (seekReady && bufReady) {
+              if (this.stuckRecoveryOrigin == null) this.stuckRecoveryOrigin = this.lastRawTimePos;
+              this.advancingTicksWhileStuck++;
+              const advanced = data - (this.stuckRecoveryOrigin ?? data);
+              if (this.mpvSeeking && !this.buffering && this.advancingTicksWhileStuck >= 2 && advanced >= 0.3) {
+                this.mpvSeeking = false;
+                this.seekPending = false;
+                this.seekStarted = false;
+                this.seekTarget = null;
+                this.advancingTicksWhileStuck = 0;
+                this.stuckRecoveryOrigin = null;
+                recoveredSeek = true;
+              } else if (this.buffering && this.advancingTicksWhileStuck >= 3 && advanced >= 0.5) {
+                if (this.mpvSeeking) {
+                  this.mpvSeeking = false;
+                  this.seekPending = false;
+                  this.seekStarted = false;
+                  this.seekTarget = null;
+                  recoveredSeek = true;
+                }
+                this.buffering = false;
+                this.advancingTicksWhileStuck = 0;
+                this.stuckRecoveryOrigin = null;
+                recoveredBuffering = true;
+              }
+            }
+          } else if (dt < -0.02 || dt >= maxStep) {
+            this.advancingTicksWhileStuck = 0;
+            this.stuckRecoveryOrigin = null;
+          }
+        } else {
+          this.advancingTicksWhileStuck = 0;
+          this.stuckRecoveryOrigin = null;
+        }
+        this.lastRawTimePos = data;
         if (this.seekTarget != null) {
           const far = Math.abs(data - this.seekTarget) > SEEK_LANDED_S;
-          if (far && (this.isSeeking || performance.now() - this.seekAt < SEEK_STALE_MS)) break;
+          const fresh = now - this.seekAt < SEEK_STALE_MS;
+          if (far && (this.mpvSeeking || fresh)) break;
           this.seekTarget = null;
-          this.isSeeking = false;
+          this.seekPending = false;
+          this.seekStarted = false;
         }
-        this.time = data; this.stamp = performance.now();
+        const prevTime = this.time;
+        this.time = data; this.stamp = now;
+        if (recoveredSeek) this.emit("seeked");
         if (this.fileLoaded && !this.playbackStarted && data > 0) {
           this.playbackStarted = true;
-          if (this.canEmitPlaying()) this.emit("playing");
+          if (this.canEmitPlaying()) this.emitPlaying();
+        } else if ((recoveredSeek || recoveredBuffering || (this.waitingVisual && data > prevTime + 0.05)) && this.canEmitPlaying()) {
+          this.emitPlaying();
         }
         this.emit("timeupdate"); break;
+      }
       case "duration":
         if (typeof data === "number" && data > 0) {
           this.dur = data;
           if (!this.loaded) {
             this.loaded = true;
             this.emit("loadedmetadata");
-            if (this.ipcReady || !this.isPaused) this.emit("canplay");
+            if (!this.buffering && !this.mpvSeeking && (this.ipcReady || !this.isPaused)) this.emitCanPlay();
           } else this.emit("durationchange");
         }
         break;
@@ -407,30 +508,42 @@ export class MpvMedia extends MediaAdapter {
         if (this.stepping && data !== true) break;
         this.time = this.currentTime; this.stamp = performance.now(); this.isPaused = data === true;
         this.emit(this.isPaused ? "pause" : "play");
-        if (this.canEmitPlaying()) this.emit("playing");
+        if (this.canEmitPlaying()) this.emitPlaying();
         break;
       case "paused-for-cache":
-        this.buffering = data === true; this.stamp = performance.now();
-        if (this.buffering) this.emit("waiting");
-        else if (this.canEmitPlaying()) this.emit("playing");
+        this.advancingTicksWhileStuck = 0;
+        this.stuckRecoveryOrigin = null;
+        this.buffering = data === true;
+        this.stamp = performance.now();
+        if (this.buffering) {
+          this.bufferingAt = this.stamp;
+          this.emitWaiting();
+        } else if (this.canEmitPlaying()) this.emitPlaying();
+        else if (this.isPaused && this.loaded && !this.mpvSeeking) this.emitCanPlay();
         break;
       case "seeking":
+        this.advancingTicksWhileStuck = 0;
+        this.stuckRecoveryOrigin = null;
         if (data === true) {
-          this.isSeeking = true;
+          this.mpvSeeking = true;
+          if (this.seekPending) this.seekStarted = true;
           this.stamp = performance.now();
-          this.emit("waiting");
+          this.emitWaiting();
         } else {
+          const wasMpvSeeking = this.mpvSeeking;
+          this.mpvSeeking = false;
           // Ignore a stale `seeking=false` emitted for a superseded seek while a newer seek IPC is still in flight.
-          if (this.seekTarget != null && !this.seekAcked && performance.now() - this.seekAt < SEEK_STALE_MS) break;
-          const wasSeeking = this.isSeeking;
-          this.isSeeking = false;
+          if (this.seekPending && !this.seekStarted && !this.seekAcked && performance.now() - this.seekAt < SEEK_STALE_MS) break;
+          const wasSeeking = wasMpvSeeking || this.seekPending;
+          this.seekPending = false;
+          this.seekStarted = false;
           if (this.seekMode === "keyframes") this.seekTarget = null;
           this.stamp = performance.now();
           if (wasSeeking) {
             this.emit("seeked");
-            if (this.isPaused && this.loaded) this.emit("canplay");
+            if (this.isPaused && this.loaded && !this.buffering) this.emitCanPlay();
           }
-          if (this.canEmitPlaying()) this.emit("playing");
+          if (this.canEmitPlaying()) this.emitPlaying();
         }
         break;
       case "eof-reached":
@@ -494,16 +607,21 @@ export class MpvMedia extends MediaAdapter {
       if (!this.loaded) {
         this.loaded = true;
         this.emit("loadedmetadata");
-        if (this.ipcReady || !this.isPaused) this.emit("canplay");
+        if (!this.buffering && !this.mpvSeeking && (this.ipcReady || !this.isPaused)) this.emitCanPlay();
       }
       this.emit("progress");
     }
     if (e.event === "playback-restart") {
       this.fileLoaded = true;
       this.playbackStarted = true;
-      const finishedSeek = this.isSeeking && (this.seekAcked || performance.now() - this.seekAt >= SEEK_STALE_MS);
+      this.advancingTicksWhileStuck = 0;
+      this.stuckRecoveryOrigin = null;
+      const staleSuperseded = this.seekPending && !this.seekStarted && !this.seekAcked && performance.now() - this.seekAt < SEEK_STALE_MS;
+      const finishedSeek = (this.mpvSeeking || this.seekPending) && !staleSuperseded;
       if (finishedSeek) {
-        this.isSeeking = false;
+        this.mpvSeeking = false;
+        this.seekPending = false;
+        this.seekStarted = false;
         if (this.seekMode === "keyframes") this.seekTarget = null;
       }
       if (!this.loaded) {
@@ -511,8 +629,8 @@ export class MpvMedia extends MediaAdapter {
         this.emit("loadedmetadata");
       }
       if (finishedSeek) this.emit("seeked");
-      if (this.ipcReady || !this.isPaused) this.emit("canplay");
-      if (this.canEmitPlaying()) this.emit("playing");
+      if (!this.buffering && !this.mpvSeeking && (this.ipcReady || !this.isPaused)) this.emitCanPlay();
+      if (this.canEmitPlaying()) this.emitPlaying();
     }
     if (e.event === "end-file") {
       if (e.reason === "error") {
@@ -541,10 +659,23 @@ export class MpvMedia extends MediaAdapter {
     }
     if (e.event === "shutdown") {
       const hadError = !!this.error;
+      this.activeLoad = false;
       this.running = false;
       this.ipcReady = false;
       this.fileLoaded = false;
       this.playbackStarted = false;
+      this.buffering = false;
+      this.mpvSeeking = false;
+      this.seekPending = false;
+      this.seekStarted = false;
+      this.seekAcked = false;
+      this.seekTarget = null;
+      this.waitingVisual = false;
+      this.held = false;
+      this.lastRawTimePos = null;
+      this.advancingTicksWhileStuck = 0;
+      this.stuckRecoveryOrigin = null;
+      this.bufferingAt = 0;
       this.seenLoad = 0;
       this.minLoad = 0;
       if (!hadError) {

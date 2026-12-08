@@ -1,6 +1,7 @@
 import { useMutation } from "@tanstack/react-query";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useAccount } from "../../lib/account";
+import { useLocale, useT } from "../../lib/i18n";
 import { PAGE_SECTIONS, sectionOf, type PageId } from "../../lib/settings";
 import { searchSettings, SETTINGS, type SettingEntry } from "../../lib/settings/catalog";
 import { tvModeAvailable } from "../../tv/tvMode";
@@ -70,6 +71,7 @@ export function useSettingsShell({
   transform: (entries: SettingEntry[]) => SettingEntry[];
   onReset?: (asked: boolean) => void;
 }) {
+  const { locale } = useLocale();
   const account = useAccount();
   const pages = useMemo(() => (account.enabled ? PAGES : PAGES.filter((p) => p.id !== "account")), [account.enabled]);
   const fallback = pages.find((p) => p.id === "playback")?.id ?? pages[0].id;
@@ -115,7 +117,7 @@ export function useSettingsShell({
         ? transform(searchSettings(query, (id) => pageOf(id).label, new Set(pages.map((p) => p.id)))).filter((e) => tvModeAvailable || !TV_ONLY.has(e.id))
         : [],
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [searching, query, pages, transform],
+    [searching, query, pages, transform, locale],
   );
 
   return { account, pages, page, setPage, sectionId, setSectionId, section, current, pageOf, query, setQuery, searching, results, target, setTarget };
@@ -137,8 +139,8 @@ export function useCopied(ms = 1600) {
   return { copied, copy: (text: string) => void navigator.clipboard.writeText(text).then(() => setCopied(true), () => {}) };
 }
 
-export function PhoneConfirmRow({ setting, title, value, disabled, warnIcon = true, trayTitle, description, confirmLabel, pending, error, open: controlledOpen, onOpenChange, onConfirm }: {
-  setting?: string; title: string; value?: string; disabled?: boolean; warnIcon?: boolean; trayTitle: string; description: string;
+export function PhoneConfirmRow({ setting, "data-setting": dataSetting, title, value, disabled, warnIcon = true, trayTitle, description, confirmLabel, pending, error, open: controlledOpen, onOpenChange, onConfirm }: {
+  setting?: string; "data-setting"?: string; title: string; value?: string; disabled?: boolean; warnIcon?: boolean; trayTitle: string; description: string;
   confirmLabel: string; pending?: boolean; error?: string | null; open?: boolean; onOpenChange?: (open: boolean) => void; onConfirm: () => void;
 }) {
   const [innerOpen, setInnerOpen] = useState(false);
@@ -146,7 +148,7 @@ export function PhoneConfirmRow({ setting, title, value, disabled, warnIcon = tr
   const setOpen = onOpenChange ?? setInnerOpen;
   return (
     <>
-      <PhoneChoiceButton setting={setting} lead={<FamilyWarningIcon size={21} className={`settings-row-icon${warnIcon && !disabled ? " ft-warn-ico" : ""}`} />} title={title} value={value} open={open} disabled={disabled} dots={!disabled} onClick={() => setOpen(true)} />
+      <PhoneChoiceButton setting={dataSetting ?? setting} lead={<FamilyWarningIcon size={21} className={`settings-row-icon${warnIcon && !disabled ? " ft-warn-ico" : ""}`} />} title={title} value={value} open={open} disabled={disabled} dots={!disabled} onClick={() => setOpen(true)} />
       <FamilyConfirmTray open={open} onClose={() => setOpen(false)} title={trayTitle} description={description} confirmLabel={confirmLabel} pending={pending} error={error} onConfirm={() => { onConfirm(); if (controlledOpen === undefined) setOpen(false); }} />
     </>
   );
@@ -161,19 +163,21 @@ export function SubToggleRow({ title, caption, checked, disabled, onChange }: { 
   );
 }
 
-export function LinkedServiceRow({ icon, title, setting, state, accountName, linkedNote, ready, unconfiguredNote, onUnlink, linkedContent, signedOutContent, footer, ...expand }: Expandable & {
-  icon: IconT; title: string; setting: string; state: "linked" | "none" | "expired" | "refused" | undefined; accountName?: string;
+export function LinkedServiceRow({ icon, title, setting, "data-setting": dataSetting, state, accountName, linkedNote, ready, unconfiguredNote, onUnlink, linkedContent, signedOutContent, footer, ...expand }: Expandable & {
+  icon: IconT; title: string; setting?: string; "data-setting"?: string; state: "linked" | "none" | "expired" | "refused" | undefined; accountName?: string;
   linkedNote: string; ready: boolean; unconfiguredNote: string; onUnlink: () => Promise<unknown>; linkedContent: ReactNode; signedOutContent: ReactNode; footer?: ReactNode;
 }) {
+  const t = useT();
   const unlink = useMutation({ mutationFn: onUnlink });
   if (state === undefined) return null;
+  const linkedPrefix = accountName ? t("settings.services.linkedAs", { name: "\0" }).split("\0") : null;
   return (
-    <ExpandRow icon={icon} title={title} setting={setting} value={state === "linked" ? "Linked" : state === "none" ? "Off" : "Sign in again"} {...expand}>
-      {state === "linked" && accountName ? (
+    <ExpandRow icon={icon} title={title} setting={dataSetting ?? setting} value={state === "linked" ? t("settings.services.linked") : state === "none" ? t("common.off") : t("settings.services.signInAgain")} {...expand}>
+      {state === "linked" && accountName && linkedPrefix ? (
         <>
-          <p className="settings-expand-text">Linked as <strong>{accountName}</strong>. {linkedNote}</p>
+          <p className="settings-expand-text">{linkedPrefix[0]}<strong>{accountName}</strong>{linkedPrefix[1] ?? ""} {linkedNote}</p>
           <div className="settings-expand-form">
-            <Button variant="danger" disabled={unlink.isPending} onClick={() => unlink.mutate()}>{unlink.isPending ? "Unlinking…" : "Unlink"}</Button>
+            <Button variant="danger" disabled={unlink.isPending} onClick={() => unlink.mutate()}>{unlink.isPending ? t("settings.services.unlinking") : t("settings.services.unlink")}</Button>
           </div>
           {linkedContent}
         </>
@@ -183,7 +187,7 @@ export function LinkedServiceRow({ icon, title, setting, state, accountName, lin
         signedOutContent
       )}
       {footer}
-      {unlink.isError && <p className="settings-expand-text settings-error">Couldn't unlink. Try again.</p>}
+      {unlink.isError && <p className="settings-expand-text settings-error">{t("settings.services.unlinkError")}</p>}
     </ExpandRow>
   );
 }
@@ -191,13 +195,14 @@ export function LinkedServiceRow({ icon, title, setting, state, accountName, lin
 export function PasteSignIn({ intro, openLabel, onOpen, placeholder, ariaLabel, onLink, formatError }: {
   intro: string; openLabel: string; onOpen: () => void; placeholder: string; ariaLabel: string; onLink: (text: string) => Promise<unknown>; formatError: (err: unknown) => string;
 }) {
+  const t = useT();
   const [text, setText] = useState("");
   const signIn = useMutation({ mutationFn: onLink, onSuccess: () => setText("") });
   return (
     <>
       <p className="settings-expand-text">{intro}</p>
       <div className="settings-expand-form"><Button variant="glass" onClick={onOpen}>{openLabel}</Button></div>
-      <FormRow look="expand" type="password" placeholder={placeholder} aria-label={ariaLabel} autoComplete="off" value={text} onChange={(v) => { setText(v); signIn.reset(); }} submit="Link" pending={signIn.isPending} pendingLabel="Linking…" onSubmit={(v) => signIn.mutate(v)} />
+      <FormRow look="expand" type="password" placeholder={placeholder} aria-label={ariaLabel} autoComplete="off" value={text} onChange={(v) => { setText(v); signIn.reset(); }} submit={t("settings.services.link")} pending={signIn.isPending} pendingLabel={t("settings.services.linking")} onSubmit={(v) => signIn.mutate(v)} />
       {signIn.error && <p className="settings-expand-text settings-error">{formatError(signIn.error)}</p>}
     </>
   );

@@ -1,4 +1,5 @@
 import { api } from "../api";
+import { t } from "../i18n";
 import { createStore } from "../store";
 import type { Readiness } from "../types";
 import { checkLink, isStreamLink, linkMedia, youtubeId, youtubeLinkProblem } from "./links";
@@ -18,19 +19,19 @@ export async function watchLink(
   if (problem) return problem;
   if (!youtubeId(link.url)) {
     let r: Readiness;
-    try { r = await ready(link.url); } catch (e) { return `That link couldn't be checked: ${(e as Error).message}`; }
+    try { r = await ready(link.url); } catch (e) { return t("social.party.linkCheckFailed", { error: (e as Error).message }); }
     if (r.state === "notReady" && !(r.reason === PAGE && isStreamLink(link.url))) {
       return r.reason === PAGE
-        ? "That page isn't a video Polarity can play. Paste a YouTube video's link, or the address of a video file or stream (.mp4, .mkv, .m3u8, .mpd…)."
-        : `That link didn't play: ${r.reason}.`;
+        ? t("social.party.linkNotVideo")
+        : t("social.party.linkDidntPlay", { reason: r.reason });
     }
   }
   if (!wanted()) return null;
   const media = linkMedia(link.url);
   const party = getParty();
-  if (party?.knocking) return "You're joining a watch party. Try again once you're in.";
+  if (party?.knocking) return t("social.party.joiningTryAgain");
   if (party?.playback) {
-    if (!partyAct({ media, position, paused: false })) return "Only the host controls playback in this party.";
+    if (!partyAct({ media, position, paused: false })) return t("social.party.hostOnlyControls");
   } else startParty(media, position, false, me);
   return null;
 }
@@ -44,8 +45,8 @@ export function offerTogether(link: { url: string; at: number; name?: string }, 
   if (cur && !cur.error) return;
   me = profile;
   const party = getParty();
-  const error = !profile ? "Sign in to Polarity to watch together."
-    : party && (party.knocking || !party.playback) ? "You're joining a watch party. Try again once you're in." : undefined;
+  const error = !profile ? t("social.party.signInToWatchTogether")
+    : party && (party.knocking || !party.playback) ? t("social.party.joiningTryAgain") : undefined;
   offerStore.set({ id: nextOffer++, ...link, inParty: !!party && !party.knocking && !!party.playback, ...(error ? { error } : {}) });
 }
 

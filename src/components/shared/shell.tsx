@@ -14,6 +14,8 @@ import { ErrorBoundary } from "../ui/ErrorBoundary";
 import { UpdateToast, WhatsNewSheet } from "../Updates";
 import { SeriesPickToast } from "../anime/SeriesPickToast";
 import { useCalendar } from "../../lib/catalog";
+import { t, useLocale, useT, type PlainKey } from "../../lib/i18n";
+import { formatRelativeTime } from "../../lib/i18n/format";
 import { leaveApp } from "../../lib/platform";
 import { rootTab, useNavigation, type Entry, type Route, type TabRoute } from "../../lib/router";
 import { actionFor, isSettingsOpen } from "../../lib/settings";
@@ -285,18 +287,30 @@ export function usePushedPageMotion({
   }, [leaving]);
 }
 
-const STATIC_TITLES: Record<string, string> = {
-  playlist: "Playlist", calendar: "Calendar", anime: "Anime", "anime-schedule": "Schedule", settings: "Settings", home: "Home", search: "Search",
+const STATIC_TITLE_KEYS: Record<string, PlainKey> = {
+  playlist: "nav.route.playlist",
+  calendar: "nav.calendar",
+  anime: "nav.anime",
+  "anime-schedule": "anime.schedule",
+  settings: "nav.settings",
+  home: "nav.home",
+  search: "nav.search",
 };
-const COLLECTION_TITLES = { saved: "My List", watched: "Watched", playlists: "Playlists", downloads: "Downloads" } as const;
+const COLLECTION_TITLE_KEYS: Record<"saved" | "watched" | "playlists" | "downloads", PlainKey> = {
+  saved: "nav.route.myList",
+  watched: "nav.route.watched",
+  playlists: "library.playlists",
+  downloads: "nav.downloads",
+};
 
-export function routeTitle(route: Route, libraryLabel = "Library"): string {
-  if (route.name === "discover") return route.genre ?? (route.type === "movie" ? "Movies" : "Shows");
-  if (route.name === "library-collection") return COLLECTION_TITLES[route.view];
+export function routeTitle(route: Route, libraryLabel = t("nav.library")): string {
+  if (route.name === "discover") return route.genre ?? (route.type === "movie" ? t("nav.movies") : t("nav.shows"));
+  if (route.name === "library-collection") return t(COLLECTION_TITLE_KEYS[route.view]);
   if (route.name === "person") return route.title ?? "";
-  if (route.name === "anime-browse") return route.title ?? "Browse";
+  if (route.name === "anime-browse") return route.title ?? t("nav.route.browse");
   if (route.name === "library") return libraryLabel;
-  return STATIC_TITLES[route.name] ?? "";
+  const key = STATIC_TITLE_KEYS[route.name];
+  return key ? t(key) : "";
 }
 
 const DAY_MS = 86_400_000;
@@ -304,6 +318,8 @@ const DAY_MS = 86_400_000;
 export function RecentEpisodesList({ prefix, listClass, loadingNode, emptyNode, onPick }: {
   prefix: "dk-notes" | "ph-notes"; listClass: string; loadingNode: ReactNode; emptyNode: ReactNode; onPick: () => void;
 }) {
+  const tr = useT();
+  const { locale } = useLocale();
   const { entries, loading } = useCalendar(true);
   const { navigate } = useNavigation();
   const today = new Date().setHours(0, 0, 0, 0);
@@ -314,6 +330,7 @@ export function RecentEpisodesList({ prefix, listClass, loadingNode, emptyNode, 
     <ul className={listClass}>
       {recent.map(({ show, video, day }) => {
         const ago = Math.round((today - day) / DAY_MS);
+        const epCode = video.season != null && video.episode != null ? tr("media.seasonEpisode", { season: video.season, episode: video.episode }) : "";
         return (
           <li key={video.id}>
             <button type="button" onClick={() => (onPick(), navigate({ name: "detail", type: "series", id: show.id, episode: video.id }))}>
@@ -321,9 +338,9 @@ export function RecentEpisodesList({ prefix, listClass, loadingNode, emptyNode, 
                 <Img src={cardArtUrl(video.thumbnail ?? show.background, "landscape")} fallbacks={[cardArtUrl(show.background, "landscape")]} alt="" loading="lazy" />
               </span>
               <span className={`${prefix}-text`}>
-                <strong>New Episode</strong>
-                <span>{show.name}: S{video.season} E{video.episode}{video.title?.trim() ? ` · ${video.title.trim()}` : ""}</span>
-                <small>{ago === 0 ? "Today" : ago === 1 ? "Yesterday" : `${ago} days ago`}</small>
+                <strong>{tr("nav.notif.newEpisode")}</strong>
+                <span>{show.name}: {epCode}{video.title?.trim() ? ` · ${video.title.trim()}` : ""}</span>
+                <small>{formatRelativeTime(-ago, "day", locale)}</small>
               </span>
             </button>
           </li>

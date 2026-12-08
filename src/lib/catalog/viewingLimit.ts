@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { t, type TranslateFn } from "../i18n";
 import { getPrefs, usePref, type Prefs } from "../settings/prefs";
 import { queryClient } from "../net/queryClient";
 import { keys } from "../net/queryKeys";
@@ -9,6 +10,7 @@ import type { ProfileLock } from "../account/profileLock";
 
 export interface ViewingLimit { limit: number | null; hideUnrated: boolean }
 export const LIMIT_NOTICE = "Not shown at this profile's limit";
+export const limitNotice = (translate: TranslateFn = t) => translate("browse.viewingLimitNotice");
 
 export const limitOf = (p: Pick<Prefs, "viewingLimit" | "viewingHideUnrated">, lock: ProfileLock | null = null): ViewingLimit => {
   if (lock?.viewingLimit != null) return { limit: lock.viewingLimit, hideUnrated: lock.hideUnrated };

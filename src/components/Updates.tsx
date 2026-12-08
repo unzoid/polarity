@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { api } from "../lib/api";
+import { useT } from "../lib/i18n";
 import { usePresence } from "../lib/ui";
 import { dismissUpdate, downloadUpdate, installUpdate, releaseUrl, takeWhatsNew, useUpdate, useUpdateDismissed, type WhatsNew } from "../lib/updater";
 import { Close } from "./icons";
@@ -9,6 +10,7 @@ import { TOAST_OUT_MS, Toast } from "./ui/Toast";
 import { Tip } from "./ui/Tooltip";
 
 export function UpdateToast({ hidden }: { hidden: boolean }) {
+  const t = useT();
   const s = useUpdate();
   const dismissed = useUpdateDismissed();
   const [notes, setNotes] = useState(false);
@@ -29,33 +31,33 @@ export function UpdateToast({ hidden }: { hidden: boolean }) {
           }
           actions={
             <>
-              {(shown.phase === "available" || shown.phase === "ready") && shown.notes && <Button variant="glass" className="toast-action" onClick={() => setNotes(true)}>What's new</Button>}
-              {shown.phase === "available" && <Button variant="primary" className="toast-action" onClick={() => void downloadUpdate()}>Update</Button>}
-              {shown.phase === "ready" && <Button variant="primary" className="toast-action" onClick={() => void installUpdate()}>Restart now</Button>}
+              {(shown.phase === "available" || shown.phase === "ready") && shown.notes && <Button variant="glass" className="toast-action" onClick={() => setNotes(true)}>{t("common.updates.whatsNew")}</Button>}
+              {shown.phase === "available" && <Button variant="primary" className="toast-action" onClick={() => void downloadUpdate()}>{t("common.updates.updateButton")}</Button>}
+              {shown.phase === "ready" && <Button variant="primary" className="toast-action" onClick={() => void installUpdate()}>{t("common.updates.restartNow")}</Button>}
               {shown.phase !== "installing" && (
-                <Tip content={shown.phase === "ready" ? "Later: install anytime in Settings → About" : "Dismiss"} side="top">
-                  <IconButton label={shown.phase === "ready" ? "Later" : "Dismiss"} onClick={dismissUpdate}><Close size={18} /></IconButton>
+                <Tip content={shown.phase === "ready" ? t("common.updates.laterTip") : t("common.dismiss")} side="top">
+                  <IconButton label={shown.phase === "ready" ? t("common.updates.later") : t("common.dismiss")} onClick={dismissUpdate}><Close size={18} /></IconButton>
                 </Tip>
               )}
             </>
           }
         >
-          {shown.phase === "available" && <strong>{shown.name} is available</strong>}
+          {shown.phase === "available" && <strong>{t("common.updates.available", { name: shown.name })}</strong>}
           {shown.phase === "downloading" && (
             <>
-              <strong>Downloading {shown.name}…</strong>
-              <span>{shown.progress == null ? "Starting" : `${Math.round(shown.progress * 100)}%`}</span>
+              <strong>{t("common.updates.downloading", { name: shown.name })}</strong>
+              <span>{shown.progress == null ? t("common.updates.starting") : `${Math.round(shown.progress * 100)}%`}</span>
               <span className="update-progress" aria-hidden><span style={{ transform: `scaleX(${shown.progress ?? 0.04})` }} /></span>
             </>
           )}
-          {shown.phase === "ready" && <><strong>{shown.name} is ready</strong><span>Restart to finish. It takes a few seconds and you'll be right back.</span></>}
-          {shown.phase === "installing" && <><strong>Installing {shown.name}…</strong><span>Polarity will reopen by itself.</span></>}
+          {shown.phase === "ready" && <><strong>{t("common.updates.ready", { name: shown.name })}</strong><span>{t("common.updates.readyBody")}</span></>}
+          {shown.phase === "installing" && <><strong>{t("common.updates.installing", { name: shown.name })}</strong><span>{t("common.updates.installingBody")}</span></>}
         </Toast>
       )}
-      <Sheet open={notes && "notes" in s} onClose={() => setNotes(false)} title={version ? `What's new in ${version}` : "What's new"}>
+      <Sheet open={notes && "notes" in s} onClose={() => setNotes(false)} title={version ? t("common.updates.whatsNewInVersion", { version }) : t("common.updates.whatsNew")}>
         <div className="whats-new">
           <ReleaseNotes text={"notes" in s ? s.notes : ""} />
-          <a className="whats-new-link" href={releaseUrl(version ?? undefined)} onClick={openExternally}>Full release notes</a>
+          <a className="whats-new-link" href={releaseUrl(version ?? undefined)} onClick={openExternally}>{t("common.updates.fullReleaseNotes")}</a>
         </div>
       </Sheet>
     </>
@@ -63,6 +65,7 @@ export function UpdateToast({ hidden }: { hidden: boolean }) {
 }
 
 export function WhatsNewSheet() {
+  const t = useT();
   const [info, setInfo] = useState<WhatsNew | null>(null);
   const [open, setOpen] = useState(false);
   useEffect(() => {
@@ -71,12 +74,12 @@ export function WhatsNewSheet() {
     return () => { live = false; };
   }, []);
   return (
-    <Sheet open={open && !!info} onClose={() => setOpen(false)} title={`Updated to Polarity ${info?.version ?? ""}`} subtitle={info ? `From ${info.previous}.` : undefined}>
+    <Sheet open={open && !!info} onClose={() => setOpen(false)} title={t("common.updates.updatedTitle", { version: info?.version ?? "" })} subtitle={info ? t("common.updates.updatedFrom", { previous: info.previous }) : undefined}>
       <div className="whats-new">
-        {info?.notes ? <ReleaseNotes text={info.notes} /> : <p>Fixes and improvements.</p>}
+        {info?.notes ? <ReleaseNotes text={info.notes} /> : <p>{t("common.updates.fixesAndImprovements")}</p>}
         <div className="whats-new-actions">
-          <Button variant="primary" onClick={() => setOpen(false)}>Got it</Button>
-          <a className="whats-new-link" href={releaseUrl(info?.version)} onClick={openExternally}>Full release notes</a>
+          <Button variant="primary" onClick={() => setOpen(false)}>{t("common.updates.gotIt")}</Button>
+          <a className="whats-new-link" href={releaseUrl(info?.version)} onClick={openExternally}>{t("common.updates.fullReleaseNotes")}</a>
         </div>
       </div>
     </Sheet>

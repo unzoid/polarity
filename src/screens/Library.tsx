@@ -22,6 +22,7 @@ import { MenuItem, MenuPopup, MenuRoot, MenuSeparator, MenuTrigger } from "../co
 import { progressFraction, progressItem } from "../lib/catalog";
 import { errorMessage } from "../lib/errors";
 import { formatBytes, formatRemaining, runtimeSeconds } from "../lib/format";
+import { useT } from "../lib/i18n";
 import {
   createPlaylist, deletePlaylist, factsOf, isWatched, localStream, MAX_PLAYLISTS, needsFacts, readLibraryView,
   removeFromPlaylist, removeManyFromPlaylist, renamePlaylist, reorderPlaylist, useLeaving, usePlaylists,
@@ -29,7 +30,7 @@ import {
   type Download as DownloadRecord, type LibraryCollectionName, type PlaylistItem,
 } from "../lib/library";
 import {
-  computePlaylistProgress, formatPlaylistJson, formatPlaylistMarkdown, formatRemainingMinutes,
+  computePlaylistProgress, formatPlaylistJson, formatPlaylistMarkdown,
   movePlaylistItem, PLAYLIST_SORT_OPTIONS, playlistFileSlug, samePlaylistOrder,
   shuffleUnwatchedFirst, sortPlaylistItems, type PlaylistSortMode,
 } from "../lib/library/playlistTools";
@@ -169,19 +170,23 @@ function useOpen() {
 export function Library() { return <div className="scroll"><Overview onOpen={useOpen()} /></div>; }
 
 export function LibraryCollection({ view }: { view: Collection }) {
+  const t = useT();
   const { back } = useNavigation(), open = useOpen();
   if (view === "playlists") return <div className="scroll"><Playlists onBack={back} onOpen={(id, fresh = false) => open({ view: "playlist", id, fresh })} /></div>;
-  const titles = { saved: "Saved", watched: "Watched", downloads: "Downloads" } as const;
+  const titles = { saved: t("library.saved"), watched: t("library.watched"), downloads: t("library.downloads") } as const;
   return <div className="scroll"><CollectionPage title={titles[view]} onBack={back}>{view === "saved" ? <Saved /> : view === "watched" ? <WatchedGrid /> : <DownloadsPage />}</CollectionPage></div>;
 }
 
 export function LibraryPlaylist({ id, fresh }: { id: string; fresh: boolean }) {
+  const t = useT();
   const { back, stack } = useRouter();
-  const [backLabel] = useState(() => (stack[stack.length - 2]?.route.name === "library-collection" ? "Playlists" : "Library"));
+  const [fromPlaylists] = useState(() => stack[stack.length - 2]?.route.name === "library-collection");
+  const backLabel = fromPlaylists ? t("library.playlists") : t("library.title");
   return <div className="scroll"><PlaylistView id={id} fresh={fresh} onClose={back} backLabel={backLabel} /></div>;
 }
 
 function Overview({ onOpen }: { onOpen: (o: Open) => void }) {
+  const t = useT();
   const { tab } = useNavigation();
   const { data: saved } = useLibrary(), { data: history } = useWatchHistory(), { data: recentFiles = [] } = useRecentFiles();
   const watching = useWatching(), dlSummary = useDownloadsSummary(), playlists = usePlaylists();
@@ -193,55 +198,60 @@ function Overview({ onOpen }: { onOpen: (o: Open) => void }) {
   const openSaved = useCallback(() => onOpen({ view: "saved" }), [onOpen]);
   const openPlaylists = useCallback(() => onOpen({ view: "playlists" }), [onOpen]);
   const onCreatePlaylist = useCallback((id: string, fresh?: boolean) => onOpen({ view: "playlist", id, fresh: !!fresh }), [onOpen]);
-  const emptyAction = useMemo(() => ({ label: "Find Something to Watch", onClick: () => tab({ name: "home" }) }), [tab]);
+  const emptyAction = useMemo(() => ({ label: t("library.findSomethingToWatch"), onClick: () => tab({ name: "home" }) }), [tab, t]);
   const recentHistory = useMemo(() => history?.slice(0, 20), [history]);
   const recentSaved = useMemo(() => saved?.slice(0, 20), [saved]);
 
   return (
     <>
-      <h1 className="library-title">Library</h1>
+      <h1 className="library-title">{t("library.title")}</h1>
       <DownloadsPanel all={dl} done={dlSummary.done} bytes={dlSummary.bytes} onOpen={openDownloads} />
       {nothing && (
-        <EmptyScene art="shelf" title="Your library is empty" action={emptyAction}>
-          Titles you save, download, watch or put in a playlist gather here.
+        <EmptyScene art="shelf" title={t("library.emptyTitle")} action={emptyAction}>
+          {t("library.emptyBody")}
         </EmptyScene>
       )}
       <div className="rows library-rows">
         {!!recentHistory?.length && (
-          <Row title="Recently Watched" onOpen={openWatched}>
+          <Row title={t("library.recentlyWatched")} onOpen={openWatched}>
             {recentHistory.map((p) => (
               <PosterCard key={p.metaId} item={memoProgressItem(p)} progress={progressFraction(p)} entry={p} />
             ))}
           </Row>
         )}
         {!!recentSaved?.length && (
-          <Row title="Saved" onOpen={openSaved}>
+          <Row title={t("library.saved")} onOpen={openSaved}>
             {recentSaved.map((item) => (
               <PosterCard key={item.id} item={item} watching={watching.get(item.id)} />
             ))}
           </Row>
         )}
-        <Row title="Playlists" onOpen={openPlaylists}>
+        <Row title={t("library.playlists")} onOpen={openPlaylists}>
           {playlists.map((p) => (
             <PlaylistTile key={p.id} playlist={p} onOpen={() => onOpen({ view: "playlist", id: p.id, fresh: false })} />
           ))}
           {playlists.length < MAX_PLAYLISTS && <NewPlaylistTile onCreate={onCreatePlaylist} />}
         </Row>
-        {recentFiles.length > 0 && <Row title="Recent Files" shape="landscape">{recentFiles.map((f) => <RecentFileCard key={f.path} file={f} />)}</Row>}
+        {recentFiles.length > 0 && <Row title={t("library.recentFiles")} shape="landscape">{recentFiles.map((f) => <RecentFileCard key={f.path} file={f} />)}</Row>}
       </div>
     </>
   );
 }
 
 const DownloadsPanel = memo(function DownloadsPanel({ all, done, bytes, onOpen }: { all: DownloadRecord[]; done: number; bytes: number; onOpen: () => void }) {
+  const t = useT();
   const moving = all.length - done;
-  const detail = moving ? `${moving} downloading` : done ? `${done} video${done === 1 ? "" : "s"} · ${formatBytes(bytes)}` : "Videos you download appear here.";
+  const detail = moving
+    ? t("library.downloadsPanel.downloadingCount", { count: moving })
+    : done
+      ? `${t("library.downloadsPanel.videoCount", { count: done })} · ${formatBytes(bytes)}`
+      : t("library.downloadsPanel.emptyHint");
   const visible = useMemo(() => all.slice(0, 16), [all]);
   return (
     <section className="library-panel">
       <button className="library-panel-head" onClick={onOpen}>
         <span className="library-panel-icon"><Download size={24} /></span>
-        <span className="library-panel-text"><span className="library-panel-title">Downloads</span><span className="library-panel-detail tabular">{detail}</span></span>
+        <span className="library-panel-text"><span className="library-panel-title">{t("library.downloads")}</span><span className="library-panel-detail tabular">{detail}</span></span>
         <ChevronRight size={20} className="library-panel-chevron" />
       </button>
       {visible.length > 0 && <Row shape="landscape">{visible.map((d) => <DownloadCard key={d.id} d={d} onOpen={onOpen} />)}</Row>}
@@ -250,12 +260,13 @@ const DownloadsPanel = memo(function DownloadsPanel({ all, done, bytes, onOpen }
 });
 
 function NewPlaylistTile({ onCreate }: { onCreate: (id: string, fresh?: boolean) => void }) {
+  const t = useT();
   const phone = useFormFactor().form === "phone";
   const [naming, setNaming] = useState(false);
   return (
     <>
-      <button className="card card-poster playlist-tile" onClick={() => { if (phone) return setNaming(true); const p = createPlaylist("New Playlist"); if (p) onCreate(p.id, true); }}>
-        <div className="card-frame frame-page playlist-new"><Plus size={28} /><span className="t-callout">New Playlist</span></div>
+      <button className="card card-poster playlist-tile" onClick={() => { if (phone) return setNaming(true); const p = createPlaylist(t("library.playlist.newTitle")); if (p) onCreate(p.id, true); }}>
+        <div className="card-frame frame-page playlist-new"><Plus size={28} /><span className="t-callout">{t("library.playlist.newTitle")}</span></div>
       </button>
       {phone && <NewPlaylistTray open={naming} onClose={() => setNaming(false)} onCreated={(p) => onCreate(p.id, false)} />}
     </>
@@ -263,6 +274,7 @@ function NewPlaylistTile({ onCreate }: { onCreate: (id: string, fresh?: boolean)
 }
 
 const DownloadCard = memo(function DownloadCard({ d, onOpen }: { d: DownloadRecord; onOpen: () => void }) {
+  useT();
   const play = usePlayDownload();
   const leaving = useLeaving(d.id);
   const primaryArt = d.thumbnail ?? d.background ?? d.poster;
@@ -284,10 +296,11 @@ const DownloadCard = memo(function DownloadCard({ d, onOpen }: { d: DownloadReco
 });
 
 const RecentFileCard = memo(function RecentFileCard({ file }: { file: RecentFile }) {
+  const t = useT();
   const { navigate } = useNavigation();
   const [gone, setGone] = useState<string | null>(null);
   const fraction = file.duration > 0 ? file.position / file.duration : 0, watched = fraction >= watchedFraction();
-  const detail = gone ?? [formatBytes(file.size), watched ? "Watched" : fraction > 0.01 ? formatRemaining(file.position, file.duration) : ""].filter(Boolean).join(" · ");
+  const detail = gone ?? [formatBytes(file.size), watched ? t("library.watched") : fraction > 0.01 ? formatRemaining(file.position, file.duration) : ""].filter(Boolean).join(" · ");
   const open = useCallback(
     () => void playRecent(file.path).then((route) => route && navigate(route), (e) => setGone(errorMessage(e))),
     [file.path, navigate],
@@ -297,7 +310,7 @@ const RecentFileCard = memo(function RecentFileCard({ file }: { file: RecentFile
       shape="landscape" className="recent-file-card" fallback={<span className="recent-file-placeholder" aria-hidden><Trailer size={28} /></span>}
       title={fileTitle(file.name)} detail={detail} hint={file.name}
       onClick={open}
-      actions={<button type="button" className="recent-file-forget" aria-label={`Remove ${file.name} from Recent Files`} onClick={(e) => { e.stopPropagation(); void forgetRecent(file.path); }}><Close size={16} /></button>}
+      actions={<button type="button" className="recent-file-forget" aria-label={t("library.removeRecentFileAria", { name: file.name })} onClick={(e) => { e.stopPropagation(); void forgetRecent(file.path); }}><Close size={16} /></button>}
     >
       <span className="recent-file-kind">{fileKind(file.name)}</span>
       {!gone && !watched && fraction > 0.01 && <ProgressBar fraction={fraction} />}
@@ -318,10 +331,11 @@ function BackLink({ label, onClick }: { label: string; onClick: () => void }) {
 }
 
 function CollectionPage({ title, onBack, action, children }: { title: string; onBack: () => void; action?: ReactNode; children: ReactNode }) {
+  const t = useT();
   return (
     <>
       <header className="screen-header library-page-header">
-        <div className="library-page-title"><BackLink label="Library" onClick={onBack} /><h1 className="t-title1">{title}</h1></div>
+        <div className="library-page-title"><BackLink label={t("library.title")} onClick={onBack} /><h1 className="t-title1">{title}</h1></div>
         {action}
       </header>
       {children}
@@ -379,6 +393,7 @@ const WatchedPosterGrid = memo(function WatchedPosterGrid({
 });
 
 function Saved() {
+  const t = useT();
   const { facts, query, rootRef, onFilterIntentCapture, onInputCapture, onInteractCapture } = useCollectionFacts("saved");
   const entries = useSavedEntries(facts);
   const watching = useWatching();
@@ -388,7 +403,7 @@ function Saved() {
     ),
     [watching, query],
   );
-  if (entries?.length === 0) return <EmptyScene art="shelf" title="Nothing saved yet">Titles you save with + on their page appear here.</EmptyScene>;
+  if (entries?.length === 0) return <EmptyScene art="shelf" title={t("library.emptySavedTitle")}>{t("library.emptySavedBody")}</EmptyScene>;
   return (
     <div
       ref={rootRef}
@@ -399,12 +414,13 @@ function Saved() {
       onClickCapture={onInteractCapture}
       onKeyDownCapture={onInteractCapture}
     >
-      <FilteredCollection collection="saved" title="Saved" entries={entries}>{renderGrid}</FilteredCollection>
+      <FilteredCollection collection="saved" title={t("library.saved")} entries={entries}>{renderGrid}</FilteredCollection>
     </div>
   );
 }
 
 function WatchedGrid() {
+  const t = useT();
   const { facts, query, rootRef, onFilterIntentCapture, onInputCapture, onInteractCapture } = useCollectionFacts("watched");
   const entries = useWatchedEntries(facts);
   const renderGrid = useCallback(
@@ -413,7 +429,7 @@ function WatchedGrid() {
     ),
     [query],
   );
-  if (entries?.length === 0) return <EmptyScene art="tv" title="Nothing watched yet">Movies and shows you watch appear here.</EmptyScene>;
+  if (entries?.length === 0) return <EmptyScene art="tv" title={t("library.emptyWatchedTitle")}>{t("library.emptyWatchedBody")}</EmptyScene>;
   return (
     <div
       ref={rootRef}
@@ -424,20 +440,21 @@ function WatchedGrid() {
       onClickCapture={onInteractCapture}
       onKeyDownCapture={onInteractCapture}
     >
-      <FilteredCollection collection="watched" title="Watched" entries={entries}>{renderGrid}</FilteredCollection>
+      <FilteredCollection collection="watched" title={t("library.watched")} entries={entries}>{renderGrid}</FilteredCollection>
     </div>
   );
 }
 
 function Playlists({ onBack, onOpen }: { onBack: () => void; onOpen: (id: string, isNew?: boolean) => void }) {
+  const t = useT();
   const playlists = usePlaylists();
   const playlistIds = useMemo(() => playlists.map((p) => p.id), [playlists]);
   const selection = useSelection(playlistIds);
   const scope = useRef<HTMLDivElement>(null);
   const onCreate = useCallback((id: string, fresh?: boolean) => onOpen(id, !!fresh), [onOpen]);
   return (
-    <CollectionPage title="Playlists" onBack={onBack} action={playlists.length > 0 && <SelectButton selection={selection} className={buttonClass("glass", false, undefined, "sm")} />}>
-      {playlists.length === 0 && <p className="library-hint t-body muted">Group titles into playlists from their page, or start one here.</p>}
+    <CollectionPage title={t("library.playlists")} onBack={onBack} action={playlists.length > 0 && <SelectButton selection={selection} className={buttonClass("glass", false, undefined, "sm")} />}>
+      {playlists.length === 0 && <p className="library-hint t-body muted">{t("library.playlist.emptyHint")}</p>}
       <div ref={scope} style={{ display: "contents" }}>
         <PosterGrid>
           {playlists.map((p) => <Selectable key={p.id} id={p.id} label={p.name} selection={selection}><PlaylistTile playlist={p} onOpen={() => onOpen(p.id)} /></Selectable>)}
@@ -449,7 +466,10 @@ function Playlists({ onBack, onOpen }: { onBack: () => void; onOpen: (id: string
   );
 }
 
+type ToolStatus = "copied" | "savedMd" | "exported";
+
 function PlaylistView({ id, fresh, onClose, backLabel }: { id: string; fresh: boolean; onClose: () => void; backLabel: string }) {
+  const t = useT();
   const playlist = usePlaylists().find((p) => p.id === id);
   const items = playlist?.items ?? EMPTY_PLAYLIST_ITEMS;
   const { navigate } = useNavigation();
@@ -457,13 +477,13 @@ function PlaylistView({ id, fresh, onClose, backLabel }: { id: string; fresh: bo
   const queryClient = useQueryClient();
 
   const [sortMode, setSortMode] = useState<PlaylistSortMode>("custom");
-  const [toolStatus, setToolStatus] = useState<"Copied" | "Saved .md" | "Exported" | null>(null);
+  const [toolStatus, setToolStatus] = useState<ToolStatus | null>(null);
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [dropIndex, setDropIndex] = useState<number | null>(null);
 
   const statusTimer = useRef<number | undefined>(undefined);
   const scope = useRef<HTMLDivElement>(null);
-  const flashStatus = useCallback((status: "Copied" | "Saved .md" | "Exported") => {
+  const flashStatus = useCallback((status: ToolStatus) => {
     setToolStatus(status);
     window.clearTimeout(statusTimer.current);
     statusTimer.current = window.setTimeout(() => setToolStatus(null), 2000);
@@ -520,7 +540,33 @@ function PlaylistView({ id, fresh, onClose, backLabel }: { id: string; fresh: bo
   }, [history, mergedFacts]);
 
   const progress = useMemo(() => computePlaylistProgress(items, watchedIds, runtimesById), [items, watchedIds, runtimesById]);
-  const remainingLabel = useMemo(() => formatRemainingMinutes(progress.remainingMinutes), [progress.remainingMinutes]);
+  const remainingLabel = useMemo(() => {
+    const mins = progress.remainingMinutes;
+    if (!Number.isFinite(mins) || mins <= 0) return "";
+    const total = Math.round(mins);
+    const hours = Math.floor(total / 60);
+    const minutes = total % 60;
+    if (hours && minutes) return t("library.playlist.remainingHoursMinutes", { hours, minutes });
+    if (hours) return t("library.playlist.remainingHours", { hours });
+    return t("library.playlist.remainingMinutes", { minutes: Math.max(1, minutes) });
+  }, [progress.remainingMinutes, t]);
+  const sortOptions = useMemo(
+    () =>
+      PLAYLIST_SORT_OPTIONS.map((o) => ({
+        value: o.value,
+        label:
+          o.value === "custom"
+            ? t("library.playlist.sortCustom")
+            : o.value === "alpha"
+              ? t("library.playlist.sortAlpha")
+              : o.value === "unwatched"
+                ? t("library.playlist.sortUnwatched")
+                : o.value === "year-desc"
+                  ? t("library.playlist.sortYearDesc")
+                  : t("library.playlist.sortYearAsc"),
+      })),
+    [t],
+  );
   const displayedItems = useMemo(() => sortPlaylistItems(items, sortMode, mergedFacts, watchedIds), [items, sortMode, mergedFacts, watchedIds]);
   const itemIds = useMemo(() => displayedItems.map((i) => i.id), [displayedItems]);
   const selection = useSelection(itemIds);
@@ -576,10 +622,10 @@ function PlaylistView({ id, fresh, onClose, backLabel }: { id: string; fresh: bo
     if (!playlist) return;
     const markdown = formatPlaylistMarkdown({ name: playlist.name, items: displayedItems }, mergedFacts, watchedIds);
     const fallbackDownload = () => {
-      if (downloadTextFile(`${playlistFileSlug(playlist.name)}.md`, markdown, "text/markdown;charset=utf-8")) flashStatus("Saved .md");
+      if (downloadTextFile(`${playlistFileSlug(playlist.name)}.md`, markdown, "text/markdown;charset=utf-8")) flashStatus("savedMd");
     };
     if (typeof navigator !== "undefined" && typeof navigator.clipboard?.writeText === "function") {
-      void navigator.clipboard.writeText(markdown).then(() => flashStatus("Copied"), fallbackDownload);
+      void navigator.clipboard.writeText(markdown).then(() => flashStatus("copied"), fallbackDownload);
     } else {
       fallbackDownload();
     }
@@ -588,7 +634,7 @@ function PlaylistView({ id, fresh, onClose, backLabel }: { id: string; fresh: bo
   const onExportJson = useCallback(() => {
     if (!playlist) return;
     const json = formatPlaylistJson({ name: playlist.name, items: displayedItems });
-    const finish = () => flashStatus("Exported");
+    const finish = () => flashStatus("exported");
     if (downloadTextFile(`${playlistFileSlug(playlist.name)}.json`, json, "application/json;charset=utf-8")) {
       finish();
     } else if (typeof navigator !== "undefined" && typeof navigator.clipboard?.writeText === "function") {
@@ -622,12 +668,20 @@ function PlaylistView({ id, fresh, onClose, backLabel }: { id: string; fresh: bo
   if (!playlist) return null;
   const n = items.length;
   const hasItems = n > 0 && !playlist.packed;
+  const statusText =
+    toolStatus === "copied"
+      ? t("common.copied")
+      : toolStatus === "savedMd"
+        ? t("library.playlist.statusSavedMd")
+        : toolStatus === "exported"
+          ? t("library.playlist.statusExported")
+          : null;
   return (
     <div className="playlist-view">
       <div className="playlist-view-head">
         <BackLink label={backLabel} onClick={onClose} />
         <input
-          key={playlist.name} className="playlist-name-input t-title1" defaultValue={playlist.name} maxLength={60} aria-label="Playlist name" autoFocus={fresh}
+          key={playlist.name} className="playlist-name-input t-title1" defaultValue={playlist.name} maxLength={60} aria-label={t("library.playlist.nameAria")} autoFocus={fresh}
           onFocus={(e) => fresh && e.currentTarget.select()}
           onBlur={(e) => { if (e.target.value.trim()) renamePlaylist(id, e.target.value); else e.target.value = playlist.name; }}
           onKeyDown={(e) => {
@@ -636,25 +690,25 @@ function PlaylistView({ id, fresh, onClose, backLabel }: { id: string; fresh: bo
           }}
         />
         <div className="playlist-meta t-callout tabular">
-          <span>{n} {n === 1 ? "title" : "titles"}</span>
-          {hasItems && progress.watched > 0 && <span>{progress.watched} watched</span>}
+          <span>{t("library.itemCount", { count: n })}</span>
+          {hasItems && progress.watched > 0 && <span>{t("library.playlist.watchedCount", { count: progress.watched })}</span>}
           {hasItems && remainingLabel && <span>{remainingLabel}</span>}
         </div>
         {hasItems && progress.watched > 0 && (
-          <div className="playlist-progress" role="progressbar" aria-label="Playlist completion" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress.percent}>
+          <div className="playlist-progress" role="progressbar" aria-label={t("library.playlist.completionAria")} aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress.percent}>
             <span style={{ width: `${progress.percent}%` }} />
           </div>
         )}
-        <div className="playlist-actions" role="toolbar" aria-label="Playlist tools">
+        <div className="playlist-actions" role="toolbar" aria-label={t("library.playlist.toolsAria")}>
           {hasItems && (
             <>
               <button type="button" className="playlist-act playlist-act-primary" onClick={onPlayAll}>
                 <Play size={16} />
-                <span>Play</span>
+                <span>{t("detail.play")}</span>
               </button>
               <button type="button" className="playlist-act" onClick={onShuffle}>
                 <Shuffle size={16} />
-                <span>Shuffle</span>
+                <span>{t("library.playlist.shuffle")}</span>
               </button>
             </>
           )}
@@ -664,16 +718,16 @@ function PlaylistView({ id, fresh, onClose, backLabel }: { id: string; fresh: bo
               {orderDiffers && (
                 <button type="button" className="playlist-act playlist-act-quiet" onClick={onApplyOrder}>
                   <Check size={16} />
-                  <span>Save Order</span>
+                  <span>{t("library.playlist.saveOrder")}</span>
                 </button>
               )}
-              <Dropdown<PlaylistSortMode> label="Sort playlist" value={sortMode} onChange={setSortMode} options={PLAYLIST_SORT_OPTIONS} />
+              <Dropdown<PlaylistSortMode> label={t("library.playlist.sortAria")} value={sortMode} onChange={setSortMode} options={sortOptions} />
               <SelectButton selection={selection} className="playlist-act" />
             </>
           )}
           <PlaylistMoreMenu
             hasItems={hasItems}
-            status={toolStatus}
+            status={statusText}
             onCopyMarkdown={onCopyMarkdown}
             onExportJson={onExportJson}
             onDelete={() => (deletePlaylist(id), onClose())}
@@ -681,9 +735,9 @@ function PlaylistView({ id, fresh, onClose, backLabel }: { id: string; fresh: bo
         </div>
       </div>
       {playlist.packed ? (
-        <EmptyState>Made with a newer version of Polarity. Update Polarity to see its titles.</EmptyState>
+        <EmptyState>{t("library.playlist.packedNote")}</EmptyState>
       ) : n === 0 ? (
-        <EmptyScene art="cards" title="This playlist is empty">Add titles with the playlist button on their page.</EmptyScene>
+        <EmptyScene art="cards" title={t("library.playlist.emptyTitle")}>{t("library.playlist.emptyBody")}</EmptyScene>
       ) : (
         <div ref={scope} style={{ display: "contents" }}>
           <PosterGrid>
@@ -709,9 +763,12 @@ function PlaylistView({ id, fresh, onClose, backLabel }: { id: string; fresh: bo
         </div>
       )}
       <TrashFlow
-        selection={selection} scope={scope} noun={["title", "titles"]} verb="Remove" title="Remove from Playlist"
-        body={(k) => `The selected ${k === 1 ? "title" : "titles"} will be taken out of “${playlist.name}”.`}
-        note="Taking a title out of a playlist doesn't take it out of My List or Watched."
+        selection={selection} scope={scope} verb="Remove" title={t("library.playlist.removeTitle")}
+        body={(k) => t("library.playlist.removeBody", { count: k, name: playlist.name })}
+        note={t("library.playlist.removeNote")}
+        selectedLabel={(k) => t("library.select.titlesSelected", { count: k })}
+        emptyPrompt={t("library.select.selectTitles")}
+        actionLabel={(k) => t("library.select.removeTitles", { count: k })}
         onDelete={(ids) => removeManyFromPlaylist(id, ids)}
       />
     </div>
@@ -721,24 +778,25 @@ function PlaylistView({ id, fresh, onClose, backLabel }: { id: string; fresh: bo
 function PlaylistMoreMenu({ hasItems, status, onCopyMarkdown, onExportJson, onDelete }: {
   hasItems: boolean; status: string | null; onCopyMarkdown: () => void; onExportJson: () => void; onDelete: () => void;
 }) {
+  const t = useT();
   const [open, setOpen] = useState(false);
   const [armed, setArmed] = useState(false);
   return (
     <MenuRoot modal={false} open={open} onOpenChange={(next) => { setOpen(next); if (!next) setArmed(false); }}>
-      <MenuTrigger className="playlist-act playlist-act-icon" aria-label="More playlist actions">
+      <MenuTrigger className="playlist-act playlist-act-icon" aria-label={t("library.playlist.moreActionsAria")}>
         <span className="btn-glyph" key={status ? "done" : "more"}>{status ? <Check size={16} /> : <More size={18} />}</span>
         <span className="playlist-status" role="status">{status}</span>
       </MenuTrigger>
-      <MenuPopup side="bottom" align="end" sideOffset={8} collisionPadding={12} aria-label="Playlist actions">
+      <MenuPopup side="bottom" align="end" sideOffset={8} collisionPadding={12} aria-label={t("library.playlist.actionsAria")}>
         {hasItems && (
           <>
-            <MenuItem icon={<Copy />} onClick={onCopyMarkdown}>Copy as Markdown</MenuItem>
-            <MenuItem icon={<Download />} onClick={onExportJson}>Export as JSON</MenuItem>
+            <MenuItem icon={<Copy />} onClick={onCopyMarkdown}>{t("library.playlist.copyMarkdown")}</MenuItem>
+            <MenuItem icon={<Download />} onClick={onExportJson}>{t("library.playlist.exportJson")}</MenuItem>
             <MenuSeparator />
           </>
         )}
         <MenuItem icon={<Trash />} danger closeOnClick={armed} onClick={() => (armed ? onDelete() : setArmed(true))}>
-          {armed ? "Click Again to Delete" : "Delete Playlist"}
+          {armed ? t("library.playlist.clickAgainDelete") : t("library.playlist.delete")}
         </MenuItem>
       </MenuPopup>
     </MenuRoot>
@@ -774,9 +832,10 @@ const PlaylistEntry = memo(function PlaylistEntry({
   onDrop: (index: number) => void;
   onDragEnd: () => void;
 }) {
+  const t = useT();
   const shown = usePlaylistItem(item);
   const fallbackItem = useMemo<MetaPreview>(() => ({ id: item.id, type: item.type, name: "" }), [item.id, item.type]);
-  const title = shown?.name || item.name || "title";
+  const title = shown?.name || item.name || t("library.playlist.fallbackTitle");
 
   const onKeyDown = useCallback(
     (e: KeyboardEvent<HTMLDivElement>) => {
@@ -824,7 +883,7 @@ const PlaylistEntry = memo(function PlaylistEntry({
   );
 
   return (
-    <Selectable id={item.id} label={shown?.name ?? "Title"} selection={selection} className="playlist-entry">
+    <Selectable id={item.id} label={shown?.name ?? t("library.playlist.fallbackTitle")} selection={selection} className="playlist-entry">
       <div
         className="playlist-entry-inner"
         draggable={canReorder || undefined}
@@ -838,13 +897,13 @@ const PlaylistEntry = memo(function PlaylistEntry({
       >
         <PosterCard item={shown ?? fallbackItem} />
         {!selection.selecting && (
-          <div className="playlist-entry-tools" role="group" aria-label={`Edit ${title}`}>
+          <div className="playlist-entry-tools" role="group" aria-label={t("library.playlist.editEntryAria", { title })}>
             {canReorder && (
               <>
                 <button
                   type="button"
-                  aria-label={`Move ${title} up`}
-                  title="Move earlier (Alt+Up)"
+                  aria-label={t("library.playlist.moveUpAria", { title })}
+                  title={t("library.playlist.moveUpTip")}
                   disabled={index === 0}
                   onClick={(e) => { e.stopPropagation(); onMove(index, index - 1); }}
                 >
@@ -852,8 +911,8 @@ const PlaylistEntry = memo(function PlaylistEntry({
                 </button>
                 <button
                   type="button"
-                  aria-label={`Move ${title} down`}
-                  title="Move later (Alt+Down)"
+                  aria-label={t("library.playlist.moveDownAria", { title })}
+                  title={t("library.playlist.moveDownTip")}
                   disabled={index === total - 1}
                   onClick={(e) => { e.stopPropagation(); onMove(index, index + 1); }}
                 >
@@ -861,7 +920,7 @@ const PlaylistEntry = memo(function PlaylistEntry({
                 </button>
               </>
             )}
-            <button type="button" aria-label={`Remove ${title} from playlist`} title="Remove from playlist" onClick={(e) => { e.stopPropagation(); removeFromPlaylist(playlistId, item.id); }}>
+            <button type="button" aria-label={t("library.playlist.removeEntryAria", { title })} title={t("library.playlist.removeEntryTip")} onClick={(e) => { e.stopPropagation(); removeFromPlaylist(playlistId, item.id); }}>
               <Close size={14} strokeWidth={2.25} />
             </button>
           </div>

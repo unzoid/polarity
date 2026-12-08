@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { storeLocal } from "../errors";
 import { formatTime } from "../format";
+import { t as tr } from "../i18n";
 import { isRecord, num, str, storedJson } from "../parse";
 import { createListeners } from "../store";
 
@@ -60,20 +61,20 @@ export function setPointB(state: AbLoopState, time: number, duration?: number): 
 
 export function cycleAbLoop(state: AbLoopState, currentTime: number, duration?: number): AbLoopCycleResult {
   if (state.a != null && state.b != null) {
-    return { state: EMPTY_AB_LOOP, hint: "Loop cleared", action: "clear" };
+    return { state: EMPTY_AB_LOOP, hint: tr("player.bookmarks.loopCleared"), action: "clear" };
   }
   const t = clampTime(currentTime, duration);
   if (state.a == null) {
     const next: AbLoopState = { a: t, b: null };
-    return { state: next, hint: `Loop start set at ${formatTime(t)}`, action: "set-a" };
+    return { state: next, hint: tr("player.bookmarks.loopStartSet", { time: formatTime(t) }), action: "set-a" };
   }
   if (Math.abs(t - state.a) < MIN_AB_LOOP_SPAN) {
-    return { state, hint: "Loop span must be at least 0.5s", action: "rejected" };
+    return { state, hint: tr("player.bookmarks.loopMinSpan"), action: "rejected" };
   }
   const next: AbLoopState = t < state.a ? { a: t, b: state.a } : { a: state.a, b: t };
   return {
     state: next,
-    hint: `Looping ${formatTime(next.a!)} - ${formatTime(next.b!)}`,
+    hint: tr("player.bookmarks.loopingRange", { start: formatTime(next.a!), end: formatTime(next.b!) }),
     action: "set-b",
   };
 }

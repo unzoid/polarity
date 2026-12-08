@@ -17,16 +17,30 @@ public struct PolarAccentPreset: Identifiable, Hashable, Sendable {
     public var spectrum: [Color] { PolarColors.accentSpectrum(forHex: hex) }
 }
 
-/// Polarity's adaptive Light & Dark palette and semantic tokens, matching `src/styles/tokens.css`
-/// and `src/lib/theme/themes.ts`.
+/// Polarity's adaptive Light & Dark palette and semantic tokens, matching `src/styles/tokens.css`,
+/// `src/desk/title-family.css`, and `src/lib/theme/themes.ts`.
 public enum PolarColors {
-    private static func adaptive(dark: UIColor, light: UIColor) -> Color {
+    private static func adaptive(
+        dark: UIColor,
+        light: UIColor,
+        darkHighContrast: UIColor? = nil,
+        lightHighContrast: UIColor? = nil
+    ) -> Color {
         Color(UIColor { traits in
-            traits.userInterfaceStyle == .light ? light : dark
+            let isLight = traits.userInterfaceStyle == .light
+            #if os(iOS)
+            if traits.accessibilityContrast == .high {
+                if isLight, let lightHighContrast { return lightHighContrast }
+                if !isLight, let darkHighContrast { return darkHighContrast }
+            }
+            #else
+            _ = (darkHighContrast, lightHighContrast)
+            #endif
+            return isLight ? light : dark
         })
     }
 
-    // MARK: - Adaptive Page & Surface Ramp (tokens.css `--tone-*`)
+    // MARK: - Adaptive Page & Surface Ramp (tokens.css `--tone-*` & title-family.css `--fam-*`)
 
     /// Recessed surface below the page (`--tone-sunk`).
     public static let surfaceSunk = adaptive(
@@ -34,78 +48,115 @@ public enum PolarColors {
         light: UIColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1)       // #FFFFFF
     )
 
-    /// Primary page canvas (true OLED `#000000` dark, `#F4F4F6` light).
+    /// Primary page canvas (`#0A0A0A` dark matching desktop `--bg`, `#F4F4F6` light).
     public static let canvas = adaptive(
-        dark: UIColor(red: 0.0, green: 0.0, blue: 0.0, alpha: 1),       // #000000
-        light: UIColor(red: 0.957, green: 0.957, blue: 0.965, alpha: 1) // #F4F4F6
+        dark: UIColor(red: 10.0 / 255.0, green: 10.0 / 255.0, blue: 10.0 / 255.0, alpha: 1),   // #0A0A0A
+        light: UIColor(red: 244.0 / 255.0, green: 244.0 / 255.0, blue: 246.0 / 255.0, alpha: 1) // #F4F4F6
     )
 
-    /// Raised card / grouped surface (`#0B0B0D` dark, `#FFFFFF` light).
-    public static let surface = adaptive(
-        dark: UIColor(red: 0.043, green: 0.043, blue: 0.051, alpha: 1), // #0B0B0D
+    /// Detail / Title Drawer full-bleed page surface (`--fam-page`: `#000000` dark, `#FFFFFF` light).
+    public static let titlePage = adaptive(
+        dark: UIColor(red: 0.0, green: 0.0, blue: 0.0, alpha: 1),       // #000000
         light: UIColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1)       // #FFFFFF
     )
 
-    /// Elevated floating / popover / skeleton surface (`#141416` dark, `#E6E6EB` light).
+    /// Detail / Title Drawer grouped metadata card (`--fam-card`: `#141416` dark, `#F4F4F6` light).
+    public static let titleCard = adaptive(
+        dark: UIColor(red: 20.0 / 255.0, green: 20.0 / 255.0, blue: 22.0 / 255.0, alpha: 1),   // #141416
+        light: UIColor(red: 244.0 / 255.0, green: 244.0 / 255.0, blue: 246.0 / 255.0, alpha: 1) // #F4F4F6
+    )
+
+    /// Detail / Title Drawer interactive control fill (`--fam-fill`: `#1D1D20` dark, `#EDEDF0` light).
+    public static let titleFill = adaptive(
+        dark: UIColor(red: 29.0 / 255.0, green: 29.0 / 255.0, blue: 32.0 / 255.0, alpha: 1),   // #1D1D20
+        light: UIColor(red: 237.0 / 255.0, green: 237.0 / 255.0, blue: 240.0 / 255.0, alpha: 1) // #EDEDF0
+    )
+
+    /// Raised card / grouped list row surface (`#141414` dark, `#FFFFFF` light).
+    public static let surface = adaptive(
+        dark: UIColor(red: 20.0 / 255.0, green: 20.0 / 255.0, blue: 20.0 / 255.0, alpha: 1),   // #141414
+        light: UIColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1)                                // #FFFFFF
+    )
+
+    /// Elevated floating / popover / skeleton surface (`#1C1C1C` dark, `#E6E6EB` light).
     public static let surfaceElevated = adaptive(
-        dark: UIColor(red: 0.078, green: 0.078, blue: 0.086, alpha: 1), // #141416
-        light: UIColor(red: 0.902, green: 0.902, blue: 0.922, alpha: 1) // #E6E6EB
+        dark: UIColor(red: 28.0 / 255.0, green: 28.0 / 255.0, blue: 28.0 / 255.0, alpha: 1),   // #1C1C1C
+        light: UIColor(red: 230.0 / 255.0, green: 230.0 / 255.0, blue: 235.0 / 255.0, alpha: 1) // #E6E6EB
+    )
+
+    /// Sheet / modal presentation surface (`#191919` dark, `#F8F8F9` light).
+    public static let sheet = adaptive(
+        dark: UIColor(red: 25.0 / 255.0, green: 25.0 / 255.0, blue: 25.0 / 255.0, alpha: 1),   // #191919
+        light: UIColor(red: 248.0 / 255.0, green: 248.0 / 255.0, blue: 249.0 / 255.0, alpha: 1) // #F8F8F9
     )
 
     // MARK: - Adaptive Ink & Hairlines
 
     /// Primary text ink (`#F5F5F7` dark, `#1D1D1F` light).
     public static let ink = adaptive(
-        dark: UIColor(red: 0.961, green: 0.961, blue: 0.969, alpha: 1), // #F5F5F7
-        light: UIColor(red: 0.114, green: 0.114, blue: 0.122, alpha: 1) // #1D1D1F
+        dark: UIColor(red: 245.0 / 255.0, green: 245.0 / 255.0, blue: 247.0 / 255.0, alpha: 1), // #F5F5F7
+        light: UIColor(red: 29.0 / 255.0, green: 29.0 / 255.0, blue: 31.0 / 255.0, alpha: 1)    // #1D1D1F
     )
 
-    /// Secondary text ink (`--text-2`).
+    /// Secondary text ink (`--text-2`: α 0.70, boosted to 0.88 under Increase Contrast).
     public static let inkSecondary = adaptive(
-        dark: UIColor(red: 0.961, green: 0.961, blue: 0.969, alpha: 0.70),
-        light: UIColor(red: 0.114, green: 0.114, blue: 0.122, alpha: 0.68)
+        dark: UIColor(red: 245.0 / 255.0, green: 245.0 / 255.0, blue: 247.0 / 255.0, alpha: 0.70),
+        light: UIColor(red: 29.0 / 255.0, green: 29.0 / 255.0, blue: 31.0 / 255.0, alpha: 0.70),
+        darkHighContrast: UIColor(red: 245.0 / 255.0, green: 245.0 / 255.0, blue: 247.0 / 255.0, alpha: 0.88),
+        lightHighContrast: UIColor(red: 29.0 / 255.0, green: 29.0 / 255.0, blue: 31.0 / 255.0, alpha: 0.88)
     )
 
-    /// Tertiary / muted text ink (`--text-3`).
+    /// Tertiary / muted text ink (`--text-3`: α 0.50, boosted to 0.72 under Increase Contrast).
     public static let inkTertiary = adaptive(
-        dark: UIColor(red: 0.961, green: 0.961, blue: 0.969, alpha: 0.48),
-        light: UIColor(red: 0.114, green: 0.114, blue: 0.122, alpha: 0.46)
+        dark: UIColor(red: 245.0 / 255.0, green: 245.0 / 255.0, blue: 247.0 / 255.0, alpha: 0.50),
+        light: UIColor(red: 29.0 / 255.0, green: 29.0 / 255.0, blue: 31.0 / 255.0, alpha: 0.50),
+        darkHighContrast: UIColor(red: 245.0 / 255.0, green: 245.0 / 255.0, blue: 247.0 / 255.0, alpha: 0.72),
+        lightHighContrast: UIColor(red: 29.0 / 255.0, green: 29.0 / 255.0, blue: 31.0 / 255.0, alpha: 0.72)
     )
 
-    /// Primary action pill fill (`--pill-light`): near-white in dark mode, near-black in light mode.
+    /// Primary action pill fill (`--pill-light`): `rgb(240,240,242,.94)` dark, `rgb(29,29,31,.92)` light.
     public static let pillLight = adaptive(
-        dark: UIColor(red: 0.941, green: 0.941, blue: 0.949, alpha: 0.95),
-        light: UIColor(red: 0.114, green: 0.114, blue: 0.122, alpha: 0.94)
+        dark: UIColor(red: 240.0 / 255.0, green: 240.0 / 255.0, blue: 242.0 / 255.0, alpha: 0.94),
+        light: UIColor(red: 29.0 / 255.0, green: 29.0 / 255.0, blue: 31.0 / 255.0, alpha: 0.92)
     )
 
-    /// Text ink on `pillLight` (`--text-on-light`): near-black in dark mode, white in light mode.
+    /// Text ink on `pillLight` (`--text-on-light`): `#0B0B0B` dark, `#FFFFFF` light.
     public static let pillInk = adaptive(
-        dark: UIColor(red: 0.043, green: 0.043, blue: 0.043, alpha: 1), // #0B0B0B
-        light: UIColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1)       // #FFFFFF
+        dark: UIColor(red: 11.0 / 255.0, green: 11.0 / 255.0, blue: 11.0 / 255.0, alpha: 1), // #0B0B0B
+        light: UIColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1)                            // #FFFFFF
     )
 
-    /// Subtle hairline border (`--hairline`).
+    /// Bright neutral scrubber / progress bar fill (`--progress`: `#F5F5F7`).
+    public static let progress = Color(red: 245.0 / 255.0, green: 245.0 / 255.0, blue: 247.0 / 255.0)
+
+    /// Subtle hairline border (`--hairline`: α 0.08, boosted to 0.30 under Increase Contrast).
     public static let hairline = adaptive(
         dark: UIColor(white: 1.0, alpha: 0.08),
-        light: UIColor(white: 0.0, alpha: 0.09)
+        light: UIColor(white: 0.0, alpha: 0.08),
+        darkHighContrast: UIColor(white: 1.0, alpha: 0.30),
+        lightHighContrast: UIColor(white: 0.0, alpha: 0.30)
     )
 
-    /// Stronger hairline border (`--hairline-strong`).
+    /// Stronger hairline border (`--hairline-strong`: α 0.16, boosted to 0.45 under Increase Contrast).
     public static let hairlineStrong = adaptive(
-        dark: UIColor(white: 1.0, alpha: 0.15),
-        light: UIColor(white: 0.0, alpha: 0.16)
+        dark: UIColor(white: 1.0, alpha: 0.16),
+        light: UIColor(white: 0.0, alpha: 0.16),
+        darkHighContrast: UIColor(white: 1.0, alpha: 0.45),
+        lightHighContrast: UIColor(white: 0.0, alpha: 0.45)
     )
 
-    /// Glass edge highlight (`--glass-edge`).
+    /// Glass edge highlight (`--glass-edge`: α 0.11, boosted to 0.45 under Increase Contrast).
     public static let glassEdge = adaptive(
-        dark: UIColor(white: 1.0, alpha: 0.14),
-        light: UIColor(white: 0.0, alpha: 0.10)
+        dark: UIColor(white: 1.0, alpha: 0.11),
+        light: UIColor(white: 0.0, alpha: 0.11),
+        darkHighContrast: UIColor(white: 1.0, alpha: 0.45),
+        lightHighContrast: UIColor(white: 0.0, alpha: 0.45)
     )
 
     // MARK: - Adaptive Ink Fills (`--fill-1` .. `--fill-4`)
 
     public static let fill1 = adaptive(
-        dark: UIColor(white: 1.0, alpha: 0.035),
+        dark: UIColor(white: 1.0, alpha: 0.04),
         light: UIColor(white: 0.0, alpha: 0.04)
     )
     public static let fill2 = adaptive(
@@ -113,50 +164,53 @@ public enum PolarColors {
         light: UIColor(white: 0.0, alpha: 0.06)
     )
     public static let fill3 = adaptive(
-        dark: UIColor(white: 1.0, alpha: 0.095),
+        dark: UIColor(white: 1.0, alpha: 0.10),
         light: UIColor(white: 0.0, alpha: 0.10)
     )
     public static let fill4 = adaptive(
-        dark: UIColor(white: 1.0, alpha: 0.15),
+        dark: UIColor(white: 1.0, alpha: 0.14),
         light: UIColor(white: 0.0, alpha: 0.14)
     )
 
     // MARK: - Artwork-Pinned Dark Tokens (`.scheme-dark` in tokens.css)
     // Always light-on-dark regardless of system color scheme, for overlays on posters, backdrops & video.
 
-    public static let onArtworkCanvas = Color(red: 0.0, green: 0.0, blue: 0.0)       // #000000
-    public static let onArtworkInk = Color(red: 0.961, green: 0.961, blue: 0.969)    // #F5F5F7
+    public static let onArtworkCanvas = Color(red: 0.0, green: 0.0, blue: 0.0)                      // #000000
+    public static let onArtworkInk = Color(red: 245.0 / 255.0, green: 245.0 / 255.0, blue: 247.0 / 255.0) // #F5F5F7
     public static let onArtworkSecondary = Color.white.opacity(0.72)
-    public static let onArtworkTertiary = Color.white.opacity(0.48)
+    public static let onArtworkTertiary = Color.white.opacity(0.50)
     public static let onArtworkFill = Color.white.opacity(0.14)
     public static let onArtworkScrim = Color.black.opacity(0.68)
     public static let onArtworkHairline = Color.white.opacity(0.16)
-    public static let onArtworkPillLight = Color(red: 0.941, green: 0.941, blue: 0.949, opacity: 0.95)
-    public static let onArtworkPillInk = Color(red: 0.043, green: 0.043, blue: 0.043)
+    public static let onArtworkPillLight = Color(red: 240.0 / 255.0, green: 240.0 / 255.0, blue: 242.0 / 255.0, opacity: 0.94)
+    public static let onArtworkPillInk = Color(red: 11.0 / 255.0, green: 11.0 / 255.0, blue: 11.0 / 255.0)
 
     // MARK: - Semantic Status Colors
 
-    public static let imdbGold = Color(red: 0.961, green: 0.773, blue: 0.094) // #F5C518
-    public static let online = Color(red: 0.188, green: 0.820, blue: 0.345)   // #30D158
+    public static let imdbGold = Color(red: 245.0 / 255.0, green: 197.0 / 255.0, blue: 24.0 / 255.0) // #F5C518
+    public static let online = Color(red: 48.0 / 255.0, green: 209.0 / 255.0, blue: 88.0 / 255.0)    // #30D158
 
     public static let danger = adaptive(
-        dark: UIColor(red: 1.0, green: 0.420, blue: 0.369, alpha: 1),  // #FF6B5E
-        light: UIColor(red: 0.843, green: 0.0, blue: 0.082, alpha: 1)  // #D70015
+        dark: UIColor(red: 1.0, green: 107.0 / 255.0, blue: 94.0 / 255.0, alpha: 1),    // #FF6B5E
+        light: UIColor(red: 215.0 / 255.0, green: 0.0, blue: 21.0 / 255.0, alpha: 1)    // #D70015
     )
 
     public static let good = adaptive(
-        dark: UIColor(red: 0.369, green: 0.827, blue: 0.604, alpha: 1), // #5ED39A
-        light: UIColor(red: 0.141, green: 0.541, blue: 0.239, alpha: 1) // #248A3D
+        dark: UIColor(red: 94.0 / 255.0, green: 211.0 / 255.0, blue: 154.0 / 255.0, alpha: 1), // #5ED39A
+        light: UIColor(red: 36.0 / 255.0, green: 138.0 / 255.0, blue: 61.0 / 255.0, alpha: 1)  // #248A3D
     )
 
     public static let warning = adaptive(
-        dark: UIColor(red: 1.0, green: 0.624, blue: 0.039, alpha: 1),   // #FF9F0A
-        light: UIColor(red: 0.788, green: 0.478, blue: 0.0, alpha: 1)   // #C97A00
+        dark: UIColor(red: 1.0, green: 159.0 / 255.0, blue: 10.0 / 255.0, alpha: 1),   // #FF9F0A
+        light: UIColor(red: 201.0 / 255.0, green: 122.0 / 255.0, blue: 0.0, alpha: 1)  // #C97A00
     )
 
     // MARK: - Accent System (`src/lib/theme/themes.ts`)
 
     public static let defaultAccentHex = "#5E5CE6"
+
+    private static let legacyDefaultAccentHex = "#0A84FF"
+    private static let beforeThemes: Set<String> = ["dark", "black"]
 
     /// All 10 curated Polarity accents matching `ACCENTS` in `src/lib/theme/themes.ts`.
     public static let accents: [PolarAccentPreset] = [
@@ -208,7 +262,7 @@ public enum PolarColors {
     public static var accentForeground: Color { accentForeground(forHex: accentHexStorage) }
     public static var accentSpectrum: [Color] { accentSpectrum(forHex: accentHexStorage) }
 
-    nonisolated(unsafe) static var accentStorage = Color(red: 0.369, green: 0.361, blue: 0.902) // #5E5CE6
+    nonisolated(unsafe) static var accentStorage = Color(red: 94.0 / 255.0, green: 92.0 / 255.0, blue: 230.0 / 255.0) // #5E5CE6
     nonisolated(unsafe) static var accentHexStorage = "#5E5CE6"
 
     public static func applyAccent(_ hex: String) {
@@ -217,16 +271,27 @@ public enum PolarColors {
         accentStorage = Color(polarHex: normalized)
     }
 
-    /// Resolves an accent hex from synced theme/accent settings (`resolveAccent` in `themes.ts`).
+    /// Resolves an accent hex from synced theme/accent settings (`resolveAccent` in `src/lib/theme/themes.ts`).
+    /// Migrates pre-rebrand themes (`"dark"`, `"black"`) and the legacy default accent (`"#0A84FF"`)
+    /// to Polarity Indigo (`"#5E5CE6"`), while honoring explicit `"accent"` selections and custom accents.
     public static func resolveAccent(theme: String?, accentColor: String?) -> String {
-        if theme == "accent", let accentColor, isValidHex(accentColor) {
-            return accentColor.uppercased()
+        let normalizedTheme = theme?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let normalizedAccent = accentColor.flatMap { isValidHex($0) ? $0.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() : nil }
+
+        if normalizedTheme == "accent" {
+            return normalizedAccent ?? defaultAccentHex
         }
-        if let theme, let mapped = legacyThemeAccents[theme.lowercased()] {
+        if let normalizedTheme, let mapped = legacyThemeAccents[normalizedTheme] {
             return mapped
         }
-        if let accentColor, isValidHex(accentColor) {
-            return accentColor.uppercased()
+        if let normalizedTheme, beforeThemes.contains(normalizedTheme) {
+            if let normalizedAccent, normalizedAccent != legacyDefaultAccentHex {
+                return normalizedAccent
+            }
+            return defaultAccentHex
+        }
+        if let normalizedAccent, normalizedAccent != legacyDefaultAccentHex {
+            return normalizedAccent
         }
         return defaultAccentHex
     }
@@ -235,7 +300,7 @@ public enum PolarColors {
     public static func accentForeground(forHex hex: String) -> Color {
         guard let (r, g, b) = rgbChannels(hex) else { return .white }
         let luma = (0.299 * Double(r) + 0.587 * Double(g) + 0.114 * Double(b)) / 255.0
-        return luma > 0.62 ? Color(red: 0.043, green: 0.043, blue: 0.043) : .white
+        return luma > 0.62 ? Color(red: 11.0 / 255.0, green: 11.0 / 255.0, blue: 11.0 / 255.0) : .white
     }
 
     /// Analogous 3-stop optical spectrum `[cool, mid, bright]` matching `accentSpectrum` in `themes.ts`.
@@ -324,13 +389,20 @@ public enum PolarColors {
 }
 
 public enum PolarRadii {
+    public static let ageChip: CGFloat = 4
     public static let poster: CGFloat = 6
-    public static let card: CGFloat = 12
-    public static let hero: CGFloat = 14
-    public static let chip: CGFloat = 11
     public static let badge: CGFloat = 6
-    public static let pill: CGFloat = 999
+    public static let iconTile: CGFloat = 7
+    public static let episodeStill: CGFloat = 10
+    public static let chip: CGFloat = 11
+    public static let card: CGFloat = 12
+    public static let billboard: CGFloat = 12
+    public static let hero: CGFloat = 14
+    public static let heroCard: CGFloat = 16
+    public static let notice: CGFloat = 16
     public static let sheet: CGFloat = 20
+    public static let dialog: CGFloat = 28
+    public static let pill: CGFloat = 999
 
     /// Concentric inner radius for a nested surface inset by `inset` points inside an `outer` radius.
     public static func concentric(outer: CGFloat, inset: CGFloat) -> CGFloat {
@@ -347,34 +419,66 @@ public enum PolarSpacing {
     public static let xl: CGFloat = 32
 }
 
+private let polarOnArtworkGlassTint = Color(
+    red: 32.0 / 255.0,
+    green: 32.0 / 255.0,
+    blue: 36.0 / 255.0,
+    opacity: 0.62
+)
+
 /// Applies iOS 26 Liquid Glass when available, falling back to `.ultraThinMaterial` + hairline on iOS 17–18,
 /// and solid high-contrast surface when iOS Reduce Transparency is enabled.
+/// When `onArtwork` is `true`, darkens the glass tint so white `onArtworkInk` remains crisp over bright posters.
 public struct PolarGlassBackground<S: InsettableShape>: ViewModifier {
     private let shape: S
     private let interactive: Bool
     private let onArtwork: Bool
+    private let tint: Color?
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorScheme) private var colorScheme
 
-    public init(in shape: S, interactive: Bool = false, onArtwork: Bool = false) {
+    public init(in shape: S, interactive: Bool = false, onArtwork: Bool = false, tint: Color? = nil) {
         self.shape = shape
         self.interactive = interactive
         self.onArtwork = onArtwork
+        self.tint = tint
     }
 
     public func body(content: Content) -> some View {
         let stroke = onArtwork ? PolarColors.onArtworkHairline : PolarColors.glassEdge
+        if onArtwork {
+            glassContent(content, stroke: stroke)
+                .environment(\.colorScheme, .dark)
+        } else {
+            glassContent(content, stroke: stroke)
+        }
+    }
+
+    @ViewBuilder
+    private func glassContent(_ content: Content, stroke: Color) -> some View {
         if reduceTransparency {
             content
-                .background(onArtwork ? PolarColors.onArtworkCanvas.opacity(0.94) : PolarColors.surfaceElevated, in: shape)
+                .background(
+                    onArtwork ? PolarColors.onArtworkCanvas.opacity(0.94) : PolarColors.surfaceElevated,
+                    in: shape
+                )
                 .overlay(shape.strokeBorder(stroke, lineWidth: 1))
         } else {
             #if os(iOS)
             if #available(iOS 26.0, *) {
-                if interactive {
-                    content.glassEffect(.regular.interactive(), in: shape)
+                let resolvedTint = tint ?? (onArtwork ? polarOnArtworkGlassTint : nil)
+                if let resolvedTint {
+                    if interactive {
+                        content.glassEffect(.regular.tint(resolvedTint).interactive(), in: shape)
+                    } else {
+                        content.glassEffect(.regular.tint(resolvedTint), in: shape)
+                    }
                 } else {
-                    content.glassEffect(.regular, in: shape)
+                    if interactive {
+                        content.glassEffect(.regular.interactive(), in: shape)
+                    } else {
+                        content.glassEffect(.regular, in: shape)
+                    }
                 }
             } else {
                 materialFallback(content, stroke: stroke)
@@ -390,7 +494,11 @@ public struct PolarGlassBackground<S: InsettableShape>: ViewModifier {
             .background {
                 shape.fill(.ultraThinMaterial)
                     .overlay {
-                        if onArtwork || colorScheme == .dark {
+                        if let tint {
+                            shape.fill(tint)
+                        } else if onArtwork {
+                            shape.fill(polarOnArtworkGlassTint)
+                        } else if colorScheme == .dark {
                             shape.fill(Color.black.opacity(0.45))
                         }
                     }
@@ -400,32 +508,46 @@ public struct PolarGlassBackground<S: InsettableShape>: ViewModifier {
 }
 
 public extension View {
-    func polarGlass<S: InsettableShape>(in shape: S, interactive: Bool = false, onArtwork: Bool = false) -> some View {
-        modifier(PolarGlassBackground(in: shape, interactive: interactive, onArtwork: onArtwork))
+    func polarGlass<S: InsettableShape>(
+        in shape: S,
+        interactive: Bool = false,
+        onArtwork: Bool = false,
+        tint: Color? = nil
+    ) -> some View {
+        modifier(PolarGlassBackground(in: shape, interactive: interactive, onArtwork: onArtwork, tint: tint))
     }
 
-    /// Replaces iOS's washed-out `#1C1C1E` grouped list gray with true OLED `#000000` canvas
-    /// and deep `#0B0B0D` grouped rows in Dark Mode (preserving `#F4F4F6`/`#FFFFFF` in Light Mode).
+    /// Replaces iOS's default grouped list palette with Polarity's `#0A0A0A` canvas and `#141414` grouped rows
+    /// in Dark Mode (`#F4F4F6` / `#FFFFFF` in Light Mode) with `ink 0.08` hairlines and a 44pt minimum row height.
     func polarGroupedList() -> some View {
         #if os(tvOS)
         self
             .background(PolarColors.canvas.ignoresSafeArea())
             .listRowBackground(PolarColors.surface)
+            .environment(\.defaultMinListRowHeight, 44)
         #else
         self
             .scrollContentBackground(.hidden)
             .background(PolarColors.canvas.ignoresSafeArea())
             .listRowBackground(PolarColors.surface)
+            .listRowSeparatorTint(PolarColors.hairline)
+            .environment(\.defaultMinListRowHeight, 44)
         #endif
     }
 
-    /// Explicit deep `#0B0B0D` grouped list row background (`#FFFFFF` in Light Mode).
+    /// Explicit grouped list row background (`#141414` dark, `#FFFFFF` light) with Polarity hairline separator.
     func polarGroupedRow() -> some View {
+        #if os(tvOS)
         listRowBackground(PolarColors.surface)
+        #else
+        self
+            .listRowBackground(PolarColors.surface)
+            .listRowSeparatorTint(PolarColors.hairline)
+        #endif
     }
 }
 
-/// Apple TV-style primary optical pill CTA button with responsive press spring (respects Reduce Motion).
+/// Primary optical pill CTA button with responsive press spring (respects Reduce Motion).
 /// Set `onArtwork: true` when placing on dark poster/hero artwork so the pill stays bright in Light Mode.
 public struct PolarPrimaryPillButtonStyle: ButtonStyle {
     private let onArtwork: Bool
@@ -443,13 +565,13 @@ public struct PolarPrimaryPillButtonStyle: ButtonStyle {
             .padding(.vertical, 12)
             .frame(minHeight: 44)
             .background(onArtwork ? PolarColors.onArtworkPillLight : PolarColors.pillLight, in: Capsule())
-            .scaleEffect(!reduceMotion && configuration.isPressed ? 0.965 : 1.0)
+            .scaleEffect(!reduceMotion && configuration.isPressed ? 0.97 : 1.0)
             .opacity(configuration.isPressed ? 0.88 : 1.0)
-            .animation(reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.8), value: configuration.isPressed)
+            .animation(reduceMotion ? nil : .spring(duration: 0.18, bounce: 0), value: configuration.isPressed)
     }
 }
 
-/// Accent-filled primary optical pill CTA button with automatic WCAG-contrast foreground ink.
+/// Accent-filled optical pill CTA button with automatic WCAG-contrast foreground ink.
 public struct PolarAccentPillButtonStyle: ButtonStyle {
     @Environment(\.motionReduced) private var reduceMotion
     @Environment(\.polarAccent) private var accent
@@ -465,25 +587,37 @@ public struct PolarAccentPillButtonStyle: ButtonStyle {
             .padding(.vertical, 12)
             .frame(minHeight: 44)
             .background(accent, in: Capsule())
-            .scaleEffect(!reduceMotion && configuration.isPressed ? 0.965 : 1.0)
+            .scaleEffect(!reduceMotion && configuration.isPressed ? 0.97 : 1.0)
             .opacity(configuration.isPressed ? 0.88 : 1.0)
-            .animation(reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.8), value: configuration.isPressed)
+            .animation(reduceMotion ? nil : .spring(duration: 0.18, bounce: 0), value: configuration.isPressed)
     }
 }
 
 /// Compact glass secondary pill / circle button style (respects Reduce Motion & Reduce Transparency).
+/// Avoids double-bouncing when iOS 26 interactive Liquid Glass already drives press feedback.
 public struct PolarGlassButtonStyle: ButtonStyle {
     private let isCircular: Bool
     private let onArtwork: Bool
     @Environment(\.motionReduced) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     public init(circular: Bool = false, onArtwork: Bool = false) {
         self.isCircular = circular
         self.onArtwork = onArtwork
     }
 
+    private var usesInteractiveLiquidGlass: Bool {
+        #if os(iOS)
+        if #available(iOS 26.0, *), !reduceTransparency {
+            return true
+        }
+        #endif
+        return false
+    }
+
     public func makeBody(configuration: Configuration) -> some View {
         let fg = onArtwork ? PolarColors.onArtworkInk : PolarColors.ink
+        let manualPress = !usesInteractiveLiquidGlass
         Group {
             if isCircular {
                 configuration.label
@@ -501,12 +635,13 @@ public struct PolarGlassButtonStyle: ButtonStyle {
                     .polarGlass(in: Capsule(), interactive: true, onArtwork: onArtwork)
             }
         }
-        .scaleEffect(!reduceMotion && configuration.isPressed ? 0.95 : 1.0)
-        .animation(reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.8), value: configuration.isPressed)
+        .scaleEffect(manualPress && !reduceMotion && configuration.isPressed ? 0.96 : 1.0)
+        .animation(manualPress && !reduceMotion ? .spring(duration: 0.18, bounce: 0) : nil, value: configuration.isPressed)
     }
 }
 
-/// 44pt filter chip button style matching `.ph-chip` in `src/styles/phone.css`.
+/// 44pt filter chip button style (`r10` continuous, `ink .16` fill, `ink .13` border + top highlight;
+/// selected `ink .24` fill, `ink .60` border).
 public struct PolarChipButtonStyle: ButtonStyle {
     private let selected: Bool
     @Environment(\.motionReduced) private var reduceMotion
@@ -516,26 +651,499 @@ public struct PolarChipButtonStyle: ButtonStyle {
     }
 
     public func makeBody(configuration: Configuration) -> some View {
-        let shape = RoundedRectangle(cornerRadius: PolarRadii.chip, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
         configuration.label
-            .font(.polar(.subheadline, weight: .semibold))
+            .polarText(.chip)
             .foregroundStyle(PolarColors.ink)
             .padding(.horizontal, 15)
             .frame(minHeight: 44)
-            .background(selected ? PolarColors.fill4 : PolarColors.fill3, in: shape)
+            .background(
+                selected ? PolarColors.ink.opacity(0.24) : PolarColors.ink.opacity(0.16),
+                in: shape
+            )
             .overlay(
                 shape.strokeBorder(
-                    selected ? PolarColors.ink.opacity(0.55) : PolarColors.hairline,
+                    LinearGradient(
+                        colors: [PolarColors.ink.opacity(selected ? 0.22 : 0.16), .clear],
+                        startPoint: .top,
+                        endPoint: UnitPoint(x: 0.5, y: 0.35)
+                    ),
+                    lineWidth: 0.75
+                )
+            )
+            .overlay(
+                shape.strokeBorder(
+                    selected ? PolarColors.ink.opacity(0.60) : PolarColors.ink.opacity(0.13),
                     lineWidth: selected ? 1.2 : 1
                 )
             )
             .scaleEffect(!reduceMotion && configuration.isPressed ? 0.96 : 1.0)
-            .opacity(configuration.isPressed ? 0.82 : 1.0)
-            .animation(reduceMotion ? nil : PolarMotion.quick, value: configuration.isPressed)
+            .opacity(configuration.isPressed ? 0.85 : 1.0)
+            .animation(reduceMotion ? nil : .spring(duration: 0.18, bounce: 0), value: configuration.isPressed)
     }
 }
 
-/// Animated shimmer loading skeleton placeholder (static low-contrast block when Reduce Motion is enabled).
+/// Shared monochrome Polarity chip (`r10` continuous, `minHeight: 44`, `ink .16` fill, `ink .13` border,
+/// subtle top highlight; selected `ink .24` fill + `ink .60` border) for Search, Discover, and Library filters.
+public struct PolarChip<Label: View>: View {
+    public let selected: Bool
+    public let action: () -> Void
+    @ViewBuilder private let label: () -> Label
+
+    public init(
+        selected: Bool = false,
+        action: @escaping () -> Void,
+        @ViewBuilder label: @escaping () -> Label
+    ) {
+        self.selected = selected
+        self.action = action
+        self.label = label
+    }
+
+    public var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                label()
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .buttonStyle(PolarChipButtonStyle(selected: selected))
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+/// Default text + optional icon label for `PolarChip(_:systemImage:selected:action:)`.
+public struct PolarChipTitleLabel: View {
+    public let title: String
+    public let systemImage: String?
+
+    public init(title: String, systemImage: String? = nil) {
+        self.title = title
+        self.systemImage = systemImage
+    }
+
+    public var body: some View {
+        HStack(spacing: 6) {
+            if let systemImage {
+                Image(systemName: systemImage)
+                    .font(.polar(14, weight: .semibold, relativeTo: .subheadline))
+            }
+            Text(title)
+                .lineLimit(1)
+        }
+    }
+}
+
+public extension PolarChip where Label == PolarChipTitleLabel {
+    init(
+        _ title: String,
+        systemImage: String? = nil,
+        selected: Bool = false,
+        action: @escaping () -> Void
+    ) {
+        self.init(selected: selected, action: action) {
+            PolarChipTitleLabel(title: title, systemImage: systemImage)
+        }
+    }
+}
+
+// MARK: - Reusable Polarity Design Components
+
+/// Calm monochrome notice card for Settings, Account, and status explanations
+/// (`r16`, fill `.05`, stroke `.06`, `14×18` padding, `14pt` body).
+public struct PolarNoticeCard<Trailing: View>: View {
+    private let icon: String?
+    private let title: String?
+    private let message: String
+    private let tint: Color?
+    @ViewBuilder private let trailing: () -> Trailing
+
+    public init(
+        icon: String? = nil,
+        title: String? = nil,
+        message: String,
+        tint: Color? = nil,
+        @ViewBuilder trailing: @escaping () -> Trailing
+    ) {
+        self.icon = icon
+        self.title = title
+        self.message = message
+        self.tint = tint
+        self.trailing = trailing
+    }
+
+    public var body: some View {
+        let shape = RoundedRectangle(cornerRadius: PolarRadii.notice, style: .continuous)
+        HStack(alignment: .top, spacing: 12) {
+            if let icon {
+                Image(systemName: icon)
+                    .font(.polar(18, weight: .medium, relativeTo: .body))
+                    .foregroundStyle(tint ?? PolarColors.inkSecondary)
+                    .padding(.top, 1)
+                    .accessibilityHidden(true)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                if let title, !title.isEmpty {
+                    Text(title)
+                        .font(.polar(14, weight: .semibold, relativeTo: .subheadline))
+                        .foregroundStyle(PolarColors.ink)
+                }
+                Text(message)
+                    .font(.polar(14, weight: .regular, relativeTo: .subheadline))
+                    .foregroundStyle(PolarColors.inkSecondary)
+                    .lineSpacing(3)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            trailing()
+        }
+        .padding(.vertical, 14)
+        .padding(.horizontal, 18)
+        .background(PolarColors.ink.opacity(0.05), in: shape)
+        .overlay(shape.strokeBorder(PolarColors.ink.opacity(0.06), lineWidth: 1))
+    }
+}
+
+public extension PolarNoticeCard where Trailing == EmptyView {
+    init(
+        icon: String? = nil,
+        title: String? = nil,
+        message: String,
+        tint: Color? = nil
+    ) {
+        self.init(icon: icon, title: title, message: message, tint: tint, trailing: { EmptyView() })
+    }
+}
+
+/// Monochrome `29×29` (`r7`) settings icon tile (`fill3` surface with `ink` glyph).
+public struct PolarMonochromeIconTile: View {
+    public let systemName: String
+    public let size: CGFloat
+    public let cornerRadius: CGFloat
+    public let tint: Color?
+
+    public init(
+        _ systemName: String,
+        size: CGFloat = 29,
+        cornerRadius: CGFloat = PolarRadii.iconTile,
+        tint: Color? = nil
+    ) {
+        self.systemName = systemName
+        self.size = size
+        self.cornerRadius = cornerRadius
+        self.tint = tint
+    }
+
+    public var body: some View {
+        Image(systemName: systemName)
+            .font(.polar(size * 0.52, weight: .medium, relativeTo: .subheadline))
+            .foregroundStyle(tint ?? PolarColors.ink)
+            .frame(width: size, height: size)
+            .background(
+                PolarColors.fill3,
+                in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            )
+            .accessibilityHidden(true)
+    }
+}
+
+/// Shelf / page section header (`20pt Bold`, `-0.008em` tracking) with optional count (`17pt SemiBold` at `ink 0.45`),
+/// optional `onSeeAll` making the title itself a 44pt button with inline chevron (`ink 0.50`), and optional trailing slot.
+public struct PolarSectionHeader<Trailing: View>: View {
+    public let title: String
+    public let count: Int?
+    public let onSeeAll: (() -> Void)?
+    @ViewBuilder private let trailing: () -> Trailing
+
+    public init(
+        _ title: String,
+        count: Int? = nil,
+        onSeeAll: (() -> Void)? = nil,
+        @ViewBuilder trailing: @escaping () -> Trailing
+    ) {
+        self.title = title
+        self.count = count
+        self.onSeeAll = onSeeAll
+        self.trailing = trailing
+    }
+
+    public var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: PolarSpacing.xs) {
+            if let onSeeAll {
+                Button(action: onSeeAll) {
+                    titleContent(showChevron: true)
+                        .frame(minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PolarFallbackPressStyle(scale: 0.98, dimOpacity: 0.78))
+                .accessibilityHint("Shows all \(title)")
+            } else {
+                titleContent(showChevron: false)
+            }
+
+            Spacer(minLength: PolarSpacing.xs)
+
+            trailing()
+        }
+    }
+
+    private func titleContent(showChevron: Bool) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 7) {
+            Text(title)
+                .polarText(.section)
+                .foregroundStyle(PolarColors.ink)
+                .lineLimit(1)
+
+            if let count {
+                Text("\(count)")
+                    .font(.polar(17, weight: .semibold, relativeTo: .headline).monospacedDigit())
+                    .foregroundStyle(PolarColors.ink.opacity(0.45))
+            }
+
+            if showChevron {
+                Image(systemName: "chevron.right")
+                    .font(.polar(14, weight: .bold, relativeTo: .subheadline))
+                    .foregroundStyle(PolarColors.ink.opacity(0.50))
+                    .accessibilityHidden(true)
+            }
+        }
+        .accessibilityAddTraits(.isHeader)
+    }
+}
+
+public extension PolarSectionHeader where Trailing == EmptyView {
+    init(_ title: String, count: Int? = nil, onSeeAll: (() -> Void)? = nil) {
+        self.init(title, count: count, onSeeAll: onSeeAll, trailing: { EmptyView() })
+    }
+}
+
+/// Sentence-case grouped list section header (`13pt Medium`, `inkSecondary`) matching Settings & Account lists.
+public struct PolarGroupedSectionHeader: View {
+    public let title: String
+
+    public init(_ title: String) {
+        self.title = title
+    }
+
+    public var body: some View {
+        Text(title)
+            .font(.polar(13, weight: .medium, relativeTo: .footnote))
+            .foregroundStyle(PolarColors.inkSecondary)
+            .textCase(nil)
+            .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// Hero CTA capsule button: prominent white pill (Play/Resume) or dark Liquid Glass capsule (My List / Details),
+/// `40pt` capsule height with `44pt` touch target and `...accessibility2` artwork Dynamic Type cap.
+public struct PolarHeroGlassButton<Label: View>: View {
+    public let prominent: Bool
+    public let height: CGFloat
+    public let action: () -> Void
+    @ViewBuilder private let label: () -> Label
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    public init(
+        prominent: Bool,
+        height: CGFloat = 40,
+        action: @escaping () -> Void,
+        @ViewBuilder label: @escaping () -> Label
+    ) {
+        self.prominent = prominent
+        self.height = height
+        self.action = action
+        self.label = label
+    }
+
+    public var body: some View {
+        let content = HStack(spacing: 7) { label() }
+            .polarText(.heroButton)
+            .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+            .foregroundStyle(prominent ? PolarColors.onArtworkPillInk : PolarColors.onArtworkInk)
+            .frame(maxWidth: .infinity)
+            .frame(height: height)
+            .contentShape(Capsule())
+
+        if prominent {
+            heroButton(content)
+        } else {
+            // Always dark-pin secondary glass CTAs over hero artwork so Light Mode never washes out to mid-grey.
+            heroButton(content)
+                .environment(\.colorScheme, .dark)
+        }
+    }
+
+    @ViewBuilder
+    private func heroButton<C: View>(_ content: C) -> some View {
+        #if os(iOS)
+        if #available(iOS 26.0, *), !reduceTransparency {
+            Button(action: action) { content }
+                .buttonStyle(.plain)
+                .glassEffect(
+                    prominent
+                        ? .regular.tint(.white).interactive()
+                        : .regular.tint(polarOnArtworkGlassTint).interactive(),
+                    in: Capsule()
+                )
+        } else {
+            fallbackButton(content)
+        }
+        #else
+        fallbackButton(content)
+        #endif
+    }
+
+    private func fallbackButton<C: View>(_ content: C) -> some View {
+        Button(action: action) {
+            content.background {
+                if prominent {
+                    Capsule().fill(PolarColors.onArtworkPillLight)
+                } else if reduceTransparency {
+                    Capsule()
+                        .fill(Color(red: 28.0 / 255.0, green: 28.0 / 255.0, blue: 32.0 / 255.0, opacity: 0.94))
+                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.28), lineWidth: 1))
+                } else {
+                    Capsule()
+                        .fill(.ultraThinMaterial)
+                        .overlay(Capsule().fill(polarOnArtworkGlassTint))
+                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.22), lineWidth: 0.75))
+                }
+            }
+        }
+        .buttonStyle(PolarFallbackPressStyle(scale: 0.97, dimOpacity: 0.88))
+    }
+}
+
+/// Browse / filter glass chip (`11pt` radius, `44pt` minimum height) using iOS 26 Liquid Glass
+/// when available and frosted material fallback on iOS 17–18 / tvOS.
+public struct PolarGlassChip<Label: View>: View {
+    public let active: Bool
+    public let square: Bool
+    public let glassID: (String, Namespace.ID)?
+    public let action: () -> Void
+    @ViewBuilder private let label: () -> Label
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorScheme) private var colorScheme
+
+    public init(
+        active: Bool,
+        square: Bool = false,
+        glassID: (String, Namespace.ID)? = nil,
+        action: @escaping () -> Void,
+        @ViewBuilder label: @escaping () -> Label
+    ) {
+        self.active = active
+        self.square = square
+        self.glassID = glassID
+        self.action = action
+        self.label = label
+    }
+
+    public var body: some View {
+        let shape = RoundedRectangle(cornerRadius: PolarRadii.chip, style: .continuous)
+        let content = HStack(spacing: 5) { label() }
+            .polarText(.chip)
+            .foregroundStyle(PolarColors.ink)
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, square ? 0 : 15)
+            .frame(minWidth: square ? 44 : nil, minHeight: 44)
+            .contentShape(shape)
+
+        #if os(iOS)
+        if #available(iOS 26.0, *), !reduceTransparency {
+            Button(action: action) { content }
+                .buttonStyle(.plain)
+                .glassEffect(
+                    active
+                        ? .regular.tint(PolarColors.ink.opacity(0.22)).interactive()
+                        : .regular.interactive(),
+                    in: shape
+                )
+                .modifier(PolarGlassIdentityModifier(glassID: glassID))
+                .accessibilityAddTraits(active ? .isSelected : [])
+        } else {
+            fallbackChip(content, shape: shape)
+        }
+        #else
+        fallbackChip(content, shape: shape)
+        #endif
+    }
+
+    private func fallbackChip<C: View>(_ content: C, shape: RoundedRectangle) -> some View {
+        Button(action: action) {
+            content.background {
+                if reduceTransparency {
+                    shape.fill(active ? PolarColors.fill4 : PolarColors.surfaceElevated)
+                        .overlay(shape.strokeBorder(PolarColors.ink.opacity(active ? 0.55 : 0.24), lineWidth: 1))
+                } else {
+                    shape.fill(.ultraThinMaterial)
+                        .overlay(shape.fill(colorScheme == .dark ? Color.black.opacity(0.45) : Color.clear))
+                        .overlay(shape.fill(PolarColors.ink.opacity(active ? 0.22 : 0.08)))
+                        .overlay(shape.strokeBorder(PolarColors.ink.opacity(active ? 0.42 : 0.22), lineWidth: 0.75))
+                }
+            }
+        }
+        .buttonStyle(PolarFallbackPressStyle(scale: 0.96, dimOpacity: 0.85))
+        .accessibilityAddTraits(active ? .isSelected : [])
+    }
+}
+
+/// Groups sibling `PolarGlassChip` items into a native iOS 26 `GlassEffectContainer` for fluid morphing.
+public struct PolarGlassChipGroup<Content: View>: View {
+    public let spacing: CGFloat
+    @ViewBuilder private let content: () -> Content
+
+    public init(spacing: CGFloat = 8, @ViewBuilder content: @escaping () -> Content) {
+        self.spacing = spacing
+        self.content = content
+    }
+
+    public var body: some View {
+        #if os(iOS)
+        if #available(iOS 26.0, *) {
+            GlassEffectContainer(spacing: spacing) {
+                HStack(spacing: spacing) { content() }
+            }
+        } else {
+            HStack(spacing: spacing) { content() }
+        }
+        #else
+        HStack(spacing: spacing) { content() }
+        #endif
+    }
+}
+
+#if os(iOS)
+private struct PolarGlassIdentityModifier: ViewModifier {
+    let glassID: (String, Namespace.ID)?
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *), let glassID {
+            content.glassEffectID(glassID.0, in: glassID.1)
+        } else {
+            content
+        }
+    }
+}
+#endif
+
+private struct PolarFallbackPressStyle: ButtonStyle {
+    let scale: CGFloat
+    let dimOpacity: Double
+    @Environment(\.motionReduced) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(!reduceMotion && configuration.isPressed ? scale : 1.0)
+            .opacity(configuration.isPressed ? dimOpacity : 1.0)
+            .animation(reduceMotion ? nil : .spring(duration: 0.18, bounce: 0), value: configuration.isPressed)
+    }
+}
+
+// MARK: - Loading Skeletons
+
+/// Animated shimmer loading skeleton placeholder (`ink 0.08` base; static block when Reduce Motion is enabled).
 public struct PolarSkeleton: View {
     private let cornerRadius: CGFloat
     @State private var phase: CGFloat = -1
@@ -550,7 +1158,7 @@ public struct PolarSkeleton: View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         let highlight = colorScheme == .light ? Color.white.opacity(0.65) : Color.white.opacity(0.07)
         shape
-            .fill(PolarColors.surfaceElevated)
+            .fill(PolarColors.ink.opacity(0.08))
             .overlay {
                 if !reduceMotion {
                     GeometryReader { geo in
@@ -651,7 +1259,9 @@ public struct PolarCardGridSkeleton: View {
     }
 }
 
-/// Compact IMDb rating badge (always readable over artwork in both Light and Dark Mode).
+// MARK: - Rating Badge
+
+/// Compact IMDb / score rating badge (always readable over artwork in both Light and Dark Mode).
 public struct ImdbRatingBadge: View {
     private let rating: String
 
@@ -660,6 +1270,19 @@ public struct ImdbRatingBadge: View {
     }
 
     @Environment(\.polarCardStyle) private var style
+
+    /// Parses decimal (`"8.4"`) or percentage (`"86%"` → `8.6`) rating strings onto the 0–10 colour scale.
+    public static func parsedScore(_ raw: String) -> Double? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.hasSuffix("%") {
+            let numberPart = trimmed.dropLast().trimmingCharacters(in: .whitespaces)
+            guard let percent = Double(numberPart), percent.isFinite else { return nil }
+            return percent / 10.0
+        }
+        guard let value = Double(trimmed), value.isFinite else { return nil }
+        return value > 10.0 ? value / 10.0 : value
+    }
 
     /// The episode-ratings scale (`--rating-*`), for Settings → Color-Code Rating Badges.
     public static func scale(_ value: Double) -> (fill: Color, ink: Color) {
@@ -675,18 +1298,22 @@ public struct ImdbRatingBadge: View {
     }
 
     public var body: some View {
-        let colored = style.ratingColors ? Double(rating).map(Self.scale) : nil
+        let colored = style.ratingColors ? Self.parsedScore(rating).map(Self.scale) : nil
         HStack(spacing: 3) {
             Image(systemName: "star.fill")
-                .font(.polar(9, weight: .bold))
+                .font(.polar(9, weight: .bold, relativeTo: .caption2))
                 .foregroundStyle(colored?.ink ?? PolarColors.imdbGold)
             Text(rating)
                 .font(.polar(.caption2, weight: .bold).monospacedDigit())
                 .foregroundStyle(colored?.ink ?? PolarColors.onArtworkInk)
         }
+        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
         .padding(.horizontal, 6)
         .padding(.vertical, 3)
-        .background(colored?.fill ?? PolarColors.onArtworkScrim, in: RoundedRectangle(cornerRadius: PolarRadii.badge, style: .continuous))
+        .background(
+            colored?.fill ?? PolarColors.onArtworkScrim,
+            in: RoundedRectangle(cornerRadius: PolarRadii.badge, style: .continuous)
+        )
         .overlay(
             RoundedRectangle(cornerRadius: PolarRadii.badge, style: .continuous)
                 .strokeBorder(PolarColors.onArtworkHairline, lineWidth: 0.5)

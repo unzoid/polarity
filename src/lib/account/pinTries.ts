@@ -1,4 +1,5 @@
 /** Per-profile wrong PIN exponential backoff persisted in localStorage. */
+import { t } from "../i18n";
 import { count, isRecord, num, storedJson } from "../parse";
 
 export interface Tries { fails: number; until: number; }
@@ -44,6 +45,7 @@ export function clearTries(profileId: string) {
 }
 export function waitText(ms: number): string {
   const s = Math.ceil(ms / 1000);
-  const [n, unit] = s < 60 ? [s, "second"] : [Math.ceil(s / 60), "minute"];
-  return `Try again in ${n} ${unit}${n === 1 ? "" : "s"}.`;
+  return s < 60
+    ? t("profile.pin.tryAgainSeconds", { count: s })
+    : t("profile.pin.tryAgainMinutes", { count: Math.ceil(s / 60) });
 }

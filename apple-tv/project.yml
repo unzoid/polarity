@@ -5,6 +5,7 @@
 name: PolarityTV
 options:
   bundleIdPrefix: app.getpolar
+  developmentLanguage: en
   deploymentTarget:
     tvOS: "17.0"
   createIntermediateGroups: true
@@ -14,7 +15,7 @@ packages:
 settings:
   base:
     SWIFT_VERSION: "6.0"
-    MARKETING_VERSION: "0.24.0"
+    MARKETING_VERSION: "0.25.0"
     CURRENT_PROJECT_VERSION: "1"
     # Signing is the owner's: set DEVELOPMENT_TEAM in Xcode, or pass it to xcodebuild.
     CODE_SIGN_STYLE: Automatic
@@ -55,6 +56,33 @@ targets:
     info:
       path: Generated/Info.plist
       properties:
+        CFBundleDevelopmentRegion: en
+        CFBundleLocalizations:
+          - en
+          - ar
+          - de
+          - es
+          - fr
+          - it
+          - pt-BR
+          - nl
+          - pl
+          - ru
+          - tr
+          - sv
+          - da
+          - nb
+          - fi
+          - cs
+          - uk
+          - id
+          - th
+          - vi
+          - ja
+          - ko
+          - zh-Hans
+          - zh-Hant
+          - hi
         CFBundleDisplayName: Polarity
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)

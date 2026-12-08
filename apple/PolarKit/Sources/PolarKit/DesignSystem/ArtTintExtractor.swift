@@ -5,7 +5,7 @@ import UIKit
 
 /// Dominant ambient page colour extracted from a hero artwork:
 /// deep cinematic hue in dark mode (rejecting muddy browns/olives/puke-greens),
-/// soft pastel wash in light mode, and a crisp top-right radial glow matching Netflix iOS.
+/// soft pastel wash in light mode, and a subtle top-right radial glow.
 public struct ArtTint: Equatable, Sendable {
     public let darkRed: Double
     public let darkGreen: Double
@@ -66,7 +66,7 @@ public struct ArtTint: Equatable, Sendable {
     }()
 }
 
-/// Computes and caches Netflix-grade cinematic dominant ambient colours for artwork URLs,
+/// Computes and caches cinematic dominant ambient colours for artwork URLs,
 /// filtering out unflattering muddy browns, olives, chartreuses, beiges, and murky grays.
 public actor ArtTintExtractor {
     public static let shared = ArtTintExtractor()
@@ -99,6 +99,7 @@ public actor ArtTintExtractor {
         let height = 48
         let bytesPerRow = width * 4
         var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
 
         guard let ctx = CGContext(
             data: &pixels,
@@ -106,7 +107,7 @@ public actor ArtTintExtractor {
             height: height,
             bitsPerComponent: 8,
             bytesPerRow: bytesPerRow,
-            space: CGColorSpaceCreateDeviceRGB(),
+            space: colorSpace,
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
         ) else {
             return nil
@@ -240,7 +241,7 @@ public actor ArtTintExtractor {
             return .obsidianFallback
         }
 
-        // Pull 0°..<6° gently toward wine-crimson so dark OLED reds never drift brown.
+        // Pull 0°..<6° gently toward wine-crimson so dark reds never drift brown.
         let finalHue = bestHue < 6.0 ? (355.0 + bestHue * 0.5) : bestHue
         let intensity = min(1.0, max(0.35, bestShare * 14.0))
         let isAmber = finalHue >= 20.0 && finalHue < 54.0
@@ -287,18 +288,19 @@ public actor ArtTintExtractor {
     }
 }
 
-/// Netflix-calibrated directional top-right ambient color wash fading smoothly into true OLED `#000000`
-/// (or `#F4F4F6` in Light Mode), with optional seamless pull-to-refresh `overscroll` extension.
+/// Ambient hero colour wash fading smoothly into `PolarColors.canvas` (`#0A0A0A` dark / `#F4F4F6` light)
+/// using Polarity's calibrated multi-stop ramp (100% 0–14%, 88%@34%, 60%@56%, 35%@76%, 18%@88%, canvas@100%)
+/// over 78% of screen height (or an explicit `reach`), with a 0.9s crossfade respecting Reduce Motion.
 public struct ArtTintWashView: View {
     let tint: ArtTint?
-    /// How far down from the top of the screen the wash reaches before settling into pure canvas black.
-    let reach: CGFloat
+    /// Optional explicit vertical reach; when `nil`, automatically spans 78% of container/screen height.
+    let reach: CGFloat?
     /// Extra seamless top bleed above `y = 0` so pull-to-refresh never shows a flat color seam.
     let overscroll: CGFloat
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.motionReduced) private var reduceMotion
 
-    public init(tint: ArtTint?, reach: CGFloat = 740, overscroll: CGFloat = 0) {
+    public init(tint: ArtTint?, reach: CGFloat? = nil, overscroll: CGFloat = 0) {
         self.tint = tint
         self.reach = reach
         self.overscroll = overscroll
@@ -309,12 +311,33 @@ public struct ArtTintWashView: View {
         let isLight = colorScheme == .light
         let base = resolved.color(for: colorScheme)
         let glow = isLight ? base : resolved.glowColor
-        let totalHeight = max(1, reach + overscroll)
-        let topFrac = Double(overscroll / totalHeight)
-        let span = max(0.001, 1.0 - topFrac)
 
+        Group {
+            if let explicitReach = reach {
+                let totalHeight = max(1, explicitReach + overscroll)
+                washLayers(base: base, glow: glow, isLight: isLight, washHeight: totalHeight)
+                    .frame(height: totalHeight)
+            } else {
+                GeometryReader { geo in
+                    let washHeight = max(1, geo.size.height * 0.78 + overscroll)
+                    ZStack(alignment: .top) {
+                        PolarColors.canvas
+                        washLayers(base: base, glow: glow, isLight: isLight, washHeight: washHeight)
+                            .frame(height: washHeight)
+                    }
+                }
+            }
+        }
+        .animation(reduceMotion ? PolarMotion.reduced : .easeInOut(duration: 0.9), value: tint)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private func washLayers(base: Color, glow: Color, isLight: Bool, washHeight: CGFloat) -> some View {
+        let topFrac = Double(max(0, overscroll) / max(1, washHeight))
+        let span = max(0.001, 1.0 - topFrac)
         func loc(_ t: Double) -> Double {
-            topFrac + t * span
+            min(1.0, max(0.0, topFrac + t * span))
         }
 
         return GeometryReader { geo in
@@ -324,12 +347,11 @@ public struct ArtTintWashView: View {
                 LinearGradient(
                     stops: [
                         .init(color: base, location: 0.0),
-                        .init(color: base, location: loc(0.00)),
-                        .init(color: base.opacity(0.96), location: loc(0.15)),
-                        .init(color: base.opacity(0.84), location: loc(0.32)),
-                        .init(color: base.opacity(0.64), location: loc(0.50)),
-                        .init(color: base.opacity(0.40), location: loc(0.68)),
-                        .init(color: base.opacity(0.16), location: loc(0.84)),
+                        .init(color: base, location: loc(0.14)),
+                        .init(color: base.opacity(0.88), location: loc(0.34)),
+                        .init(color: base.opacity(0.60), location: loc(0.56)),
+                        .init(color: base.opacity(0.35), location: loc(0.76)),
+                        .init(color: base.opacity(0.18), location: loc(0.88)),
                         .init(color: base.opacity(0.0), location: 1.0),
                     ],
                     startPoint: .top,
@@ -338,22 +360,18 @@ public struct ArtTintWashView: View {
 
                 RadialGradient(
                     stops: [
-                        .init(color: glow.opacity(isLight ? 0.42 : 0.95), location: 0.00),
-                        .init(color: glow.opacity(isLight ? 0.28 : 0.70), location: 0.25),
-                        .init(color: glow.opacity(isLight ? 0.14 : 0.38), location: 0.50),
-                        .init(color: glow.opacity(isLight ? 0.05 : 0.15), location: 0.75),
+                        .init(color: glow.opacity(isLight ? 0.24 : 0.85), location: 0.00),
+                        .init(color: glow.opacity(isLight ? 0.14 : 0.58), location: 0.28),
+                        .init(color: glow.opacity(isLight ? 0.06 : 0.28), location: 0.56),
+                        .init(color: glow.opacity(isLight ? 0.02 : 0.10), location: 0.80),
                         .init(color: glow.opacity(0.0), location: 1.00),
                     ],
                     center: UnitPoint(x: 1.0, y: topFrac),
                     startRadius: 0,
-                    endRadius: min(geo.size.width * 0.88, 380)
+                    endRadius: min(geo.size.width * 0.88, max(380, geo.size.width * 0.56))
                 )
                 .blendMode(isLight ? .normal : .screen)
             }
         }
-        .frame(height: totalHeight)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.85), value: tint)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
     }
 }

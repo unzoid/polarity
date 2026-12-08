@@ -88,7 +88,7 @@
 .dk-cw-pin-badge {
   position: absolute;
   top: 8px;
-  left: 8px;
+  inset-inline-start: 8px;
   z-index: 3;
   display: grid;
   place-items: center;
@@ -134,4 +134,8 @@
   :root:not([data-reduce-motion="off"]) :is(.dk-cw-sort-btn, .toast[data-kind="continue-dismissed"] .toast-action) {
     transition: none;
   }
+}
+
+:root[dir="rtl"] .dk-cw-sort-btn {
+  letter-spacing: 0;
 }

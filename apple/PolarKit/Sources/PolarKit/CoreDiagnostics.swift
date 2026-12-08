@@ -53,11 +53,44 @@ public enum CoreDiagnostics {
     private static let bareIPv6Regex = try! NSRegularExpression(
         pattern: #"(?<![A-Za-z0-9_:])((?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f:.]{0,15}(?:%[0-9A-Za-z._-]+)?)(?![A-Za-z0-9_:])"#
     )
+    private static let bearerRegex = try! NSRegularExpression(
+        pattern: #"(?i)\b(Bearer|Token)\s+[A-Za-z0-9._~+/=-]{8,}"#
+    )
+    private static let jwtRegex = try! NSRegularExpression(
+        pattern: #"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?![A-Za-z0-9_-])"#
+    )
+    private static let headerSecretRegex = try! NSRegularExpression(
+        pattern: #"(?i)\b(api[_-]?key|x-api-key|access[_-]?token|refresh[_-]?token|client[_-]?secret|authorization)\s*([:=])\s*(?:Bearer\s+)?[^\s"',;)\]}>]+"#
+    )
+
+    private static let coreErrorWrapperRegex = try! NSRegularExpression(
+        pattern: #"^(?:PolarFFI\.)?CoreError\.(?:Network|Unsupported|Storage)\(message:\s*"((?:[^"\\]|\\.)*)"\)$"#,
+        options: [.dotMatchesLineSeparators]
+    )
+
+    /// Unwraps UniFFI's `PolarFFI.CoreError.<Case>(message: "...")` reflection string into the inner message.
+    private static func unwrapCoreErrorMessage(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed == "PolarFFI.CoreError.NotFound" || trimmed == "CoreError.NotFound" {
+            return "Not found."
+        }
+        let range = NSRange(trimmed.startIndex..<trimmed.endIndex, in: trimmed)
+        guard let match = coreErrorWrapperRegex.firstMatch(in: trimmed, range: range),
+              match.numberOfRanges >= 2,
+              let innerRange = Range(match.range(at: 1), in: trimmed) else {
+            return raw
+        }
+        let inner = String(trimmed[innerRange])
+            .replacingOccurrences(of: #"\""#, with: "\"")
+            .replacingOccurrences(of: #"\\"#, with: "\\")
+            .replacingOccurrences(of: #"\n"#, with: "\n")
+        return inner.isEmpty ? "Something went wrong." : inner
+    }
 
     /// Strips local paths, home directories, email addresses, URL credentials/tokens, and
     /// private/loopback/link-local/ULA IPv4 & IPv6 addresses across the full input string.
     public static func redact(_ input: String, extraPaths: [String] = []) -> String {
-        var text = input
+        var text = unwrapCoreErrorMessage(input)
         for path in extraPaths where !path.isEmpty {
             text = text.replacingOccurrences(of: path, with: "[redacted-path]")
         }
@@ -109,6 +142,23 @@ public enum CoreDiagnostics {
                   isNonPublicIPv4(octets.0, octets.1, octets.2, octets.3)
             else { return nil }
             return "[redacted]"
+        }
+
+        // 7. Redact inline auth headers / secret key=value pairs outside URLs.
+        text = replaceMatches(in: text, regex: headerSecretRegex) { _, groups in
+            guard groups.count >= 2 else { return "[redacted]" }
+            return "\(groups[0])\(groups[1])[redacted]"
+        }
+
+        // 8. Redact standalone `Bearer <token>` / `Token <token>` credentials.
+        text = replaceMatches(in: text, regex: bearerRegex) { _, groups in
+            let scheme = groups.first ?? "Bearer"
+            return "\(scheme) [redacted]"
+        }
+
+        // 9. Redact raw JWTs (`eyJ... . ... . ...`) anywhere in the string.
+        text = replaceMatches(in: text, regex: jwtRegex) { _, _ in
+            "[redacted]"
         }
 
         return text
@@ -178,7 +228,7 @@ public enum CoreDiagnostics {
 
     /// Returns `true` when `rawHost` is localhost, a local/internal domain, cloud metadata host,
     /// single-label name, or any private/loopback/link-local/ULA/CGNAT/reserved IPv4 or IPv6 address.
-    internal static func isNonPublicHost(_ rawHost: String) -> Bool {
+    public static func isNonPublicHost(_ rawHost: String) -> Bool {
         let trimmed = rawHost.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return true }
         let wasBracketed = trimmed.hasPrefix("[") || trimmed.hasSuffix("]")
@@ -317,19 +367,14 @@ public struct CoreSmokeSnapshot: Sendable, Equatable {
     public let storageProblem: String?
     public let libmpv: LibmpvProbeResult
 
+    /// Collects diagnostics from an already-open `PolarClient` without instantiating a second database handle.
     public static func collect(
-        dataDirectory: URL,
-        secrets: (any KeychainStore)? = nil,
+        client: PolarClient,
+        extraRedactionPaths: [String] = [],
         bundle: Bundle = .main
-    ) throws -> CoreSmokeSnapshot {
+    ) -> CoreSmokeSnapshot {
         let info = coreInfo()
         let options = playerOptions()
-        let paths = ClientPaths(
-            dataDir: dataDirectory.path,
-            cacheDir: dataDirectory.appendingPathComponent("cache", isDirectory: true).path,
-            downloadsDir: dataDirectory.appendingPathComponent("downloads", isDirectory: true).path
-        )
-        let client = try PolarClient(paths: paths, secrets: secrets, events: nil)
         let indexSource = client.indexSource()
         let shelfCount = client.homeShelves().count
         let secretsPlace: String = switch client.secretsPlace() {
@@ -338,7 +383,7 @@ public struct CoreSmokeSnapshot: Sendable, Equatable {
         case .unreadable: "Unreadable"
         }
         let storageProblem = client.storageProblem().map {
-            CoreDiagnostics.redact($0, extraPaths: [paths.dataDir, paths.cacheDir, paths.downloadsDir])
+            CoreDiagnostics.redact($0, extraPaths: extraRedactionPaths)
         }
         let libmpv = LibmpvProbe.probe(bundle: bundle)
         return CoreSmokeSnapshot(
@@ -354,36 +399,107 @@ public struct CoreSmokeSnapshot: Sendable, Equatable {
             libmpv: libmpv
         )
     }
+
+    /// Collects runtime metadata without touching storage (used when no live `PolarClient` is available).
+    public static func collectWithoutClient(bundle: Bundle = .main) -> CoreSmokeSnapshot {
+        let info = coreInfo()
+        let options = playerOptions()
+        let libmpv = LibmpvProbe.probe(bundle: bundle)
+        return CoreSmokeSnapshot(
+            version: info.version,
+            targetOS: info.targetOs,
+            targetArch: info.targetArch,
+            crates: info.crates,
+            indexSource: "Unavailable",
+            playerOptionCount: options.count,
+            shelfCount: 0,
+            secretsPlace: "Unavailable",
+            storageProblem: nil,
+            libmpv: libmpv
+        )
+    }
+
+    public static func collect(
+        dataDirectory: URL,
+        secrets: (any KeychainStore)? = nil,
+        bundle: Bundle = .main
+    ) throws -> CoreSmokeSnapshot {
+        let paths = ClientPaths(
+            dataDir: dataDirectory.path,
+            cacheDir: dataDirectory.appendingPathComponent("cache", isDirectory: true).path,
+            downloadsDir: dataDirectory.appendingPathComponent("downloads", isDirectory: true).path
+        )
+        let client = try PolarClient(paths: paths, secrets: secrets, events: nil)
+        return collect(
+            client: client,
+            extraRedactionPaths: [paths.dataDir, paths.cacheDir, paths.downloadsDir],
+            bundle: bundle
+        )
+    }
 }
 
-/// Observable diagnostics state backing the Phase 0/1 smoke view.
+/// Observable diagnostics state backing the Diagnostics / Smoke view.
 @Observable
 @MainActor
 public final class SmokeDiagnostics {
     public private(set) var snapshot: CoreSmokeSnapshot?
     public private(set) var loadError: String?
+    public private(set) var isLoading: Bool = false
     public var lastDeepLink: URL?
 
-    public init() {}
+    private static weak var sharedClient: PolarClient?
+    private weak var boundClient: PolarClient?
+    private var refreshTask: Task<Void, Never>?
 
-    public func refresh(bundle: Bundle = .main) {
-        do {
-            let support = try FileManager.default.url(
-                for: .applicationSupportDirectory,
-                in: .userDomainMask,
-                appropriateFor: nil,
-                create: true
-            )
-            let dataDir = support.appendingPathComponent("Polarity", isDirectory: true)
-            snapshot = try CoreSmokeSnapshot.collect(
-                dataDirectory: dataDir,
-                secrets: KeychainSecretStore(),
-                bundle: bundle
-            )
-            loadError = nil
-        } catch {
-            snapshot = nil
-            loadError = CoreDiagnostics.redact(error.localizedDescription)
+    public init(client: PolarClient? = nil) {
+        self.boundClient = client
+    }
+
+    /// Registers the active app `PolarClient` weakly so `SmokeDiagnostics` never opens a duplicate
+    /// SQLite / `DownloadManager` instance against the live sandbox directory.
+    internal static func registerSharedClient(_ client: PolarClient?) {
+        sharedClient = client
+    }
+
+    public func bind(client: PolarClient?) {
+        boundClient = client
+    }
+
+    /// Collects diagnostics off `@MainActor` using the provided or active `PolarClient`.
+    public func refresh(client: PolarClient? = nil, bundle: Bundle = .main) {
+        if let client {
+            boundClient = client
         }
+        let targetClient = client ?? boundClient ?? Self.sharedClient
+        let bundleURL = bundle.bundleURL
+        let extraPaths: [String] = (try? PolarClient.defaultPaths()).map {
+            [$0.dataDir, $0.cacheDir, $0.downloadsDir]
+        } ?? []
+
+        refreshTask?.cancel()
+        isLoading = true
+        refreshTask = Task { @MainActor [weak self] in
+            let collected = await Task.detached(priority: .userInitiated) {
+                let resolvedBundle = Bundle(url: bundleURL) ?? .main
+                if let targetClient {
+                    return CoreSmokeSnapshot.collect(
+                        client: targetClient,
+                        extraRedactionPaths: extraPaths,
+                        bundle: resolvedBundle
+                    )
+                }
+                return CoreSmokeSnapshot.collectWithoutClient(bundle: resolvedBundle)
+            }.value
+            guard let self, !Task.isCancelled else { return }
+            self.snapshot = collected
+            self.loadError = nil
+            self.isLoading = false
+        }
+    }
+
+    /// Async variant of `refresh(client:bundle:)` for callers that want to await completion.
+    public func refreshAsync(client: PolarClient? = nil, bundle: Bundle = .main) async {
+        refresh(client: client, bundle: bundle)
+        await refreshTask?.value
     }
 }

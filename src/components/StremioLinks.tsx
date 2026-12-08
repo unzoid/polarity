@@ -3,6 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { linkHasKey } from "../lib/account";
 import { api } from "../lib/api";
 import { clearLinkNote, confirmAddon, dismissAddonOffer, showLinkNote, useAddonOffer, useLinkNote, type AddonOffer } from "../lib/deepLink";
+import { useT } from "../lib/i18n";
 import { keys } from "../lib/net";
 import { useLayer, usePresence } from "../lib/ui";
 import { useKeyGate } from "./settings/KeyWarning";
@@ -23,6 +24,7 @@ export function StremioLinks({ tv }: { tv: boolean }) {
 }
 
 function OfferCard({ offer }: { offer: AddonOffer }) {
+  const t = useT();
   const qc = useQueryClient();
   const gate = useKeyGate();
   const root = useRef<HTMLDivElement>(null);
@@ -31,31 +33,31 @@ function OfferCard({ offer }: { offer: AddonOffer }) {
   const asking = offer.step === "confirm";
   useEffect(() => {
     if (!asking) return;
-    const t = setTimeout(() => setArmed(true), INSTALL_ARM_MS);
-    return () => clearTimeout(t);
+    const timer = setTimeout(() => setArmed(true), INSTALL_ARM_MS);
+    return () => clearTimeout(timer);
   }, [asking]);
   const install = () =>
     void confirmAddon(offer.id, { preview: api.previewAddon, install: api.installAddon }).then((name) => {
       if (!name) return;
       void qc.invalidateQueries({ queryKey: keys.addons });
       void qc.invalidateQueries({ queryKey: keys.streamsAll });
-      showLinkNote(`${name} is installed.`);
+      showLinkNote(t("common.addonOffer.installed", { name }));
     });
-  const title = offer.step === "error" ? "Couldn't read this add-on" : offer.step === "loading" ? "Reading the add-on…" : `Install ${offer.name}?`;
+  const title = offer.step === "error" ? t("common.addonOffer.readError") : offer.step === "loading" ? t("common.addonOffer.reading") : t("common.addonOffer.installConfirm", { name: offer.name });
   return (
     <div className="party-link-confirm" role="dialog" aria-modal="true" aria-labelledby="addon-offer-title" ref={root} tabIndex={-1} data-layer data-nav-scope data-testid="addon-offer">
       <div className="party-link-card">
         <h2 id="addon-offer-title" className="t-title2">{title}</h2>
         {(offer.step === "confirm" || offer.step === "installing") && offer.description && <p className="t-callout">{offer.description}</p>}
         {offer.step === "error" && <p className="t-callout" role="alert">{offer.error}</p>}
-        <p className="t-callout">A link asks to install this add-on. Add-ons are made by others: install only the ones you trust.</p>
+        <p className="t-callout">{t("common.addonOffer.trustNotice")}</p>
         <p className="party-link-url" data-testid="addon-offer-url">{offer.manifestUrl}</p>
         {gate.warning}
         <div className="player-status-actions">
-          <Button variant="glass" onClick={dismissAddonOffer} autoFocus>{offer.step === "error" ? "Close" : "Cancel"}</Button>
+          <Button variant="glass" onClick={dismissAddonOffer} autoFocus>{offer.step === "error" ? t("common.close") : t("common.cancel")}</Button>
           {offer.step !== "error" && (
             <Button variant="primary" onClick={() => gate.guard(linkHasKey(offer.manifestUrl) ? "link" : null, install)} disabled={!asking || !armed}>
-              {offer.step === "installing" ? "Installing…" : "Install"}
+              {offer.step === "installing" ? t("common.addonOffer.installing") : t("common.addonOffer.install")}
             </Button>
           )}
         </div>

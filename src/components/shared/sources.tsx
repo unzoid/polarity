@@ -6,6 +6,7 @@ import { createTooltipController, Tooltip, TooltipArrow, TooltipContent, Tooltip
 import { useTvMode } from "../../tv/tvMode";
 import { errorMessage } from "../../lib/errors";
 import { runtimeSeconds } from "../../lib/format";
+import { t, useLocale, useT } from "../../lib/i18n";
 import { titleOfVideo } from "../../lib/library";
 import { refreshStreams, useMeta, usePartialStreams, useStreams } from "../../lib/net";
 import {
@@ -57,6 +58,7 @@ export function useSourcesController({
   scrollRef?: RefObject<HTMLDivElement | null>;
   paginate?: boolean;
 }) {
+  const tr = useT();
   const qc = useQueryClient();
   const whole = useStreams(type, videoId);
   const partial = usePartialStreams(type, videoId);
@@ -179,12 +181,12 @@ export function useSourcesController({
         if (!hasWrongTitle && f.wrongTitle(s)) hasWrongTitle = true;
         if (hasOtherEp && hasWrongTitle) break;
       }
-      otherHeading = hasOtherEp && hasWrongTitle ? "Other Episodes & Titles" : hasWrongTitle ? "Other Titles" : "Other Episodes";
+      otherHeading = hasOtherEp && hasWrongTitle ? tr("player.sources.otherEpisodesAndTitles") : hasWrongTitle ? tr("player.sources.otherTitles") : tr("player.sources.otherEpisodes");
     }
 
     const bestSummary = showBest && best ? featuredMatchSummary(f.match(best)) : null;
     return { best, showBest, bestSummary, visibleRest, visibleFlat, visibleOthers, visibleOtherEpisodes, otherHeading };
-  }, [f.view, f.matched, f.otherEpisodes, f.match, f.wrongTitle, grouped, pickAt, visible, virtualize]);
+  }, [f.view, f.matched, f.otherEpisodes, f.match, f.wrongTitle, grouped, pickAt, visible, virtualize, tr]);
 
   const loadMore = useCallback(() => setVisible((n) => Math.min(totalCount, n + SOURCES_STEP)), [totalCount]);
 
@@ -200,21 +202,21 @@ export function sourcesEmptyInfo(
   ctrl: SourcesController, tv: boolean, iconSize: number, showSettings: (page: PageId) => void,
 ): { message: string; actions: { label: string; icon: ReactNode; muted?: boolean; onClick: () => void }[] } | null {
   const { data, isError, error, hidden, retry: onRetry } = ctrl;
-  const retry = { label: "Try Again", icon: <Reset size={iconSize} />, onClick: onRetry };
-  const addons = (muted = false) => ({ label: "Manage Add-ons", icon: <Puzzle size={iconSize} />, muted, onClick: () => showSettings("addons") });
-  if (isError) return { message: `Couldn't load sources: ${errorMessage(error)}`, actions: [retry] };
+  const retry = { label: t("common.tryAgain"), icon: <Reset size={iconSize} />, onClick: onRetry };
+  const addons = (muted = false) => ({ label: t("player.sources.manageAddons"), icon: <Puzzle size={iconSize} />, muted, onClick: () => showSettings("addons") });
+  if (isError) return { message: t("player.sources.loadFailed", { error: errorMessage(error) }), actions: [retry] };
   if (!data || data.streams.length) return null;
   if (hidden) {
     return {
-      message: `All ${hidden} sources are hidden by your source filters.`,
-      actions: [{ label: "Source Filters", icon: <Filters size={iconSize} />, onClick: () => showSettings("sources") }],
+      message: t("player.sources.allHidden", { count: hidden }),
+      actions: [{ label: t("player.sources.filtersTitle"), icon: <Filters size={iconSize} />, onClick: () => showSettings("sources") }],
     };
   }
   if (data.failed.length > 0) {
-    return { message: "Your add-ons didn't respond in time.", actions: tv ? [retry] : [retry, addons(true)] };
+    return { message: t("player.sources.addonsTimedOut"), actions: tv ? [retry] : [retry, addons(true)] };
   }
   return {
-    message: tv ? "No sources found. Manage stream add-ons in desktop mode, or try again." : "No sources found.",
+    message: tv ? t("player.sources.noneFoundTv") : t("player.sources.noneFound"),
     actions: tv ? [retry] : [retry, addons(true)],
   };
 }
@@ -271,16 +273,19 @@ export const SharedStreamRow = memo(function SharedStreamRow({
   onMenu?: (s: RankedStream, anchor: HTMLElement) => void;
   infoTip?: InfoTipController;
 }) {
+  const tr = useT();
+  const { locale } = useLocale();
   const overlay = variant === "overlay";
-  const { row, badges } = useMemo(() => ({ row: sourceRow(s), badges: sourceBadges(s) }), [s]);
+  const { row, badges } = useMemo(() => ({ row: sourceRow(s), badges: sourceBadges(s) }), [s, locale]);
   const unplayable = !!s.stream.infoHash && !torrentsPlayHere;
   const isReady = !unplayable && readiness?.state === "ready";
-  const note = unplayable ? { short: "Can't play on this device", long: NO_TORRENT_ENGINE } : readiness && readinessNote(readiness);
+  const note = unplayable ? { short: tr("player.sources.cantPlayHere"), long: NO_TORRENT_ENGINE } : readiness && readinessNote(readiness);
   const release = s.stream.title ?? s.stream.description;
   const titleAttr = note?.long ? (release ? `${note.long}\n${release}` : note.long) : release || undefined;
   const readyAttr = isReady ? ("yes" as const) : unplayable || readiness?.state === "notReady" ? ("no" as const) : undefined;
   const ref = useRef<HTMLButtonElement>(null);
-  const detail = [current ? "Playing" : note?.short, row.detail].filter(Boolean).join(" · ");
+  const playingLabel = tr("player.sources.playing");
+  const detail = [current ? playingLabel : note?.short, row.detail].filter(Boolean).join(" · ");
   const tagClass = overlay ? "ph-src-tag" : "badge";
 
   const inner = (
@@ -293,13 +298,13 @@ export const SharedStreamRow = memo(function SharedStreamRow({
           <span className={overlay ? "ph-src-name" : "stream-title"}>{row.title}</span>
           {badges.map((b) => <span key={b.key} className={tagClass} data-kind={b.kind}>{b.label}</span>)}
           {s.quality.lowQualitySource && <span className={`${tagClass} ${overlay ? "ph-src-tag-bad" : "badge-bad"}`}>CAM</span>}
-          {s.stream.infoHash && <span className={tagClass}>Torrent</span>}
+          {s.stream.infoHash && <span className={tagClass}>{tr("player.sources.torrentBadge")}</span>}
         </span>
         {overlay ? (
           detail && <span className="ph-src-detail">{detail}</span>
         ) : (
           <span className="stream-sub t-caption">
-            {current ? "Playing · " : note ? `${note.short} · ` : ""}
+            {current ? `${playingLabel} · ` : note ? `${note.short} · ` : ""}
             {row.detail}
           </span>
         )}
@@ -317,13 +322,14 @@ export const SharedStreamRow = memo(function SharedStreamRow({
     onInfo(s, e.currentTarget);
   }, [onInfo, s]);
 
+  const sourceInfoLabel = tr("player.sources.infoAria");
   const infoBtn = useMemo(
     () => (
-      <button className="stream-info" aria-label="Source info" onClick={handleInfoClick}>
+      <button className="stream-info" aria-label={sourceInfoLabel} onClick={handleInfoClick}>
         <Info size={18} />
       </button>
     ),
-    [handleInfoClick],
+    [handleInfoClick, sourceInfoLabel],
   );
 
   if (overlay || onMenu) {
@@ -348,7 +354,7 @@ export const SharedStreamRow = memo(function SharedStreamRow({
       >
         {inner}
       </button>
-      {infoTip ? <TooltipTrigger controller={infoTip} payload="Source info" render={infoBtn} /> : infoBtn}
+      {infoTip ? <TooltipTrigger controller={infoTip} payload={sourceInfoLabel} render={infoBtn} /> : infoBtn}
     </div>
   );
 });
@@ -451,6 +457,7 @@ export function StreamResultsBody({
   emptyNoMatch: ReactNode;
   renderMore: (remaining: number, loadMore: () => void) => ReactNode;
 }) {
+  const tr = useT();
   const tvMode = useTvMode();
   const [infoTip] = useState(() => createTooltipController<string>());
   const rowInfoTip = variant === "list" && !onMenu && !tvMode ? infoTip : undefined;
@@ -467,16 +474,16 @@ export function StreamResultsBody({
       out.push({ kind: "row", key: streamRowKey(s, occ), s, lookupKey, featured, matchSummary });
     };
     if (ctrl.showBest && ctrl.best) {
-      out.push({ kind: "kicker", key: "kicker:best", text: "Best Match" });
+      out.push({ kind: "kicker", key: "kicker:best", text: tr("player.sources.sortBest") });
       pushRow(ctrl.best, true, ctrl.bestSummary);
-      if (ctrl.visibleRest.length > 0) out.push({ kind: "kicker", key: "kicker:more", text: "More Sources" });
+      if (ctrl.visibleRest.length > 0) out.push({ kind: "kicker", key: "kicker:more", text: tr("player.sources.moreSources") });
       for (let i = 0; i < ctrl.visibleRest.length; i++) pushRow(ctrl.visibleRest[i]);
     }
     if (!ctrl.grouped) {
       for (let i = 0; i < ctrl.visibleFlat.length; i++) pushRow(ctrl.visibleFlat[i]);
     }
     if (ctrl.visibleOthers.length > 0) {
-      out.push({ kind: "kicker", key: "kicker:other", text: "Other Sources" });
+      out.push({ kind: "kicker", key: "kicker:other", text: tr("player.sources.otherSources") });
       for (let i = 0; i < ctrl.visibleOthers.length; i++) pushRow(ctrl.visibleOthers[i]);
     }
     if (ctrl.visibleOtherEpisodes.length > 0) {
@@ -484,7 +491,7 @@ export function StreamResultsBody({
       for (let i = 0; i < ctrl.visibleOtherEpisodes.length; i++) pushRow(ctrl.visibleOtherEpisodes[i]);
     }
     return out;
-  }, [ctrl.showBest, ctrl.best, ctrl.bestSummary, ctrl.visibleRest, ctrl.grouped, ctrl.visibleFlat, ctrl.visibleOthers, ctrl.visibleOtherEpisodes, ctrl.otherHeading]);
+  }, [ctrl.showBest, ctrl.best, ctrl.bestSummary, ctrl.visibleRest, ctrl.grouped, ctrl.visibleFlat, ctrl.visibleOthers, ctrl.visibleOtherEpisodes, ctrl.otherHeading, tr]);
 
   const win = useSourcesWindow(vlistRef, ctrl.scrollRef, flatItems.length, ctrl.virtualize, variant === "overlay" ? 60 : 64);
   const shownItems = win.active ? flatItems.slice(win.start, win.end) : flatItems;
@@ -525,13 +532,13 @@ export function StreamResultsBody({
         {!!ctrl.data?.waiting?.length && (
           <p className={statusClass} role="status">
             <span className="stream-status-dot" aria-hidden />
-            <span>Asking {ctrl.data.waiting.join(", ")}…</span>
+            <span>{tr("player.sources.askingAddons", { addons: ctrl.data.waiting.join(", ") })}</span>
           </p>
         )}
-        {ctrl.hidden > 0 && <p className={noteClass}>{ctrl.hidden} more hidden by Settings → Sources</p>}
+        {ctrl.hidden > 0 && <p className={noteClass}>{tr("player.sources.moreHiddenBySettings", { count: ctrl.hidden })}</p>}
         {!!ctrl.data?.failed.length && (
           <p className={noteClass}>
-            <AlertCircle size={12} /> No response from {ctrl.data.failed.join(", ")}
+            <AlertCircle size={12} /> {tr("player.sources.noResponseFrom", { addons: ctrl.data.failed.join(", ") })}
           </p>
         )}
       </div>

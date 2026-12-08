@@ -1,4 +1,5 @@
 import type { ComponentPropsWithRef } from "react";
+import { useT } from "../lib/i18n";
 import { ChevronLeft } from "./icons";
 import { Tip } from "./ui/Tooltip";
 
@@ -11,9 +12,11 @@ type BackButtonProps = Omit<ComponentPropsWithRef<"button">, "children" | "aria-
  * class: `navbar-back` (slides in and out), `player-back` (a shadow to read on the video).
  */
 export function BackButton({ className, disabled, ...rest }: BackButtonProps) {
+  const t = useT();
+  const label = t("nav.back");
   return (
-    <Tip content="Back" shortcut="Esc" side="bottom" disabled={disabled}>
-      <button className={className ? `back-button pressable ${className}` : "back-button pressable"} aria-label="Back" disabled={disabled} {...rest}>
+    <Tip content={label} shortcut="Esc" side="bottom" disabled={disabled}>
+      <button className={className ? `back-button pressable ${className}` : "back-button pressable"} aria-label={label} disabled={disabled} {...rest}>
         <ChevronLeft size={22} strokeWidth={2.25} />
       </button>
     </Tip>

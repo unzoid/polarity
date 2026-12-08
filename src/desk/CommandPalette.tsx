@@ -50,6 +50,7 @@ import {
   type PaletteScope,
 } from "../lib/commands/palette";
 import { localStream, useDownloads, usePlaylists } from "../lib/library";
+import { useT } from "../lib/i18n";
 import { closePickForMe, openPickForMe } from "../lib/library/picker";
 import { canOpenFiles, setOpenFilesOpen } from "../lib/localFiles";
 import { useContinueWatching, useLibrary, useSettings, useUpdateSettings } from "../lib/net";
@@ -179,6 +180,7 @@ function CommandPaletteContent({
   onSearch: () => void;
   onShortcuts?: () => void;
 }) {
+  const t = useT();
   const { stack, navigate, tab, backTo } = useRouter();
   const { data: continueWatching } = useContinueWatching();
   const { data: library } = useLibrary();
@@ -205,7 +207,7 @@ function CommandPaletteContent({
       toggleTv: bindings.toggleTv[0] ? comboLabel(bindings.toggleTv[0]) : undefined,
       openFile: bindings.openFile[0] ? comboLabel(bindings.openFile[0]) : undefined,
     }),
-    [bindings.search, bindings.toggleTv, bindings.openFile],
+    [bindings.search, bindings.toggleTv, bindings.openFile, t],
   );
 
   const commands = useMemo(
@@ -222,12 +224,12 @@ function CommandPaletteContent({
         canOpenFiles,
         shortcuts,
       }),
-    [continueWatching, library, playlists, downloads, playQueue, settings, prefs, shortcuts],
+    [continueWatching, library, playlists, downloads, playQueue, settings, prefs, shortcuts, t],
   );
 
   const { flat, sections } = useMemo(
     () => queryPaletteCommands(commands, query, scope, recentIds),
-    [commands, query, scope, recentIds],
+    [commands, query, scope, recentIds, t],
   );
 
   const safeIndex = flat.length > 0 ? Math.min(activeIndex, flat.length - 1) : -1;
@@ -404,7 +406,7 @@ function CommandPaletteContent({
         className="dk-cmd-panel"
         role="dialog"
         aria-modal="true"
-        aria-label="Command palette"
+        aria-label={t("nav.palette.title")}
         tabIndex={-1}
         onKeyDown={handleKeyDown}
       >
@@ -419,11 +421,11 @@ function CommandPaletteContent({
             aria-controls="dk-cmd-listbox"
             aria-activedescendant={activeDescendant}
             aria-autocomplete="list"
-            aria-label="Search commands, titles, and settings"
+            aria-label={t("nav.palette.searchAria")}
             autoComplete="off"
             autoCorrect="off"
             spellCheck={false}
-            placeholder="Jump to a title, page, setting, or action…"
+            placeholder={t("nav.palette.placeholder")}
             value={query}
             onChange={(e) => {
               navModeRef.current = "keyboard";
@@ -435,7 +437,7 @@ function CommandPaletteContent({
             <button
               type="button"
               className="dk-cmd-clear"
-              aria-label="Clear search"
+              aria-label={t("nav.palette.clearSearch")}
               onPointerDown={(e) => e.preventDefault()}
               onClick={() => {
                 setQuery("");
@@ -451,7 +453,7 @@ function CommandPaletteContent({
         </div>
 
         <div className="dk-cmd-scopes">
-          <div className="dk-cmd-scope-list" role="tablist" aria-label="Filter scope">
+          <div className="dk-cmd-scope-list" role="tablist" aria-label={t("nav.palette.filterScope")}>
             {PALETTE_SCOPES.map((s) => (
               <button
                 key={s.id}
@@ -479,11 +481,11 @@ function CommandPaletteContent({
           id="dk-cmd-listbox"
           className="dk-cmd-list"
           role="listbox"
-          aria-label="Commands"
+          aria-label={t("nav.palette.commands")}
         >
           {sections.length > 0 ? (
             sections.map((section) => (
-              <div key={section.id} className="dk-cmd-section" role="group" aria-label={section.label || "Results"}>
+              <div key={section.id} className="dk-cmd-section" role="group" aria-label={section.label || t("nav.palette.results")}>
                 {section.label && <p className="dk-cmd-section-title">{section.label}</p>}
                 {section.items.map(({ entry, index }) => {
                   const selected = index === safeIndex;
@@ -535,11 +537,11 @@ function CommandPaletteContent({
             ))
           ) : (
             <div className="dk-cmd-empty">
-              <p className="dk-cmd-empty-title">No matching commands</p>
+              <p className="dk-cmd-empty-title">{t("nav.palette.emptyTitle")}</p>
               <p className="dk-cmd-empty-sub">
                 {scope !== "all"
-                  ? "Press Tab to switch scope or try another search."
-                  : "Try a title, section name, setting, or quick action."}
+                  ? t("nav.palette.emptyScoped")
+                  : t("nav.palette.emptyAll")}
               </p>
             </div>
           )}
@@ -550,19 +552,19 @@ function CommandPaletteContent({
             <span className="dk-cmd-hint">
               <kbd className="dk-cmd-kbd">↑</kbd>
               <kbd className="dk-cmd-kbd">↓</kbd>
-              <span>Navigate</span>
+              <span>{t("nav.palette.hint.navigate")}</span>
             </span>
             <span className="dk-cmd-hint">
               <kbd className="dk-cmd-kbd">Tab</kbd>
-              <span>Scope</span>
+              <span>{t("nav.palette.hint.scope")}</span>
             </span>
             <span className="dk-cmd-hint">
               <kbd className="dk-cmd-kbd">Esc</kbd>
-              <span>Close</span>
+              <span>{t("common.close")}</span>
             </span>
           </div>
           <span className="dk-cmd-count tabular">
-            {flat.length} {flat.length === 1 ? "result" : "results"}
+            {t("nav.palette.resultCount", { count: flat.length })}
           </span>
         </footer>
       </div>

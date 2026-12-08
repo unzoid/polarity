@@ -1,0 +1,293 @@
+{
+  "common.addonOffer.install": {
+    "desc": "Primary button to install an add-on offered via deep link"
+  },
+  "common.addonOffer.installConfirm": {
+    "desc": "Confirmation dialog title asking whether to install an add-on",
+    "params": {
+      "name": "string"
+    }
+  },
+  "common.addonOffer.installed": {
+    "desc": "Toast confirmation shown after installing an add-on from a link",
+    "params": {
+      "name": "string"
+    }
+  },
+  "common.addonOffer.installing": {
+    "desc": "Button label while an offered add-on is being installed"
+  },
+  "common.addonOffer.readError": {
+    "desc": "Dialog title when reading an offered add-on manifest fails"
+  },
+  "common.addonOffer.reading": {
+    "desc": "Dialog title while fetching an offered add-on manifest"
+  },
+  "common.addonOffer.trustNotice": {
+    "desc": "Trust notice explaining that third-party add-ons should only be installed if trusted"
+  },
+  "common.bytes.gb": {
+    "desc": "Formatted file size in gigabytes",
+    "params": {
+      "value": "string"
+    }
+  },
+  "common.bytes.mb": {
+    "desc": "Formatted file size in megabytes",
+    "params": {
+      "value": "string"
+    }
+  },
+  "common.bytes.tb": {
+    "desc": "Formatted file size in terabytes",
+    "params": {
+      "value": "string"
+    }
+  },
+  "common.bytes.underMb": {
+    "desc": "File size label for files smaller than half a megabyte"
+  },
+  "common.change": {
+    "desc": "Button label to change an existing setting or PIN"
+  },
+  "common.clearSearch": {
+    "desc": "Tooltip and accessible label for clearing a search input"
+  },
+  "common.clickAgainToDelete": {
+    "desc": "Tooltip shown on a two-step delete button once armed"
+  },
+  "common.clickAgainToDeleteNamed": {
+    "desc": "Accessible label on an armed two-step delete button naming the item",
+    "params": {
+      "name": "string"
+    }
+  },
+  "common.collapse": {
+    "desc": "Accessible label on a sheet grabber button to collapse the sheet"
+  },
+  "common.controller.batteryCharging": {
+    "desc": "Accessible label for a game controller battery ring while charging",
+    "params": {
+      "level": "int"
+    }
+  },
+  "common.controller.batteryLevel": {
+    "desc": "Accessible label for a game controller battery ring",
+    "params": {
+      "level": "int"
+    }
+  },
+  "common.controller.connected": {
+    "desc": "Status caption on the controller HUD pill when a controller connects"
+  },
+  "common.controller.disconnected": {
+    "desc": "Status caption on the controller HUD pill when a controller disconnects"
+  },
+  "common.controller.openTvMode": {
+    "desc": "Tooltip on the controller HUD pill when clicking it opens TV Mode"
+  },
+  "common.controller.pressAnyButton": {
+    "desc": "Prompt on the controller HUD pill when waiting for first controller input"
+  },
+  "common.controller.pressForTvMode": {
+    "desc": "Prompt on the controller HUD pill with an inline button glyph placeholder",
+    "params": {
+      "button": "string"
+    }
+  },
+  "common.couldntCopy": {
+    "desc": "Brief error feedback when copying text to the clipboard fails"
+  },
+  "common.deleteNamed": {
+    "desc": "Tooltip and accessible label for deleting a specific named item",
+    "params": {
+      "name": "string"
+    }
+  },
+  "common.dismiss": {
+    "desc": "Tooltip and accessible label for dismissing a banner, toast, or prompt"
+  },
+  "common.expand": {
+    "desc": "Accessible label on a sheet grabber button to expand the sheet"
+  },
+  "common.help": {
+    "desc": "Menu item label to report a problem or open help"
+  },
+  "common.more": {
+    "desc": "Tooltip and accessible label for an overflow menu button"
+  },
+  "common.name": {
+    "desc": "Form field label for a profile or item name"
+  },
+  "common.openFileEllipsis": {
+    "desc": "Menu item label to open a local video file"
+  },
+  "common.openFiles.browse": {
+    "desc": "Inline clickable link word inside the drop-files prompt"
+  },
+  "common.openFiles.dropOrBrowse": {
+    "desc": "Prompt inside the Open Files dropzone containing an inline browse button",
+    "params": {
+      "browse": "string"
+    }
+  },
+  "common.openFiles.foot": {
+    "desc": "Footer explanation in the Open Files dialog"
+  },
+  "common.openFiles.releaseFiles": {
+    "desc": "Drop overlay headline showing how many dragged video files will open",
+    "params": {
+      "count": "int"
+    }
+  },
+  "common.openFiles.releaseManyFolders": {
+    "desc": "Drop overlay headline when dragging multiple folders"
+  },
+  "common.openFiles.releaseOneFolder": {
+    "desc": "Drop overlay headline when dragging a single folder"
+  },
+  "common.openFiles.subtitlesHint": {
+    "desc": "Hint inside the Open Files dialog about sidecar subtitles"
+  },
+  "common.openFiles.title": {
+    "desc": "Title of the Open Files dialog"
+  },
+  "common.openFiles.videoOnlyDrag": {
+    "desc": "Drop overlay notice when dragged items contain no playable video files"
+  },
+  "common.openFiles.videoOnlyError": {
+    "desc": "Inline error in Open Files when non-video files are selected or dropped"
+  },
+  "common.or": {
+    "desc": "Conjunction separating alternative keyboard shortcuts"
+  },
+  "common.pairAnd": {
+    "desc": "Joins two service or item names with 'and'",
+    "params": {
+      "a": "string",
+      "b": "string"
+    }
+  },
+  "common.reload": {
+    "desc": "Button label to reload the app after an unexpected render error"
+  },
+  "common.remainingHoursMinutes": {
+    "desc": "Compact remaining playback duration in hours and minutes",
+    "params": {
+      "hours": "int",
+      "minutes": "int"
+    }
+  },
+  "common.remainingMinutes": {
+    "desc": "Compact remaining playback duration in minutes",
+    "params": {
+      "minutes": "int"
+    }
+  },
+  "common.reportProblem": {
+    "desc": "Menu item label to open problem reporting / feedback"
+  },
+  "common.tryAgain": {
+    "desc": "Title-case button label to retry a failed action"
+  },
+  "common.tryAgainLower": {
+    "desc": "Sentence-case inline link label to retry a failed sign-in step"
+  },
+  "common.unnamedAddon": {
+    "desc": "Fallback name when an add-on manifest provides no name"
+  },
+  "common.updates.available": {
+    "desc": "Update toast title announcing an available app update",
+    "params": {
+      "name": "string"
+    }
+  },
+  "common.updates.downloading": {
+    "desc": "Update toast title while downloading an app update",
+    "params": {
+      "name": "string"
+    }
+  },
+  "common.updates.fixesAndImprovements": {
+    "desc": "Fallback release notes copy when no detailed release notes are present"
+  },
+  "common.updates.fullReleaseNotes": {
+    "desc": "External link text to view full release notes"
+  },
+  "common.updates.gotIt": {
+    "desc": "Primary dismiss button on the What's New sheet"
+  },
+  "common.updates.installing": {
+    "desc": "Update toast title while installing an update",
+    "params": {
+      "name": "string"
+    }
+  },
+  "common.updates.installingBody": {
+    "desc": "Update toast subtitle while installing an update"
+  },
+  "common.updates.later": {
+    "desc": "Accessible label to defer restarting for a ready update"
+  },
+  "common.updates.laterTip": {
+    "desc": "Tooltip explaining how to install a deferred update later"
+  },
+  "common.updates.ready": {
+    "desc": "Update toast title when an update is downloaded and ready to install",
+    "params": {
+      "name": "string"
+    }
+  },
+  "common.updates.readyBody": {
+    "desc": "Update toast subtitle prompting the user to restart to finish updating"
+  },
+  "common.updates.restartNow": {
+    "desc": "Primary action button on the update toast to restart and apply an update"
+  },
+  "common.updates.starting": {
+    "desc": "Update toast progress caption before download percentage is known"
+  },
+  "common.updates.updateButton": {
+    "desc": "Primary action button on the update toast to begin downloading an update"
+  },
+  "common.updates.updatedFrom": {
+    "desc": "Subtitle on the What's New sheet showing the previous app version",
+    "params": {
+      "previous": "string"
+    }
+  },
+  "common.updates.updatedTitle": {
+    "desc": "Title of the post-update What's New sheet",
+    "params": {
+      "version": "string"
+    }
+  },
+  "common.updates.whatsNew": {
+    "desc": "Button and fallback sheet title for update release notes"
+  },
+  "common.updates.whatsNewInVersion": {
+    "desc": "Sheet title showing release notes for a specific version",
+    "params": {
+      "version": "string"
+    }
+  },
+  "common.version": {
+    "desc": "App version footer label in the profile sheet and menu",
+    "params": {
+      "version": "string"
+    }
+  },
+  "media.shortRuntimeHoursMinutes": {
+    "desc": "Compact runtime format in hours and minutes",
+    "params": {
+      "hours": "int",
+      "minutes": "int"
+    }
+  },
+  "media.shortRuntimeMinutes": {
+    "desc": "Compact runtime format in minutes",
+    "params": {
+      "minutes": "int"
+    }
+  }
+}

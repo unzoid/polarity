@@ -1,0 +1,3412 @@
+{
+  "settings.about.autoDownloadUpdates": {
+    "desc": "Row title for automatic background update downloads"
+  },
+  "settings.about.cache.animeData": {
+    "desc": "Row title for locally cached anime metadata"
+  },
+  "settings.about.cache.clearAnimeDesc": {
+    "desc": "Phone confirmation description for clearing anime cache",
+    "params": {
+      "size": "string"
+    }
+  },
+  "settings.about.cache.clearAnimeTitle": {
+    "desc": "Phone row title for clearing anime metadata cache"
+  },
+  "settings.about.cache.clearCacheBtn": {
+    "desc": "Confirm button and tray title for clearing anime cache"
+  },
+  "settings.about.cache.clearTracksBtn": {
+    "desc": "Confirm button for clearing remembered media tracks"
+  },
+  "settings.about.cache.clearTracksDesc": {
+    "desc": "Phone confirmation description for clearing picked tracks"
+  },
+  "settings.about.cache.clearTracksTitle": {
+    "desc": "Phone row and tray title for clearing remembered tracks"
+  },
+  "settings.about.cache.clearing": {
+    "desc": "Pending label while clearing anime cache"
+  },
+  "settings.about.cache.empty": {
+    "desc": "Label shown when a cache is empty"
+  },
+  "settings.about.cache.emptyLower": {
+    "desc": "Lowercase caption shown on desktop when picked tracks list is empty"
+  },
+  "settings.about.cache.heading": {
+    "desc": "Card heading for cache management on About page"
+  },
+  "settings.about.cache.kb": {
+    "desc": "Formatted cache size in kilobytes",
+    "params": {
+      "size": "string"
+    }
+  },
+  "settings.about.cache.mb": {
+    "desc": "Formatted cache size in megabytes",
+    "params": {
+      "size": "string"
+    }
+  },
+  "settings.about.cache.pickedTracks": {
+    "desc": "Row title for remembered per-source audio and subtitle selections"
+  },
+  "settings.about.cache.sourceCount": {
+    "desc": "Pluralized count of sources with remembered track choices",
+    "params": {
+      "count": "int"
+    }
+  },
+  "settings.about.commit": {
+    "desc": "Row title showing git commit hash in release builds"
+  },
+  "settings.about.credit.aniZip": {
+    "desc": "Data source credit description for ani.zip"
+  },
+  "settings.about.credit.anilist": {
+    "desc": "Data source credit description for AniList"
+  },
+  "settings.about.credit.animeFillerList": {
+    "desc": "Data source credit description for Anime Filler List"
+  },
+  "settings.about.credit.aniskip": {
+    "desc": "Data source credit description for AniSkip"
+  },
+  "settings.about.credit.cinemeta": {
+    "desc": "Data source credit description for Cinemeta"
+  },
+  "settings.about.credit.fribb": {
+    "desc": "Data source credit description for Fribb/anime-lists"
+  },
+  "settings.about.credit.imdb": {
+    "desc": "Data source credit description for IMDb"
+  },
+  "settings.about.credit.introdb": {
+    "desc": "Data source credit description for IntroDB"
+  },
+  "settings.about.credit.jikan": {
+    "desc": "Data source credit description for MyAnimeList via Jikan"
+  },
+  "settings.about.credit.mal": {
+    "desc": "Data source credit description for MyAnimeList"
+  },
+  "settings.about.credit.mdblist": {
+    "desc": "Data source credit description for MDBList"
+  },
+  "settings.about.credit.omdb": {
+    "desc": "Data source credit description for OMDb"
+  },
+  "settings.about.credit.openSubtitles": {
+    "desc": "Data source credit description for OpenSubtitles"
+  },
+  "settings.about.credit.seekr": {
+    "desc": "Data source credit description for Seekr"
+  },
+  "settings.about.credit.sentenceTransformers": {
+    "desc": "Data source credit description for static-retrieval-mrl-en-v1"
+  },
+  "settings.about.credit.simkl": {
+    "desc": "Data source credit description for Simkl including required mark credit",
+    "params": {
+      "notice": "string"
+    }
+  },
+  "settings.about.credit.thetvdb": {
+    "desc": "Data source credit description for TheTVDB"
+  },
+  "settings.about.credit.tmdb": {
+    "desc": "Data source credit description for TMDB"
+  },
+  "settings.about.credit.trakt": {
+    "desc": "Data source credit description for Trakt including required API notice",
+    "params": {
+      "notice": "string"
+    }
+  },
+  "settings.about.credit.twemoji": {
+    "desc": "Data source credit description for Twemoji flags"
+  },
+  "settings.about.credit.wikidata": {
+    "desc": "Data source credit description for Wikidata"
+  },
+  "settings.about.creditsHeading": {
+    "desc": "Card heading for data source credits and legal links"
+  },
+  "settings.about.dataSources": {
+    "desc": "Expandable row title listing data sources and attributions"
+  },
+  "settings.about.feedback.bug": {
+    "desc": "Feedback link label for reporting a general bug"
+  },
+  "settings.about.feedback.footer": {
+    "desc": "Footer under Send Feedback card with support email",
+    "params": {
+      "email": "string"
+    }
+  },
+  "settings.about.feedback.heading": {
+    "desc": "Card heading for feedback links"
+  },
+  "settings.about.feedback.idea": {
+    "desc": "Feedback link label for suggesting a feature"
+  },
+  "settings.about.feedback.look": {
+    "desc": "Feedback link label for reporting UI/UX polish issues"
+  },
+  "settings.about.feedback.playback": {
+    "desc": "Feedback link label for reporting playback issues"
+  },
+  "settings.about.localBuild": {
+    "desc": "Caption shown under Version for local development builds"
+  },
+  "settings.about.privacyPolicy": {
+    "desc": "Link row title for Privacy Policy"
+  },
+  "settings.about.releaseNotes": {
+    "desc": "Link row title for release changelog"
+  },
+  "settings.about.termsOfUse": {
+    "desc": "Link row title for Terms of Use"
+  },
+  "settings.about.update.available": {
+    "desc": "Update status when a new release is available",
+    "params": {
+      "name": "string"
+    }
+  },
+  "settings.about.update.checkBtn": {
+    "desc": "Button label to check for app updates"
+  },
+  "settings.about.update.checking": {
+    "desc": "Update status while checking for updates"
+  },
+  "settings.about.update.current": {
+    "desc": "Update status when app is up to date"
+  },
+  "settings.about.update.downloadBtn": {
+    "desc": "Primary button to download an available update",
+    "params": {
+      "version": "string"
+    }
+  },
+  "settings.about.update.downloading": {
+    "desc": "Update status while downloading without progress percent",
+    "params": {
+      "name": "string"
+    }
+  },
+  "settings.about.update.downloadingPct": {
+    "desc": "Update status while downloading with progress percentage",
+    "params": {
+      "name": "string",
+      "percent": "int"
+    }
+  },
+  "settings.about.update.installing": {
+    "desc": "Update status while installing an update",
+    "params": {
+      "name": "string"
+    }
+  },
+  "settings.about.update.ready": {
+    "desc": "Update status when download completed and awaits restart",
+    "params": {
+      "name": "string"
+    }
+  },
+  "settings.about.update.restartBtn": {
+    "desc": "Primary button to restart and apply a downloaded update"
+  },
+  "settings.about.update.title": {
+    "desc": "Row title for software update controls"
+  },
+  "settings.about.update.whatsNew": {
+    "desc": "Expandable row title showing release notes for an available update",
+    "params": {
+      "version": "string"
+    }
+  },
+  "settings.about.versionTitle": {
+    "desc": "Row title showing the app version"
+  },
+  "settings.account.copySetup.caption": {
+    "desc": "Footer explaining Copy Setup card"
+  },
+  "settings.account.copySetup.copying": {
+    "desc": "Button state while copying setup from another profile"
+  },
+  "settings.account.copySetup.failedAddons": {
+    "desc": "Error count when add-ons failed to copy from another profile",
+    "params": {
+      "count": "int"
+    }
+  },
+  "settings.account.copySetup.fromGuest": {
+    "desc": "Row title for copying setup from local guest mode"
+  },
+  "settings.account.copySetup.fromProfile": {
+    "desc": "Row title for copying setup from another named profile",
+    "params": {
+      "name": "string"
+    }
+  },
+  "settings.account.copySetup.title": {
+    "desc": "Card title and search entry for copying setup from another profile"
+  },
+  "settings.account.currentProfile": {
+    "desc": "Caption marking the currently active profile in Account settings"
+  },
+  "settings.account.dangerZone": {
+    "desc": "Card heading for destructive account actions"
+  },
+  "settings.account.delete.button": {
+    "desc": "Destructive submit button to permanently delete account"
+  },
+  "settings.account.delete.caption": {
+    "desc": "Caption under Delete account row"
+  },
+  "settings.account.delete.confirmPrompt": {
+    "desc": "Confirmation prompt before deleting an account; word is highlighted",
+    "params": {
+      "word": "string"
+    }
+  },
+  "settings.account.delete.confirmWord": {
+    "desc": "Confirmation word the user must type to delete their account"
+  },
+  "settings.account.exposed.addonLinkOne": {
+    "desc": "Singular phrase for one unencrypted add-on link containing a key"
+  },
+  "settings.account.exposed.addonLinks": {
+    "desc": "Pluralized phrase for unencrypted add-on links containing keys",
+    "params": {
+      "count": "int"
+    }
+  },
+  "settings.account.exposed.apiKeyOne": {
+    "desc": "Singular phrase for one unencrypted API key"
+  },
+  "settings.account.exposed.apiKeys": {
+    "desc": "Pluralized phrase for unencrypted API keys",
+    "params": {
+      "count": "int"
+    }
+  },
+  "settings.account.exposed.bodyMany": {
+    "desc": "Notice body when multiple unencrypted secrets exist",
+    "params": {
+      "what": "string"
+    }
+  },
+  "settings.account.exposed.bodyOne": {
+    "desc": "Notice body when one unencrypted secret exists",
+    "params": {
+      "what": "string"
+    }
+  },
+  "settings.account.exposed.bothJoin": {
+    "desc": "Conjunction joining two secret counts in unencrypted notice",
+    "params": {
+      "first": "string",
+      "second": "string"
+    }
+  },
+  "settings.account.exposed.dismiss": {
+    "desc": "Button to dismiss the unencrypted keys warning notice"
+  },
+  "settings.account.exposed.setPassphrase": {
+    "desc": "Primary button to set an encryption passphrase for synced keys"
+  },
+  "settings.account.exposed.title": {
+    "desc": "Section heading warning that synced keys are unencrypted"
+  },
+  "settings.account.friendsEnabled": {
+    "desc": "Settings search entry for enabling Friends"
+  },
+  "settings.account.friendsJoin": {
+    "desc": "Settings search entry for allowing friends to join watch parties"
+  },
+  "settings.account.friendsOnline": {
+    "desc": "Settings search entry for online visibility setting"
+  },
+  "settings.account.friendsWatching": {
+    "desc": "Settings search entry for watching activity visibility setting"
+  },
+  "settings.account.keyWarn.back": {
+    "desc": "Back button in inline key warning passphrase form"
+  },
+  "settings.account.keyWarn.bodySuffix": {
+    "desc": "Desktop explanation after headline in unencrypted key warning"
+  },
+  "settings.account.keyWarn.bodySuffixPhone": {
+    "desc": "Phone explanation after headline in unencrypted key warning"
+  },
+  "settings.account.keyWarn.headlineKey": {
+    "desc": "Warning headline when saving one unencrypted API key"
+  },
+  "settings.account.keyWarn.headlineKeys": {
+    "desc": "Warning headline when saving multiple unencrypted API keys"
+  },
+  "settings.account.keyWarn.headlineLink": {
+    "desc": "Warning headline when installing an unencrypted add-on link with a key"
+  },
+  "settings.account.keyWarn.passphraseNote": {
+    "desc": "Note explaining how the encryption passphrase works"
+  },
+  "settings.account.keyWarn.saveAnyway": {
+    "desc": "Button to proceed saving an API key without encryption"
+  },
+  "settings.account.keyWarn.setAndSave": {
+    "desc": "Button to set a passphrase and save the pending key or link"
+  },
+  "settings.account.keyWarn.titleKey": {
+    "desc": "Phone tray title when saving one unencrypted key"
+  },
+  "settings.account.keyWarn.titleKeys": {
+    "desc": "Phone tray title when saving multiple unencrypted keys"
+  },
+  "settings.account.keyWarn.titleLink": {
+    "desc": "Phone tray title when saving an unencrypted add-on link"
+  },
+  "settings.account.keyWarn.whereStored": {
+    "desc": "Link button opening the secrets storage explanation"
+  },
+  "settings.account.notSignedInCaption": {
+    "desc": "Caption under Not signed in card in Account settings"
+  },
+  "settings.account.notSignedInTitle": {
+    "desc": "Row title when viewing Account settings in guest mode"
+  },
+  "settings.account.secrets.change": {
+    "desc": "Submit button to change the encryption passphrase"
+  },
+  "settings.account.secrets.changeExplain": {
+    "desc": "Help text for changing an existing encryption passphrase"
+  },
+  "settings.account.secrets.deviceFileDesktop": {
+    "desc": "Storage explanation when desktop keychain is unavailable",
+    "params": {
+      "keychain": "string"
+    }
+  },
+  "settings.account.secrets.deviceFilePhone": {
+    "desc": "Storage explanation when phone stores secrets in app-private file"
+  },
+  "settings.account.secrets.deviceHeading": {
+    "desc": "Definition list heading for local secrets storage"
+  },
+  "settings.account.secrets.deviceKeychainComputer": {
+    "desc": "Storage explanation when desktop stores secrets in system keychain",
+    "params": {
+      "keychain": "string"
+    }
+  },
+  "settings.account.secrets.deviceKeychainPhone": {
+    "desc": "Storage explanation when mobile stores secrets in system keychain",
+    "params": {
+      "keychain": "string"
+    }
+  },
+  "settings.account.secrets.deviceUnreadable": {
+    "desc": "Storage explanation when system keychain could not be opened on launch",
+    "params": {
+      "keychain": "string"
+    }
+  },
+  "settings.account.secrets.encrypted": {
+    "desc": "Status badge when account secrets are passphrase-encrypted"
+  },
+  "settings.account.secrets.encrypting": {
+    "desc": "Pending label while encrypting secrets with a passphrase"
+  },
+  "settings.account.secrets.keychainAndroid": {
+    "desc": "OS keychain display name for Android"
+  },
+  "settings.account.secrets.keychainIos": {
+    "desc": "OS keychain display name for iOS"
+  },
+  "settings.account.secrets.keychainLinux": {
+    "desc": "OS keychain display name for Linux"
+  },
+  "settings.account.secrets.keychainMacos": {
+    "desc": "OS keychain display name for macOS"
+  },
+  "settings.account.secrets.keychainWindows": {
+    "desc": "OS keychain display name for Windows"
+  },
+  "settings.account.secrets.locked": {
+    "desc": "Status badge when encrypted secrets need passphrase unlock on this device"
+  },
+  "settings.account.secrets.lockedCaption": {
+    "desc": "Row caption when synced secrets are locked on this device"
+  },
+  "settings.account.secrets.newPassphrase": {
+    "desc": "Placeholder for entering a replacement encryption passphrase"
+  },
+  "settings.account.secrets.notEncrypted": {
+    "desc": "Status badge when synced secrets have no passphrase"
+  },
+  "settings.account.secrets.noteLocked": {
+    "desc": "Footer note on Services/Add-ons when secrets are locked"
+  },
+  "settings.account.secrets.notePlain": {
+    "desc": "Footer note on Services/Add-ons when secrets sync unencrypted"
+  },
+  "settings.account.secrets.noteSealed": {
+    "desc": "Footer note on Services/Add-ons when secrets are encrypted"
+  },
+  "settings.account.secrets.passphrase": {
+    "desc": "Input placeholder and accessible label for encryption passphrase"
+  },
+  "settings.account.secrets.plainExplain": {
+    "desc": "Help text explaining how passphrase encryption works"
+  },
+  "settings.account.secrets.removeBtn": {
+    "desc": "Button to begin removing the secrets encryption passphrase"
+  },
+  "settings.account.secrets.removeConfirm": {
+    "desc": "Confirmation text before removing the encryption passphrase"
+  },
+  "settings.account.secrets.resetBtn": {
+    "desc": "Button to reset locked encrypted secrets when passphrase is forgotten"
+  },
+  "settings.account.secrets.resetConfirm": {
+    "desc": "Warning text before resetting locked encrypted secrets"
+  },
+  "settings.account.secrets.serverHeading": {
+    "desc": "Definition list heading for server-side secrets storage"
+  },
+  "settings.account.secrets.serverPlain": {
+    "desc": "Description of unencrypted secrets on the account server"
+  },
+  "settings.account.secrets.serverSealed": {
+    "desc": "Description of encrypted secrets on the account server"
+  },
+  "settings.account.secrets.set": {
+    "desc": "Submit button to set a new encryption passphrase"
+  },
+  "settings.account.secrets.syncedCaption": {
+    "desc": "Row caption when secrets are synced to the account"
+  },
+  "settings.account.secrets.title": {
+    "desc": "Row title for API keys and add-ons sync encryption settings"
+  },
+  "settings.account.secrets.unlock": {
+    "desc": "Button to unlock encrypted keys and add-ons with passphrase"
+  },
+  "settings.account.secrets.unlocking": {
+    "desc": "Pending label while unlocking encrypted secrets"
+  },
+  "settings.account.secrets.wrongPassphrase": {
+    "desc": "Error message when entered encryption passphrase is incorrect"
+  },
+  "settings.account.security.addBackupAuth": {
+    "desc": "Button to add a second authenticator app as backup"
+  },
+  "settings.account.security.addPasskey": {
+    "desc": "Button to register a new WebAuthn passkey"
+  },
+  "settings.account.security.authCodeLabel": {
+    "desc": "Accessible label on authenticator verification code field"
+  },
+  "settings.account.security.authRemoved": {
+    "desc": "Status message after removing one authenticator"
+  },
+  "settings.account.security.authenticatorsLabel": {
+    "desc": "Accessible label on list of registered authenticator apps"
+  },
+  "settings.account.security.backupAdded": {
+    "desc": "Status message after adding a backup authenticator"
+  },
+  "settings.account.security.changeBtn": {
+    "desc": "Row value button hint to change email address"
+  },
+  "settings.account.security.checking": {
+    "desc": "Pending label while verifying a code"
+  },
+  "settings.account.security.codeFrom": {
+    "desc": "Accessible group label for choosing which authenticator provides the code"
+  },
+  "settings.account.security.codePlaceholder": {
+    "desc": "Placeholder for email confirmation code field"
+  },
+  "settings.account.security.codeSentAria": {
+    "desc": "Accessible label for confirmation code sent to a specific email",
+    "params": {
+      "email": "string"
+    }
+  },
+  "settings.account.security.confirming": {
+    "desc": "Pending label while confirming email change code"
+  },
+  "settings.account.security.emailAlready": {
+    "desc": "Validation error when new email matches current email"
+  },
+  "settings.account.security.emailChanged": {
+    "desc": "Success message after email address change completes",
+    "params": {
+      "email": "string"
+    }
+  },
+  "settings.account.security.emailCheckCurrent": {
+    "desc": "Prompt for second confirmation code sent to current email",
+    "params": {
+      "currentEmail": "string",
+      "newEmail": "string"
+    }
+  },
+  "settings.account.security.emailCheckNew": {
+    "desc": "Instructions after initiating an email address change",
+    "params": {
+      "currentEmail": "string",
+      "newEmail": "string"
+    }
+  },
+  "settings.account.security.emailIntro": {
+    "desc": "Intro text inside the Change email address row",
+    "params": {
+      "email": "string"
+    }
+  },
+  "settings.account.security.emailInvalid": {
+    "desc": "Validation error for malformed email address"
+  },
+  "settings.account.security.emailNewPlaceholder": {
+    "desc": "Placeholder and accessible label for new email input"
+  },
+  "settings.account.security.emailTitle": {
+    "desc": "Row title for changing account email address"
+  },
+  "settings.account.security.emailWaiting": {
+    "desc": "Row value badge while waiting for email change confirmation"
+  },
+  "settings.account.security.emailWaitingCaption": {
+    "desc": "Row caption when a pending email change awaits confirmation",
+    "params": {
+      "email": "string"
+    }
+  },
+  "settings.account.security.enterDigits": {
+    "desc": "Validation error when authenticator code is too short",
+    "params": {
+      "digits": "int"
+    }
+  },
+  "settings.account.security.heading": {
+    "desc": "Card heading for email, passkeys, and two-step sign-in"
+  },
+  "settings.account.security.passkeyAdded": {
+    "desc": "Status message after adding a passkey"
+  },
+  "settings.account.security.passkeyRemoved": {
+    "desc": "Status message after removing a passkey"
+  },
+  "settings.account.security.passkeysCaption": {
+    "desc": "Row caption for Passkeys"
+  },
+  "settings.account.security.passkeysEmpty": {
+    "desc": "Intro text when no passkeys are registered yet"
+  },
+  "settings.account.security.passkeysExisting": {
+    "desc": "Intro text when passkeys are already registered"
+  },
+  "settings.account.security.passkeysSaved": {
+    "desc": "Pluralized badge showing number of saved passkeys",
+    "params": {
+      "count": "int"
+    }
+  },
+  "settings.account.security.passkeysTitle": {
+    "desc": "Row title and accessible list label for Passkeys"
+  },
+  "settings.account.security.passkeysUnsupported": {
+    "desc": "Note shown when WebAuthn passkeys are not supported"
+  },
+  "settings.account.security.passkeysWaiting": {
+    "desc": "Pending button label while waiting for WebAuthn ceremony"
+  },
+  "settings.account.security.qrAlt": {
+    "desc": "Alt text for two-step setup QR code image"
+  },
+  "settings.account.security.qrUnavailable": {
+    "desc": "Fallback note when authenticator QR code cannot render"
+  },
+  "settings.account.security.removeCredential": {
+    "desc": "Button label to remove a named passkey or authenticator",
+    "params": {
+      "name": "string"
+    }
+  },
+  "settings.account.security.resendCode": {
+    "desc": "Button to resend email confirmation code"
+  },
+  "settings.account.security.sending": {
+    "desc": "Pending button label while sending email confirmation code"
+  },
+  "settings.account.security.starting": {
+    "desc": "Pending button label while starting two-step authenticator setup"
+  },
+  "settings.account.security.turnOff": {
+    "desc": "Button to disable two-step sign-in"
+  },
+  "settings.account.security.turnOn": {
+    "desc": "Button to enable two-step sign-in"
+  },
+  "settings.account.security.twoStepCaption": {
+    "desc": "Row caption for Two-step sign-in"
+  },
+  "settings.account.security.twoStepIntroOff": {
+    "desc": "Intro text when two-step sign-in is disabled",
+    "params": {
+      "digits": "int"
+    }
+  },
+  "settings.account.security.twoStepIntroOn": {
+    "desc": "Intro text when two-step sign-in is enabled"
+  },
+  "settings.account.security.twoStepKeyLabel": {
+    "desc": "Manual setup secret key line for authenticator setup",
+    "params": {
+      "secret": "string"
+    }
+  },
+  "settings.account.security.twoStepOff": {
+    "desc": "Status message after disabling two-step sign-in"
+  },
+  "settings.account.security.twoStepOn": {
+    "desc": "Status message after enabling two-step sign-in"
+  },
+  "settings.account.security.twoStepOtherDevices": {
+    "desc": "Note shown while enabling two-step sign-in"
+  },
+  "settings.account.security.twoStepProveAdd": {
+    "desc": "Verification prompt before adding a backup authenticator"
+  },
+  "settings.account.security.twoStepProveRemoveAll": {
+    "desc": "Verification prompt before turning off two-step sign-in"
+  },
+  "settings.account.security.twoStepProveRemoveOne": {
+    "desc": "Verification prompt before removing one authenticator"
+  },
+  "settings.account.security.twoStepRecoveryOff": {
+    "desc": "Warning about no recovery codes when two-step is currently off"
+  },
+  "settings.account.security.twoStepRecoveryOn": {
+    "desc": "Warning about no recovery codes when two-step is currently on"
+  },
+  "settings.account.security.twoStepScan": {
+    "desc": "Instructions for scanning authenticator QR code",
+    "params": {
+      "digits": "int"
+    }
+  },
+  "settings.account.security.twoStepTitle": {
+    "desc": "Row title for Two-step sign-in"
+  },
+  "settings.account.security.useAnotherEmail": {
+    "desc": "Button to cancel pending email change and enter another address"
+  },
+  "settings.account.shareSetup.account": {
+    "desc": "Choice label sharing add-ons/keys between profiles of the same account"
+  },
+  "settings.account.shareSetup.device": {
+    "desc": "Choice label sharing add-ons/keys with all accounts on this device"
+  },
+  "settings.account.shareSetup.none": {
+    "desc": "Choice label keeping add-ons/keys separate per profile"
+  },
+  "settings.account.shareSetup.title": {
+    "desc": "Row title for sharing add-ons and API keys across profiles"
+  },
+  "settings.account.signOutBtn": {
+    "desc": "Button label to sign out of account in Account settings"
+  },
+  "settings.account.sync.heading": {
+    "desc": "Card heading for account sync settings"
+  },
+  "settings.account.sync.notSetUp": {
+    "desc": "Error message when server does not support settings sync"
+  },
+  "settings.account.sync.tooLarge": {
+    "desc": "Error message when synced settings payload exceeds size limit"
+  },
+  "settings.account.tvSignIn.approve": {
+    "desc": "Primary button to approve signing in another device"
+  },
+  "settings.account.tvSignIn.approved": {
+    "desc": "Status message after approving a TV/device sign-in",
+    "params": {
+      "device": "string"
+    }
+  },
+  "settings.account.tvSignIn.codeAria": {
+    "desc": "Accessible label on TV sign-in code field"
+  },
+  "settings.account.tvSignIn.confirmBody": {
+    "desc": "Warning text when confirming another device's sign-in request"
+  },
+  "settings.account.tvSignIn.confirmTitle": {
+    "desc": "Bold confirmation lead asking whether to sign in a named device",
+    "params": {
+      "device": "string"
+    }
+  },
+  "settings.account.tvSignIn.denied": {
+    "desc": "Status message after denying a TV/device sign-in"
+  },
+  "settings.account.tvSignIn.deny": {
+    "desc": "Button to deny signing in another device"
+  },
+  "settings.account.tvSignIn.instructions": {
+    "desc": "Instructions for entering a TV sign-in code"
+  },
+  "settings.account.tvSignIn.invalidCode": {
+    "desc": "Validation error when TV sign-in code format is invalid"
+  },
+  "settings.account.tvSignIn.title": {
+    "desc": "Row title for approving a TV or other device sign-in"
+  },
+  "settings.addons.catalogsHomeTitle": {
+    "desc": "Settings search entry for showing add-on catalogs on Home"
+  },
+  "settings.addons.configure": {
+    "desc": "Button opening a configurable add-on's external settings page"
+  },
+  "settings.addons.configureError": {
+    "desc": "Error message when opening an add-on's configure URL fails",
+    "params": {
+      "error": "string"
+    }
+  },
+  "settings.addons.configureTitle": {
+    "desc": "Tooltip explaining how external add-on configuration works"
+  },
+  "settings.addons.copyLink": {
+    "desc": "Button and tooltip label to copy an add-on's manifest URL"
+  },
+  "settings.addons.copyLinkAria": {
+    "desc": "Accessible label to copy a named add-on's manifest URL",
+    "params": {
+      "name": "string"
+    }
+  },
+  "settings.addons.copyLinkCopiedAria": {
+    "desc": "Accessible label after copying a named add-on's manifest URL",
+    "params": {
+      "name": "string"
+    }
+  },
+  "settings.addons.disabled": {
+    "desc": "State label for a disabled installed add-on"
+  },
+  "settings.addons.dragFooter": {
+    "desc": "Footer explaining add-on priority reordering"
+  },
+  "settings.addons.dragReorder": {
+    "desc": "Tooltip on add-on drag handle"
+  },
+  "settings.addons.empty": {
+    "desc": "Empty state text when no add-ons are installed"
+  },
+  "settings.addons.enabled": {
+    "desc": "State and toggle label for an enabled installed add-on"
+  },
+  "settings.addons.homeListSingle": {
+    "desc": "Toggle label when an add-on exposes a single catalog for Home"
+  },
+  "settings.addons.homeListsCount": {
+    "desc": "Pluralized toggle label when an add-on exposes multiple catalogs for Home",
+    "params": {
+      "count": "int"
+    }
+  },
+  "settings.addons.homeOrderAria": {
+    "desc": "Accessible list label for reordering an add-on's Home catalogs"
+  },
+  "settings.addons.installBtn": {
+    "desc": "Button label to install an add-on"
+  },
+  "settings.addons.installUrlTitle": {
+    "desc": "Card and row title for installing an add-on by manifest URL"
+  },
+  "settings.addons.installedTitle": {
+    "desc": "Card heading for installed add-ons list"
+  },
+  "settings.addons.installing": {
+    "desc": "Pending button label while installing an add-on"
+  },
+  "settings.addons.keyedCaption": {
+    "desc": "Short row caption warning that an add-on URL contains an embedded key"
+  },
+  "settings.addons.keyedHeading": {
+    "desc": "Bold warning lead inside expanded add-on details"
+  },
+  "settings.addons.keyedPlain": {
+    "desc": "Warning text when a keyed add-on link syncs unencrypted"
+  },
+  "settings.addons.keyedPrivate": {
+    "desc": "Warning text for a keyed add-on link"
+  },
+  "settings.addons.linksHeading": {
+    "desc": "Card heading for Stremio URL scheme registration"
+  },
+  "settings.addons.lockedBody": {
+    "desc": "Banner body when synced add-ons are locked behind passphrase"
+  },
+  "settings.addons.lockedTitle": {
+    "desc": "Banner headline when synced add-ons are locked behind passphrase"
+  },
+  "settings.addons.moveAria": {
+    "desc": "Accessible label on an add-on's drag reorder handle",
+    "params": {
+      "name": "string"
+    }
+  },
+  "settings.addons.moveCatalogDown": {
+    "desc": "Accessible button label to move a catalog down",
+    "params": {
+      "name": "string"
+    }
+  },
+  "settings.addons.moveCatalogUp": {
+    "desc": "Accessible button label to move a catalog up",
+    "params": {
+      "name": "string"
+    }
+  },
+  "settings.addons.pasteLink": {
+    "desc": "Phone row placeholder value for pasting an add-on URL"
+  },
+  "settings.addons.powerAria": {
+    "desc": "Accessible label for toggling an add-on on or off",
+    "params": {
+      "name": "string"
+    }
+  },
+  "settings.addons.powerOffTip": {
+    "desc": "Tooltip on disabled add-on power toggle"
+  },
+  "settings.addons.powerOnTip": {
+    "desc": "Tooltip on enabled add-on power toggle"
+  },
+  "settings.addons.setPassphraseLink": {
+    "desc": "Inline link to set a passphrase for a keyed add-on URL"
+  },
+  "settings.addons.stremioLinks": {
+    "desc": "Row title for registering Polarity as handler for stremio:// links"
+  },
+  "settings.addons.stremioLinksError": {
+    "desc": "Error message when changing OS URL scheme registration fails",
+    "params": {
+      "error": "string"
+    }
+  },
+  "settings.advanced.autocropEveryFrame.caption": {
+    "desc": "Warning caption under every-frame black bar detection"
+  },
+  "settings.advanced.autocropEveryFrame.title": {
+    "desc": "Row title for every-frame black bar detector"
+  },
+  "settings.advanced.autocropLookahead.caption": {
+    "desc": "Caption under black bar lookahead setting"
+  },
+  "settings.advanced.autocropLookahead.title": {
+    "desc": "Row title for black bar lookahead detection"
+  },
+  "settings.advanced.buffer.large": {
+    "desc": "Choice label for large 5-minute video buffer"
+  },
+  "settings.advanced.buffer.normal": {
+    "desc": "Choice label for normal 90-second video buffer"
+  },
+  "settings.advanced.buffer.small": {
+    "desc": "Choice label for small 30-second video buffer"
+  },
+  "settings.advanced.buffer.title": {
+    "desc": "Row title for playback cache buffer size"
+  },
+  "settings.advanced.cropMode.bars": {
+    "desc": "Crop mode label removing letterbox bars"
+  },
+  "settings.advanced.cropMode.fill": {
+    "desc": "Crop mode label filling the player window"
+  },
+  "settings.advanced.cropMode.fit": {
+    "desc": "Crop mode label fitting the full video frame"
+  },
+  "settings.advanced.cropMode.title": {
+    "desc": "Row title for video crop mode"
+  },
+  "settings.advanced.deband.auto": {
+    "desc": "Choice label for automatic debanding"
+  },
+  "settings.advanced.deband.title": {
+    "desc": "Row title for mpv debanding filter"
+  },
+  "settings.advanced.frameRate.always": {
+    "desc": "Choice label always matching display refresh rate"
+  },
+  "settings.advanced.frameRate.seamless": {
+    "desc": "Choice label matching display refresh rate seamlessly"
+  },
+  "settings.advanced.frameRate.title": {
+    "desc": "Row title for display refresh-rate matching"
+  },
+  "settings.advanced.hdrOutput.auto": {
+    "desc": "Choice label for automatic HDR output handling"
+  },
+  "settings.advanced.hdrOutput.screen": {
+    "desc": "Choice label forcing HDR passthrough to screen"
+  },
+  "settings.advanced.hdrOutput.sdr": {
+    "desc": "Choice label tone-mapping HDR to SDR"
+  },
+  "settings.advanced.hdrOutput.title": {
+    "desc": "Row title for HDR video output mode"
+  },
+  "settings.advanced.hwdec": {
+    "desc": "Row title for GPU hardware video decoding"
+  },
+  "settings.advanced.mpvConfigFolder": {
+    "desc": "Row title for opening the custom mpv config folder"
+  },
+  "settings.advanced.mpvOpenFolder": {
+    "desc": "Button label to open the mpv config directory"
+  },
+  "settings.advanced.mpvUserConfig.caption": {
+    "desc": "Caption explaining custom mpv configuration files"
+  },
+  "settings.advanced.mpvUserConfig.title": {
+    "desc": "Row title for loading user-supplied mpv configuration"
+  },
+  "settings.advanced.needsMpv": {
+    "desc": "Footer under Video card when mpv is unavailable"
+  },
+  "settings.advanced.resetBtn": {
+    "desc": "Destructive confirm button to reset all app settings"
+  },
+  "settings.advanced.resetDesc": {
+    "desc": "Description explaining what Reset all settings preserves"
+  },
+  "settings.advanced.subtitleHdrPeak.auto": {
+    "desc": "Choice label for full subtitle brightness in HDR"
+  },
+  "settings.advanced.subtitleHdrPeak.dim": {
+    "desc": "Choice label for dimmed subtitle brightness in HDR"
+  },
+  "settings.advanced.subtitleHdrPeak.sdr": {
+    "desc": "Choice label for SDR-level subtitle brightness in HDR"
+  },
+  "settings.advanced.subtitleHdrPeak.title": {
+    "desc": "Row title for HDR subtitle peak brightness"
+  },
+  "settings.advanced.videoHeading": {
+    "desc": "Card heading for mpv video decoding and output settings"
+  },
+  "settings.anime.audioLabel": {
+    "desc": "Accessible label on anime preferred audio language picker"
+  },
+  "settings.anime.audioTv": {
+    "desc": "TV settings label for animeAudioLanguage"
+  },
+  "settings.anime.cardCountdown": {
+    "desc": "Row title for showing next-episode countdowns on anime cards"
+  },
+  "settings.anime.cardCountdownTv": {
+    "desc": "TV settings label for animeCardCountdown"
+  },
+  "settings.anime.cardPeek": {
+    "desc": "Row title for anime card hover synopsis preview"
+  },
+  "settings.anime.cardScores": {
+    "desc": "Row title for showing AniList scores on anime cards"
+  },
+  "settings.anime.cardScoresTv": {
+    "desc": "TV settings label for animeCardScores"
+  },
+  "settings.anime.cardTitles": {
+    "desc": "Row title for showing titles and metadata under anime cards"
+  },
+  "settings.anime.disabledFooter": {
+    "desc": "Footer shown when Anime hub is toggled off"
+  },
+  "settings.anime.enabled": {
+    "desc": "Row title for enabling the Anime tab"
+  },
+  "settings.anime.hideRecaps": {
+    "desc": "Row title for hiding anime recap episodes"
+  },
+  "settings.anime.hideUnplayable": {
+    "desc": "Row title for hiding manga/novels from anime franchise list"
+  },
+  "settings.anime.lang.english": {
+    "desc": "Anime title/voice language choice for English"
+  },
+  "settings.anime.lang.japanese": {
+    "desc": "Anime title/voice language choice for Japanese"
+  },
+  "settings.anime.lang.romaji": {
+    "desc": "Anime title language choice for Romaji"
+  },
+  "settings.anime.no4k": {
+    "desc": "Row title for hiding upscaled 4K anime sources"
+  },
+  "settings.anime.preferredGroups.footer": {
+    "desc": "Footer explaining preferred anime release group ranking"
+  },
+  "settings.anime.preferredGroups.placeholder": {
+    "desc": "Example placeholder in preferred release groups input"
+  },
+  "settings.anime.preferredGroups.rowTitle": {
+    "desc": "Phone row title and aria-label for preferred release groups input"
+  },
+  "settings.anime.preferredGroups.title": {
+    "desc": "Card heading for preferred anime release groups"
+  },
+  "settings.anime.readOn": {
+    "desc": "Row title choosing AniList or MyAnimeList for non-playable entries"
+  },
+  "settings.anime.scheduleAll": {
+    "desc": "Row title for showing all regional/short anime on schedule"
+  },
+  "settings.anime.scoreFormat.percent": {
+    "desc": "Choice label displaying AniList scores as percentage"
+  },
+  "settings.anime.scoreFormat.ten": {
+    "desc": "Choice label displaying AniList scores out of ten"
+  },
+  "settings.anime.scoreFormat.title": {
+    "desc": "Row title for AniList score display format"
+  },
+  "settings.anime.scoreFormat.tv": {
+    "desc": "TV settings label for animeScoreFormat"
+  },
+  "settings.anime.separateEntries": {
+    "desc": "Row title for listing anime seasons as separate entries"
+  },
+  "settings.anime.separateEntriesTv": {
+    "desc": "TV settings label for animeSeparateEntries"
+  },
+  "settings.anime.shelf.highestRated": {
+    "desc": "Anime shelf toggle label for Highest Rated"
+  },
+  "settings.anime.shelf.mostPopular": {
+    "desc": "Anime shelf toggle label for Most Popular"
+  },
+  "settings.anime.shelf.nextSeason": {
+    "desc": "Anime shelf toggle label for Next Season"
+  },
+  "settings.anime.shelf.trendingNow": {
+    "desc": "Anime shelf toggle label for Trending Now"
+  },
+  "settings.anime.shelvesAria": {
+    "desc": "Accessible group label for anime shelf toggles"
+  },
+  "settings.anime.shelvesTitle": {
+    "desc": "Card heading for toggling Anime hub shelves"
+  },
+  "settings.anime.skipFiller": {
+    "desc": "Row title for skipping anime filler episodes"
+  },
+  "settings.anime.spoilerTags": {
+    "desc": "Row title for revealing AniList spoiler tags"
+  },
+  "settings.anime.subtitleLabel": {
+    "desc": "Accessible label on anime preferred subtitle language picker"
+  },
+  "settings.anime.subtitleTv": {
+    "desc": "TV settings label for animeSubtitleLanguage"
+  },
+  "settings.anime.titles": {
+    "desc": "Row title for anime title language preference"
+  },
+  "settings.anime.titlesTv": {
+    "desc": "TV settings label for animeTitles"
+  },
+  "settings.anime.voices": {
+    "desc": "Row title for preferred anime voice actor language"
+  },
+  "settings.appearance.accent.blue": {
+    "desc": "Accent color preset label for Blue"
+  },
+  "settings.appearance.accent.custom": {
+    "desc": "Accent color label for a custom hex swatch"
+  },
+  "settings.appearance.accent.customAria": {
+    "desc": "Accessible label on custom color input"
+  },
+  "settings.appearance.accent.graphite": {
+    "desc": "Accent color preset label for Graphite"
+  },
+  "settings.appearance.accent.green": {
+    "desc": "Accent color preset label for Green"
+  },
+  "settings.appearance.accent.indigo": {
+    "desc": "Accent color preset label for Indigo"
+  },
+  "settings.appearance.accent.orange": {
+    "desc": "Accent color preset label for Orange"
+  },
+  "settings.appearance.accent.pink": {
+    "desc": "Accent color preset label for Pink"
+  },
+  "settings.appearance.accent.purple": {
+    "desc": "Accent color preset label for Purple"
+  },
+  "settings.appearance.accent.red": {
+    "desc": "Accent color preset label for Red"
+  },
+  "settings.appearance.accent.teal": {
+    "desc": "Accent color preset label for Teal"
+  },
+  "settings.appearance.accent.title": {
+    "desc": "Row title for UI accent color"
+  },
+  "settings.appearance.accent.yellow": {
+    "desc": "Accent color preset label for Yellow"
+  },
+  "settings.appearance.cardSize.large": {
+    "desc": "Choice label for large poster cards"
+  },
+  "settings.appearance.cardSize.medium": {
+    "desc": "Choice label for medium poster cards"
+  },
+  "settings.appearance.cardSize.small": {
+    "desc": "Choice label for small poster cards"
+  },
+  "settings.appearance.cardSize.title": {
+    "desc": "Row title for poster card size"
+  },
+  "settings.appearance.colorScheme.dark": {
+    "desc": "Color scheme choice label for Dark mode"
+  },
+  "settings.appearance.colorScheme.light": {
+    "desc": "Color scheme choice label for Light mode"
+  },
+  "settings.appearance.colorScheme.title": {
+    "desc": "Section and row title for light/dark color scheme"
+  },
+  "settings.appearance.coloursHeading": {
+    "desc": "Phone Appearance card heading for color scheme and accent"
+  },
+  "settings.appearance.font.inter": {
+    "desc": "UI font choice label for Inter"
+  },
+  "settings.appearance.font.polarity": {
+    "desc": "UI font choice label for Polarity Sans"
+  },
+  "settings.appearance.font.testsans": {
+    "desc": "UI font choice label for local TestSans"
+  },
+  "settings.appearance.font.title": {
+    "desc": "Row title for UI typeface"
+  },
+  "settings.appearance.pageBackdrop": {
+    "desc": "Row title for ambient title backdrop wash"
+  },
+  "settings.appearance.pageBackdropIntensity": {
+    "desc": "Row title for ambient title backdrop strength"
+  },
+  "settings.appearance.reduceMotion.matchOs": {
+    "desc": "Choice label matching the operating system's reduce motion preference",
+    "params": {
+      "os": "string"
+    }
+  },
+  "settings.appearance.reduceMotion.title": {
+    "desc": "Row title for reducing animations"
+  },
+  "settings.appearance.sizeHeading": {
+    "desc": "Appearance card heading for interface scale and card size"
+  },
+  "settings.appearance.textMotionHeading": {
+    "desc": "Appearance card heading for UI font and reduce motion"
+  },
+  "settings.appearance.titlePagesHeading": {
+    "desc": "Appearance card heading for title page background settings"
+  },
+  "settings.appearance.uiScale": {
+    "desc": "Row title for UI zoom scale slider"
+  },
+  "settings.browsing.cardRatingPos.below": {
+    "desc": "Choice label placing IMDb rating badge below the poster"
+  },
+  "settings.browsing.cardRatingPos.poster": {
+    "desc": "Choice label placing IMDb rating badge over the poster"
+  },
+  "settings.browsing.cardRatingPos.title": {
+    "desc": "Row title for IMDb rating badge position"
+  },
+  "settings.browsing.cardRatingPos.tv": {
+    "desc": "TV settings label for cardRatingPosition"
+  },
+  "settings.browsing.cardsHeading": {
+    "desc": "Browsing card heading for poster card display options"
+  },
+  "settings.browsing.episodeLayout.controlLabel": {
+    "desc": "Accessible label on default episode layout picker"
+  },
+  "settings.browsing.episodeLayout.list": {
+    "desc": "Choice label for vertical episode list layout"
+  },
+  "settings.browsing.episodeLayout.row": {
+    "desc": "Choice label for horizontal episode row layout"
+  },
+  "settings.browsing.episodeLayout.title": {
+    "desc": "Row title for default episode layout"
+  },
+  "settings.browsing.familyHeading": {
+    "desc": "Browsing card heading for viewing limit and mature content"
+  },
+  "settings.browsing.heroAutoplay": {
+    "desc": "Row title for auto-advancing the hero carousel"
+  },
+  "settings.browsing.hiddenTitles.allShown": {
+    "desc": "Summary row when all hidden titles are expanded",
+    "params": {
+      "count": "int"
+    }
+  },
+  "settings.browsing.hiddenTitles.cardTitle": {
+    "desc": "Card heading for hidden titles list"
+  },
+  "settings.browsing.hiddenTitles.emptyCaption": {
+    "desc": "Helper caption when no titles are hidden"
+  },
+  "settings.browsing.hiddenTitles.emptyTitle": {
+    "desc": "Empty state title inside Hidden Titles card"
+  },
+  "settings.browsing.hiddenTitles.moreCount": {
+    "desc": "Collapsed overflow count in Hidden Titles card",
+    "params": {
+      "count": "int"
+    }
+  },
+  "settings.browsing.hiddenTitles.showAll": {
+    "desc": "Button to expand all hidden titles"
+  },
+  "settings.browsing.hiddenTitles.showFewer": {
+    "desc": "Button to collapse hidden titles list"
+  },
+  "settings.browsing.hiddenTitles.showKind": {
+    "desc": "Media type caption for a TV show in Hidden Titles list"
+  },
+  "settings.browsing.hiddenTitles.title": {
+    "desc": "Settings search entry for Hidden titles"
+  },
+  "settings.browsing.hiddenTitles.unhide": {
+    "desc": "Button to unhide a hidden title"
+  },
+  "settings.browsing.hideEpisodeDescriptions": {
+    "desc": "Row title for hiding unwatched episode synopses"
+  },
+  "settings.browsing.hideEpisodeThumbs": {
+    "desc": "Row title for blurring unwatched episode thumbnails"
+  },
+  "settings.browsing.hideWatched": {
+    "desc": "Row title for hiding watched titles from shelves"
+  },
+  "settings.browsing.hideWatchedTv": {
+    "desc": "TV settings label for hideWatched"
+  },
+  "settings.browsing.matureContent.blur": {
+    "desc": "Choice label blurring posters of mature anime"
+  },
+  "settings.browsing.matureContent.caption": {
+    "desc": "Caption clarifying what Mature content controls"
+  },
+  "settings.browsing.matureContent.hide": {
+    "desc": "Choice label hiding mature anime"
+  },
+  "settings.browsing.matureContent.show": {
+    "desc": "Choice label showing mature anime normally"
+  },
+  "settings.browsing.matureContent.title": {
+    "desc": "Row title for mature anime visibility"
+  },
+  "settings.browsing.matureContent.tv": {
+    "desc": "TV settings label for matureContent"
+  },
+  "settings.browsing.metadataNeedsKey": {
+    "desc": "Caption under metadata language when no TMDB key is configured"
+  },
+  "settings.browsing.metadataTmdbOff": {
+    "desc": "Caption under metadata language when TMDB is disabled"
+  },
+  "settings.browsing.ratingColors": {
+    "desc": "Row title for color-coding IMDb rating badges"
+  },
+  "settings.browsing.saveRecentSearches": {
+    "desc": "Row title for saving search history"
+  },
+  "settings.browsing.searchSuggestions": {
+    "desc": "Row title for genre suggestions in search"
+  },
+  "settings.browsing.showCalendar": {
+    "desc": "Row title for showing the Calendar tab"
+  },
+  "settings.browsing.showCardDetails": {
+    "desc": "Row title for showing year and details under poster cards"
+  },
+  "settings.browsing.showCardRatings": {
+    "desc": "Row title for showing IMDb ratings on poster cards"
+  },
+  "settings.browsing.showCardRatingsTv": {
+    "desc": "TV settings label for showCardRatings"
+  },
+  "settings.browsing.showCardTitles": {
+    "desc": "Row title for showing title text under poster cards"
+  },
+  "settings.browsing.showContinueWatching": {
+    "desc": "Row title for showing the Continue Watching shelf on Home"
+  },
+  "settings.browsing.spoilersHeading": {
+    "desc": "Browsing card heading for spoiler protection toggles"
+  },
+  "settings.browsing.startPage": {
+    "desc": "Row title for choosing the startup screen"
+  },
+  "settings.browsing.trailerAutoplay": {
+    "desc": "Row title for autoplaying backdrop trailers on detail pages"
+  },
+  "settings.browsing.trailerAutoplayTv": {
+    "desc": "TV settings label for trailerAutoplay"
+  },
+  "settings.browsing.trailerSound": {
+    "desc": "Row title for unmuting backdrop trailers automatically"
+  },
+  "settings.browsing.trailerSoundTv": {
+    "desc": "TV settings label for trailerSound"
+  },
+  "settings.browsing.viewingHideUnrated": {
+    "desc": "Row title for hiding unrated titles under a viewing limit"
+  },
+  "settings.browsing.viewingHideUnratedTv": {
+    "desc": "TV settings label for viewingHideUnrated"
+  },
+  "settings.browsing.viewingLimit": {
+    "desc": "Row title for maximum age rating limit"
+  },
+  "settings.browsing.viewingLimitTv": {
+    "desc": "TV settings label for viewingLimit"
+  },
+  "settings.controller.action.cropAll": {
+    "desc": "Controller player action label for cycling all crop modes"
+  },
+  "settings.controller.action.nextTab": {
+    "desc": "Controller navigation action label for moving to next tab"
+  },
+  "settings.controller.action.none": {
+    "desc": "Controller action choice leaving a button unbound"
+  },
+  "settings.controller.action.options": {
+    "desc": "Controller navigation action label for opening card options menu"
+  },
+  "settings.controller.action.prevTab": {
+    "desc": "Controller navigation action label for moving to previous tab"
+  },
+  "settings.controller.action.skipOrNext": {
+    "desc": "Controller player action label for skipping intro or advancing episode"
+  },
+  "settings.controller.alerts": {
+    "desc": "Row title for controller connect/disconnect notifications"
+  },
+  "settings.controller.alertsTv": {
+    "desc": "TV settings label for controllerAlerts"
+  },
+  "settings.controller.btn.a": {
+    "desc": "Generic positional name for the bottom face button on a controller"
+  },
+  "settings.controller.btn.b": {
+    "desc": "Generic positional name for the right face button on a controller"
+  },
+  "settings.controller.btn.lb": {
+    "desc": "Generic positional name for the left shoulder bumper"
+  },
+  "settings.controller.btn.menu": {
+    "desc": "Generic name for the Menu / Start controller button"
+  },
+  "settings.controller.btn.rb": {
+    "desc": "Generic positional name for the right shoulder bumper"
+  },
+  "settings.controller.btn.view": {
+    "desc": "Generic name for the View / Select controller button"
+  },
+  "settings.controller.btn.x": {
+    "desc": "Generic positional name for the left face button on a controller"
+  },
+  "settings.controller.btn.y": {
+    "desc": "Generic positional name for the top face button on a controller"
+  },
+  "settings.controller.dpadHeading": {
+    "desc": "Card heading for D-pad repeat speed and left stick settings"
+  },
+  "settings.controller.dropdownBrowsing": {
+    "desc": "Accessible dropdown label for a controller browsing binding",
+    "params": {
+      "button": "string"
+    }
+  },
+  "settings.controller.dropdownPlayer": {
+    "desc": "Accessible dropdown label for a controller player binding",
+    "params": {
+      "button": "string"
+    }
+  },
+  "settings.controller.navTitle": {
+    "desc": "Card heading for browsing controller button bindings"
+  },
+  "settings.controller.padHints": {
+    "desc": "Row title for displaying controller button hints in TV mode"
+  },
+  "settings.controller.padHintsTv": {
+    "desc": "TV settings label for padHints"
+  },
+  "settings.controller.padLabels.auto": {
+    "desc": "Choice label auto-detecting controller button glyphs"
+  },
+  "settings.controller.padLabels.nintendo": {
+    "desc": "Choice label for Nintendo controller button glyphs"
+  },
+  "settings.controller.padLabels.playstation": {
+    "desc": "Choice label for PlayStation controller button glyphs"
+  },
+  "settings.controller.padLabels.title": {
+    "desc": "Row title for controller glyph style"
+  },
+  "settings.controller.padLabels.tv": {
+    "desc": "TV settings label for padLabels"
+  },
+  "settings.controller.padLabels.xbox": {
+    "desc": "Choice label for Xbox controller button glyphs"
+  },
+  "settings.controller.padRepeat.fast": {
+    "desc": "Choice label for fast controller D-pad repeat speed"
+  },
+  "settings.controller.padRepeat.normal": {
+    "desc": "Choice label for normal controller D-pad repeat speed"
+  },
+  "settings.controller.padRepeat.slow": {
+    "desc": "Choice label for slow controller D-pad repeat speed"
+  },
+  "settings.controller.padRepeat.title": {
+    "desc": "Row title for controller D-pad repeat speed"
+  },
+  "settings.controller.padRepeat.tv": {
+    "desc": "TV settings label for padRepeat"
+  },
+  "settings.controller.padStick": {
+    "desc": "Row title allowing left analog stick for UI navigation"
+  },
+  "settings.controller.padStickSensitivity.high": {
+    "desc": "Choice label for high left-stick sensitivity"
+  },
+  "settings.controller.padStickSensitivity.low": {
+    "desc": "Choice label for low left-stick sensitivity"
+  },
+  "settings.controller.padStickSensitivity.normal": {
+    "desc": "Choice label for normal left-stick sensitivity"
+  },
+  "settings.controller.padStickSensitivity.title": {
+    "desc": "Row title for left analog stick sensitivity"
+  },
+  "settings.controller.padStickSensitivity.tv": {
+    "desc": "TV settings label for padStickSensitivity"
+  },
+  "settings.controller.padStickTv": {
+    "desc": "TV settings label for padStick"
+  },
+  "settings.controller.playerTitle": {
+    "desc": "Card heading for player controller button bindings"
+  },
+  "settings.controller.standardLayout": {
+    "desc": "Row title for resetting controller bindings to standard layout"
+  },
+  "settings.controller.status.connectedCaption": {
+    "desc": "Caption when a game controller is active and connected"
+  },
+  "settings.controller.status.connectedTitle": {
+    "desc": "Title when a game controller is connected"
+  },
+  "settings.controller.status.foundCaption": {
+    "desc": "Caption when a controller is detected but awaiting input"
+  },
+  "settings.controller.status.foundTitle": {
+    "desc": "Title when a game controller is detected"
+  },
+  "settings.controller.status.noneCaption": {
+    "desc": "Caption when no game controller is connected"
+  },
+  "settings.controller.status.noneTitle": {
+    "desc": "Title when no game controller is connected"
+  },
+  "settings.controller.suggestTvMode": {
+    "desc": "Row title for offering TV mode when a controller connects"
+  },
+  "settings.controls.keybind.commandPalette": {
+    "desc": "Keyboard shortcut action label for opening the command palette"
+  },
+  "settings.controls.keybind.cropMode": {
+    "desc": "Keyboard shortcut action label for cycling video crop mode"
+  },
+  "settings.controls.keybind.frameBack": {
+    "desc": "Keyboard shortcut action label for stepping back one video frame"
+  },
+  "settings.controls.keybind.frameForward": {
+    "desc": "Keyboard shortcut action label for stepping forward one video frame"
+  },
+  "settings.controls.keybind.groupApp": {
+    "desc": "Keyboard shortcut group heading for application-wide actions"
+  },
+  "settings.controls.keybind.groupPlayer": {
+    "desc": "Keyboard shortcut group heading for video player actions"
+  },
+  "settings.controls.keybind.miniPlayer": {
+    "desc": "Keyboard shortcut action label for toggling Picture in Picture"
+  },
+  "settings.controls.keybind.openFile": {
+    "desc": "Keyboard shortcut action label for opening a local file"
+  },
+  "settings.controls.keybind.pinWindow": {
+    "desc": "Keyboard shortcut action label for keeping the window always on top"
+  },
+  "settings.controls.keybind.playPause": {
+    "desc": "Keyboard shortcut action label for toggling playback"
+  },
+  "settings.controls.keybind.screenshot": {
+    "desc": "Keyboard shortcut action label for capturing a video frame"
+  },
+  "settings.controls.keybind.seekBack": {
+    "desc": "Keyboard shortcut action label for seeking backward"
+  },
+  "settings.controls.keybind.seekForward": {
+    "desc": "Keyboard shortcut action label for seeking forward"
+  },
+  "settings.controls.keybind.skip": {
+    "desc": "Keyboard shortcut action label for skipping intro or recap"
+  },
+  "settings.controls.keybind.space": {
+    "desc": "Keycap label for the Space bar key"
+  },
+  "settings.controls.keybind.toggleTv": {
+    "desc": "Keyboard shortcut action label for toggling TV mode"
+  },
+  "settings.controls.keybind.tracks": {
+    "desc": "Keyboard shortcut action label for opening subtitles and audio panel"
+  },
+  "settings.controls.keybind.volumeDown": {
+    "desc": "Keyboard shortcut action label for decreasing volume"
+  },
+  "settings.controls.keybind.volumeUp": {
+    "desc": "Keyboard shortcut action label for increasing volume"
+  },
+  "settings.controls.shortcuts.add": {
+    "desc": "Tooltip for adding a secondary key binding"
+  },
+  "settings.controls.shortcuts.addAria": {
+    "desc": "Accessible button label to add a secondary shortcut",
+    "params": {
+      "action": "string"
+    }
+  },
+  "settings.controls.shortcuts.changeAria": {
+    "desc": "Accessible label for an existing keyboard shortcut button",
+    "params": {
+      "action": "string",
+      "combo": "string"
+    }
+  },
+  "settings.controls.shortcuts.clickToChange": {
+    "desc": "Tooltip on an existing keyboard shortcut keycap button"
+  },
+  "settings.controls.shortcuts.footer": {
+    "desc": "Helper footer below keyboard shortcut groups"
+  },
+  "settings.controls.shortcuts.modified": {
+    "desc": "Tooltip and aria-label on modified shortcut indicator dot"
+  },
+  "settings.controls.shortcuts.noMatch": {
+    "desc": "Empty state when keyboard shortcut search finds no matches",
+    "params": {
+      "query": "string"
+    }
+  },
+  "settings.controls.shortcuts.notSet": {
+    "desc": "Button label when an action has no assigned keyboard shortcut"
+  },
+  "settings.controls.shortcuts.or": {
+    "desc": "Conjunction between primary and secondary keyboard shortcuts"
+  },
+  "settings.controls.shortcuts.pressKeys": {
+    "desc": "Capture prompt while recording a new keyboard shortcut"
+  },
+  "settings.controls.shortcuts.removedFrom": {
+    "desc": "Note shown when rebinding steals a shortcut from another action",
+    "params": {
+      "action": "string"
+    }
+  },
+  "settings.controls.shortcuts.reserved": {
+    "desc": "Note shown when user tries to bind a reserved key",
+    "params": {
+      "combo": "string"
+    }
+  },
+  "settings.controls.shortcuts.resetAll": {
+    "desc": "Button to reset all keyboard shortcuts to defaults"
+  },
+  "settings.controls.shortcuts.resetAria": {
+    "desc": "Accessible label to reset one keyboard shortcut to default",
+    "params": {
+      "action": "string"
+    }
+  },
+  "settings.controls.shortcuts.searchPlaceholder": {
+    "desc": "Search input placeholder and aria-label for keyboard shortcuts"
+  },
+  "settings.controls.shortcuts.title": {
+    "desc": "Section heading for keyboard shortcuts settings"
+  },
+  "settings.controls.showTvButton": {
+    "desc": "Row title for showing the TV Mode button in the desktop top bar"
+  },
+  "settings.controls.soundPack.ambient": {
+    "desc": "UI sound pack choice: Ambient"
+  },
+  "settings.controls.soundPack.classic": {
+    "desc": "UI sound pack choice: Classic"
+  },
+  "settings.controls.soundPack.glass": {
+    "desc": "UI sound pack choice: Glass"
+  },
+  "settings.controls.soundPack.pluck": {
+    "desc": "UI sound pack choice: Pluck"
+  },
+  "settings.controls.soundPack.soft": {
+    "desc": "UI sound pack choice: Soft tap"
+  },
+  "settings.controls.soundPack.title": {
+    "desc": "Row title for UI sound pack selector"
+  },
+  "settings.controls.soundPack.tv": {
+    "desc": "TV settings label for uiSoundPack"
+  },
+  "settings.controls.soundPack.wood": {
+    "desc": "UI sound pack choice: Wood"
+  },
+  "settings.controls.soundsHeading": {
+    "desc": "Card heading on Controls page when TV mode is unavailable"
+  },
+  "settings.controls.swipeGestures.caption": {
+    "desc": "Caption explaining player touch swipe gestures"
+  },
+  "settings.controls.swipeGestures.title": {
+    "desc": "Row title for player touch swipe gestures"
+  },
+  "settings.controls.touchHeading": {
+    "desc": "Card heading for touch controls"
+  },
+  "settings.controls.tvMode": {
+    "desc": "Row title for entering TV mode from Settings"
+  },
+  "settings.controls.uiSoundVolume": {
+    "desc": "Row title for UI sound effects volume"
+  },
+  "settings.controls.uiSoundVolumeTv": {
+    "desc": "TV settings label for uiSoundVolume"
+  },
+  "settings.controls.uiSounds": {
+    "desc": "Row title for UI sound effects toggle"
+  },
+  "settings.controls.uiSoundsTv": {
+    "desc": "TV settings label for uiSounds"
+  },
+  "settings.group.input": {
+    "desc": "Settings sidebar group heading for Controls and Controller"
+  },
+  "settings.group.system": {
+    "desc": "Settings sidebar group heading for Advanced and About"
+  },
+  "settings.import.actionBtn": {
+    "desc": "Primary button label to execute an import"
+  },
+  "settings.import.chooseFile": {
+    "desc": "Button label opening a file picker for import"
+  },
+  "settings.import.count.addon": {
+    "desc": "Pluralized add-on count for imports and setup copy",
+    "params": {
+      "count": "int"
+    }
+  },
+  "settings.import.count.adultEntry": {
+    "desc": "Pluralized adult entry count in anime list import preview",
+    "params": {
+      "count": "int"
+    }
+  },
+  "settings.import.count.apiKey": {
+    "desc": "Pluralized API key count for setup copy",
+    "params": {
+      "count": "int"
+    }
+  },
+  "settings.import.count.entry": {
+    "desc": "Pluralized generic entry count in import summaries",
+    "params": {
+      "count": "int"
+    }
+  },
+  "settings.import.count.episode": {
+    "desc": "Pluralized episode count in import previews",
+    "params": {
+      "count": "int"
+    }
+  },
+  "settings.import.count.episodeOrFilm": {
+    "desc": "Pluralized combined episode/film count in anime list preview",
+    "params": {
+      "count": "int"
+    }
+  },
+  "settings.import.count.film": {
+    "desc": "Pluralized film count in imports",
+    "params": {
+      "count": "int"
+    }
+  },
+  "settings.import.count.item": {
+    "desc": "Pluralized generic item count in Stremio import",
+    "params": {
+      "count": "int"
+    }
+  },
+  "settings.import.count.moreFilm": {
+    "desc": "Pluralized count of remaining unmatched films in Letterboxd import",
+    "params": {
+      "count": "int"
+    }
+  },
+  "settings.import.count.movie": {
+    "desc": "Pluralized movie count in Stremio import",
+    "params": {
+      "count": "int"
+    }
+  },
+  "settings.import.count.possibleFilm": {
+    "desc": "Pluralized count of candidate film matches in Letterboxd picker",
+    "params": {
+      "count": "int"
+    }
+  },
+  "settings.import.count.progressEntry": {
+    "desc": "Pluralized watch progress entry count in Stremio summary",
+    "params": {
+      "count": "int"
+    }
+  },
+  "settings.import.count.row": {
+    "desc": "Pluralized unreadable CSV row count in Letterboxd summary",
+    "params": {
+      "count": "int"
+    }
+  },
+  "settings.import.count.show": {
+    "desc": "Pluralized show count in imports",
+    "params": {
+      "count": "int"
+    }
+  },
+  "settings.import.count.watchedEpisode": {
+    "desc": "Pluralized watched episode count in import summaries",
+    "params": {
+      "count": "int"
+    }
+  },
+  "settings.import.count.watchedFilmOrEp": {
+    "desc": "Pluralized watched film/episode count in tracker import summary",
+    "params": {
+      "count": "int"
+    }
+  },
+  "settings.import.count.watchedMovie": {
+    "desc": "Pluralized watched movie count in Stremio import",
+    "params": {
+      "count": "int"
+    }
+  },
+  "settings.import.exportBtn": {
+    "desc": "Button label to start exporting library or watch history"
+  },
+  "settings.import.exportFailed": {
+    "desc": "Error message when library export fails",
+    "params": {
+      "error": "string"
+    }
+  },
+  "settings.import.exporting": {
+    "desc": "Pending button label while exporting"
+  },
+  "settings.import.importedTitle": {
+    "desc": "Summary row title after an import finishes"
+  },
+  "settings.import.importing": {
+    "desc": "Progress status and pending button label while importing"
+  },
+  "settings.import.joinAnd": {
+    "desc": "Two-item conjunction in import preview/summary sentences",
+    "params": {
+      "first": "string",
+      "second": "string"
+    }
+  },
+  "settings.import.letterboxd.exportFile": {
+    "desc": "Row title before a Letterboxd export file is chosen"
+  },
+  "settings.import.letterboxd.exportHint": {
+    "desc": "Row caption explaining accepted Letterboxd export files"
+  },
+  "settings.import.letterboxd.exportRead": {
+    "desc": "Row title after a Letterboxd export file is read"
+  },
+  "settings.import.letterboxd.findAndImport": {
+    "desc": "Action row title for starting Letterboxd lookup and import",
+    "params": {
+      "films": "string"
+    }
+  },
+  "settings.import.letterboxd.finding": {
+    "desc": "Progress step prefix while matching Letterboxd films"
+  },
+  "settings.import.letterboxd.lookupCaption": {
+    "desc": "Caption warning that matching many Letterboxd films takes time"
+  },
+  "settings.import.letterboxd.noFilmFound": {
+    "desc": "Caption on an unmatched Letterboxd film with zero search candidates"
+  },
+  "settings.import.letterboxd.onWatchlist": {
+    "desc": "Caption tag on an unmatched Letterboxd film from watchlist"
+  },
+  "settings.import.letterboxd.pickFooter": {
+    "desc": "Footer explaining manual film disambiguation"
+  },
+  "settings.import.letterboxd.pickTitle": {
+    "desc": "Card title listing ambiguous or unmatched Letterboxd films"
+  },
+  "settings.import.letterboxd.ratingsCaption": {
+    "desc": "Caption explaining skipped Letterboxd ratings",
+    "params": {
+      "films": "string",
+      "note": "string"
+    }
+  },
+  "settings.import.letterboxd.ratingsNote": {
+    "desc": "Note explaining why Letterboxd ratings are not imported"
+  },
+  "settings.import.letterboxd.ratingsTitle": {
+    "desc": "Row title showing count of Letterboxd ratings in export"
+  },
+  "settings.import.letterboxd.searchForAria": {
+    "desc": "Accessible label on manual search box for an unmatched Letterboxd film",
+    "params": {
+      "name": "string"
+    }
+  },
+  "settings.import.letterboxd.summaryFound": {
+    "desc": "Primary summary sentence after Letterboxd import",
+    "params": {
+      "found": "string",
+      "library": "string",
+      "watched": "string"
+    }
+  },
+  "settings.import.letterboxd.summarySkippedRows": {
+    "desc": "Summary clause for unreadable Letterboxd CSV rows",
+    "params": {
+      "rows": "string"
+    }
+  },
+  "settings.import.letterboxd.summaryToPick": {
+    "desc": "Summary clause noting remaining unmatched Letterboxd films",
+    "params": {
+      "films": "string"
+    }
+  },
+  "settings.import.letterboxd.title": {
+    "desc": "Card title and search entry for Letterboxd import"
+  },
+  "settings.import.letterboxd.watchedCaption": {
+    "desc": "Caption under Letterboxd Watched toggle",
+    "params": {
+      "films": "string"
+    }
+  },
+  "settings.import.letterboxd.watchlistCaption": {
+    "desc": "Caption under Letterboxd Watchlist toggle",
+    "params": {
+      "films": "string"
+    }
+  },
+  "settings.import.list.addLibrary": {
+    "desc": "Toggle label for adding AniList/MAL entries to library"
+  },
+  "settings.import.list.adultHiddenBy": {
+    "desc": "Preview suffix when AniList account hides adult entries",
+    "params": {
+      "adult": "string",
+      "service": "string"
+    }
+  },
+  "settings.import.list.adultLeftOut": {
+    "desc": "Preview suffix when adult entries are omitted",
+    "params": {
+      "adult": "string"
+    }
+  },
+  "settings.import.list.empty": {
+    "desc": "Preview text when AniList or MAL list has no entries"
+  },
+  "settings.import.list.fail": {
+    "desc": "Error message when anime list import fails"
+  },
+  "settings.import.list.intro": {
+    "desc": "Intro text for AniList / MyAnimeList list import",
+    "params": {
+      "service": "string"
+    }
+  },
+  "settings.import.list.markWatched": {
+    "desc": "Toggle label for importing watched anime episodes"
+  },
+  "settings.import.list.matchingStep": {
+    "desc": "Progress status while matching anime list entries",
+    "params": {
+      "done": "int",
+      "total": "int"
+    }
+  },
+  "settings.import.list.preview": {
+    "desc": "Preview summary for AniList/MAL list import",
+    "params": {
+      "items": "string",
+      "watched": "string"
+    }
+  },
+  "settings.import.list.readErrorSignedOut": {
+    "desc": "Error when anime list sign-in token was revoked",
+    "params": {
+      "service": "string"
+    }
+  },
+  "settings.import.list.readErrorUnreachable": {
+    "desc": "Error when anime list cannot be fetched",
+    "params": {
+      "service": "string"
+    }
+  },
+  "settings.import.list.readLabel": {
+    "desc": "Button label to fetch AniList/MAL list preview"
+  },
+  "settings.import.list.readStep": {
+    "desc": "Progress text while reading AniList/MAL list"
+  },
+  "settings.import.list.summaryAdded": {
+    "desc": "Primary summary sentence after AniList/MAL list import",
+    "params": {
+      "episodes": "string",
+      "library": "string"
+    }
+  },
+  "settings.import.list.summarySkipped": {
+    "desc": "Secondary summary sentence listing skipped anime entries",
+    "params": {
+      "reasons": "string"
+    }
+  },
+  "settings.import.list.summaryUnlinked": {
+    "desc": "Skip reason for anime entries with no playable mapping",
+    "params": {
+      "entries": "string"
+    }
+  },
+  "settings.import.list.summaryUnmatched": {
+    "desc": "Skip reason for anime entries whose episodes could not be matched",
+    "params": {
+      "entries": "string"
+    }
+  },
+  "settings.import.nothingChosen": {
+    "desc": "Action row title when all import toggles are off"
+  },
+  "settings.import.polarity.csvTitle": {
+    "desc": "Row title for exporting watch history as CSV"
+  },
+  "settings.import.polarity.exportTitle": {
+    "desc": "Card heading and search entry for exporting Polarity data"
+  },
+  "settings.import.polarity.fileAria": {
+    "desc": "Accessible label on Polarity JSON import file input"
+  },
+  "settings.import.polarity.importTitle": {
+    "desc": "Row title and search entry for importing a Polarity export file"
+  },
+  "settings.import.polarity.jsonTitle": {
+    "desc": "Row title for exporting full Polarity JSON backup"
+  },
+  "settings.import.polarity.savedFile": {
+    "desc": "Status message after saving an export file",
+    "params": {
+      "name": "string"
+    }
+  },
+  "settings.import.progressStep": {
+    "desc": "Concurrent import progress message",
+    "params": {
+      "done": "int",
+      "prefix": "string",
+      "total": "int"
+    }
+  },
+  "settings.import.reading": {
+    "desc": "Pending button label while reading a remote service account"
+  },
+  "settings.import.simkl.addLibrary": {
+    "desc": "Toggle label for importing Simkl Plan to Watch"
+  },
+  "settings.import.simkl.fail": {
+    "desc": "Error message when Simkl import fails"
+  },
+  "settings.import.simkl.intro": {
+    "desc": "Intro text for Simkl account import"
+  },
+  "settings.import.simkl.markWatched": {
+    "desc": "Toggle label for importing watched items from Simkl"
+  },
+  "settings.import.simkl.nothingPlan": {
+    "desc": "Preview clause when Simkl Plan to Watch is empty"
+  },
+  "settings.import.simkl.nothingWatched": {
+    "desc": "Preview clause when nothing is marked watched on Simkl or Trakt"
+  },
+  "settings.import.simkl.planCount": {
+    "desc": "Preview clause showing count of Simkl Plan to Watch titles",
+    "params": {
+      "titles": "string"
+    }
+  },
+  "settings.import.simkl.readErrorLimit": {
+    "desc": "Error when Simkl daily API quota is exceeded"
+  },
+  "settings.import.simkl.readErrorSignedOut": {
+    "desc": "Error when Simkl token is no longer accepted"
+  },
+  "settings.import.simkl.readErrorUnreachable": {
+    "desc": "Error when Simkl account cannot be read"
+  },
+  "settings.import.simkl.readLabel": {
+    "desc": "Button label to read Simkl import preview"
+  },
+  "settings.import.simkl.readStep": {
+    "desc": "Progress text while reading Simkl account"
+  },
+  "settings.import.simkl.unlinked": {
+    "desc": "Preview clause noting unlinked Simkl titles omitted",
+    "params": {
+      "titles": "string"
+    }
+  },
+  "settings.import.simkl.watchedCount": {
+    "desc": "Preview clause showing watched films/episodes count",
+    "params": {
+      "items": "string"
+    }
+  },
+  "settings.import.stremio.addonsFooter": {
+    "desc": "Footer explaining add-ons included in a Stremio export"
+  },
+  "settings.import.stremio.addonsTitle": {
+    "desc": "Card title listing add-ons found inside a Stremio export"
+  },
+  "settings.import.stremio.allAddons": {
+    "desc": "Master toggle selecting all add-ons from a Stremio export"
+  },
+  "settings.import.stremio.canShow": {
+    "desc": "Caption showing count of compatible titles in Stremio export",
+    "params": {
+      "titles": "string"
+    }
+  },
+  "settings.import.stremio.exportFile": {
+    "desc": "Row title before choosing a Stremio export JSON file"
+  },
+  "settings.import.stremio.exportHint": {
+    "desc": "Caption describing accepted Stremio export file"
+  },
+  "settings.import.stremio.exportRead": {
+    "desc": "Row title after reading a Stremio export JSON file"
+  },
+  "settings.import.stremio.fileAria": {
+    "desc": "Accessible label on Stremio export file input"
+  },
+  "settings.import.stremio.inProgress": {
+    "desc": "Count of in-progress titles in Stremio export",
+    "params": {
+      "titles": "string"
+    }
+  },
+  "settings.import.stremio.installingAddon": {
+    "desc": "Progress step while installing an add-on from Stremio export",
+    "params": {
+      "name": "string"
+    }
+  },
+  "settings.import.stremio.lookupFooter": {
+    "desc": "Footer explaining Stremio show episode lookup step"
+  },
+  "settings.import.stremio.notImported": {
+    "desc": "Row title listing unsupported items in Stremio export"
+  },
+  "settings.import.stremio.notImportedCaption": {
+    "desc": "Caption listing items Polarity cannot import from Stremio",
+    "params": {
+      "skipped": "string"
+    }
+  },
+  "settings.import.stremio.planImport": {
+    "desc": "Action row title summarizing selected Stremio import items",
+    "params": {
+      "items": "string"
+    }
+  },
+  "settings.import.stremio.readingShows": {
+    "desc": "Progress prefix while fetching metadata for Stremio shows"
+  },
+  "settings.import.stremio.resumeTitle": {
+    "desc": "Toggle title for importing Stremio resume progress"
+  },
+  "settings.import.stremio.skipIds": {
+    "desc": "Skipped Stremio items with unsupported catalog IDs",
+    "params": {
+      "titles": "string"
+    }
+  },
+  "settings.import.stremio.skipTypes": {
+    "desc": "Skipped Stremio items that are neither movies nor shows",
+    "params": {
+      "items": "string"
+    }
+  },
+  "settings.import.stremio.skipUnreadable": {
+    "desc": "Skipped unreadable Stremio entries missing an ID",
+    "params": {
+      "entries": "string"
+    }
+  },
+  "settings.import.stremio.summaryAdded": {
+    "desc": "Primary Stremio import summary clause",
+    "params": {
+      "library": "string",
+      "progress": "string"
+    }
+  },
+  "settings.import.stremio.summaryAddonsFailed": {
+    "desc": "Summary skip clause for Stremio add-ons that failed to install",
+    "params": {
+      "addons": "string"
+    }
+  },
+  "settings.import.stremio.summaryInstalled": {
+    "desc": "Summary clause for installed Stremio add-ons",
+    "params": {
+      "addons": "string"
+    }
+  },
+  "settings.import.stremio.summaryUnmatched": {
+    "desc": "Summary skip clause for Stremio shows with unmatched episodes",
+    "params": {
+      "shows": "string"
+    }
+  },
+  "settings.import.stremio.title": {
+    "desc": "Card title and search entry for Stremio import"
+  },
+  "settings.import.trakt.addLibrary": {
+    "desc": "Toggle label for importing Trakt watchlist"
+  },
+  "settings.import.trakt.emptyWatchlist": {
+    "desc": "Preview clause when Trakt watchlist is empty"
+  },
+  "settings.import.trakt.fail": {
+    "desc": "Error message when Trakt import fails"
+  },
+  "settings.import.trakt.intro": {
+    "desc": "Intro text for Trakt account import"
+  },
+  "settings.import.trakt.markWatched": {
+    "desc": "Toggle label for importing watched items from Trakt"
+  },
+  "settings.import.trakt.readErrorSignedOut": {
+    "desc": "Error when Trakt token is no longer accepted"
+  },
+  "settings.import.trakt.readErrorUnreachable": {
+    "desc": "Error when Trakt account cannot be read"
+  },
+  "settings.import.trakt.readLabel": {
+    "desc": "Button label to read Trakt import preview"
+  },
+  "settings.import.trakt.readStep": {
+    "desc": "Progress text while reading Trakt account"
+  },
+  "settings.import.trakt.unlinked": {
+    "desc": "Preview clause noting Trakt titles without IMDb IDs omitted",
+    "params": {
+      "titles": "string"
+    }
+  },
+  "settings.import.trakt.watchlistCount": {
+    "desc": "Preview clause showing Trakt watchlist counts",
+    "params": {
+      "items": "string"
+    }
+  },
+  "settings.import.watchedSummary": {
+    "desc": "Summary text after Trakt or Simkl account import",
+    "params": {
+      "library": "string",
+      "progress": "string"
+    }
+  },
+  "settings.marketplace.byAuthor": {
+    "desc": "Author attribution suffix beside an add-on's name in Marketplace",
+    "params": {
+      "author": "string"
+    }
+  },
+  "settings.marketplace.cat.catalogs": {
+    "desc": "Marketplace category heading for catalog add-ons"
+  },
+  "settings.marketplace.cat.metadata": {
+    "desc": "Marketplace category heading for metadata add-ons"
+  },
+  "settings.marketplace.cat.streams": {
+    "desc": "Marketplace category heading for stream add-ons"
+  },
+  "settings.marketplace.cat.subtitles": {
+    "desc": "Marketplace category heading for subtitle add-ons"
+  },
+  "settings.marketplace.disclaimer": {
+    "desc": "Footer disclaimer on the Marketplace page"
+  },
+  "settings.marketplace.emptyNone": {
+    "desc": "Empty state when Marketplace catalog is empty"
+  },
+  "settings.marketplace.emptyQuery": {
+    "desc": "Empty state when Marketplace search returns no results",
+    "params": {
+      "query": "string"
+    }
+  },
+  "settings.marketplace.emptyUrlHint": {
+    "desc": "Prefix before link to install an add-on by URL"
+  },
+  "settings.marketplace.emptyUrlLink": {
+    "desc": "Inline link to open Add-ons > Install from URL"
+  },
+  "settings.marketplace.openSubtitles": {
+    "desc": "Settings search entry for OpenSubtitles in Marketplace"
+  },
+  "settings.marketplace.searchPlaceholder": {
+    "desc": "Placeholder and aria-label for Marketplace search input"
+  },
+  "settings.marketplace.setUp": {
+    "desc": "Button opening configuration page for an add-on requiring setup"
+  },
+  "settings.marketplace.setUpDesktopNote": {
+    "desc": "Desktop instruction prefix before Install from URL link"
+  },
+  "settings.marketplace.setUpPhoneNote": {
+    "desc": "Phone instruction prefix before Install from URL link"
+  },
+  "settings.marketplace.setUpTip": {
+    "desc": "Tooltip on Set Up button in Marketplace"
+  },
+  "settings.marketplace.suggestLink": {
+    "desc": "Inline link to suggest an add-on on GitHub"
+  },
+  "settings.notifications.denied": {
+    "desc": "Status notice when OS notification permission is denied"
+  },
+  "settings.notifications.episodes": {
+    "desc": "Row title for new episode notification toggle"
+  },
+  "settings.notifications.pacing.all": {
+    "desc": "Choice label allowing all episode notifications"
+  },
+  "settings.notifications.pacing.balanced": {
+    "desc": "Choice label for balanced notification frequency"
+  },
+  "settings.notifications.pacing.caption": {
+    "desc": "Caption explaining notification pacing budgets"
+  },
+  "settings.notifications.pacing.quiet": {
+    "desc": "Choice label for quiet notification frequency"
+  },
+  "settings.notifications.pacing.title": {
+    "desc": "Row title for notification frequency pacing"
+  },
+  "settings.notifications.scope.library": {
+    "desc": "Choice label notifying for all library shows"
+  },
+  "settings.notifications.scope.started": {
+    "desc": "Choice label notifying only for started shows"
+  },
+  "settings.notifications.scope.title": {
+    "desc": "Row title choosing which shows trigger notifications"
+  },
+  "settings.notifications.seasons": {
+    "desc": "Row title for new season premiere notification toggle"
+  },
+  "settings.notifications.whenDesktop": {
+    "desc": "Footer explaining desktop notification delivery timing"
+  },
+  "settings.notifications.whenIos": {
+    "desc": "Footer explaining iOS notification delivery timing"
+  },
+  "settings.notifications.whenMobile": {
+    "desc": "Footer explaining Android notification delivery timing"
+  },
+  "settings.page.about": {
+    "desc": "Web Settings sidebar title for About & Updates",
+    "platforms": [
+      "web"
+    ]
+  },
+  "settings.page.controls": {
+    "desc": "Web Settings sidebar title for Controls & TV",
+    "platforms": [
+      "web"
+    ]
+  },
+  "settings.page.marketplace": {
+    "desc": "Web Settings sidebar title for Add-on Marketplace",
+    "platforms": [
+      "web"
+    ]
+  },
+  "settings.page.subtitles": {
+    "desc": "Web Settings sidebar title for Subtitles & Audio",
+    "platforms": [
+      "web"
+    ]
+  },
+  "settings.playback.autoDownloadNext": {
+    "desc": "Row title for rolling offline downloads of upcoming episodes"
+  },
+  "settings.playback.autoDownloadRemoveWatched": {
+    "desc": "Row title for auto-deleting watched episode downloads"
+  },
+  "settings.playback.autoPickSource": {
+    "desc": "Row title for automatically picking the best stream source"
+  },
+  "settings.playback.autoPickSourceTv": {
+    "desc": "TV settings label for autoPickSource"
+  },
+  "settings.playback.autoSkip": {
+    "desc": "Row title for automatically skipping episode intros"
+  },
+  "settings.playback.autoSkipDelay": {
+    "desc": "Row title for auto-skip countdown delay"
+  },
+  "settings.playback.autoSkipDelayTv": {
+    "desc": "TV settings label for autoSkipDelay"
+  },
+  "settings.playback.autoSkipRecaps": {
+    "desc": "Row title for automatically skipping episode recaps"
+  },
+  "settings.playback.autoSkipTv": {
+    "desc": "TV settings label for autoSkip"
+  },
+  "settings.playback.autoplayCountdown": {
+    "desc": "Row title for Up Next autoplay countdown duration"
+  },
+  "settings.playback.autoplayCountdownTv": {
+    "desc": "TV settings label for autoplayCountdown"
+  },
+  "settings.playback.autoplayNext": {
+    "desc": "Row title for automatically playing the next episode"
+  },
+  "settings.playback.autoplayNextTv": {
+    "desc": "TV settings label for autoplayNext"
+  },
+  "settings.playback.clickAction.controls": {
+    "desc": "Choice label for video click showing controls"
+  },
+  "settings.playback.clickAction.title": {
+    "desc": "Row title for video click behavior"
+  },
+  "settings.playback.clickAction.toggle": {
+    "desc": "Choice label for video click toggling play/pause"
+  },
+  "settings.playback.controlsHideSecs": {
+    "desc": "Row title for player controls auto-hide timeout"
+  },
+  "settings.playback.discordJoin.anyone": {
+    "desc": "Choice label allowing anyone on Discord to join watch party"
+  },
+  "settings.playback.discordJoin.ask": {
+    "desc": "Choice label requiring approval for Discord watch party joins"
+  },
+  "settings.playback.discordJoin.nobody": {
+    "desc": "Choice label disallowing Discord watch party joins"
+  },
+  "settings.playback.discordJoin.title": {
+    "desc": "Row title for Discord watch party join privacy"
+  },
+  "settings.playback.discordPresence.app": {
+    "desc": "Choice label showing only app activity on Discord"
+  },
+  "settings.playback.discordPresence.title": {
+    "desc": "Row title for Discord Rich Presence setting"
+  },
+  "settings.playback.discordPresence.titleChoice": {
+    "desc": "Choice label showing the current title on Discord"
+  },
+  "settings.playback.holdSpeed": {
+    "desc": "Row title for press-and-hold playback speed multiplier"
+  },
+  "settings.playback.loadingDetails": {
+    "desc": "Row title for showing detailed loading steps in the player"
+  },
+  "settings.playback.nextUpTiming.credits": {
+    "desc": "Choice label showing Up Next card at credits"
+  },
+  "settings.playback.nextUpTiming.end": {
+    "desc": "Choice label showing Up Next card at end of episode"
+  },
+  "settings.playback.nextUpTiming.title": {
+    "desc": "Row title for when the Up Next card appears"
+  },
+  "settings.playback.pauseDetails": {
+    "desc": "Row title for showing title details on pause screen"
+  },
+  "settings.playback.pauseDetailsTv": {
+    "desc": "TV settings label for pauseDetails"
+  },
+  "settings.playback.pauseOnMinimize": {
+    "desc": "Row title for pausing playback when window is minimized"
+  },
+  "settings.playback.pauseShowsControls": {
+    "desc": "Row title for showing player controls while paused"
+  },
+  "settings.playback.pauseShowsControlsTv": {
+    "desc": "TV settings label for pauseShowsControls"
+  },
+  "settings.playback.preferFileChapters": {
+    "desc": "Row title for preferring embedded chapter markers for intro skipping"
+  },
+  "settings.playback.rememberSpeed": {
+    "desc": "Row title for persisting chosen playback speed"
+  },
+  "settings.playback.resumePlayback": {
+    "desc": "Row title for resuming videos from last watched position"
+  },
+  "settings.playback.resumePlaybackTv": {
+    "desc": "TV settings label for resumePlayback"
+  },
+  "settings.playback.resumeRewind": {
+    "desc": "Row title for rewinding slightly when resuming playback"
+  },
+  "settings.playback.seekStep": {
+    "desc": "Row title for seek step interval"
+  },
+  "settings.playback.seekStepTv": {
+    "desc": "TV settings label for seekStep"
+  },
+  "settings.playback.showPlayingFormat": {
+    "desc": "Row title for displaying video/audio format badges in player"
+  },
+  "settings.playback.showPlayingFormatTv": {
+    "desc": "TV settings label for showPlayingFormat"
+  },
+  "settings.playback.startFullscreen": {
+    "desc": "Row title for starting playback in fullscreen mode"
+  },
+  "settings.playback.stillWatching.afterEpisodes": {
+    "desc": "TV value label for Still Watching threshold in episodes",
+    "params": {
+      "count": "int"
+    }
+  },
+  "settings.playback.stillWatching.title": {
+    "desc": "Row title for Still Watching autoplay prompt setting"
+  },
+  "settings.playback.stillWatching.tv": {
+    "desc": "TV settings label for stillWatchingAfter"
+  },
+  "settings.playback.timeDisplay.elapsed": {
+    "desc": "Choice label showing elapsed and total duration"
+  },
+  "settings.playback.timeDisplay.endsAt": {
+    "desc": "Choice label showing projected end clock time"
+  },
+  "settings.playback.timeDisplay.remaining": {
+    "desc": "Choice label showing remaining playback time"
+  },
+  "settings.playback.timeDisplay.title": {
+    "desc": "Row title for player clock display mode"
+  },
+  "settings.playback.watchedThreshold": {
+    "desc": "Row title for completion percentage required to mark watched"
+  },
+  "settings.playback.wheelAction.none": {
+    "desc": "Choice label for scroll wheel doing nothing over video"
+  },
+  "settings.playback.wheelAction.seek": {
+    "desc": "Choice label for scroll wheel seeking playback"
+  },
+  "settings.playback.wheelAction.title": {
+    "desc": "Row title for mouse scroll wheel behavior over video"
+  },
+  "settings.playback.wheelAction.volume": {
+    "desc": "Choice label for scroll wheel adjusting volume"
+  },
+  "settings.services.anilist.codeAria": {
+    "desc": "Accessible label on AniList OAuth code input"
+  },
+  "settings.services.anilist.intro": {
+    "desc": "Instructions for linking AniList"
+  },
+  "settings.services.anilist.linkedNote": {
+    "desc": "Note shown while AniList is linked"
+  },
+  "settings.services.anilist.notCode": {
+    "desc": "Validation error when pasted AniList code is invalid"
+  },
+  "settings.services.anilist.pastePlaceholder": {
+    "desc": "Placeholder for pasting AniList authorization code"
+  },
+  "settings.services.anilist.title": {
+    "desc": "Service name and search entry for AniList"
+  },
+  "settings.services.artwork.animeCatalogsCaption": {
+    "desc": "Caption under TMDB Anime Catalogs module toggle"
+  },
+  "settings.services.artwork.animeCatalogsTitle": {
+    "desc": "Toggle title for TMDB anime discovery catalogs"
+  },
+  "settings.services.artwork.caption": {
+    "desc": "Caption on Artwork and episode info row"
+  },
+  "settings.services.artwork.keyHelp": {
+    "desc": "Instructions for obtaining a TMDB API key"
+  },
+  "settings.services.artwork.langAria": {
+    "desc": "Accessible label on raw TMDB language code input"
+  },
+  "settings.services.artwork.langCaption": {
+    "desc": "Caption explaining TMDB metadata language code field"
+  },
+  "settings.services.artwork.langTitle": {
+    "desc": "Row title inside TMDB Localization subcard"
+  },
+  "settings.services.artwork.localizationHeading": {
+    "desc": "Subheading for TMDB language inside Artwork row"
+  },
+  "settings.services.artwork.mod.artworkCaption": {
+    "desc": "Caption for TMDB Artwork module"
+  },
+  "settings.services.artwork.mod.artworkTitle": {
+    "desc": "Title for TMDB Artwork module"
+  },
+  "settings.services.artwork.mod.basicInfoCaption": {
+    "desc": "Caption for TMDB Basic Info module"
+  },
+  "settings.services.artwork.mod.basicInfoTitle": {
+    "desc": "Title for TMDB Basic Info module"
+  },
+  "settings.services.artwork.mod.collectionsCaption": {
+    "desc": "Caption for TMDB Collections module"
+  },
+  "settings.services.artwork.mod.collectionsTitle": {
+    "desc": "Title for TMDB Collections module"
+  },
+  "settings.services.artwork.mod.creditsCaption": {
+    "desc": "Caption for TMDB Credits module"
+  },
+  "settings.services.artwork.mod.creditsTitle": {
+    "desc": "Title for TMDB Credits module"
+  },
+  "settings.services.artwork.mod.detailsCaption": {
+    "desc": "Caption for TMDB Details module"
+  },
+  "settings.services.artwork.mod.episodesCaption": {
+    "desc": "Caption for TMDB Episodes module"
+  },
+  "settings.services.artwork.mod.moreLikeThisCaption": {
+    "desc": "Caption for TMDB More Like This module"
+  },
+  "settings.services.artwork.mod.networksCaption": {
+    "desc": "Caption for TMDB Networks module"
+  },
+  "settings.services.artwork.mod.networksTitle": {
+    "desc": "Title for TMDB Networks module"
+  },
+  "settings.services.artwork.mod.productionsCaption": {
+    "desc": "Caption for TMDB Productions module"
+  },
+  "settings.services.artwork.mod.productionsTitle": {
+    "desc": "Title for TMDB Productions module"
+  },
+  "settings.services.artwork.mod.trailersCaption": {
+    "desc": "Caption for TMDB Trailers module"
+  },
+  "settings.services.artwork.mod.trailersTitle": {
+    "desc": "Title for TMDB Trailers module"
+  },
+  "settings.services.artwork.modulesHeading": {
+    "desc": "Subheading for TMDB module toggles"
+  },
+  "settings.services.artwork.title": {
+    "desc": "Row title for TMDB service settings"
+  },
+  "settings.services.artwork.useTmdb": {
+    "desc": "Master switch label inside TMDB settings"
+  },
+  "settings.services.askRating": {
+    "desc": "Row title for prompting a tracker rating after finishing playback"
+  },
+  "settings.services.deviceCode.asking": {
+    "desc": "Pending button label while requesting a device sign-in code"
+  },
+  "settings.services.deviceCode.codeAria": {
+    "desc": "Accessible label on the displayed device code",
+    "params": {
+      "service": "string"
+    }
+  },
+  "settings.services.deviceCode.getCode": {
+    "desc": "Primary button to request a device sign-in code"
+  },
+  "settings.services.deviceCode.getNewCode": {
+    "desc": "Retry button to request a fresh device sign-in code"
+  },
+  "settings.services.deviceCode.instructions": {
+    "desc": "Instructions for entering a device sign-in code on a service website",
+    "params": {
+      "service": "string",
+      "url": "string"
+    }
+  },
+  "settings.services.deviceCode.openService": {
+    "desc": "Button opening the service verification page in browser",
+    "params": {
+      "service": "string"
+    }
+  },
+  "settings.services.deviceCode.unreachable": {
+    "desc": "Fallback error when device sign-in service is unreachable",
+    "params": {
+      "service": "string"
+    }
+  },
+  "settings.services.deviceCode.waiting": {
+    "desc": "Status line while polling for device code approval",
+    "params": {
+      "service": "string"
+    }
+  },
+  "settings.services.link": {
+    "desc": "Submit button to link a tracking service"
+  },
+  "settings.services.linked": {
+    "desc": "Status value badge when a third-party service is linked"
+  },
+  "settings.services.linkedAs": {
+    "desc": "Prefix showing the linked account username",
+    "params": {
+      "name": "string"
+    }
+  },
+  "settings.services.linking": {
+    "desc": "Pending label while linking a third-party service"
+  },
+  "settings.services.list.expiredPrefix": {
+    "desc": "Prefix shown when a list service token has expired",
+    "params": {
+      "service": "string"
+    }
+  },
+  "settings.services.list.fallbackAccount": {
+    "desc": "Fallback account name when username is empty",
+    "params": {
+      "service": "string"
+    }
+  },
+  "settings.services.list.refusedPrefix": {
+    "desc": "Prefix shown when a service rejected the stored sign-in",
+    "params": {
+      "service": "string"
+    }
+  },
+  "settings.services.list.rejectedCode": {
+    "desc": "Error when AniList rejected the pasted code",
+    "params": {
+      "service": "string"
+    }
+  },
+  "settings.services.list.rejectedSignIn": {
+    "desc": "Error when MyAnimeList rejected the pasted sign-in URL",
+    "params": {
+      "service": "string"
+    }
+  },
+  "settings.services.list.unreachable": {
+    "desc": "Error when a list service cannot be reached",
+    "params": {
+      "service": "string"
+    }
+  },
+  "settings.services.mal.addressAria": {
+    "desc": "Accessible label on MyAnimeList redirect URL input"
+  },
+  "settings.services.mal.apiFooter": {
+    "desc": "Attribution footer for MyAnimeList integration"
+  },
+  "settings.services.mal.intro": {
+    "desc": "Instructions for linking MyAnimeList"
+  },
+  "settings.services.mal.linkedNote": {
+    "desc": "Note shown while MyAnimeList is linked"
+  },
+  "settings.services.mal.noPending": {
+    "desc": "Error when pasting a MyAnimeList redirect URL without starting sign-in first"
+  },
+  "settings.services.mal.notAddress": {
+    "desc": "Validation error when pasted MyAnimeList URL is invalid"
+  },
+  "settings.services.mal.pastePlaceholder": {
+    "desc": "Placeholder for pasting MyAnimeList redirect URL"
+  },
+  "settings.services.mal.title": {
+    "desc": "Service name and search entry for MyAnimeList"
+  },
+  "settings.services.pasteKey": {
+    "desc": "Placeholder for API key input fields"
+  },
+  "settings.services.previews.builtIn": {
+    "desc": "Caption when timeline previews use local mpv generation"
+  },
+  "settings.services.previews.check": {
+    "desc": "Button label to validate a saved Seekr API key"
+  },
+  "settings.services.previews.helpBuiltIn": {
+    "desc": "Help text for Seekr previews when local mpv preview generation is available"
+  },
+  "settings.services.previews.helpSeekrOnly": {
+    "desc": "Help text for Seekr previews when local mpv preview generation is unavailable"
+  },
+  "settings.services.previews.keyAccepted": {
+    "desc": "Status message when Seekr validates an API key"
+  },
+  "settings.services.previews.keyRejected": {
+    "desc": "Error message when Seekr rejects an API key"
+  },
+  "settings.services.previews.seekrFallback": {
+    "desc": "Caption when both Seekr key and built-in previews are available"
+  },
+  "settings.services.previews.show": {
+    "desc": "Toggle label for enabling timeline scrubbing previews"
+  },
+  "settings.services.previews.title": {
+    "desc": "Row title for seek preview thumbnails settings"
+  },
+  "settings.services.previews.unreachable": {
+    "desc": "Error message when Seekr validation request fails"
+  },
+  "settings.services.ratings.apiKeysHeading": {
+    "desc": "Subheading for ratings provider API keys"
+  },
+  "settings.services.ratings.audienceScore": {
+    "desc": "Ratings provider toggle label for Audience Score"
+  },
+  "settings.services.ratings.caption": {
+    "desc": "Row caption for Critic and audience scores"
+  },
+  "settings.services.ratings.help": {
+    "desc": "Instructions for obtaining MDBList and OMDb API keys",
+    "params": {
+      "mdblist": "string",
+      "omdb": "string"
+    }
+  },
+  "settings.services.ratings.heroCaption": {
+    "desc": "Caption under Use Ratings on Hero toggle"
+  },
+  "settings.services.ratings.heroTitle": {
+    "desc": "Toggle title for showing external ratings on home hero"
+  },
+  "settings.services.ratings.mdblistPlaceholder": {
+    "desc": "Placeholder and aria-label for MDBList API key input"
+  },
+  "settings.services.ratings.omdbPlaceholder": {
+    "desc": "Placeholder and aria-label for OMDb API key input"
+  },
+  "settings.services.ratings.providersHeading": {
+    "desc": "Subheading for individual ratings provider toggles"
+  },
+  "settings.services.ratings.title": {
+    "desc": "Row title for external ratings settings"
+  },
+  "settings.services.ratings.useToggle": {
+    "desc": "Master switch label for external ratings"
+  },
+  "settings.services.saving": {
+    "desc": "Pending button label while saving a service setting"
+  },
+  "settings.services.signInAgain": {
+    "desc": "Row value badge when a linked service needs re-authentication"
+  },
+  "settings.services.simkl.expired": {
+    "desc": "Error message when Simkl device code expires"
+  },
+  "settings.services.simkl.intro": {
+    "desc": "Intro text for Simkl device code sign-in"
+  },
+  "settings.services.simkl.readOnly": {
+    "desc": "Error message when Simkl token is read-only"
+  },
+  "settings.services.simkl.refused": {
+    "desc": "Error message when Simkl refuses device sign-in"
+  },
+  "settings.services.simkl.title": {
+    "desc": "Service name and search entry for Simkl"
+  },
+  "settings.services.simkl.watchlist": {
+    "desc": "Toggle label for syncing library with Simkl Plan to Watch"
+  },
+  "settings.services.trackerLinkedNote": {
+    "desc": "Note shown while Trakt or Simkl is linked"
+  },
+  "settings.services.trakt.denied": {
+    "desc": "Error message when user declines the Trakt device code"
+  },
+  "settings.services.trakt.expired": {
+    "desc": "Error message when Trakt device code expires"
+  },
+  "settings.services.trakt.full": {
+    "desc": "Alert shown when Trakt watchlist limit is hit"
+  },
+  "settings.services.trakt.intro": {
+    "desc": "Intro text for Trakt device code sign-in"
+  },
+  "settings.services.trakt.refused": {
+    "desc": "Error message when Trakt refuses device sign-in"
+  },
+  "settings.services.trakt.title": {
+    "desc": "Service name and search entry for Trakt"
+  },
+  "settings.services.trakt.watchlist": {
+    "desc": "Toggle label for syncing library with Trakt watchlist"
+  },
+  "settings.services.unconfigured": {
+    "desc": "Message when a build lacks OAuth client credentials for a service",
+    "params": {
+      "service": "string"
+    }
+  },
+  "settings.services.unlink": {
+    "desc": "Destructive button to disconnect a linked service"
+  },
+  "settings.services.unlinkError": {
+    "desc": "Error message when unlinking a service fails"
+  },
+  "settings.services.unlinking": {
+    "desc": "Pending button label while unlinking a service"
+  },
+  "settings.shell.clearSearch": {
+    "desc": "Accessible label on button to clear the settings search field"
+  },
+  "settings.shell.closeSettings": {
+    "desc": "Accessible label on button to close the settings dialog"
+  },
+  "settings.shell.matchingSettings": {
+    "desc": "Accessible listbox label for phone settings search results"
+  },
+  "settings.shell.noMatch": {
+    "desc": "Phone settings search empty state message",
+    "params": {
+      "query": "string"
+    }
+  },
+  "settings.shell.noResults": {
+    "desc": "Desktop settings search empty state message"
+  },
+  "settings.shell.pagesAria": {
+    "desc": "Accessible navigation landmark label for the settings sidebar"
+  },
+  "settings.shell.resetDone": {
+    "desc": "Completion step title in phone reset tray"
+  },
+  "settings.shell.resetRestored": {
+    "desc": "Confirmation text after device defaults are restored"
+  },
+  "settings.shell.restoreConfirm": {
+    "desc": "Destructive confirm button to restore device defaults"
+  },
+  "settings.shell.restoreConfirmTitle": {
+    "desc": "Confirmation step title in phone reset tray"
+  },
+  "settings.shell.restoreDesc": {
+    "desc": "Explanation body for restoring device defaults"
+  },
+  "settings.shell.restoreHoldPrompt": {
+    "desc": "Instruction in phone hold-to-reset step"
+  },
+  "settings.shell.restoreHoldReady": {
+    "desc": "Hold button label to confirm restoring device defaults"
+  },
+  "settings.shell.restoreHolding": {
+    "desc": "Progress label while holding or running settings reset"
+  },
+  "settings.shell.restorePrompt": {
+    "desc": "Desktop confirmation dialog title for restoring device defaults"
+  },
+  "settings.shell.restoreShort": {
+    "desc": "Intro step title in phone reset tray"
+  },
+  "settings.shell.restoreTitle": {
+    "desc": "Button label to restore local device preferences"
+  },
+  "settings.shell.resultsAria": {
+    "desc": "Accessible listbox label for desktop settings search results"
+  },
+  "settings.shell.signInSync": {
+    "desc": "Desktop settings sidebar footer button when signed out"
+  },
+  "settings.shell.signInSyncSub": {
+    "desc": "Phone settings hero subtitle when signed out"
+  },
+  "settings.sources.autoTags.aria": {
+    "desc": "Accessible group label for auto-enabled source filter tags"
+  },
+  "settings.sources.autoTags.title": {
+    "desc": "Card heading for source tags enabled automatically when present"
+  },
+  "settings.sources.excludeKeywords.aria": {
+    "desc": "Accessible input label for excluded source keywords"
+  },
+  "settings.sources.excludeKeywords.footer": {
+    "desc": "Footer explaining comma-separated whole-word exclusion syntax"
+  },
+  "settings.sources.excludeKeywords.title": {
+    "desc": "Card heading for excluded source keywords"
+  },
+  "settings.sources.filtersHeading": {
+    "desc": "Card heading for source resolution, size, and CAM filters"
+  },
+  "settings.sources.hideCam": {
+    "desc": "Row title for hiding CAM/telesync recordings"
+  },
+  "settings.sources.hideCamTv": {
+    "desc": "TV settings label for hideCam"
+  },
+  "settings.sources.listHeading": {
+    "desc": "Card heading for source sorting and screen matching"
+  },
+  "settings.sources.maxEpisodeSize": {
+    "desc": "Row title for maximum episode file size filter"
+  },
+  "settings.sources.maxMovieSize": {
+    "desc": "Row title for maximum movie file size filter"
+  },
+  "settings.sources.maxResolution": {
+    "desc": "Row title for maximum source resolution filter"
+  },
+  "settings.sources.maxResolutionTv": {
+    "desc": "TV settings label for maxResolution"
+  },
+  "settings.sources.preferScreen": {
+    "desc": "Row title for preferring sources matching screen resolution"
+  },
+  "settings.sources.preferScreenCaption": {
+    "desc": "Caption displaying detected screen resolution",
+    "params": {
+      "resolution": "string"
+    }
+  },
+  "settings.sources.preferScreenTv": {
+    "desc": "TV settings label for preferScreenResolution"
+  },
+  "settings.sources.resolution.any": {
+    "desc": "Choice label meaning no maximum resolution cap"
+  },
+  "settings.sources.sourceFiltersHide.caption": {
+    "desc": "Caption explaining soft vs strict source filters"
+  },
+  "settings.sources.sourceFiltersHide.title": {
+    "desc": "Row title for strict source filter hiding mode"
+  },
+  "settings.sources.sourceFiltersHide.tv": {
+    "desc": "TV settings label for sourceFiltersHide"
+  },
+  "settings.sources.sourceSort.best": {
+    "desc": "Choice label sorting sources by best match"
+  },
+  "settings.sources.sourceSort.quality": {
+    "desc": "Choice label sorting sources by resolution/quality"
+  },
+  "settings.sources.sourceSort.sizeAsc": {
+    "desc": "Choice label sorting sources from smallest to largest"
+  },
+  "settings.sources.sourceSort.sizeDesc": {
+    "desc": "Choice label sorting sources from largest to smallest"
+  },
+  "settings.sources.sourceSort.title": {
+    "desc": "Row title for source list sort order"
+  },
+  "settings.sources.sourceSort.tv": {
+    "desc": "TV settings label for sourceSort"
+  },
+  "settings.sources.torrent.cacheGb": {
+    "desc": "Row title for torrent disk cache size limit"
+  },
+  "settings.sources.torrent.cacheGbTv": {
+    "desc": "TV settings label for torrentCacheGb"
+  },
+  "settings.sources.torrent.footer": {
+    "desc": "Privacy footer under Torrent Sources card"
+  },
+  "settings.sources.torrent.footerAndroid": {
+    "desc": "Android privacy and battery footer under Torrent Sources card"
+  },
+  "settings.sources.torrent.heading": {
+    "desc": "Card heading for torrent playback settings"
+  },
+  "settings.sources.torrent.keepSharing": {
+    "desc": "Row title for continuing upload after torrent playback ends"
+  },
+  "settings.sources.torrent.keepSharingTv": {
+    "desc": "TV settings label for torrentKeepSharing"
+  },
+  "settings.sources.torrent.mobileData": {
+    "desc": "Row title for allowing torrent streams over cellular data"
+  },
+  "settings.sources.torrent.mobileDataTv": {
+    "desc": "TV settings label for torrentMobileData"
+  },
+  "settings.sources.torrent.notice": {
+    "desc": "Row title for showing torrent explanation prompt before first playback"
+  },
+  "settings.sources.torrent.speedMbps": {
+    "desc": "Row title for torrent download bandwidth cap"
+  },
+  "settings.sources.torrent.uploadMbps": {
+    "desc": "Row title for torrent upload bandwidth cap"
+  },
+  "settings.sources.torrent.uploadMbpsTv": {
+    "desc": "TV settings label for torrentUploadMbps"
+  },
+  "settings.subsection.anime.browsing.caption": {
+    "desc": "Caption under Anime > Shelves & Cards section"
+  },
+  "settings.subsection.anime.browsing.label": {
+    "desc": "Title of Anime > Shelves & Cards section"
+  },
+  "settings.subsection.anime.episodes.caption": {
+    "desc": "Caption under Anime > Episodes & Sources section"
+  },
+  "settings.subsection.anime.episodes.label": {
+    "desc": "Title of Anime > Episodes & Sources section"
+  },
+  "settings.subsection.anime.language.caption": {
+    "desc": "Caption under Anime > Language section"
+  },
+  "settings.subsection.anime.language.label": {
+    "desc": "Title of Anime > Language section"
+  },
+  "settings.subsection.browsing.cards.caption": {
+    "desc": "Caption under Browsing > Cards & Episodes section"
+  },
+  "settings.subsection.browsing.cards.label": {
+    "desc": "Title of Browsing > Cards & Episodes section"
+  },
+  "settings.subsection.browsing.general.caption": {
+    "desc": "Caption under Browsing > General section"
+  },
+  "settings.subsection.browsing.general.label": {
+    "desc": "Title of Browsing > General section"
+  },
+  "settings.subsection.browsing.pages.caption": {
+    "desc": "Caption under Browsing > Home & Title Pages section"
+  },
+  "settings.subsection.browsing.pages.label": {
+    "desc": "Title of Browsing > Home & Title Pages section"
+  },
+  "settings.subsection.playback.autoplay.caption": {
+    "desc": "Caption under Playback > Autoplay section"
+  },
+  "settings.subsection.playback.autoplay.label": {
+    "desc": "Title of Playback > Autoplay section"
+  },
+  "settings.subsection.playback.controls.caption": {
+    "desc": "Caption under Playback > On-Screen Controls section"
+  },
+  "settings.subsection.playback.controls.label": {
+    "desc": "Title of Playback > On-Screen Controls section"
+  },
+  "settings.subsection.playback.downloads.caption": {
+    "desc": "Caption under Playback > Downloads section"
+  },
+  "settings.subsection.playback.downloads.label": {
+    "desc": "Title of Playback > Downloads section"
+  },
+  "settings.subsection.playback.player.caption": {
+    "desc": "Caption under Playback > Player section"
+  },
+  "settings.subsection.playback.player.label": {
+    "desc": "Title of Playback > Player section"
+  },
+  "settings.subsection.playback.resuming.caption": {
+    "desc": "Caption under Playback > Resuming section"
+  },
+  "settings.subsection.playback.resuming.label": {
+    "desc": "Title of Playback > Resuming section"
+  },
+  "settings.subsection.playback.skipping.caption": {
+    "desc": "Caption under Playback > Skipping section"
+  },
+  "settings.subsection.playback.skipping.label": {
+    "desc": "Title of Playback > Skipping section"
+  },
+  "settings.subsection.subtitles.languages.caption": {
+    "desc": "Caption under Subtitles & Audio > Languages section"
+  },
+  "settings.subsection.subtitles.languages.label": {
+    "desc": "Title of Subtitles & Audio > Languages section"
+  },
+  "settings.subsection.subtitles.sound.caption": {
+    "desc": "Caption under Subtitles & Audio > Sound section"
+  },
+  "settings.subsection.subtitles.sound.label": {
+    "desc": "Title of Subtitles & Audio > Sound section"
+  },
+  "settings.subsection.subtitles.style.caption": {
+    "desc": "Caption under Subtitles & Audio > Subtitle Style section"
+  },
+  "settings.subsection.subtitles.style.label": {
+    "desc": "Title of Subtitles & Audio > Subtitle Style section"
+  },
+  "settings.subtitles.audioLabel": {
+    "desc": "Accessible label on preferred audio language picker"
+  },
+  "settings.subtitles.audioTv": {
+    "desc": "TV settings label for audioLanguage"
+  },
+  "settings.subtitles.background": {
+    "desc": "Row title for subtitle box background setting"
+  },
+  "settings.subtitles.color": {
+    "desc": "Row title for subtitle text color setting"
+  },
+  "settings.subtitles.delay": {
+    "desc": "Settings search entry for subtitle delay"
+  },
+  "settings.subtitles.dialogueBoost": {
+    "desc": "Row title for boosting speech frequencies in audio"
+  },
+  "settings.subtitles.drc.lateNight": {
+    "desc": "Choice label for late-night dynamic range compression"
+  },
+  "settings.subtitles.drc.livingRoom": {
+    "desc": "Choice label for living-room dynamic range profile"
+  },
+  "settings.subtitles.drc.pure": {
+    "desc": "Choice label for uncompressed dynamic range profile"
+  },
+  "settings.subtitles.drc.title": {
+    "desc": "Row title for audio dynamic range profile"
+  },
+  "settings.subtitles.edgeHeading": {
+    "desc": "Phone subtitle style card heading for outline and background"
+  },
+  "settings.subtitles.font": {
+    "desc": "Row title for subtitle typeface setting"
+  },
+  "settings.subtitles.maxVolume": {
+    "desc": "Row title for maximum player volume boost"
+  },
+  "settings.subtitles.maxVolumeTv": {
+    "desc": "TV settings label for maxVolume"
+  },
+  "settings.subtitles.mode.always": {
+    "desc": "Choice label to always show preferred subtitles"
+  },
+  "settings.subtitles.mode.foreign": {
+    "desc": "Choice label to show subtitles only when audio is foreign"
+  },
+  "settings.subtitles.mode.title": {
+    "desc": "Row title for when subtitles automatically appear"
+  },
+  "settings.subtitles.needsMpv": {
+    "desc": "Footer shown on sound settings when mpv is unavailable"
+  },
+  "settings.subtitles.opacity": {
+    "desc": "Row title for subtitle opacity setting"
+  },
+  "settings.subtitles.originalLanguage": {
+    "desc": "Audio choice label preferring the title's original spoken language"
+  },
+  "settings.subtitles.outline": {
+    "desc": "Row title for subtitle outline thickness setting"
+  },
+  "settings.subtitles.outlineColor": {
+    "desc": "Row title for subtitle outline color setting"
+  },
+  "settings.subtitles.passthrough": {
+    "desc": "Row title for audio bitstream passthrough"
+  },
+  "settings.subtitles.passthroughTv": {
+    "desc": "TV settings label for passthrough"
+  },
+  "settings.subtitles.position": {
+    "desc": "Row title for subtitle vertical raise setting"
+  },
+  "settings.subtitles.preferSdh": {
+    "desc": "Row title for preferring SDH/CC subtitle tracks"
+  },
+  "settings.subtitles.preferSdhTv": {
+    "desc": "TV settings label for preferSdh"
+  },
+  "settings.subtitles.resetStyle": {
+    "desc": "Button to reset subtitle style to defaults"
+  },
+  "settings.subtitles.sameAsOthers": {
+    "desc": "Anime audio/subtitle choice inheriting general language settings"
+  },
+  "settings.subtitles.sampleText": {
+    "desc": "Preview sentence demonstrating subtitle styling"
+  },
+  "settings.subtitles.secondLang": {
+    "desc": "Row title and accessible label for secondary subtitle language"
+  },
+  "settings.subtitles.secondToggle": {
+    "desc": "Row title for enabling dual subtitles"
+  },
+  "settings.subtitles.secondToggleTv": {
+    "desc": "TV settings label for secondSubtitles"
+  },
+  "settings.subtitles.size": {
+    "desc": "Row title for subtitle text size setting"
+  },
+  "settings.subtitles.styleTitle": {
+    "desc": "Settings search entry for subtitle style preview"
+  },
+  "settings.subtitles.subtitleLabel": {
+    "desc": "Accessible label on preferred subtitle language picker"
+  },
+  "settings.subtitles.textHeading": {
+    "desc": "Phone subtitle style card heading for text appearance"
+  },
+  "settings.subtitles.volumeLeveling": {
+    "desc": "Row title for loudness normalization / volume leveling"
+  },
+  "settings.tv.addons.confirmRemove": {
+    "desc": "Two-step confirmation label to remove an add-on on TV",
+    "params": {
+      "name": "string"
+    }
+  },
+  "settings.tv.addons.empty": {
+    "desc": "Empty state text in TV Add-ons settings"
+  },
+  "settings.tv.addons.hideKeyboard": {
+    "desc": "Button label hiding the TV on-screen URL keyboard"
+  },
+  "settings.tv.addons.installBtn": {
+    "desc": "Submit button installing an add-on from entered URL on TV"
+  },
+  "settings.tv.addons.installByUrl": {
+    "desc": "Button label opening the TV on-screen URL keyboard to install an add-on"
+  },
+  "settings.tv.addons.installHelp": {
+    "desc": "Help bar text on TV Install Add-on submit button"
+  },
+  "settings.tv.addons.removeBtn": {
+    "desc": "Button label to remove an installed add-on on TV",
+    "params": {
+      "name": "string"
+    }
+  },
+  "settings.tv.addons.removeHelp": {
+    "desc": "Help bar text on TV remove add-on button",
+    "params": {
+      "name": "string"
+    }
+  },
+  "settings.tv.addons.urlHelp": {
+    "desc": "Help bar text on TV Install Add-on by URL row"
+  },
+  "settings.tv.addons.versionDesc": {
+    "desc": "Help bar text showing add-on version and description on TV",
+    "params": {
+      "description": "string",
+      "version": "string"
+    }
+  },
+  "settings.tv.animeShelfHelp": {
+    "desc": "Help bar text for toggling an anime shelf in TV Settings",
+    "params": {
+      "shelf": "string"
+    }
+  },
+  "settings.tv.cat.addonsCaption": {
+    "desc": "TV Settings help caption for Add-ons category"
+  },
+  "settings.tv.cat.animeCaption": {
+    "desc": "TV Settings help caption for Anime category"
+  },
+  "settings.tv.cat.browsingCaption": {
+    "desc": "TV Settings help caption for Browsing category"
+  },
+  "settings.tv.cat.playbackCaption": {
+    "desc": "TV Settings help caption for Playback category"
+  },
+  "settings.tv.cat.sourcesCaption": {
+    "desc": "TV Settings help caption for Sources category"
+  },
+  "settings.tv.cat.tvCaption": {
+    "desc": "TV Settings help caption for Remote and Controller category"
+  },
+  "settings.tv.cat.tvTitle": {
+    "desc": "TV Settings category title for Remote and Controller"
+  },
+  "settings.unit.anySize": {
+    "desc": "Slider zero-value label meaning no file size cap"
+  },
+  "settings.unit.dont": {
+    "desc": "Slider zero-value label meaning do not rewind on resume"
+  },
+  "settings.unit.dontWait": {
+    "desc": "Slider zero-value label meaning skip immediately with no delay"
+  },
+  "settings.unit.episodes": {
+    "desc": "Slider unit label for episode count"
+  },
+  "settings.unit.gb": {
+    "desc": "Slider unit label for gigabytes"
+  },
+  "settings.unit.mbps": {
+    "desc": "Slider unit label for megabits per second"
+  },
+  "settings.unit.never": {
+    "desc": "Slider zero-value label meaning never prompt"
+  },
+  "settings.unit.noLimit": {
+    "desc": "Choice or slider zero-value label meaning unlimited"
+  },
+  "settings.unit.sec": {
+    "desc": "Short unit label for seconds on settings sliders"
+  }
+}

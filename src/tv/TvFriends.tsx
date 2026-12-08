@@ -2,10 +2,12 @@ import { useMemo, useRef, useState } from "react";
 import { Avatar } from "../components/Avatar";
 import { useAccount } from "../lib/account";
 import { formatFriendCode, friendRank, friends, friendStatus, joiningText, setFriendsOpen, useFriends } from "../lib/friends";
+import { useT } from "../lib/i18n";
 import { getParty, joinParty, leaveParty, useParty } from "../lib/party";
 import { useBack, useFocusTrap } from "./shell";
 
 export function TvFriendsPanel() {
+  const t = useT();
   const state = useFriends();
   const party = useParty();
   const { profile } = useAccount();
@@ -41,27 +43,27 @@ export function TvFriendsPanel() {
   const status = joiningText(party) ?? note;
 
   return (
-    <div className="tv-panel tv-sources tv-friends" ref={ref} tabIndex={-1} data-nav-scope role="dialog" aria-label="Friends">
+    <div className="tv-panel tv-sources tv-friends" ref={ref} tabIndex={-1} data-nav-scope role="dialog" aria-label={t("social.friends")}>
       <header className="tv-sources-head">
-        <h2 className="tv-heading">Friends</h2>
+        <h2 className="tv-heading">{t("social.friends")}</h2>
         {state.settings && (
           <p className="tv-sources-sub">
-            Your friend code <strong className="tv-friends-code tabular">{formatFriendCode(state.settings.code)}</strong>
-            {requests > 0 && ` · ${requests} friend request${requests > 1 ? "s" : ""}: answer from Friends on a computer or phone`}
+            {t("social.friends.yourCode")} <strong className="tv-friends-code tabular">{formatFriendCode(state.settings.code)}</strong>
+            {requests > 0 && ` · ${t("social.friends.tvPendingRequests", { count: requests })}`}
           </p>
         )}
         {status && <p className="tv-friends-status" role="status">{status}</p>}
       </header>
       {!state.settings ? (
-        <p className="tv-friends-empty">Friends is off for this profile. Turn it on from Friends on a computer or phone.</p>
+        <p className="tv-friends-empty">{t("social.friends.tvOff")}</p>
       ) : !friendsList.length && !state.invites.length ? (
-        <p className="tv-friends-empty">No friends yet. Share your code, or add a friend by theirs on a computer or phone.</p>
+        <p className="tv-friends-empty">{t("social.friends.tvEmpty")}</p>
       ) : (
         <div className="tv-friends-list" data-nav-scroll="center">
           {state.invites.map((i) => (
             <button key={`invite-${i.id}`} className="tv-friend" data-online onClick={() => join(i.party, i.id)}>
               <Avatar id={i.avatar} className="tv-friend-face" />
-              <span className="tv-friend-who"><strong>{i.name}</strong><span>Invited you · Join</span></span>
+              <span className="tv-friend-who"><strong>{i.name}</strong><span>{t("social.friends.tvInvitedJoin")}</span></span>
             </button>
           ))}
           {friendsList.map((f) => {

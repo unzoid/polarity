@@ -5,16 +5,43 @@ import { Img } from "../components/Img";
 import { EmptyScene } from "../components/ui/EmptyScene";
 import { EmptyState } from "../components/ui/EmptyState";
 import { Skeleton } from "../components/ui/Skeleton";
-import { byDay, dayLabel, isEntryAired, useCalendar, type CalendarEntry } from "../lib/catalog";
+import { byDay, isEntryAired, useCalendar, type CalendarEntry } from "../lib/catalog";
 import { ownEpisodeName } from "../lib/format";
+import { useLocale, useT, type TranslateFn } from "../lib/i18n";
+import { formatDate } from "../lib/i18n/format";
 import { episodeEntry } from "../lib/library";
 import { useNavigation } from "../lib/router";
 import { cardArtUrl } from "../lib/ui";
 
+const DAY_MS = 86_400_000;
+const WEEKDAY_OPTS: Intl.DateTimeFormatOptions = { weekday: "long" };
+const MONTH_DAY_OPTS: Intl.DateTimeFormatOptions = { day: "numeric", month: "long" };
+
+function localMidnight(ms: number): number {
+  const d = new Date(ms);
+  d.setHours(0, 0, 0, 0);
+  return d.getTime();
+}
+
+function localizedDayLabel(day: number, t: TranslateFn, locale: string) {
+  const diff = Math.round((day - localMidnight(Date.now())) / DAY_MS);
+  const name =
+    diff === 0
+      ? t("library.calendar.today")
+      : diff === 1
+        ? t("library.calendar.tomorrow")
+        : diff === -1
+          ? t("library.calendar.yesterday")
+          : formatDate(day, WEEKDAY_OPTS, locale);
+  return { name, date: formatDate(day, MONTH_DAY_OPTS, locale), past: diff < 0, today: diff === 0 };
+}
+
 export function Calendar() {
+  const t = useT();
+  const { locale } = useLocale();
   const { entries, loading, showCount } = useCalendar();
   const days = useMemo(() => byDay(entries), [entries]);
-  const labels = useMemo(() => days.map((d) => dayLabel(d.day)), [days]);
+  const labels = useMemo(() => days.map((d) => localizedDayLabel(d.day, t, locale)), [days, t, locale]);
   const nowMs = useMemo(() => Date.now(), [days]);
   const todayIndex = labels.findIndex((l) => l.today);
   const firstUpcoming = labels.findIndex((l) => !l.past);
@@ -34,15 +61,15 @@ export function Calendar() {
     <div className="scroll" ref={scrollerRef}>
       <header className="screen-header">
         <div>
-          <h1 className="t-title1">Calendar</h1>
-          <p className="calendar-sub t-callout muted">New episodes of the shows in your library and the ones you watch.</p>
+          <h1 className="t-title1">{t("nav.calendar")}</h1>
+          <p className="calendar-sub t-callout muted">{t("library.calendar.subtitle")}</p>
         </div>
       </header>
       {showCount === 0 && !loading && (
-        <EmptyScene art="calendar" title="No shows to follow yet">Add shows to your library, or start watching one, and their new episodes show up here.</EmptyScene>
+        <EmptyScene art="calendar" title={t("library.calendar.emptyNoShowsTitle")}>{t("library.calendar.emptyNoShowsBody")}</EmptyScene>
       )}
       {showCount > 0 && !loading && !days.length && (
-        <EmptyState className="calendar-empty">Nothing aired in the last week, and nothing's scheduled yet for your shows.</EmptyState>
+        <EmptyState className="calendar-empty">{t("library.calendar.emptyNoEpisodes")}</EmptyState>
       )}
       {loading && !days.length && (
         <div className="calendar">
@@ -59,7 +86,7 @@ export function Calendar() {
           const label = labels[i];
           return (
             <section key={d.day} ref={i === targetIndex ? targetRef : undefined} className="calendar-day" data-past={label.past} data-today={label.today}>
-              {i === firstUpcoming && i > 0 && !label.today && <div className="calendar-now t-micro">Coming up</div>}
+              {i === firstUpcoming && i > 0 && !label.today && <div className="calendar-now t-micro">{t("library.calendar.comingUp")}</div>}
               <h2 className="calendar-date"><span className="calendar-date-name">{label.name}</span><span className="calendar-date-day">{label.date}</span></h2>
               <div className="calendar-items">{d.entries.map((e) => <CalendarItem key={e.video.id} entry={e} isAired={isEntryAired(e, nowMs)} />)}</div>
             </section>
@@ -71,6 +98,7 @@ export function Calendar() {
 }
 
 const CalendarItem = memo(function CalendarItem({ entry: { show, video }, isAired }: { entry: CalendarEntry; isAired: boolean }) {
+  const t = useT();
   const { navigate } = useNavigation();
   const onClick = useCallback(
     () => navigate({ name: "detail", type: "series", id: show.id, preview: show, episode: isAired ? video.id : undefined }),
@@ -90,7 +118,7 @@ const CalendarItem = memo(function CalendarItem({ entry: { show, video }, isAire
       </span>
       <span className="calendar-text">
         <span className="calendar-show">{show.name}</span>
-        <span className="calendar-code tabular">S{video.season} E{video.episode}</span>
+        <span className="calendar-code tabular">{t("library.calendar.episodeCode", { season: video.season, episode: video.episode })}</span>
         {epTitle && <span className="calendar-ep-title">{epTitle}</span>}
       </span>
     </button>

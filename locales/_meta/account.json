@@ -1,0 +1,590 @@
+{
+  "account.auth.addPasskey": {
+    "desc": "Primary button label to register a passkey after sign-in"
+  },
+  "account.auth.backToSignIn": {
+    "desc": "Back button label returning from two-step verification to the sign-in screen"
+  },
+  "account.auth.captchaExpired": {
+    "desc": "Error shown when a sign-in verification challenge expires"
+  },
+  "account.auth.captchaFailed": {
+    "desc": "Error shown when a sign-in verification challenge fails"
+  },
+  "account.auth.captchaUnsupported": {
+    "desc": "Fallback notice when the server requires a verification check not bundled in this build"
+  },
+  "account.auth.codeExpired": {
+    "desc": "Status message when a device sign-in code expires before approval"
+  },
+  "account.auth.codeSentTo": {
+    "desc": "Subtitle on the email verification code step",
+    "params": {
+      "email": "string"
+    }
+  },
+  "account.auth.codeTitle": {
+    "desc": "Headline on the email verification code step"
+  },
+  "account.auth.continueWithEmail": {
+    "desc": "Secondary sign-in button on TV to sign in using email instead of a phone"
+  },
+  "account.auth.createAccountHint": {
+    "desc": "Helper note under the email sign-in field"
+  },
+  "account.auth.deviceDenied": {
+    "desc": "Status message when a cross-device sign-in request is denied on the approving device"
+  },
+  "account.auth.deviceStepInstructions": {
+    "desc": "Instructions explaining where to enter the device sign-in code on a signed-in device"
+  },
+  "account.auth.didntReceiveCode": {
+    "desc": "Prompt prefix before the Resend verification code action"
+  },
+  "account.auth.emailAria": {
+    "desc": "Accessible label for the email address input on the sign-in screen"
+  },
+  "account.auth.emailPlaceholder": {
+    "desc": "Placeholder text for the email address input on the sign-in screen"
+  },
+  "account.auth.enterEmailCode": {
+    "desc": "Validation error when submitting an incomplete email verification code"
+  },
+  "account.auth.getNewCode": {
+    "desc": "Button label to request a fresh device sign-in code after expiry or denial"
+  },
+  "account.auth.invalidEmail": {
+    "desc": "Validation error when submitting an invalid email address on sign-in"
+  },
+  "account.auth.passkeyPerkDevicesBody": {
+    "desc": "Description of the multi-device passkey benefit during passkey setup"
+  },
+  "account.auth.passkeyPerkDevicesTitle": {
+    "desc": "Title of the multi-device passkey benefit during passkey setup"
+  },
+  "account.auth.passkeyPerkFasterBody": {
+    "desc": "Description of the faster login passkey benefit during passkey setup"
+  },
+  "account.auth.passkeyPerkFasterTitle": {
+    "desc": "Title of the faster login passkey benefit during passkey setup"
+  },
+  "account.auth.passkeyPerkSecurityBody": {
+    "desc": "Description of the phishing-resistance passkey benefit during passkey setup"
+  },
+  "account.auth.passkeyPerkSecurityTitle": {
+    "desc": "Title of the phishing-resistance passkey benefit during passkey setup"
+  },
+  "account.auth.privacy": {
+    "desc": "Footer link label opening the Privacy Policy on the sign-in screen"
+  },
+  "account.auth.qrAria": {
+    "desc": "Accessible label on the TV sign-in QR code figure",
+    "params": {
+      "code": "string"
+    }
+  },
+  "account.auth.qrCameraHint": {
+    "desc": "Caption beneath the TV sign-in QR code"
+  },
+  "account.auth.resend": {
+    "desc": "Link button to resend an email verification code"
+  },
+  "account.auth.resendInSeconds": {
+    "desc": "Countdown label before the user can resend an email verification code",
+    "params": {
+      "seconds": "int"
+    }
+  },
+  "account.auth.setupPasskeySub": {
+    "desc": "Subtitle on the post-sign-in passkey setup step"
+  },
+  "account.auth.setupPasskeyTitle": {
+    "desc": "Headline on the post-sign-in passkey setup step"
+  },
+  "account.auth.signInWithDevice": {
+    "desc": "Button label to sign in by approving a code on another signed-in device"
+  },
+  "account.auth.signInWithDeviceTitle": {
+    "desc": "Headline on the cross-device sign-in step on desktop/web"
+  },
+  "account.auth.signInWithPasskey": {
+    "desc": "Button label to sign in using a saved passkey"
+  },
+  "account.auth.signInWithPhone": {
+    "desc": "Primary sign-in button and headline on TV for phone-approved sign-in"
+  },
+  "account.auth.signingIn": {
+    "desc": "Status text shown after a device sign-in code is approved while session finishes"
+  },
+  "account.auth.skipForNow": {
+    "desc": "Link button to skip passkey setup during sign-in"
+  },
+  "account.auth.skipPasskeyPrompt": {
+    "desc": "Prompt prefix before the Skip for now button on passkey setup"
+  },
+  "account.auth.terms": {
+    "desc": "Footer link label opening the Terms of Service on the sign-in screen"
+  },
+  "account.auth.useDifferentEmail": {
+    "desc": "Back button on the first-profile onboarding screen to sign out and choose another email"
+  },
+  "account.auth.verificationCodeAria": {
+    "desc": "Accessible label for the email verification code input"
+  },
+  "account.auth.waitingApprovalExpires": {
+    "desc": "Countdown status while waiting for cross-device sign-in approval",
+    "params": {
+      "time": "string"
+    }
+  },
+  "account.auth.welcomeSub": {
+    "desc": "Subtitle on the desktop/phone welcome sign-in screen"
+  },
+  "account.auth.welcomeTitle": {
+    "desc": "Headline on the welcome sign-in screen"
+  },
+  "account.auth.welcomeTvSub": {
+    "desc": "Subtitle on the TV welcome sign-in screen"
+  },
+  "account.auth.wrongCode": {
+    "desc": "Inline feedback shown when an entered sign-in or two-step verification code is wrong"
+  },
+  "account.fullToastBody": {
+    "desc": "Toast body shown when the account sync quota is full"
+  },
+  "account.fullToastTitle": {
+    "desc": "Toast headline shown when the account sync quota is full"
+  },
+  "account.lockedKeysBody": {
+    "desc": "Toast body prompting the user to unlock encrypted API keys and add-ons"
+  },
+  "account.lockedKeysBodyTv": {
+    "desc": "TV toast body instructing the user to unlock encrypted API keys and add-ons in Settings"
+  },
+  "account.lockedKeysTitle": {
+    "desc": "Toast headline when synced API keys and add-ons require the encryption passphrase"
+  },
+  "account.notSignedIn": {
+    "desc": "Status subtitle shown in profile menus when no account is signed in"
+  },
+  "account.setPassphrase": {
+    "desc": "Toast action button to configure an encryption passphrase for synced keys"
+  },
+  "account.signOutAnyway": {
+    "desc": "Destructive confirmation button to sign out and discard unsynced local changes"
+  },
+  "account.signOutUnsyncedBody": {
+    "desc": "Warning dialog body explaining how many unsynced local changes will be lost on sign-out",
+    "params": {
+      "count": "int"
+    }
+  },
+  "account.signOutUnsyncedTitle": {
+    "desc": "Warning dialog headline when signing out with unsynced local changes"
+  },
+  "account.title": {
+    "desc": "Menu item and section heading for Account settings"
+  },
+  "account.twoStep.codeAria": {
+    "desc": "Accessible label for the authenticator app code input"
+  },
+  "account.twoStep.enterCodeError": {
+    "desc": "Validation error when an incomplete two-step authenticator code is submitted",
+    "params": {
+      "length": "int"
+    }
+  },
+  "account.twoStep.prompt": {
+    "desc": "Instruction text on the two-step sign-in screen",
+    "params": {
+      "length": "int"
+    }
+  },
+  "account.twoStep.promptNamed": {
+    "desc": "Instruction text on the two-step sign-in screen naming the selected authenticator",
+    "params": {
+      "length": "int",
+      "name": "string"
+    }
+  },
+  "account.twoStep.title": {
+    "desc": "Headline on the two-step sign-in screen"
+  },
+  "account.twoStep.useAnotherButton": {
+    "desc": "Link button to switch to a different enrolled authenticator app"
+  },
+  "account.twoStep.useAnotherSub": {
+    "desc": "Subtitle on the authenticator chooser step"
+  },
+  "account.twoStep.useAnotherTitle": {
+    "desc": "Headline on the authenticator chooser step"
+  },
+  "account.unencryptedSyncBody": {
+    "desc": "Toast body informing the user that synced secrets are currently unencrypted"
+  },
+  "account.unencryptedSyncBodyTv": {
+    "desc": "TV toast body informing the user how to set a passphrase on computer or phone"
+  },
+  "account.unencryptedSyncTitle": {
+    "desc": "Toast headline shown when API keys and add-on links sync without an encryption passphrase"
+  },
+  "profile.active": {
+    "desc": "Status subtitle on the currently active profile card in the phone profile sheet"
+  },
+  "profile.activeProfile": {
+    "desc": "Badge caption in the profile edit sheet when editing the active profile"
+  },
+  "profile.appSettings": {
+    "desc": "Row label opening application settings from the profile popover/sheet"
+  },
+  "profile.audioSubtitlesSub": {
+    "desc": "Subtitle on the Audio & Subtitles row in the profile edit sheet"
+  },
+  "profile.audioSubtitlesTitle": {
+    "desc": "Row title in the profile edit sheet and section title in Shortcuts HUD"
+  },
+  "profile.avatarGroupAbstract": {
+    "desc": "Avatar category heading for abstract icons"
+  },
+  "profile.avatarGroupFriends": {
+    "desc": "Avatar category heading for friendly character icons"
+  },
+  "profile.avatarGroupPeople": {
+    "desc": "Avatar category heading for illustrated people icons"
+  },
+  "profile.changeIcon": {
+    "desc": "Accessible label on the avatar button to open the profile icon picker"
+  },
+  "profile.chooseAnIcon": {
+    "desc": "Full-screen headline for the profile icon picker"
+  },
+  "profile.chooseIcon": {
+    "desc": "Compact sheet header title when picking a profile icon on phone"
+  },
+  "profile.customize": {
+    "desc": "Pill button label on the phone profile edit sheet to customize the profile avatar"
+  },
+  "profile.deleteConfirm": {
+    "desc": "Inline confirmation text before deleting a profile in ProfileEditor",
+    "params": {
+      "name": "string"
+    }
+  },
+  "profile.deleteConfirmQuoted": {
+    "desc": "Confirmation tray description before deleting a profile in ProfileEditSheet",
+    "params": {
+      "name": "string"
+    }
+  },
+  "profile.deleteProfile": {
+    "desc": "Row title, dialog title, and action button label to delete a profile"
+  },
+  "profile.deleteProfileSub": {
+    "desc": "Subtitle explaining what deleting a profile removes"
+  },
+  "profile.deleting": {
+    "desc": "Button label while a profile deletion request is in progress"
+  },
+  "profile.deskAriaWaiting": {
+    "desc": "Accessible label on the desktop profile toolbar button when friend requests or invites await",
+    "params": {
+      "count": "int"
+    }
+  },
+  "profile.deskTipWaiting": {
+    "desc": "Tooltip on the desktop profile toolbar button when friend requests or invites await",
+    "params": {
+      "count": "int",
+      "name": "string"
+    }
+  },
+  "profile.editNamed": {
+    "desc": "Accessible label on a profile card while in Manage Profiles mode",
+    "params": {
+      "name": "string"
+    }
+  },
+  "profile.editProfile": {
+    "desc": "Header title when editing an existing profile"
+  },
+  "profile.editProfileAction": {
+    "desc": "Tooltip and accessible label on the pencil edit button in the desktop profile popover"
+  },
+  "profile.inUse": {
+    "desc": "Badge on an avatar icon already chosen by another profile in the account"
+  },
+  "profile.label": {
+    "desc": "Caption in the profile edit sheet when editing a non-active profile"
+  },
+  "profile.lock.addPinSub": {
+    "desc": "Subtitle on the Profile Lock row when no PIN is set"
+  },
+  "profile.lock.adviceFull": {
+    "desc": "Advisory note in the desktop profile editor suggesting setting a PIN on an unrestricted profile"
+  },
+  "profile.lock.adviceShort": {
+    "desc": "Compact advisory note in the phone profile edit sheet suggesting setting a PIN on an unrestricted profile"
+  },
+  "profile.lock.kidsProfile": {
+    "desc": "Toggle title enabling the Kids viewing-restriction preset on a profile"
+  },
+  "profile.lock.kidsProfileSub": {
+    "desc": "Toggle subtitle explaining the Kids Profile preset"
+  },
+  "profile.lock.limitWithUnratedHidden": {
+    "desc": "Viewing restrictions summary when unrated titles are also hidden",
+    "params": {
+      "limit": "string"
+    }
+  },
+  "profile.lock.manageGateEmailCaption": {
+    "desc": "Caption on the ManageGate unlock card when no parent profile has a PIN"
+  },
+  "profile.lock.manageGateFooter": {
+    "desc": "Card footer explaining why account management is locked for restricted profiles"
+  },
+  "profile.lock.manageGatePinCaption": {
+    "desc": "Caption on the ManageGate unlock card when a parent profile PIN can unlock management"
+  },
+  "profile.lock.manageGateTitle": {
+    "desc": "Title on the ManageGate unlock card in Account settings"
+  },
+  "profile.lock.noRestrictions": {
+    "desc": "Option label indicating no age viewing restriction is active on a profile"
+  },
+  "profile.lock.pinAskedDesc": {
+    "desc": "Description inside the Profile Lock actions tray on phone",
+    "params": {
+      "name": "string"
+    }
+  },
+  "profile.lock.pinRequiredSub": {
+    "desc": "Subtitle on the Profile Lock row when a PIN is set"
+  },
+  "profile.lock.profileLock": {
+    "desc": "Row and tray title for managing a profile's 4-digit PIN"
+  },
+  "profile.lock.restrictedNoteEmail": {
+    "desc": "Note explaining how a restricted profile is prevented from editing limits via email confirmation",
+    "params": {
+      "name": "string"
+    }
+  },
+  "profile.lock.restrictedNotePin": {
+    "desc": "Note explaining how a restricted profile is prevented from editing limits via parent PIN",
+    "params": {
+      "name": "string"
+    }
+  },
+  "profile.lock.sectionAria": {
+    "desc": "Accessible label for the viewing restrictions and profile lock section"
+  },
+  "profile.lock.setInProfile": {
+    "desc": "Caption on read-only viewing limit rows in Settings when controlled by the profile"
+  },
+  "profile.lock.setPinFor": {
+    "desc": "Action button offering to add a PIN to the named unrestricted profile",
+    "params": {
+      "name": "string"
+    }
+  },
+  "profile.lock.unavailable": {
+    "desc": "Note shown when the connected account server does not support profile locks"
+  },
+  "profile.lock.unlock": {
+    "desc": "Action button label to unlock account settings, encrypted keys, or touch lock"
+  },
+  "profile.lock.viewingRestrictions": {
+    "desc": "Row and picker title for a profile's age viewing limit"
+  },
+  "profile.lock.viewingRestrictionsAria": {
+    "desc": "Accessible label on the viewing restrictions dropdown including current value",
+    "params": {
+      "value": "string"
+    }
+  },
+  "profile.locked": {
+    "desc": "Accessible label on the lock icon next to a PIN-protected profile"
+  },
+  "profile.manage": {
+    "desc": "Compact action label in the profile popover to manage profiles"
+  },
+  "profile.menuAria": {
+    "desc": "Accessible label on the profile menu button and popover",
+    "params": {
+      "name": "string"
+    }
+  },
+  "profile.menuAriaPending": {
+    "desc": "Accessible label on the profile menu button when friend requests or invites are pending",
+    "params": {
+      "count": "int",
+      "name": "string"
+    }
+  },
+  "profile.menuTipPending": {
+    "desc": "Tooltip on the profile menu button when friend requests or invites are pending",
+    "params": {
+      "count": "int",
+      "name": "string"
+    }
+  },
+  "profile.nameLabel": {
+    "desc": "Input label for editing a profile's display name"
+  },
+  "profile.nameRequired": {
+    "desc": "Validation error when saving a profile with an empty name"
+  },
+  "profile.newProfile": {
+    "desc": "Fallback label passed to the icon picker before a new profile name is typed"
+  },
+  "profile.onboardingNameRequired": {
+    "desc": "Validation error during first-profile onboarding when name is empty"
+  },
+  "profile.onboardingSub": {
+    "desc": "Subtitle on the first-profile onboarding screen"
+  },
+  "profile.onboardingTitle": {
+    "desc": "Headline on the first-profile onboarding screen"
+  },
+  "profile.pin.accountCheckPrompt": {
+    "desc": "Explanation before sending an email verification code to confirm account ownership",
+    "params": {
+      "email": "string"
+    }
+  },
+  "profile.pin.againLabel": {
+    "desc": "Accessible label for the PIN pad during confirmation entry of a new PIN"
+  },
+  "profile.pin.change": {
+    "desc": "Button label in the profile lock tray to change an existing PIN"
+  },
+  "profile.pin.codeFromEmailAria": {
+    "desc": "Accessible label for the email verification code field during account reauth"
+  },
+  "profile.pin.codePlaceholder": {
+    "desc": "Placeholder for the email verification code field during account reauth"
+  },
+  "profile.pin.confirmAccountText": {
+    "desc": "Dialog text when a restricted profile must confirm via account email"
+  },
+  "profile.pin.confirmAccountTitle": {
+    "desc": "Dialog title when confirming account ownership via email"
+  },
+  "profile.pin.dotsAria": {
+    "desc": "Screen-reader status announcing how many PIN digits have been entered",
+    "params": {
+      "entered": "int",
+      "label": "string",
+      "total": "int"
+    }
+  },
+  "profile.pin.enterAgain": {
+    "desc": "Prompt asking the user to re-enter their new PIN to confirm it"
+  },
+  "profile.pin.enterCodeSentTo": {
+    "desc": "Prompt after sending an account-reauth verification code",
+    "params": {
+      "email": "string"
+    }
+  },
+  "profile.pin.enterCurrentNamed": {
+    "desc": "Dialog title asking for a profile's current PIN before changing or removing it",
+    "params": {
+      "name": "string"
+    }
+  },
+  "profile.pin.enterNamed": {
+    "desc": "Dialog title asking for a named profile's PIN",
+    "params": {
+      "name": "string"
+    }
+  },
+  "profile.pin.enterNew": {
+    "desc": "Prompt asking the user to enter a new 4-digit PIN"
+  },
+  "profile.pin.enterParent": {
+    "desc": "Dialog title asking for any unrestricted profile's PIN when multiple exist"
+  },
+  "profile.pin.forgotLink": {
+    "desc": "Link button allowing PIN reset through account email confirmation"
+  },
+  "profile.pin.forgotPrompt": {
+    "desc": "Explanation shown after clicking Forgot PIN"
+  },
+  "profile.pin.label": {
+    "desc": "Accessible label for the PIN pad when checking a PIN"
+  },
+  "profile.pin.mismatch": {
+    "desc": "Error message when the two entries for a new PIN do not match"
+  },
+  "profile.pin.newLabel": {
+    "desc": "Accessible label for the PIN pad during initial entry of a new PIN"
+  },
+  "profile.pin.newText": {
+    "desc": "Subtitle explaining what a new profile PIN does"
+  },
+  "profile.pin.newTitle": {
+    "desc": "Dialog title when setting a new PIN for a profile",
+    "params": {
+      "name": "string"
+    }
+  },
+  "profile.pin.sendCode": {
+    "desc": "Button label to email a verification code during account reauth"
+  },
+  "profile.pin.thisProfile": {
+    "desc": "Fallback phrase used in PIN dialog prompts when a profile has no name"
+  },
+  "profile.pin.tooManyWrong": {
+    "desc": "Error message shown during wrong-PIN cooldown backoff",
+    "params": {
+      "wait": "string"
+    }
+  },
+  "profile.pin.tryAgainMinutes": {
+    "desc": "PIN cooldown duration text in minutes",
+    "params": {
+      "count": "int"
+    }
+  },
+  "profile.pin.tryAgainSeconds": {
+    "desc": "PIN cooldown duration text in seconds",
+    "params": {
+      "count": "int"
+    }
+  },
+  "profile.pin.viewingLimitNote": {
+    "desc": "Dialog subtitle explaining why a parent PIN is required"
+  },
+  "profile.pin.whosePin": {
+    "desc": "Prompt when choosing which unrestricted profile's PIN to enter"
+  },
+  "profile.pin.wrongPin": {
+    "desc": "Inline error shown after entering an incorrect profile PIN"
+  },
+  "profile.playbackAutoplaySub": {
+    "desc": "Subtitle on the Playback & Autoplay row in the profile edit sheet"
+  },
+  "profile.playbackAutoplayTitle": {
+    "desc": "Row title opening Playback settings from the profile edit sheet"
+  },
+  "profile.profiles": {
+    "desc": "Header and group label for the Profiles list and toolbar button"
+  },
+  "profile.switch": {
+    "desc": "Subtitle on non-active profile cards in the phone profile sheet"
+  },
+  "profile.switchTo": {
+    "desc": "Accessible label on a profile button in the profile popover",
+    "params": {
+      "name": "string"
+    }
+  },
+  "profile.tapToEdit": {
+    "desc": "Subtitle on profile cards in the phone profile sheet while in manage mode"
+  },
+  "profile.yourProfiles": {
+    "desc": "Section heading above the profile cards grid in the phone profile sheet"
+  }
+}

@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useT } from "../../lib/i18n";
 import { os } from "../../lib/platform";
 import { isSettingsOpen } from "../../lib/settings";
 import { missMargin, prefersReducedMotion, useFormFactor, useLayer } from "../../lib/ui";
@@ -50,6 +51,7 @@ export function OptionsOverlay({
   open: boolean; media: MediaLike | null; onClose: () => void; columns: OptionColumn[];
   foreground?: ReactNode; beside?: boolean; dockedTo?: string; live?: boolean;
 }) {
+  const t = useT();
   const root = useRef<HTMLDivElement>(null);
   const docked = !!dockedTo && !beside;
   const { compact } = useFormFactor();
@@ -191,12 +193,12 @@ export function OptionsOverlay({
     >
       {!beside && !docked && !live && !androidMpv && <VideoBackdrop media={media} />}
       {!beside && !docked && !live && <div className="options-shade" aria-hidden />}
-      {!docked && <Tip content="Close" shortcut="Esc" side="bottom"><IconButton variant="player" className="options-close" onClick={onClose} label="Close"><Close size={26} /></IconButton></Tip>}
+      {!docked && <Tip content={t("common.close")} shortcut="Esc" side="bottom"><IconButton variant="player" className="options-close" onClick={onClose} label={t("common.close")}><Close size={26} /></IconButton></Tip>}
       <div className="options-columns" data-count={visibleColumns.length}>
         {docked && !androidMpv && <VideoBackdrop media={media} className="options-frost" crop cropSize={FROST_SIZE} fade />}
         {tabbed && (
           <div className="options-tabs">
-            <Segmented label="Panel section" value={clampedTab} onChange={setTabIndex} options={columns.map((col, idx) => ({ id: idx, label: col.title }))} />
+            <Segmented label={t("player.options.panelSectionAria")} value={clampedTab} onChange={setTabIndex} options={columns.map((col, idx) => ({ id: idx, label: col.title }))} />
           </div>
         )}
         {visibleColumns.map((col, c) => (
@@ -226,13 +228,14 @@ export function outsidePanel(x: number, y: number, rects: readonly Pick<DOMRect,
 }
 
 function OptionRowsList({ title, options, value, onSelect }: { title: string; options: OptionItem[]; value?: string; onSelect: (id: string) => void }) {
+  const t = useT();
   const { shown, remaining, listRef, sentinelRef, loadMore } = usePagedOptions(options, value, true);
   return (
     <div ref={listRef} role="radiogroup" aria-label={title} className="options-list">
       {shown.map((o) => <Fragment key={o.id}>{o.heading && <p className="options-group">{o.heading}</p>}<Row item={o} selected={o.id === value} onSelect={onSelect} /></Fragment>)}
       {remaining > 0 && (
         <div ref={sentinelRef} style={{ display: "flex", justifyContent: "center", padding: "0.375rem 0" }}>
-          <button type="button" className="options-item" onClick={loadMore}>Show more ({remaining} left)</button>
+          <button type="button" className="options-item" onClick={loadMore}>{t("player.sources.showMoreLeft", { count: remaining })}</button>
         </div>
       )}
     </div>
@@ -240,6 +243,7 @@ function OptionRowsList({ title, options, value, onSelect }: { title: string; op
 }
 
 function Row({ item: o, selected, onSelect }: { item: OptionItem; selected: boolean; onSelect: (id: string) => void }) {
+  const t = useT();
   const press = useSourceRowPress({ onPick: () => onSelect(o.id), onInfo: (a) => o.onInfo?.(a), onMenu: o.onMenu });
   const row = (
     <button
@@ -266,8 +270,8 @@ function Row({ item: o, selected, onSelect }: { item: OptionItem; selected: bool
   return (
     <div className="options-item-wrap">
       {row}
-      <Tip content="Source info" side="left">
-        <button className="options-info" aria-label="Source info" onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); o.onInfo?.(e.currentTarget.previousElementSibling as HTMLElement); }}>
+      <Tip content={t("player.sources.infoAria")} side="left">
+        <button className="options-info" aria-label={t("player.sources.infoAria")} onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); o.onInfo?.(e.currentTarget.previousElementSibling as HTMLElement); }}>
           <Info size={20} />
         </button>
       </Tip>

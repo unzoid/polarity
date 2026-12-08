@@ -5,6 +5,7 @@
   --code-gap: 0.5rem;
   position: relative;
   width: max-content; max-width: 100%;
+  direction: ltr;
 }
 .code-row {
   position: relative;

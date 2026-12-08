@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
 import { onSaveFailure } from "../lib/errors";
+import { useT } from "../lib/i18n";
 import { keys } from "../lib/net";
 import { NoticeToast, SAVE_FAILURE_MS, TOAST_OUT_MS } from "./shared/notice";
 
@@ -10,6 +11,7 @@ export { SAVE_FAILURE_MS, TOAST_OUT_MS };
 type Shown = { kind: "failure"; message: string } | { kind: "problem"; message: string };
 
 export function StoreProblemToast({ tv }: { tv: boolean }) {
+  const t = useT();
   const { data: problem } = useQuery({ queryKey: keys.storeProblem, queryFn: api.storeProblem, staleTime: Infinity });
   const [dismissed, setDismissed] = useState(false);
   const [failure, setFailure] = useState<{ message: string } | null>(null);
@@ -31,14 +33,14 @@ export function StoreProblemToast({ tv }: { tv: boolean }) {
       {(shown) =>
         shown.kind === "failure" ? (
           <>
-            <strong>Couldn't save your change</strong>
-            <span>{problem ? "Polarity couldn't read its saved data, so changes last only until it quits." : "It's kept until Polarity quits."}</span>
+            <strong>{t("errors.saveChangeFailedTitle")}</strong>
+            <span>{problem ? t("errors.saveChangeUnreadableBody") : t("errors.saveChangeSessionOnlyBody")}</span>
             <span className="toast-detail">{shown.message}</span>
           </>
         ) : (
           <>
-            <strong>Your saved data couldn't be read</strong>
-            <span>Changes now won't be saved. Quit Polarity, check the file, then open it again.</span>
+            <strong>{t("errors.storeUnreadableTitle")}</strong>
+            <span>{t("errors.storeUnreadableBody")}</span>
             <span className="toast-detail">{shown.message}</span>
           </>
         )

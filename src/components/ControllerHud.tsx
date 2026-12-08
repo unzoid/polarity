@@ -2,6 +2,7 @@ import "../styles/ui/controller-hud.css";
 import type { GlassScene } from "@glass-sdk/liquid-glass";
 import { useEffect, useId, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { createPortal } from "react-dom";
+import { useT } from "../lib/i18n";
 import { usePrefs } from "../lib/settings";
 import { useAppliedScheme } from "../lib/theme";
 import { glassUsable, usePresence } from "../lib/ui";
@@ -40,6 +41,7 @@ export function ControllerHud() {
 }
 
 function Pill({ notice, leaving, offerTv, onHold }: { notice: ControllerNotice; leaving: boolean; offerTv: boolean; onHold: (held: boolean) => void }) {
+  const t = useT();
   const pill = useRef<HTMLButtonElement>(null);
   const ready = useWindowGlass(pill);
   const [open, setOpen] = useState(false);
@@ -52,19 +54,20 @@ function Pill({ notice, leaving, offerTv, onHold }: { notice: ControllerNotice; 
   const menuButton = buttonFor(usePadBindings(), "nav", "menu");
   const connected = notice.kind === "connected";
   const battery = connected ? notice.battery : null;
+  const [tvBefore, tvAfter = ""] = t("common.controller.pressForTvMode", { button: "\u0000" }).split("\u0000");
   const status = !connected
-    ? "Disconnected"
+    ? t("common.controller.disconnected")
     : notice.awaitingPress
-      ? "Press any button to use it"
+      ? t("common.controller.pressAnyButton")
       : offerTv && menuButton
-        ? <>Press <PadGlyph button={menuButton} /> for TV Mode</>
-        : "Connected";
+        ? <>{tvBefore}<PadGlyph button={menuButton} />{tvAfter}</>
+        : t("common.controller.connected");
 
   return (
     <button
       ref={pill} type="button" className="pad-hud" data-kind={notice.kind}
       data-open={(open && !leaving) || undefined} data-leaving={leaving || undefined}
-      title={offerTv ? "Open TV Mode" : "Dismiss"} tabIndex={-1}
+      title={offerTv ? t("common.controller.openTvMode") : t("common.dismiss")} tabIndex={-1}
       onClick={() => { dismissNotice(); if (offerTv) setTvMode(true); }}
       onPointerEnter={() => onHold(true)} onPointerLeave={() => onHold(false)}
     >
@@ -94,11 +97,12 @@ function useWindowGlass(pill: RefObject<HTMLElement | null>) {
 }
 
 function BatteryRing({ battery }: { battery: PadBattery }) {
+  const t = useT();
   const level = Math.max(0, Math.min(100, Math.round(battery.level)));
   const low = level <= 20 && !battery.charging;
   const knockout = `pad-hud-knockout-${useId().replace(/[^\w-]/g, "")}`;
   return (
-    <span className="pad-hud-battery" data-low={low || undefined} data-charging={battery.charging || undefined} role="img" aria-label={`Battery ${level}%${battery.charging ? ", charging" : ""}`} style={{ "--level": level / 100 } as CSSProperties}>
+    <span className="pad-hud-battery" data-low={low || undefined} data-charging={battery.charging || undefined} role="img" aria-label={battery.charging ? t("common.controller.batteryCharging", { level }) : t("common.controller.batteryLevel", { level })} style={{ "--level": level / 100 } as CSSProperties}>
       <svg viewBox="0 0 40 40" aria-hidden>
         {battery.charging && (
           <mask id={knockout} maskUnits="userSpaceOnUse" x="-4" y="-4" width="48" height="48">

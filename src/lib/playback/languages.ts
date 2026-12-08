@@ -1,4 +1,5 @@
-const names = new Intl.DisplayNames(undefined, { type: "language" });
+import { getLocale } from "../i18n";
+import { formatLanguageName } from "../i18n/format";
 
 export const ISO3: Record<string, string> = {
   eng: "en", spa: "es", spn: "es", fre: "fr", fra: "fr", ger: "de", deu: "de", ita: "it", por: "pt", pob: "pt-BR",
@@ -17,17 +18,13 @@ const nameCache = new Map<string, string | undefined>();
 
 export function languageName(code?: string) {
   if (!code || code === "und") return undefined;
-  const hit = nameCache.get(code);
-  if (hit !== undefined || nameCache.has(code)) return hit;
-  const norm = ISO3[code.toLowerCase()] ?? code;
-  let out: string;
-  try {
-    out = names.of(norm) ?? code;
-  } catch {
-    out = code;
-  }
-  if (nameCache.size >= 256) nameCache.clear();
-  nameCache.set(code, out);
+  const locale = getLocale();
+  const key = `${locale}|${code}`;
+  const hit = nameCache.get(key);
+  if (hit !== undefined || nameCache.has(key)) return hit;
+  const out = formatLanguageName(code, locale);
+  if (nameCache.size >= 512) nameCache.clear();
+  nameCache.set(key, out);
   return out;
 }
 

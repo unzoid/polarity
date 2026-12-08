@@ -3,9 +3,10 @@ import { useEffect, useRef, useState } from "react";
 import { useOptionalAccount } from "../../lib/account";
 import { api } from "../../lib/api";
 import { errorMessage } from "../../lib/errors";
+import { t, useT } from "../../lib/i18n";
 import { matchFilm, planLetterboxdImport, readLetterboxdFiles, yearOf, type LetterboxdChoice, type LetterboxdExport, type LetterboxdFilm } from "../../lib/library";
 import type { MetaPreview } from "../../lib/types";
-import { count, HiddenFileInput, invalidateLibrary, runConcurrent } from "../shared/settingsImports";
+import { HiddenFileInput, invalidateLibrary, runConcurrent } from "../shared/settingsImports";
 import { Button } from "../ui/Button";
 import { TextField } from "../ui/TextField";
 import { ActionRow, Card, RowText, ToggleRow } from "./rows";
@@ -22,6 +23,7 @@ export const chosenFilms = (films: LetterboxdFilm[], choice: LetterboxdChoice) =
   films.filter((f) => (choice.watchlist && f.watchlistAt !== undefined) || (choice.watched && f.watchedAt !== undefined));
 
 export function LetterboxdImport() {
+  const tr = useT();
   const qc = useQueryClient();
   const account = useOptionalAccount();
   const currentSpace = account?.status === "ready" && account.profile ? account.profile.id : "local";
@@ -90,13 +92,13 @@ export function LetterboxdImport() {
       const films = chosenFilms(loaded.exp.films, choice);
       const matched = new Map<string, MetaPreview>();
       const rest: ToPick[] = [];
-      const finished = await runConcurrent(films, 2, "Finding films…", updateStep, async (film) => {
+      const finished = await runConcurrent(films, 2, tr("settings.import.letterboxd.finding"), updateStep, async (film) => {
         const m = await matchFilm(film, api.searchMovies).catch(() => ({ choose: [] }));
         if ("found" in m) matched.set(film.key, m.found);
         else rest.push({ film, choices: m.choose });
       }, () => !isActive());
       if (!finished || !isActive()) return;
-      updateStep("Importing…");
+      updateStep(tr("settings.import.importing"));
       const plan = planLetterboxdImport(films, matched, choice);
       const added = await api.importLibrary(plan.library, plan.progress, targetSpace);
       if (!isActive()) return;
@@ -128,25 +130,25 @@ export function LetterboxdImport() {
 
   return (
     <>
-      <Card title="Import from Letterboxd">
-        <ActionRow setting="letterboxdImport" title={loaded ? "Export read" : "Export file"} caption={loaded ? count(loaded.exp.films.length, "film") : "The .zip from Letterboxd, or its .csv files"} label="Choose File…" disabled={busy} onClick={() => file.current?.click()} />
+      <Card title={tr("settings.import.letterboxd.title")}>
+        <ActionRow data-setting="letterboxdImport" title={loaded ? tr("settings.import.letterboxd.exportRead") : tr("settings.import.letterboxd.exportFile")} caption={loaded ? tr("settings.import.count.film", { count: loaded.exp.films.length }) : tr("settings.import.letterboxd.exportHint")} label={tr("settings.import.chooseFile")} disabled={busy} onClick={() => file.current?.click()} />
         <HiddenFileInput inputRef={file} accept=".zip,.csv,application/zip,text/csv" multiple onFiles={(f) => void read(f)} />
         {loaded && (
           <>
-            <ToggleRow title="Watchlist" caption={`${count(loaded.watchlist, "film")}, added to your library`} checked={choice.watchlist && !!loaded.watchlist} disabled={busy || !loaded.watchlist} onChange={(v) => setChoice((c) => ({ ...c, watchlist: v }))} />
-            <ToggleRow title="Watched" caption={`${count(loaded.watched, "film")}, marked watched`} checked={choice.watched && !!loaded.watched} disabled={busy || !loaded.watched} onChange={(v) => setChoice((c) => ({ ...c, watched: v }))} />
-            {!!loaded.ratings && <div className="settings-row"><RowText title="Ratings" caption={`${count(loaded.ratings, "film")}. ${RATINGS_NOTE}`} /></div>}
-            <ActionRow title={films ? `Find and import ${count(films, "film")}` : "Nothing chosen to import"} caption={step ?? "Films are looked up one by one; a large export takes a while."} label="Import" variant="primary" disabled={!films} pending={busy} pendingLabel="Importing…" onClick={() => void run()} />
+            <ToggleRow title={tr("library.watchlist")} caption={tr("settings.import.letterboxd.watchlistCaption", { films: tr("settings.import.count.film", { count: loaded.watchlist }) })} checked={choice.watchlist && !!loaded.watchlist} disabled={busy || !loaded.watchlist} onChange={(v) => setChoice((c) => ({ ...c, watchlist: v }))} />
+            <ToggleRow title={tr("library.watched")} caption={tr("settings.import.letterboxd.watchedCaption", { films: tr("settings.import.count.film", { count: loaded.watched }) })} checked={choice.watched && !!loaded.watched} disabled={busy || !loaded.watched} onChange={(v) => setChoice((c) => ({ ...c, watched: v }))} />
+            {!!loaded.ratings && <div className="settings-row"><RowText title={tr("settings.import.letterboxd.ratingsTitle")} caption={tr("settings.import.letterboxd.ratingsCaption", { films: tr("settings.import.count.film", { count: loaded.ratings }), note: tr("settings.import.letterboxd.ratingsNote") })} /></div>}
+            <ActionRow title={films ? tr("settings.import.letterboxd.findAndImport", { films: tr("settings.import.count.film", { count: films }) }) : tr("settings.import.nothingChosen")} caption={step ?? tr("settings.import.letterboxd.lookupCaption")} label={tr("settings.import.actionBtn")} variant="primary" disabled={!films} pending={busy} pendingLabel={tr("settings.import.importing")} onClick={() => void run()} />
           </>
         )}
         {error && <p className="settings-error settings-card-pad">{error}</p>}
-        {summary && <div className="settings-row"><RowText title="Imported" caption={describe(summary, toPick.length)} /></div>}
+        {summary && <div className="settings-row"><RowText title={tr("settings.import.importedTitle")} caption={describe(summary, toPick.length)} /></div>}
       </Card>
 
       {toPick.length > 0 && (
-        <Card title="Films to pick" footer="These matched no film, or more than one, by title and year. Pick the right one, search again, or skip it.">
+        <Card title={tr("settings.import.letterboxd.pickTitle")} footer={tr("settings.import.letterboxd.pickFooter")}>
           {toPick.slice(0, shown).map((item) => <PickRow key={item.film.key} item={item} onPick={(m) => pick(item, m)} onSkip={() => setToPick((l) => l.filter((x) => x !== item))} />)}
-          {toPick.length > shown && <ActionRow title={count(toPick.length - shown, "more film")} label="Show More" onClick={() => setShown((n) => n + PAGE)} />}
+          {toPick.length > shown && <ActionRow title={tr("settings.import.count.moreFilm", { count: toPick.length - shown })} label={tr("common.showMore")} onClick={() => setShown((n) => n + PAGE)} />}
         </Card>
       )}
     </>
@@ -154,6 +156,7 @@ export function LetterboxdImport() {
 }
 
 function PickRow({ item, onPick, onSkip }: { item: ToPick; onPick: (m: MetaPreview) => Promise<void>; onSkip: () => void }) {
+  const tr = useT();
   const [choices, setChoices] = useState(item.choices);
   const [query, setQuery] = useState(item.film.name);
   const [busy, setBusy] = useState(false);
@@ -162,7 +165,7 @@ function PickRow({ item, onPick, onSkip }: { item: ToPick; onPick: (m: MetaPrevi
     setBusy(true); setError(null);
     try { await task(); } catch (e) { setError(errorMessage(e)); } finally { setBusy(false); }
   };
-  const caption = [item.film.watchlistAt !== undefined && "On your watchlist", item.film.watchedAt !== undefined && "Watched", choices.length ? count(choices.length, "possible film") : "No film found"].filter((x): x is string => !!x);
+  const caption = [item.film.watchlistAt !== undefined && tr("settings.import.letterboxd.onWatchlist"), item.film.watchedAt !== undefined && tr("library.watched"), choices.length ? tr("settings.import.count.possibleFilm", { count: choices.length }) : tr("settings.import.letterboxd.noFilmFound")].filter((x): x is string => !!x);
   return (
     <div className="settings-row settings-pick">
       <RowText title={titled(item.film.name, item.film.year)} caption={caption.join(" · ")} />
@@ -172,9 +175,9 @@ function PickRow({ item, onPick, onSkip }: { item: ToPick; onPick: (m: MetaPrevi
         </div>
       )}
       <form className="settings-expand-form" onSubmit={(e) => { e.preventDefault(); const q = query.trim(); if (q && !busy) void act(async () => setChoices((await api.searchMovies(q)).filter((m) => /^tt\d+$/.test(m.id)).slice(0, 5))); }}>
-        <TextField value={query} onChange={setQuery} aria-label={`Search for ${item.film.name}`} spellCheck={false} />
-        <Button variant="outline" size="sm" disabled={busy || !query.trim()}>Search</Button>
-        <Button type="button" variant="plain" size="sm" disabled={busy} onClick={onSkip}>Skip</Button>
+        <TextField value={query} onChange={setQuery} aria-label={tr("settings.import.letterboxd.searchForAria", { name: item.film.name })} spellCheck={false} />
+        <Button variant="outline" size="sm" disabled={busy || !query.trim()}>{tr("common.search")}</Button>
+        <Button type="button" variant="plain" size="sm" disabled={busy} onClick={onSkip}>{tr("common.skip")}</Button>
       </form>
       {error && <p className="settings-error">{error}</p>}
     </div>
@@ -182,9 +185,15 @@ function PickRow({ item, onPick, onSkip }: { item: ToPick; onPick: (m: MetaPrevi
 }
 
 function describe(s: Summary, left: number) {
-  const parts = [`Found ${count(s.found, "film")}: added ${count(s.library, "film")} to your library and marked ${count(s.progress, "film")} watched.`];
-  if (left) parts.push(`${count(left, "film")} to pick below.`);
-  if (s.unreadable) parts.push(`Skipped ${count(s.unreadable, "row")} without a title.`);
-  if (s.ratings) parts.push(RATINGS_NOTE);
+  const parts = [
+    t("settings.import.letterboxd.summaryFound", {
+      found: t("settings.import.count.film", { count: s.found }),
+      library: t("settings.import.count.film", { count: s.library }),
+      watched: t("settings.import.count.film", { count: s.progress }),
+    }),
+  ];
+  if (left) parts.push(t("settings.import.letterboxd.summaryToPick", { films: t("settings.import.count.film", { count: left }) }));
+  if (s.unreadable) parts.push(t("settings.import.letterboxd.summarySkippedRows", { rows: t("settings.import.count.row", { count: s.unreadable }) }));
+  if (s.ratings) parts.push(t("settings.import.letterboxd.ratingsNote"));
   return parts.join(" ");
 }

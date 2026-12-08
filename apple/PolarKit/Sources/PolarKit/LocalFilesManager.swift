@@ -34,6 +34,7 @@ public struct LocalMediaFile: Identifiable, Codable, Hashable, Sendable {
 @MainActor
 public final class LocalFilesManager {
     public private(set) var files: [LocalMediaFile] = []
+    public private(set) var lastImportError: String?
 
     private let defaults: UserDefaults
     private let storageKey: String
@@ -55,39 +56,84 @@ public final class LocalFilesManager {
     }
 
     @discardableResult
+    public func importURL(_ url: URL) -> LocalMediaFile? {
+        importURLs([url]).first
+    }
+
+    @discardableResult
     public func importURLs(_ urls: [URL]) -> [LocalMediaFile] {
+        lastImportError = nil
         var added: [LocalMediaFile] = []
         for url in urls {
             let scoped = url.startAccessingSecurityScopedResource()
             defer {
                 if scoped { url.stopAccessingSecurityScopedResource() }
             }
-            let bookmark: Data
-            if let data = try? url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil) {
-                bookmark = data
-            } else {
-                bookmark = Data()
+            let bookmark = Self.makeBookmarkData(for: url)
+            if bookmark.isEmpty && !FileManager.default.isReadableFile(atPath: url.standardizedFileURL.path) {
+                lastImportError = PolarL10n.format(
+                    "apple_library.localFileAccessError",
+                    defaultValue: "Couldn't access \"%1$@\".",
+                    url.lastPathComponent
+                )
+                continue
             }
             let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init)
-            let name = url.deletingPathExtension().lastPathComponent
+            let defaultName = url.deletingPathExtension().lastPathComponent
             let canonicalPath = url.standardizedFileURL.path
             let existing = files.first {
                 URL(fileURLWithPath: $0.fallbackPath).standardizedFileURL.path == canonicalPath
             }
+            let resolvedName: String
+            if let existing {
+                let previousDefault = URL(fileURLWithPath: existing.fallbackPath)
+                    .deletingPathExtension()
+                    .lastPathComponent
+                let wasCustomRenamed = !existing.name.isEmpty && existing.name != previousDefault
+                if wasCustomRenamed {
+                    resolvedName = existing.name
+                } else {
+                    resolvedName = defaultName.isEmpty ? url.lastPathComponent : defaultName
+                }
+            } else {
+                resolvedName = defaultName.isEmpty ? url.lastPathComponent : defaultName
+            }
             let entry = LocalMediaFile(
                 id: existing?.id ?? UUID().uuidString,
-                name: name.isEmpty ? url.lastPathComponent : name,
-                fileSize: size,
+                name: resolvedName,
+                fileSize: size ?? existing?.fileSize,
                 addedAt: existing?.addedAt ?? Date(),
-                bookmarkData: bookmark,
+                bookmarkData: bookmark.isEmpty ? (existing?.bookmarkData ?? Data()) : bookmark,
                 fallbackPath: canonicalPath
             )
-            files.removeAll { URL(fileURLWithPath: $0.fallbackPath).standardizedFileURL.path == canonicalPath }
+            files.removeAll {
+                $0.id == entry.id || URL(fileURLWithPath: $0.fallbackPath).standardizedFileURL.path == canonicalPath
+            }
             files.insert(entry, at: 0)
             added.append(entry)
         }
         persist()
         return added
+    }
+
+    /// Creates a durable iOS security-scoped bookmark using full options first (preserving iCloud Drive,
+    /// SMB, and USB provider metadata) before falling back to `.minimalBookmark`.
+    private static func makeBookmarkData(for url: URL) -> Data {
+        if let standard = try? url.bookmarkData(
+            options: [],
+            includingResourceValuesForKeys: [.fileSizeKey, .nameKey],
+            relativeTo: nil
+        ) {
+            return standard
+        }
+        if let minimal = try? url.bookmarkData(
+            options: .minimalBookmark,
+            includingResourceValuesForKeys: nil,
+            relativeTo: nil
+        ) {
+            return minimal
+        }
+        return Data()
     }
 
     public func remove(id: String) {
@@ -112,7 +158,8 @@ public final class LocalFilesManager {
 
     public func clearAll() {
         files = []
-        persist()
+        lastImportError = nil
+        defaults.removeObject(forKey: storageKey)
     }
 
     /// Resolves a persisted bookmark into a readable file URL and starts security-scoped access.
@@ -129,18 +176,22 @@ public final class LocalFilesManager {
             ) {
                 let accessed = resolved.startAccessingSecurityScopedResource()
                 var isDir: ObjCBool = false
-                let exists = fm.fileExists(atPath: resolved.path, isDirectory: &isDir)
-                let readable = exists && !isDir.boolValue && fm.isReadableFile(atPath: resolved.path)
+                let resolvedPath = resolved.standardizedFileURL.path
+                let exists = fm.fileExists(atPath: resolvedPath, isDirectory: &isDir)
+                let readable = exists && !isDir.boolValue && fm.isReadableFile(atPath: resolvedPath)
                 if readable {
-                    if stale, let refreshed = try? resolved.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil) {
-                        if let idx = files.firstIndex(where: { $0.id == file.id }) {
+                    if stale {
+                        let refreshed = Self.makeBookmarkData(for: resolved)
+                        if !refreshed.isEmpty, let idx = files.firstIndex(where: { $0.id == file.id }) {
+                            let current = files[idx]
+                            let size = (try? resolved.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init)
                             files[idx] = LocalMediaFile(
-                                id: file.id,
-                                name: file.name,
-                                fileSize: file.fileSize,
-                                addedAt: file.addedAt,
+                                id: current.id,
+                                name: current.name,
+                                fileSize: size ?? current.fileSize,
+                                addedAt: current.addedAt,
                                 bookmarkData: refreshed,
-                                fallbackPath: resolved.path
+                                fallbackPath: resolvedPath
                             )
                             persist()
                         }

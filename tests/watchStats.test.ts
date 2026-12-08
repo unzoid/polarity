@@ -187,7 +187,7 @@ describe("computeWatchStats", () => {
     expect(stats.longestDayStreak).toBe(4); // days 50..53
   });
 
-  test("ranks top 6 shows by completed episodes then watch time, and computes movie/series split", () => {
+  test("ranks top 6 shows by watch time then completed episodes, and computes movie/series split", () => {
     const history: Progress[] = [
       // 2 movies = 4h total (14400s)
       makeProgress({ metaId: "mv1", type: "movie", name: "Film One", position: 7200, duration: 7200 }),
@@ -201,7 +201,7 @@ describe("computeWatchStats", () => {
       ...Array.from({ length: 3 }, (_, i) =>
         makeProgress({ metaId: "shB", videoId: `shB:1:${i + 1}`, type: "series", name: "Show Beta", poster: "pB", position: 4000, duration: 4000 }),
       ),
-      // Show C: 5 episodes, 5000s (beats both on episode count)
+      // Show C: 5 episodes, 5000s (most episodes, least time of the three)
       ...Array.from({ length: 5 }, (_, i) =>
         makeProgress({ metaId: "shC", videoId: `shC:1:${i + 1}`, type: "series", name: "Show Gamma", poster: "pC", position: 1000, duration: 1000 }),
       ),
@@ -216,8 +216,9 @@ describe("computeWatchStats", () => {
     expect(stats.showsStarted).toBe(7);
     expect(stats.episodesCompleted).toBe(15);
     expect(stats.topShows).toHaveLength(6);
-    expect(stats.topShows.map((s) => s.metaId)).toEqual(["shC", "shB", "shA", "shD", "shE", "shF"]);
-    expect(stats.topShows[0]).toMatchObject({ metaId: "shC", name: "Show Gamma", episodes: 5, seconds: 5000, poster: "pC" });
+    expect(stats.topShows.map((s) => s.metaId)).toEqual(["shB", "shA", "shC", "shD", "shE", "shF"]);
+    expect(stats.topShows[0]).toMatchObject({ metaId: "shB", name: "Show Beta", episodes: 3, episodesWatched: 3, seconds: 12_000, poster: "pB" });
+    expect(stats.topShows[2]).toMatchObject({ metaId: "shC", episodes: 5, seconds: 5000 });
 
     // Movie seconds = 14400; Series seconds = 9000 + 12000 + 5000 + 3600 + 2400 + 1800 + 600 = 34400
     // Total = 48800; Movie % = round(14400/48800 * 100) = 30; Series % = 70
@@ -255,6 +256,76 @@ describe("computeWatchStats", () => {
     expect(stats.savedCompletionPct).toBe(50);
     expect(stats.downloadedCount).toBe(2);
     expect(stats.downloadedBytes).toBe(2_500_000_000);
+  });
+});
+
+describe("watch insights", () => {
+  test("lays watch time back over the hours it happened, and counts a late night to the evening it started", () => {
+    const history: Progress[] = [
+      // A 2h film stopped at 1:30am on Saturday May 9: Friday 11:30pm to Saturday 1:30am.
+      makeProgress({ metaId: "late", position: 7200, duration: 7200, updatedAt: daysAgo(6, 1, 30) }),
+      // A 1h episode stopped at 9pm on Wednesday May 13.
+      makeProgress({ metaId: "ev", videoId: "ev:1:1", type: "series", position: 3600, duration: 3600, updatedAt: daysAgo(2, 21, 0) }),
+    ];
+    const { rhythm } = computeWatchStats({ history, now: NOW });
+    expect([rhythm.grid[5][23], rhythm.grid[6][0], rhythm.grid[6][1], rhythm.grid[3][20]]).toEqual([1800, 3600, 1800, 3600]);
+    expect(rhythm.totalSeconds).toBe(10_800);
+    expect(rhythm.dayparts.late).toBeCloseTo(2 / 3);
+    expect(rhythm.dayparts.evening).toBeCloseTo(1 / 3);
+    expect(rhythm.dayparts.morning + rhythm.dayparts.afternoon).toBe(0);
+    expect(rhythm.topWeekday).toBe(5);
+    expect(rhythm.topWeekdayShare).toBeCloseTo(2 / 3);
+  });
+
+  test("tells shows that were tried from shows that kept going, and finds the longest run in one day", () => {
+    const history: Progress[] = [
+      ...[1, 2, 3, 4].map((e) =>
+        makeProgress({ metaId: "K", videoId: `K:1:${e}`, type: "series", name: "Kept", position: 1500, duration: 1500, updatedAt: daysAgo(3, 19 + e) }),
+      ),
+      makeProgress({ metaId: "K", videoId: "K:1:5", type: "series", name: "Kept", season: 1, episode: 5, position: 1500, duration: 1500, updatedAt: daysAgo(1) }),
+      makeProgress({ metaId: "T", videoId: "T:1:1", type: "series", name: "Tried", position: 900, duration: 2400, updatedAt: daysAgo(20) }),
+      // Twenty seconds in is a peek, not a start.
+      makeProgress({ metaId: "P", videoId: "P:1:1", type: "series", name: "Peek", position: 20, duration: 2400, updatedAt: daysAgo(5) }),
+    ];
+    const { showHabits, topShows } = computeWatchStats({ history, now: NOW });
+    expect(showHabits).toMatchObject({ started: 2, keptGoing: 1 });
+    expect(showHabits.longestRun).toMatchObject({ metaId: "K", episodes: 4, seconds: 6000, dateKey: "2026-05-12" });
+    expect(topShows[0]).toMatchObject({ metaId: "K", episodesWatched: 5, lastSeason: 1, lastEpisode: 5, lastWatchedAt: daysAgo(1) });
+  });
+
+  test("follows each movie to where it was left: finished, stopped, or still being watched", () => {
+    const history: Progress[] = [
+      makeProgress({ metaId: "f1", name: "Finished", position: 6000, duration: 6000, updatedAt: daysAgo(30) }),
+      makeProgress({ metaId: "s1", name: "Stopped Early", position: 1200, duration: 6000, updatedAt: daysAgo(40) }),
+      makeProgress({ metaId: "s2", name: "Stopped Halfway", position: 3000, duration: 6000, updatedAt: daysAgo(20) }),
+      makeProgress({ metaId: "w1", name: "Watching", position: 600, duration: 6000, updatedAt: daysAgo(2) }),
+      makeProgress({ metaId: "pk", name: "Peek", position: 30, duration: 6000, updatedAt: daysAgo(1) }),
+    ];
+    const { movieHabits } = computeWatchStats({ history, now: NOW });
+    expect(movieHabits).toMatchObject({ finished: 1, stopped: 2, watching: 1, medianStopSeconds: 2100 });
+    expect(movieHabits.movies.map((m) => m.metaId)).toEqual(["w1", "s2", "f1", "s1"]);
+    expect(movieHabits.movies[1]).toMatchObject({ state: "stopped", fraction: 0.5, position: 3000 });
+  });
+
+  test("lists My List titles nothing has been watched of, longest waiting first, and paces watching per week", () => {
+    const saved: LibraryItem[] = [
+      { id: "a", type: "movie", name: "Newer", addedAt: daysAgo(3) },
+      { id: "b", type: "series", name: "Older", addedAt: daysAgo(90) },
+      { id: "c", type: "movie", name: "Started", addedAt: daysAgo(50) },
+    ];
+    const history: Progress[] = [
+      makeProgress({ metaId: "c", position: 600, duration: 6000, updatedAt: daysAgo(27) }),
+      makeProgress({ metaId: "x", position: 3600, duration: 3600, updatedAt: daysAgo(0, 12) }),
+    ];
+    const stats = computeWatchStats({ history, saved, now: NOW });
+    expect(stats.waiting.map((w) => w.id)).toEqual(["b", "a"]);
+    expect(stats.firstWatchedAt).toBe(daysAgo(27));
+    // 28 days since the first dated watch is 4 weeks: 70 minutes over 4 weeks.
+    expect(stats.averageWeekSeconds).toBe(4200 / 4);
+    expect(stats.weeks).toHaveLength(12);
+    expect(stats.weeks[11]).toMatchObject({ label: "May 9–15", seconds: 3600, count: 1 });
+    expect(stats.weeks[8].seconds).toBe(600);
+    expect(computeWatchStats({ history: history.slice(1), now: NOW }).averageWeekSeconds).toBe(0);
   });
 });
 

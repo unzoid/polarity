@@ -1012,6 +1012,9 @@ export function Player({
       const start = startPosition(partyPosition(videoId), reached.current, resumePoint(source.resume ?? (local ? recentPosition(videoId) : undefined)));
       resumed.current = true;
       v.load(source.state.url, start, requestHeaders(source.state.stream), !!link);
+      return () => {
+        v.stop();
+      };
     } else if (v instanceof YouTubeMedia) {
       resumed.current = true;
       v.load(partyPosition(videoId) ?? null);
@@ -1419,6 +1422,15 @@ export function Player({
       // Gone back from the end to watch again: the "up next" countdown must not go on behind it.
       const v = videoRef.current;
       if (v && Number.isFinite(v.duration) && v.currentTime < v.duration - 1) setEnded(false);
+    },
+    seeked: () => {
+      const v = videoRef.current;
+      if (!v) return;
+      if (v instanceof MpvMedia) {
+        if (!v.isBuffering) setBuffering(false);
+      } else if (!(v instanceof HTMLVideoElement) || v.readyState >= 3) {
+        setBuffering(false);
+      }
     },
     error: () => {
       // The torrent engine was stopped in the background (#207): its reason stays on screen.
@@ -2584,24 +2596,27 @@ export function Player({
       </div>
       {stallPrompt && !notice && (
         <div className="stall-prompt" role="status">
-          <span className="stall-prompt-text t-callout">Stream is buffering</span>
-          <Button size="sm" variant="primary" onClick={switchStalledSource}>
-            Try Next Source
-          </Button>
-          <Button size="sm" variant="glass" onClick={openSourcesSheet}>
-            Sources
-          </Button>
-          <IconButton
-            variant="plain"
-            className="stall-prompt-dismiss"
-            onClick={() => {
-              setStallDismissed(true);
-              setStallPrompt(false);
-            }}
-            label="Dismiss"
-          >
-            <Close size={15} />
-          </IconButton>
+          <Spinner className="stall-prompt-spinner" size={16} />
+          <span className="stall-prompt-text">Stream is buffering</span>
+          <span className="stall-prompt-actions">
+            <button type="button" className="stall-prompt-btn" data-primary onClick={switchStalledSource}>
+              Try Next Source
+            </button>
+            <button type="button" className="stall-prompt-btn" onClick={openSourcesSheet}>
+              Sources
+            </button>
+            <button
+              type="button"
+              className="stall-prompt-dismiss"
+              aria-label="Dismiss"
+              onClick={() => {
+                setStallDismissed(true);
+                setStallPrompt(false);
+              }}
+            >
+              <Close size={14} />
+            </button>
+          </span>
         </div>
       )}
       {inParty && <PlayerPartyNotes />}
@@ -3963,7 +3978,7 @@ function PlayerStatusHost({
       onSettings={onSettings}
       onRetry={onRetry}
       onFix={allowFix && nextFix && onApplyFix ? () => onApplyFix(nextFix) : undefined}
-      fixLabel={nextFix ? `Fix Playback · ${nextFix.label}` : undefined}
+      fixDetail={nextFix?.label}
       diagnosisNote={diagnosis && diagnosis.kind !== "unknown" ? diagnosis.summary : undefined}
       onYouTube={onYouTube}
     />

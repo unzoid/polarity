@@ -287,6 +287,7 @@ export const contract = {
     colorScheme: true,
     controlsHideSecs: true,
     customThemes: true,
+    displayLanguage: true,
     episodeLayout: true,
     excludeKeywords: true,
     heroAutoplay: true,

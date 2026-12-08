@@ -4,14 +4,15 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, Pause, Play, Reset } from "../components/icons";
 import { Img } from "../components/Img";
 import {
-  activeHeading, DownloadBulkDelete, DownloadSelectBox, DownloadsSelectionBar, groupFacts,
-  OverallProgressBar, plural, seasonName, SharedDownloadRow, useDownloadsModel, useFolderAction,
+  activeHeading, DownloadBulkDelete, downloadFilterLabel, DownloadSelectBox, DownloadsSelectionBar, groupFacts,
+  OverallProgressBar, seasonName, SharedDownloadRow, useDownloadsModel, useFolderAction,
   type DownloadSelection,
 } from "../components/shared/downloads";
 import { StillPlaceholder } from "../components/StillPlaceholder";
 import { EmptyScene } from "../components/ui/EmptyScene";
 import { Tip } from "../components/ui/Tooltip";
 import { formatBytes } from "../lib/format";
+import { useT, type TranslateFn } from "../lib/i18n";
 import {
   cancelAllBatches, DOWNLOAD_FILTERS, folderChoice, pauseDownload, pickDownloadFolder,
   removeDownloads, resumeDownload, setDownloadFolder, useAllLeaving,
@@ -29,6 +30,7 @@ import type { Chrome } from "./Nav";
 
 /** Desk Downloads: single-header downloads page with storage breakdown, sorting, bulk queue controls, and flat title/episode rows. */
 export const DeskDownloads = memo(function DeskDownloads({ onBack, chrome }: { onBack: () => void; chrome: Chrome }) {
+  const t = useT();
   const { tab } = useNavigation();
   const dl = useDownloadsModel();
   const folder = useFolderAction();
@@ -60,9 +62,11 @@ export const DeskDownloads = memo(function DeskDownloads({ onBack, chrome }: { o
   const showToolbar = showFilters || showSort;
 
   const reclaimLabel = reclaim.bytes > 0
-    ? `Clear watched (${reclaim.count} · ${formatBytes(reclaim.bytes)})`
-    : `Clear watched (${reclaim.count})`;
-  const reclaimConfirmLabel = reclaim.bytes > 0 ? `Free ${formatBytes(reclaim.bytes)}` : "Confirm delete";
+    ? t("library.dl.clearWatchedWithSize", { count: reclaim.count, size: formatBytes(reclaim.bytes) })
+    : t("library.dl.clearWatched", { count: reclaim.count });
+  const reclaimConfirmLabel = reclaim.bytes > 0 ? t("library.dl.freeSize", { size: formatBytes(reclaim.bytes) }) : t("library.dl.confirmDelete");
+  const deskSortLabel = (mode: DownloadSortMode) =>
+    mode === "largest" ? t("library.dl.deskSortLargest") : mode === "alpha" ? t("library.dl.deskSortAlpha") : t("library.dl.deskSortRecent");
 
   const handleFocusTitle = useCallback(
     (key: string) => {
@@ -108,10 +112,10 @@ export const DeskDownloads = memo(function DeskDownloads({ onBack, chrome }: { o
     <div className="dk-page dk-dl-page" data-selecting={dl.selected ? "" : undefined}>
       <header className="dk-bar dk-pagebar" data-tauri-drag-region>
         <div className="dk-bar-lead" data-tauri-drag-region>
-          <Tip content="Back" shortcut="Esc" side="bottom">
-            <button type="button" className="dk-round dk-back" aria-label="Back" onClick={onBack}><IconBack size={22} stroke={2.2} /></button>
+          <Tip content={t("common.back")} shortcut="Esc" side="bottom">
+            <button type="button" className="dk-round dk-back" aria-label={t("common.back")} onClick={onBack}><IconBack size={22} stroke={2.2} /></button>
           </Tip>
-          <h1 className="dk-bar-title">Downloads</h1>
+          <h1 className="dk-bar-title">{t("library.downloads")}</h1>
         </div>
         {chrome === "tabs" && <BarActions />}
       </header>
@@ -124,8 +128,8 @@ export const DeskDownloads = memo(function DeskDownloads({ onBack, chrome }: { o
               {canPickFolder && dl.storage && (
                 <p className="dk-dl-folder" title={dl.storage.dir}>
                   <span className="dk-dl-folder-path">{dl.storage.dir}</span>
-                  <button type="button" className="dk-dl-link" disabled={folder.busy} onClick={() => folder.run(pickDownloadFolder)}>Change folder</button>
-                  {dl.storage.custom && <button type="button" className="dk-dl-link" disabled={folder.busy} onClick={() => folder.run(() => setDownloadFolder(null))}>Reset</button>}
+                  <button type="button" className="dk-dl-link" disabled={folder.busy} onClick={() => folder.run(pickDownloadFolder)}>{t("library.dl.folderChangeDesk")}</button>
+                  {dl.storage.custom && <button type="button" className="dk-dl-link" disabled={folder.busy} onClick={() => folder.run(() => setDownloadFolder(null))}>{t("common.reset")}</button>}
                 </p>
               )}
               {folder.error && <p className="dk-dl-error">{folder.error}</p>}
@@ -142,7 +146,7 @@ export const DeskDownloads = memo(function DeskDownloads({ onBack, chrome }: { o
                   />
                 )}
                 <button type="button" className="dk-dl-pill" data-active={dl.selected ? "" : undefined} aria-pressed={!!dl.selected} onClick={() => dl.setSelected(dl.selected ? null : new Set())}>
-                  {dl.selected ? "Done" : "Select"}
+                  {dl.selected ? t("common.done") : t("library.select.button")}
                 </button>
               </div>
             )}
@@ -159,17 +163,17 @@ export const DeskDownloads = memo(function DeskDownloads({ onBack, chrome }: { o
           {showToolbar && (
             <div className="dk-dl-toolbar">
               {showFilters && (
-                <div className="dk-dl-filters" role="tablist" aria-label="Filter downloads">
+                <div className="dk-dl-filters" role="tablist" aria-label={t("library.dl.filterAria")}>
                   {DOWNLOAD_FILTERS.map((f) => (
                     <button key={f.value} type="button" role="tab" aria-selected={dl.view.filter === f.value} className="dk-chip" onClick={() => dl.update({ filter: f.value })}>
-                      {f.label}
+                      {downloadFilterLabel(t, f.value)}
                     </button>
                   ))}
                 </div>
               )}
 
               {showSort && (
-                <div className="dk-dl-sort" role="group" aria-label="Sort downloads">
+                <div className="dk-dl-sort" role="group" aria-label={t("library.dl.sortAria")}>
                   {DOWNLOAD_SORT_MODES.map((opt) => (
                     <button
                       key={opt.value}
@@ -179,7 +183,7 @@ export const DeskDownloads = memo(function DeskDownloads({ onBack, chrome }: { o
                       aria-pressed={sort === opt.value}
                       onClick={() => handleSort(opt.value)}
                     >
-                      {opt.label}
+                      {deskSortLabel(opt.value)}
                     </button>
                   ))}
                 </div>
@@ -188,21 +192,21 @@ export const DeskDownloads = memo(function DeskDownloads({ onBack, chrome }: { o
           )}
 
           {dl.data && dl.all.length === 0 && (
-            <EmptyScene art="box" title="No downloads yet" action={{ label: "Find Something to Watch", onClick: () => tab({ name: "home" }) }}>
-              Download movies or episodes from any title page to watch them offline.
+            <EmptyScene art="box" title={t("library.dl.emptyTitle")} action={{ label: t("library.findSomethingToWatch"), onClick: () => tab({ name: "home" }) }}>
+              {t("library.dl.emptyBodyDesk")}
             </EmptyScene>
           )}
 
           {dl.shownActive.length > 0 && <ActiveBlock list={dl.shownActive} selection={dl.selection} />}
           {sortedTitles.length > 0 && (
             <div className="dk-dl-list">
-              {sortedTitles.map((t) => (
+              {sortedTitles.map((title) => (
                 <DeskTitleGroup
-                  key={t.key}
-                  title={t}
+                  key={title.key}
+                  title={title}
                   watched={dl.watched}
-                  open={dl.view.open.includes(t.key)}
-                  focused={focusedKey === t.key}
+                  open={dl.view.open.includes(title.key)}
+                  focused={focusedKey === title.key}
                   onToggle={dl.toggleOpen}
                   onMountRef={registerGroup}
                   selection={dl.selection}
@@ -211,31 +215,32 @@ export const DeskDownloads = memo(function DeskDownloads({ onBack, chrome }: { o
             </div>
           )}
           {dl.all.length > 0 && !dl.shownActive.length && !sortedTitles.length && (
-            <div className="dk-dl-empty"><p>{dl.view.filter === "active" ? "Nothing is downloading right now." : "No downloads in this category."}</p></div>
+            <div className="dk-dl-empty"><p>{dl.view.filter === "active" ? t("library.dl.emptyActiveDesk") : t("library.dl.emptyCategoryDesk")}</p></div>
           )}
         </div>
       </div>
 
       <DownloadsSelectionBar
         selectBar={dl.selectBar} shownIds={dl.shownIds} setSelected={dl.setSelected}
-        className="dk-dl-selectbar" countClass="dk-dl-selectbar-count tabular" selectAllLabels={["Select all", "Deselect all"]}
+        className="dk-dl-selectbar" countClass="dk-dl-selectbar-count tabular" selectAllLabels={[t("library.dl.selectAllLower"), t("library.dl.deselectAllLower")]}
         renderSelectAll={(label, onClick, disabled) => <button type="button" className="dk-dl-pill" disabled={disabled} onClick={onClick}>{label}</button>}
-        renderDelete={(ids, disabled, onDone) => <QuietBulkDelete ids={ids} label="Delete" disabled={disabled} onDone={onDone} />}
+        renderDelete={(ids, disabled, onDone) => <QuietBulkDelete ids={ids} label={t("common.delete")} disabled={disabled} onDone={onDone} />}
       />
     </div>
   );
 });
 
-function segmentTooltip(seg: StorageSegment): string {
-  const pct = seg.share > 0 && seg.share < 0.005 ? "<1%" : `${Math.round(seg.share * 100)}%`;
+function segmentTooltip(seg: StorageSegment, t: TranslateFn): string {
+  const pct = seg.share > 0 && seg.share < 0.005 ? t("library.dl.storageLessThanOne") : `${Math.round(seg.share * 100)}%`;
+  const name = seg.isOther ? t("library.dl.storageOtherName") : seg.name;
   const detail = seg.isOther
-    ? `${plural(seg.titleCount, "title")} · ${plural(seg.count, "item")}`
+    ? `${t("library.itemCount", { count: seg.titleCount })} · ${t("library.dl.itemCount", { count: seg.count })}`
     : seg.type === "series"
-      ? plural(seg.count, "episode")
+      ? t("library.dl.episodeCount", { count: seg.count })
       : seg.count === 1
-        ? "Movie"
-        : plural(seg.count, "file");
-  return `${seg.name} · ${detail} · ${formatBytes(seg.bytes)} (${pct})`;
+        ? t("media.movie")
+        : t("library.dl.fileCount", { count: seg.count });
+  return `${name} · ${detail} · ${formatBytes(seg.bytes)} (${pct})`;
 }
 
 const StorageBreakdownCard = memo(function StorageBreakdownCard({
@@ -247,14 +252,15 @@ const StorageBreakdownCard = memo(function StorageBreakdownCard({
   focusedKey: string | null;
   onSelect: (key: string) => void;
 }) {
+  const t = useT();
   const [hoveredKey, setHoveredKey] = useState<string | null>(null);
   const activeKey = hoveredKey ?? focusedKey;
 
   return (
-    <section className="dk-dl-storage" aria-label="Storage breakdown">
-      <div className="dk-dl-storage-bar" role="group" aria-label="Storage by title">
+    <section className="dk-dl-storage" aria-label={t("library.dl.storageBreakdownAria")}>
+      <div className="dk-dl-storage-bar" role="group" aria-label={t("library.dl.storageByTitleAria")}>
         {breakdown.segments.map((seg, rank) => {
-          const tip = segmentTooltip(seg);
+          const tip = segmentTooltip(seg, t);
           const dim = activeKey !== null && activeKey !== seg.key;
           if (seg.isOther) {
             return (
@@ -299,7 +305,7 @@ const StorageBreakdownCard = memo(function StorageBreakdownCard({
           const dim = activeKey !== null && activeKey !== seg.key;
           if (seg.isOther) {
             return (
-              <Tip key={seg.key} content={segmentTooltip(seg)} side="top" delay={120}>
+              <Tip key={seg.key} content={segmentTooltip(seg, t)} side="top" delay={120}>
                 <span
                   className="dk-dl-legend-pill dk-dl-legend-other"
                   data-other=""
@@ -309,7 +315,7 @@ const StorageBreakdownCard = memo(function StorageBreakdownCard({
                   onMouseLeave={() => setHoveredKey(null)}
                 >
                   <span className="dk-dl-legend-dot" aria-hidden />
-                  <span className="dk-dl-legend-name">Other ({seg.titleCount})</span>
+                  <span className="dk-dl-legend-name">{t("library.dl.storageOther", { count: seg.titleCount })}</span>
                   <span className="dk-dl-legend-size tabular">{formatBytes(seg.bytes)}</span>
                 </span>
               </Tip>
@@ -343,6 +349,7 @@ const StorageBreakdownCard = memo(function StorageBreakdownCard({
 });
 
 const ActiveBlock = memo(function ActiveBlock({ list, selection }: { list: DownloadRecord[]; selection: DownloadSelection }) {
+  const t = useT();
   const summary = useMemo(() => summarizeActiveDownloads(list), [list]);
   const [busy, setBusy] = useState(false);
 
@@ -353,33 +360,33 @@ const ActiveBlock = memo(function ActiveBlock({ list, selection }: { list: Downl
   }, []);
 
   return (
-    <section className="dk-dl-section" aria-label="In progress">
+    <section className="dk-dl-section" aria-label={t("library.dl.inProgressAria")}>
       <div className="dk-dl-section-head">
-        <h2>{activeHeading(list)}</h2>
+        <h2>{activeHeading(list, t)}</h2>
         <OverallProgressBar list={list} className="dk-dl-overall" italic />
-        {summary.remainingBytes > 0 && <span className="dk-dl-remaining tabular">{formatBytes(summary.remainingBytes)} left</span>}
+        {summary.remainingBytes > 0 && <span className="dk-dl-remaining tabular">{t("library.dl.remainingBytesLeft", { size: formatBytes(summary.remainingBytes) })}</span>}
         {!selection && (
           <div className="dk-dl-queue-actions">
             {summary.downloading > 0 && (
               <button type="button" className="dk-dl-queue-btn" disabled={busy} onClick={() => runBulk(summary.downloadingIds, pauseDownload)}>
                 <Pause size={13} />
-                <span>Pause all</span>
+                <span>{t("library.dl.pauseAll")}</span>
               </button>
             )}
             {summary.paused > 0 && (
               <button type="button" className="dk-dl-queue-btn" disabled={busy} onClick={() => runBulk(summary.pausedIds, resumeDownload)}>
                 <Play size={13} />
-                <span>Resume all</span>
+                <span>{t("library.dl.resumeAll")}</span>
               </button>
             )}
             {summary.failed > 0 && (
               <button type="button" className="dk-dl-queue-btn dk-dl-queue-retry tabular" disabled={busy} onClick={() => runBulk(summary.failedIds, resumeDownload)}>
                 <Reset size={13} />
-                <span>Retry failed ({summary.failed})</span>
+                <span>{t("library.dl.retryFailedCount", { count: summary.failed })}</span>
               </button>
             )}
             <button type="button" className="dk-dl-link dk-dl-stop-all" disabled={busy} onClick={() => { cancelAllBatches(); void removeDownloads(list.map((d) => d.id)); }}>
-              Stop all
+              {t("library.dl.stopAll")}
             </button>
           </div>
         )}
@@ -408,6 +415,7 @@ const DeskTitleGroup = memo(function DeskTitleGroup({
   onMountRef: (key: string, el: HTMLElement | null) => void;
   selection: DownloadSelection;
 }) {
+  const t = useT();
   const ids = useMemo(() => title.items.map((d) => d.id), [title.items]);
   const allLeaving = useAllLeaving(ids);
 
@@ -444,16 +452,16 @@ const DeskTitleGroup = memo(function DeskTitleGroup({
       data-leaving={allLeaving || undefined}
     >
       <div className="dk-dl-show-head">
-        {selection && <DownloadSelectBox className="dk-dl-check" ids={ids} selection={selection} label={`Select all episodes of ${title.name}`} />}
+        {selection && <DownloadSelectBox className="dk-dl-check" ids={ids} selection={selection} label={t("library.dl.selectAllEpisodesDesk", { name: title.name })} />}
         <button type="button" className="dk-dl-show-toggle" aria-expanded={isOpen} aria-controls={bodyId} onClick={() => onToggle(title.key)}>
           <span className="dk-dl-poster">{title.poster ? <Img src={title.poster} alt="" loading="lazy" decoding="async" /> : <StillPlaceholder />}</span>
           <span className="dk-dl-show-info">
             <span className="dk-dl-show-name">{title.name}</span>
-            <span className="dk-dl-show-sub tabular">{groupFacts(title.items.length, title.bytes, title.unwatched)}</span>
+            <span className="dk-dl-show-sub tabular">{groupFacts(title.items.length, title.bytes, title.unwatched, t)}</span>
           </span>
           <ChevronDown size={18} className="dk-dl-chevron" />
         </button>
-        {!selection && <QuietBulkDelete ids={ids} label={`Delete ${title.name}`} iconOnly />}
+        {!selection && <QuietBulkDelete ids={ids} label={t("library.dl.deleteTitle", { name: title.name })} iconOnly />}
       </div>
       <div id={bodyId} className="dk-dl-show-body" data-open={isOpen || undefined} inert={!isOpen || undefined}>
         <div className="dk-dl-show-inner">
@@ -461,7 +469,7 @@ const DeskTitleGroup = memo(function DeskTitleGroup({
             (title.seasons.length > 1 ? (
               title.seasons.map((s) => (
                 <div key={s.key} className="dk-dl-season">
-                  <p className="dk-dl-season-label tabular">{seasonName(s.season)} <span>· {plural(s.items.length, "episode")} · {formatBytes(s.bytes)}</span></p>
+                  <p className="dk-dl-season-label tabular">{seasonName(s.season, t)} <span>· {t("library.dl.episodeCount", { count: s.items.length })} · {formatBytes(s.bytes)}</span></p>
                   {renderRows(s.items)}
                 </div>
               ))
@@ -474,10 +482,10 @@ const DeskTitleGroup = memo(function DeskTitleGroup({
   );
 });
 
-const QuietBulkDelete = ({
+function QuietBulkDelete({
   ids,
   label,
-  confirmLabel = "Confirm delete",
+  confirmLabel,
   extraClassName,
   disabled = false,
   iconOnly = false,
@@ -490,10 +498,13 @@ const QuietBulkDelete = ({
   disabled?: boolean;
   iconOnly?: boolean;
   onDone?: () => void;
-}) => (
-  <DownloadBulkDelete
-    ids={ids} label={label} confirmLabel={confirmLabel}
-    className={[iconOnly ? "dk-dl-action dk-dl-trash" : "dk-dl-pill dk-dl-danger", extraClassName].filter(Boolean).join(" ")}
-    iconOnly={iconOnly} disabled={disabled} tip onDone={onDone}
-  />
-);
+}) {
+  const t = useT();
+  return (
+    <DownloadBulkDelete
+      ids={ids} label={label} confirmLabel={confirmLabel ?? t("library.dl.confirmDelete")}
+      className={[iconOnly ? "dk-dl-action dk-dl-trash" : "dk-dl-pill dk-dl-danger", extraClassName].filter(Boolean).join(" ")}
+      iconOnly={iconOnly} disabled={disabled} tip onDone={onDone}
+    />
+  );
+}

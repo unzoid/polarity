@@ -1,5 +1,6 @@
 import { Popover, PopoverContent, PopoverTitle } from "@ui-sdk/react/popover";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useT } from "../lib/i18n";
 import { IconCheck } from "../phone/icons";
 import { ListDialog } from "./ListDialog";
 
@@ -12,14 +13,12 @@ export interface SeasonOption {
 const FULLSCREEN_THRESHOLD = 10;
 const EMPTY_LIST_OPTIONS: readonly { id: number; label: string; meta?: string }[] = [];
 
-const countLabel = (n?: number) => (n != null && n > 0 ? `${n} Episode${n === 1 ? "" : "s"}` : undefined);
-
 /**
  * Season selector: renders an anchored dropdown with each season's episode count next to it for shows
  * with fewer than 10 seasons, and switches to the fullscreen ListDialog when a show has 10+ seasons.
  */
 export const SeasonChooser = memo(function SeasonChooser({
-  label = "Seasons",
+  label,
   options,
   value,
   currentLabel,
@@ -32,6 +31,9 @@ export const SeasonChooser = memo(function SeasonChooser({
   label?: string; options: readonly SeasonOption[]; value?: number; currentLabel: string; onPick: (id: number) => void;
   triggerClassName?: string; popupClassName?: string; disabled?: boolean; resetKey?: boolean | number | string;
 }) {
+  const t = useT();
+  const resolvedLabel = label ?? t("detail.seasons");
+  const countLabel = useCallback((n?: number) => (n != null && n > 0 ? t("media.episodes", { count: n }) : undefined), [t]);
   const [open, setOpen] = useState(false);
   const [everOpen, setEverOpen] = useState(false);
   if (open && !everOpen) setEverOpen(true);
@@ -69,7 +71,7 @@ export const SeasonChooser = memo(function SeasonChooser({
 
   const listOptions = useMemo(
     () => (fullscreen && everOpen ? options.map((o) => ({ id: o.id, label: o.label, meta: countLabel(o.count) })) : EMPTY_LIST_OPTIONS),
-    [fullscreen, everOpen, options],
+    [fullscreen, everOpen, options, countLabel],
   );
 
   return (
@@ -82,7 +84,7 @@ export const SeasonChooser = memo(function SeasonChooser({
         (fullscreen ? (
           <ListDialog
             open={open}
-            label={label}
+            label={resolvedLabel}
             options={listOptions}
             value={value}
             onPick={choose}
@@ -98,8 +100,8 @@ export const SeasonChooser = memo(function SeasonChooser({
               sideOffset={6}
               collisionPadding={12}
             >
-              <PopoverTitle className="dk-sr">{label}</PopoverTitle>
-              <ul className="dk-season-menu" role="listbox" aria-label={label}>
+              <PopoverTitle className="dk-sr">{resolvedLabel}</PopoverTitle>
+              <ul className="dk-season-menu" role="listbox" aria-label={resolvedLabel}>
                 {options.map((o) => {
                   const active = o.id === value;
                   const eps = countLabel(o.count);

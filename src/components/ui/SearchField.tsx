@@ -1,4 +1,5 @@
 import { useRef, type InputHTMLAttributes, type KeyboardEvent, type Ref } from "react";
+import { useT } from "../../lib/i18n";
 import { Close, Search } from "../icons";
 
 export type SearchFieldLook = "box" | "pill" | "mini" | "plain" | "large";
@@ -8,6 +9,7 @@ type Native = Omit<InputHTMLAttributes<HTMLInputElement>, "type" | "value" | "on
 export type SearchFieldProps = Native & { value: string; onChange: (value: string) => void; label: string; look?: SearchFieldLook; kbd?: string; className?: string; ref?: Ref<HTMLInputElement> };
 
 export function SearchField({ value, onChange, label, look = "box", kbd, className, ref, onKeyDown, ...rest }: SearchFieldProps) {
+  const t = useT();
   const input = useRef<HTMLInputElement | null>(null);
   const setRef = (el: HTMLInputElement | null) => {
     input.current = el;
@@ -25,7 +27,7 @@ export function SearchField({ value, onChange, label, look = "box", kbd, classNa
       <Search size={ICON_SIZE[look]} />
       <input ref={setRef} type="search" value={value} onChange={(e) => onChange(e.target.value)} onKeyDown={keyDown} aria-label={label} spellCheck={false} autoComplete="off" {...rest} />
       {value ? (
-        <button type="button" className="search-field-clear" aria-label="Clear search" onMouseDown={(e) => e.preventDefault()} onClick={() => (onChange(""), input.current?.focus())}>
+        <button type="button" className="search-field-clear" aria-label={t("common.clearSearch")} onMouseDown={(e) => e.preventDefault()} onClick={() => (onChange(""), input.current?.focus())}>
           <Close size={14} />
         </button>
       ) : (

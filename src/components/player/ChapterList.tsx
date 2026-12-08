@@ -1,6 +1,7 @@
 import "./videoAdjust.css";
 import { memo, useLayoutEffect, useMemo, useRef } from "react";
 import { formatTime } from "../../lib/format";
+import { useT } from "../../lib/i18n";
 import {
   activeChapterIndex,
   buildChapterList,
@@ -58,12 +59,13 @@ export const ChapterList = memo(function ChapterList({
   onSelect,
   className,
 }: ChapterListProps) {
+  const t = useT();
   const listRef = useRef<HTMLDivElement>(null);
   const scrolledForOpen = useRef(false);
 
   const items = useMemo(
     () => buildChapterList(chapters, duration, segments),
-    [chapters, duration, segments],
+    [chapters, duration, segments, t],
   );
 
   const activeIdx = useMemo(
@@ -91,7 +93,7 @@ export const ChapterList = memo(function ChapterList({
   if (items.length === 0) {
     return (
       <div className={className ? `va-chapters ${className}` : "va-chapters"}>
-        <p className="va-ch-empty">No chapters available.</p>
+        <p className="va-ch-empty">{t("player.chapters.empty")}</p>
       </div>
     );
   }
@@ -102,7 +104,7 @@ export const ChapterList = memo(function ChapterList({
         ref={listRef}
         className="va-ch-list"
         role="radiogroup"
-        aria-label="Chapters"
+        aria-label={t("player.chapters.title")}
         data-nav-scroll="center"
         data-nav-group=""
       >

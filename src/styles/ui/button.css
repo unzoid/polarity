@@ -17,6 +17,7 @@
   flex: none;
   transition: transform var(--dur-press) var(--ease-out), background-color var(--dur-fast) var(--ease-std);
 }
+:root[dir="rtl"] .btn { letter-spacing: 0; }
 @supports (padding-inline: calc(1px * 1px / 1px)) {
   .btn { --pill-opt: calc(var(--r) * var(--pill-curve) * var(--r) / var(--pill)); }
 }

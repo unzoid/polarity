@@ -4,13 +4,13 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Img } from "../components/Img";
 import { ChevronDown, Shuffle, Star } from "../components/icons";
+import { useT } from "../lib/i18n";
 import { factsOf, usePlaylists, useTitleFacts, watchedFraction, yearOf } from "../lib/library";
 import {
   closePickForMe,
   createPickDeck,
   DEFAULT_PICK_FILTERS,
   filterPickCandidates,
-  formatPickMinutes,
   parseRuntimeMinutes,
   PICK_LENGTH_OPTIONS,
   resolvePickPool,
@@ -29,17 +29,8 @@ import type { Meta, MetaPreview } from "../lib/types";
 import { sizedArt, useLayer } from "../lib/ui";
 import { IconClose, IconTrailer } from "../phone/icons";
 
-const SOURCE_OPTIONS: readonly { value: PickSource; label: string }[] = [
-  { value: "unwatched", label: "Unwatched" },
-  { value: "saved", label: "My List" },
-  { value: "playlist", label: "Playlist" },
-];
-
-const TYPE_OPTIONS: readonly { value: PickType; label: string }[] = [
-  { value: "all", label: "Anything" },
-  { value: "movie", label: "Movies" },
-  { value: "series", label: "Shows" },
-];
+const SOURCE_VALUES: readonly PickSource[] = ["unwatched", "saved", "playlist"];
+const TYPE_VALUES: readonly PickType[] = ["all", "movie", "series"];
 
 interface DeckView {
   pick: PickCandidate | null;
@@ -85,6 +76,7 @@ function PickForMeContent({
   session: number;
   rng?: () => number;
 }) {
+  const t = useT();
   const rootRef = useRef<HTMLDivElement>(null);
   const pickAnotherRef = useRef<HTMLButtonElement>(null);
   const qc = useQueryClient();
@@ -233,7 +225,15 @@ function PickForMeContent({
     typeof displayRating === "number" && Number.isFinite(displayRating) && displayRating > 0
       ? displayRating.toFixed(1)
       : undefined;
-  const displayRuntime = formatPickMinutes(currentPick ? runtimesById.get(currentPick.id) : undefined);
+  const rawMinutes = currentPick ? runtimesById.get(currentPick.id) : undefined;
+  const displayRuntime = useMemo(() => {
+    if (typeof rawMinutes !== "number" || !Number.isFinite(rawMinutes) || rawMinutes <= 0) return undefined;
+    const rounded = Math.round(rawMinutes);
+    const hours = Math.floor(rounded / 60);
+    const minutes = rounded % 60;
+    if (!hours) return t("library.pick.runtimeMinutes", { minutes });
+    return minutes ? t("library.pick.runtimeHoursMinutes", { hours, minutes }) : t("library.pick.runtimeHours", { hours });
+  }, [rawMinutes, t]);
   const displayGenres = (currentFacts?.genres?.length ? currentFacts.genres : cachedMeta?.genres)?.slice(0, 3);
   const posterUrl = sizedArt(currentPick?.poster ?? cachedMeta?.poster, "w342");
   const [posterFailed, setPosterFailed] = useState(false);
@@ -313,27 +313,34 @@ function PickForMeContent({
   const emptyCopy = useMemo(() => {
     if (effectiveFilters.source === "playlist" && playlists.length === 0) {
       return {
-        title: "No playlists yet",
-        desc: "Create a playlist in My Polarity, or switch back to Unwatched or My List.",
+        title: t("library.pick.emptyNoPlaylistsTitle"),
+        desc: t("library.pick.emptyNoPlaylistsDesc"),
       };
     }
     if (saved.length === 0 && effectiveFilters.source !== "playlist") {
       return {
-        title: "Your list is empty",
-        desc: "Save movies and shows to My List to let Polarity pick one for you.",
+        title: t("library.pick.emptyListTitle"),
+        desc: t("library.pick.emptyListDesc"),
       };
     }
     if (effectiveFilters.source === "unwatched" && effectiveFilters.type === "all" && !effectiveFilters.maxMinutes) {
       return {
-        title: "Everything in My List is watched",
-        desc: "Switch to My List for a rewatch, or browse Home to add something new.",
+        title: t("library.pick.emptyAllWatchedTitle"),
+        desc: t("library.pick.emptyAllWatchedDesc"),
       };
     }
     return {
-      title: "Nothing matches these filters",
-      desc: "Broaden your source, type, or length filter to surface titles from your library.",
+      title: t("library.pick.emptyNoMatchTitle"),
+      desc: t("library.pick.emptyNoMatchDesc"),
     };
-  }, [effectiveFilters, playlists.length, saved.length]);
+  }, [effectiveFilters, playlists.length, saved.length, t]);
+
+  const sourceLabel = (s: PickSource) =>
+    s === "unwatched" ? t("library.pick.sourceUnwatched") : s === "saved" ? t("library.pick.sourceSaved") : t("library.pick.sourcePlaylist");
+  const typeLabel = (ty: PickType) =>
+    ty === "all" ? t("library.pick.typeAll") : ty === "movie" ? t("library.pick.typeMovies") : t("library.pick.typeShows");
+  const lengthLabel = (val: number | null) =>
+    val === null ? t("library.pick.lengthAny") : val === 120 ? t("library.pick.lengthUnder2h") : t("library.pick.lengthShort");
 
   const dialog = (
     <div
@@ -357,13 +364,13 @@ function PickForMeContent({
       >
         <header className="dk-pick-head">
           <div className="dk-pick-head-text">
-            <h2 id="dk-pick-title" className="dk-pick-title">Pick For Me</h2>
-            <p className="dk-pick-subtitle">One title from your own library, no repeats.</p>
+            <h2 id="dk-pick-title" className="dk-pick-title">{t("library.pick.title")}</h2>
+            <p className="dk-pick-subtitle">{t("library.pick.subtitle")}</p>
           </div>
           <button
             type="button"
             className="dk-pick-close"
-            aria-label="Close"
+            aria-label={t("common.close")}
             onClick={closePickForMe}
           >
             <IconClose size={18} stroke={2.1} />
@@ -372,58 +379,58 @@ function PickForMeContent({
 
         <div className="dk-pick-filters">
           <div className="dk-pick-filter-row">
-            <div className="dk-pick-seg" role="radiogroup" aria-label="Source">
-              {SOURCE_OPTIONS.map((opt) => (
+            <div className="dk-pick-seg" role="radiogroup" aria-label={t("library.pick.sourceAria")}>
+              {SOURCE_VALUES.map((val) => (
                 <button
-                  key={opt.value}
+                  key={val}
                   type="button"
                   role="radio"
-                  aria-checked={effectiveFilters.source === opt.value}
+                  aria-checked={effectiveFilters.source === val}
                   className="dk-pick-pill"
                   onClick={() =>
                     setFilters((prev) => ({
                       ...prev,
-                      source: opt.value,
+                      source: val,
                       playlistId:
-                        opt.value === "playlist"
+                        val === "playlist"
                           ? prev.playlistId ?? playlists[0]?.id
                           : prev.playlistId,
                     }))
                   }
                 >
-                  {opt.label}
+                  {sourceLabel(val)}
                 </button>
               ))}
             </div>
 
-            <div className="dk-pick-seg" role="radiogroup" aria-label="Type">
-              {TYPE_OPTIONS.map((opt) => (
+            <div className="dk-pick-seg" role="radiogroup" aria-label={t("library.pick.typeAria")}>
+              {TYPE_VALUES.map((val) => (
                 <button
-                  key={opt.value}
+                  key={val}
                   type="button"
                   role="radio"
-                  aria-checked={effectiveFilters.type === opt.value}
+                  aria-checked={effectiveFilters.type === val}
                   className="dk-pick-pill"
-                  onClick={() => setFilters((prev) => ({ ...prev, type: opt.value }))}
+                  onClick={() => setFilters((prev) => ({ ...prev, type: val }))}
                 >
-                  {opt.label}
+                  {typeLabel(val)}
                 </button>
               ))}
             </div>
           </div>
 
           <div className="dk-pick-filter-row">
-            <div className="dk-pick-seg" role="radiogroup" aria-label="Length">
+            <div className="dk-pick-seg" role="radiogroup" aria-label={t("library.pick.lengthAria")}>
               {PICK_LENGTH_OPTIONS.map((opt) => (
                 <button
-                  key={opt.label}
+                  key={String(opt.value)}
                   type="button"
                   role="radio"
                   aria-checked={(effectiveFilters.maxMinutes ?? null) === opt.value}
                   className="dk-pick-pill"
                   onClick={() => setFilters((prev) => ({ ...prev, maxMinutes: opt.value }))}
                 >
-                  {opt.label}
+                  {lengthLabel(opt.value)}
                 </button>
               ))}
             </div>
@@ -432,7 +439,7 @@ function PickForMeContent({
               <div className="dk-pick-select-wrap">
                 <select
                   className="dk-pick-select"
-                  aria-label="Playlist"
+                  aria-label={t("library.pick.playlistAria")}
                   value={activePlaylistId ?? ""}
                   onChange={(e) =>
                     setFilters((prev) => ({ ...prev, playlistId: e.target.value }))
@@ -475,7 +482,7 @@ function PickForMeContent({
               <div className="dk-pick-body">
                 <div className="dk-pick-meta-top">
                   <span className="dk-pick-counter tabular" data-testid="pick-counter">
-                    {view.position} of {view.size} matching
+                    {t("library.pick.counter", { position: view.position, total: view.size })}
                   </span>
                 </div>
 
@@ -485,12 +492,12 @@ function PickForMeContent({
 
                 <div className="dk-pick-facts">
                   <span className="dk-pick-badge">
-                    {currentPick.type === "movie" ? "Movie" : "Show"}
+                    {currentPick.type === "movie" ? t("media.movie") : t("library.pick.show")}
                   </span>
                   {displayYear && <span className="tabular">{displayYear}</span>}
                   {displayRuntime && <span className="tabular">{displayRuntime}</span>}
                   {displayScore && (
-                    <span className="dk-pick-score tabular" aria-label={`IMDb ${displayScore}`}>
+                    <span className="dk-pick-score tabular" aria-label={t("library.pick.imdbAria", { score: displayScore })}>
                       <Star size={13} />
                       {displayScore}
                     </span>
@@ -507,7 +514,7 @@ function PickForMeContent({
                     className="dk-pick-btn dk-pick-btn-primary"
                     onClick={handleOpenTitle}
                   >
-                    Open Title
+                    {t("library.pick.openTitle")}
                   </button>
                   <button
                     ref={pickAnotherRef}
@@ -517,8 +524,8 @@ function PickForMeContent({
                     onClick={pickAnother}
                   >
                     <Shuffle size={15} />
-                    <span>Pick Another</span>
-                    <kbd className="dk-pick-kbd" aria-hidden>Space</kbd>
+                    <span>{t("library.pick.pickAnother")}</span>
+                    <kbd className="dk-pick-kbd" aria-hidden>{t("library.pick.spaceKey")}</kbd>
                   </button>
                 </div>
               </div>
@@ -534,7 +541,7 @@ function PickForMeContent({
                     className="dk-pick-btn dk-pick-btn-primary"
                     onClick={handleResetFilters}
                   >
-                    Reset Filters
+                    {t("library.pick.resetFilters")}
                   </button>
                 )}
                 <button
@@ -542,7 +549,7 @@ function PickForMeContent({
                   className={`dk-pick-btn ${canReset ? "dk-pick-btn-secondary" : "dk-pick-btn-primary"}`}
                   onClick={handleBrowseHome}
                 >
-                  Browse Home
+                  {t("library.pick.browseHome")}
                 </button>
               </div>
             </div>
@@ -558,17 +565,18 @@ function PickForMeContent({
                 disabled={view.size <= 1}
                 onClick={pickAnother}
               >
-                Skip for now
+                {t("library.pick.skipForNow")}
               </button>
               {view.skips > 0 && (
                 <span className="tabular" data-testid="pick-skips">
-                  {view.skips} skipped{view.cycle > 0 ? ` · Pass ${view.cycle + 1}` : ""}
+                  {t("library.pick.skippedCount", { count: view.skips })}
+                  {view.cycle > 0 ? ` · ${t("library.pick.passNumber", { pass: view.cycle + 1 })}` : ""}
                 </span>
               )}
             </div>
             <div className="dk-pick-hints" aria-hidden>
-              <span>Space / R · Next</span>
-              <span>Esc · Close</span>
+              <span>{t("library.pick.hintNext")}</span>
+              <span>{t("library.pick.hintClose")}</span>
             </div>
           </footer>
         )}

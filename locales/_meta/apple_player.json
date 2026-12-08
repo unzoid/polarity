@@ -1,0 +1,3430 @@
+{
+  "apple_player.a11yActionsForFriend": {
+    "desc": "VoiceOver label for the friend row action menu button",
+    "params": {
+      "name": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.a11yChangeClock": {
+    "desc": "VoiceOver accessibility label in iOS player timeline scrubber for \"Change what the clock shows\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.a11yCharacterCount": {
+    "desc": "VoiceOver label for Watch Party chat character counter",
+    "params": {
+      "count": "int",
+      "max": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.a11yCloseEpisodes": {
+    "desc": "VoiceOver accessibility label in iOS video player for \"Close Episodes\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.a11yClosePlayer": {
+    "desc": "VoiceOver accessibility label in iOS video player for \"Close player\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.a11yCloseSpeed": {
+    "desc": "VoiceOver accessibility label in iOS player control panel for \"Close playback speed\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.a11yCloseStats": {
+    "desc": "VoiceOver accessibility label in iOS player control panel for \"Close Stats for Nerds\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.a11yCloseWatchParty": {
+    "desc": "VoiceOver accessibility label in iOS player control panel for \"Close Watch Party\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.a11yCopyPartyCode": {
+    "desc": "VoiceOver label for the button that copies the active Watch Party code",
+    "params": {
+      "code": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.a11yCopyPlaybackDetails": {
+    "desc": "VoiceOver accessibility label in iOS player control panel for \"Copy redacted playback details\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.a11yDeclineMember": {
+    "desc": "VoiceOver label for declining a pending Watch Party join request",
+    "params": {
+      "name": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.a11yDecreaseAudioDelay": {
+    "desc": "VoiceOver accessibility label in iOS player control panel for \"Decrease audio delay\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.a11yDecreaseSetting": {
+    "desc": "VoiceOver label for decreasing a numeric subtitle appearance control",
+    "params": {
+      "setting": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.a11yDecreaseSubtitleDelay": {
+    "desc": "VoiceOver accessibility label in iOS player control panel for \"Decrease subtitle delay\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.a11yDeleteDigit": {
+    "desc": "VoiceOver accessibility label in Apple TV Sign-In, Profiles, and Account screens for \"Delete Digit\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.a11yDismissError": {
+    "desc": "VoiceOver accessibility label in Watch Party sheet for \"Dismiss Error\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.a11yDismissNotice": {
+    "desc": "VoiceOver accessibility label in Friends screen for \"Dismiss Notice\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.a11yDismissRating": {
+    "desc": "VoiceOver accessibility label in iOS video player for \"Dismiss rating prompt\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.a11yDismissStreamError": {
+    "desc": "VoiceOver accessibility label in Watch Party sheet for \"Dismiss Stream Error\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.a11yDoubleTapChangeClock": {
+    "desc": "VoiceOver accessibility label in iOS player timeline scrubber for \"Double tap to change what the clock shows\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.a11yDownloadEpisode": {
+    "desc": "VoiceOver label for downloading a specific episode from the player episode rail",
+    "params": {
+      "episode": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.a11yEpisodePlaying": {
+    "desc": "VoiceOver label for the currently playing episode row in the player episode rail",
+    "params": {
+      "episode": "int",
+      "title": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.a11yExitPiP": {
+    "desc": "VoiceOver accessibility label in iOS video player for \"Exit Picture in Picture\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.a11yFriendCode": {
+    "desc": "VoiceOver label announcing the user's spaced-out friend code",
+    "params": {
+      "code": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.a11yHostActionsForMember": {
+    "desc": "VoiceOver label for opening Watch Party host actions on a member row",
+    "params": {
+      "name": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.a11yHostOnlyControls": {
+    "desc": "VoiceOver accessibility label in iOS player control panel for \"Host-only playback controls enabled\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.a11yIncreaseAudioDelay": {
+    "desc": "VoiceOver accessibility label in iOS player control panel for \"Increase audio delay\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.a11yIncreaseSetting": {
+    "desc": "VoiceOver label for increasing a numeric subtitle appearance control",
+    "params": {
+      "setting": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.a11yIncreaseSubtitleDelay": {
+    "desc": "VoiceOver accessibility label in iOS player control panel for \"Increase subtitle delay\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.a11yLargerSubtitles": {
+    "desc": "VoiceOver accessibility label in iOS player control panel for \"Larger subtitles\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.a11yLoadingVideo": {
+    "desc": "VoiceOver accessibility label in iOS video player for \"Loading video\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.a11yManageMember": {
+    "desc": "VoiceOver label for managing a Watch Party member with their current playback status",
+    "params": {
+      "name": "string",
+      "status": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.a11yMutePartyNotifications": {
+    "desc": "VoiceOver accessibility label in iOS player control panel for \"Mute party notifications\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.a11yOpenTitleDetails": {
+    "desc": "VoiceOver accessibility label in Watch Party sheet for \"Open Title Details\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.a11yPartyCode": {
+    "desc": "VoiceOver label announcing the spaced-out Watch Party room code",
+    "params": {
+      "code": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.a11yPasteFriendCode": {
+    "desc": "VoiceOver accessibility label in Friends screen for \"Paste Friend Code\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.a11yPastePartyCode": {
+    "desc": "VoiceOver accessibility label in Watch Party sheet for \"Paste Party Code\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.a11yPasteVideoLink": {
+    "desc": "VoiceOver accessibility label in Watch Party sheet for \"Paste Video Link\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.a11yPercent": {
+    "desc": "VoiceOver value announcing subtitle size percentage",
+    "params": {
+      "percent": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.a11yPlaybackPosition": {
+    "desc": "VoiceOver accessibility label in iOS player timeline scrubber for \"Playback position\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.a11yRateScoreOutOfTen": {
+    "desc": "VoiceOver label for a score button in the post-watch rating card",
+    "params": {
+      "score": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.a11yReactEmoji": {
+    "desc": "VoiceOver label for a quick emoji reaction button in the player Watch Party panel",
+    "params": {
+      "emoji": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.a11yReactWithEmoji": {
+    "desc": "VoiceOver label for a quick emoji reaction button in the Watch Party sheet",
+    "params": {
+      "emoji": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.a11yResetAudioSync": {
+    "desc": "VoiceOver accessibility label in iOS player control panel for \"Reset audio sync\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.a11yResetSetting": {
+    "desc": "VoiceOver label for resetting a subtitle appearance control to default",
+    "params": {
+      "setting": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.a11yResetSpeed1x": {
+    "desc": "VoiceOver accessibility label in iOS player control panel for \"Reset playback speed to 1x\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.a11yResetSubtitleDelay": {
+    "desc": "VoiceOver accessibility label in iOS player control panel for \"Reset subtitle delay\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.a11yRoomLocked": {
+    "desc": "VoiceOver accessibility label in iOS player control panel for \"Room locked\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.a11yRoomSettings": {
+    "desc": "VoiceOver accessibility label in iOS player control panel for \"Room settings and invites\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.a11yScreenLocked": {
+    "desc": "VoiceOver accessibility label in iOS video player for \"Screen locked\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.a11ySecondsOffset": {
+    "desc": "VoiceOver value announcing signed subtitle timing offset in seconds",
+    "params": {
+      "offset": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.a11ySeekBackward": {
+    "desc": "VoiceOver announcement while dragging horizontally to seek backward",
+    "params": {
+      "duration": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.a11ySeekForward": {
+    "desc": "VoiceOver announcement while dragging horizontally to seek forward",
+    "params": {
+      "duration": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.a11ySendMessage": {
+    "desc": "VoiceOver accessibility label in iOS player control panel for \"Send message\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.a11yShareFriendCode": {
+    "desc": "VoiceOver accessibility label in Friends screen for \"Share Friend Code\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.a11ySkipBackSeconds": {
+    "desc": "VoiceOver label for the skip-backward transport button",
+    "params": {
+      "seconds": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.a11ySkipForwardSeconds": {
+    "desc": "VoiceOver label for the skip-forward transport button",
+    "params": {
+      "seconds": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.a11ySmallerSubtitles": {
+    "desc": "VoiceOver accessibility label in iOS player control panel for \"Smaller subtitles\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.a11ySubtitleDelay": {
+    "desc": "VoiceOver accessibility label in iOS player control panel for \"Subtitle delay\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.a11ySubtitleSize": {
+    "desc": "VoiceOver accessibility label in iOS player control panel for \"Subtitle size\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.a11yUnlockControls": {
+    "desc": "VoiceOver accessibility label in iOS video player for \"Unlock player controls\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.a11yUnlockControlsHint": {
+    "desc": "VoiceOver accessibility label in iOS video player for \"Double tap or press and hold to unlock\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.a11yUnmutePartyNotifications": {
+    "desc": "VoiceOver accessibility label in iOS player control panel for \"Unmute party notifications\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.accept": {
+    "desc": "UI label \"Accept\" in Friends screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.activeWatchPartyHint": {
+    "desc": "Informational message or helper text in Friends screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.activeWatchPartyTitle": {
+    "desc": "Banner title in Friends showing the currently active Watch Party room code",
+    "params": {
+      "code": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.addAFriend": {
+    "desc": "UI label \"Add a Friend\" in Friends screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.allSourcesHidden": {
+    "desc": "Player message when available sources were all excluded by the user's filter settings",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.alreadyFriendsOrSent": {
+    "desc": "UI label \"Already friends, or request already sent.\" in Friends screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.aspectAndZoom": {
+    "desc": "Video aspect ratio mode label \"Aspect & Zoom\" in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.aspectFill": {
+    "desc": "Video aspect ratio mode label \"Fill\" in shared player models",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.aspectFit": {
+    "desc": "Video aspect ratio mode label \"Fit\" in shared player models",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.aspectStretch": {
+    "desc": "Video aspect ratio mode label \"Stretch\" in shared player models",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.audioAndSubsShort": {
+    "desc": "UI label \"Audio & Subs\" in iOS video player",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.audioSync": {
+    "desc": "UI label \"Audio Sync\" in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.audioSyncDetail": {
+    "desc": "Informational message or helper text in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.auto": {
+    "desc": "UI label \"Auto\" in iOS player control panel and shared player models",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.avPlayerFailedOpen": {
+    "desc": "UI label \"AVPlayer failed to open stream\" in shared player controller",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.backgroundDark": {
+    "desc": "UI label \"Dark\" in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.backgroundLight": {
+    "desc": "UI label \"Light\" in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.behindSyncPill": {
+    "desc": "Compact Watch Party HUD pill showing drift behind host with tap-to-sync action",
+    "params": {
+      "seconds": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.blockAction": {
+    "desc": "Action button label \"Block\" in Friends screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.blockUserAction": {
+    "desc": "Action button label \"Block User\" in Friends screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.blockUserMessage": {
+    "desc": "Informational message or helper text in Friends screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.blockedCountHeader": {
+    "desc": "Friends section header showing the count of blocked users",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.blockedLabel": {
+    "desc": "UI label \"Blocked\" in Friends screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.brightness": {
+    "desc": "UI label \"Brightness\" in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.bufferLarge": {
+    "desc": "Playback buffer preset option \"Large\" in shared player models",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.bufferNormal": {
+    "desc": "Playback buffer preset option \"Normal\" in shared player models",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.bufferSmall": {
+    "desc": "Playback buffer preset option \"Small\" in shared player models",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.channelCountShort": {
+    "desc": "Compact audio channel count badge for non-standard channel layouts",
+    "params": {
+      "channels": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.channelCountSpaced": {
+    "desc": "Spaced audio channel count label in player audio details",
+    "params": {
+      "channels": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.channelMono": {
+    "desc": "Audio channel layout label \"Mono\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.channelStereo": {
+    "desc": "Audio channel layout label \"Stereo\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.channelStereo20": {
+    "desc": "Audio channel layout label \"Stereo (2.0)\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.checkingViewingLimit": {
+    "desc": "UI label \"Checking viewing limit…\" in iOS video player",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.chooseSource": {
+    "desc": "UI label \"Choose Source\" in iOS video player",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.clipboardInvalidFriendCode": {
+    "desc": "UI label \"Clipboard doesn't contain a valid 8-character friend code.\" in Friends screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.codeOrInviteLinkPlaceholder": {
+    "desc": "Input field placeholder text in Friends screen and Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.collectingTelemetry": {
+    "desc": "UI label \"Collecting telemetry…\" in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.colorBlack": {
+    "desc": "UI label \"Black\" in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.colorCyan": {
+    "desc": "UI label \"Cyan\" in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.colorGreen": {
+    "desc": "UI label \"Green\" in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.colorGrey": {
+    "desc": "UI label \"Grey\" in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.colorPink": {
+    "desc": "UI label \"Pink\" in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.colorWhite": {
+    "desc": "UI label \"White\" in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.colorYellow": {
+    "desc": "UI label \"Yellow\" in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.confirmBlockNamedTitle": {
+    "desc": "Confirmation dialog title asking whether to block a specific user",
+    "params": {
+      "name": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.confirmBlockUserTitle": {
+    "desc": "Heading or dialog title \"Block User?\" in Friends screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.confirmEndPartyMessage": {
+    "desc": "Heading or dialog title \"This closes the room immediately for all members.\" in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.confirmEndPartyTitle": {
+    "desc": "Heading or dialog title \"End Party for Everyone?\" in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.confirmLeavePartyGuestMessage": {
+    "desc": "Heading or dialog title \"Your playback will no longer stay in sync with the room.\" in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.confirmLeavePartyHostMessage": {
+    "desc": "Heading or dialog title \"You're the host. Leaving will hand host controls to another member if anyone remains.\" in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.confirmLeavePartyTitle": {
+    "desc": "Heading or dialog title \"Leave Watch Party?\" in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.confirmMakeHostMessage": {
+    "desc": "Heading or dialog title \"They will control room rules and host playback actions.\" in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.confirmMakeHostTitle": {
+    "desc": "Confirmation dialog title for transferring Watch Party host role in the player panel",
+    "params": {
+      "name": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.confirmMakeTheHostTitle": {
+    "desc": "Confirmation dialog title for transferring Watch Party host role in the Watch Party sheet",
+    "params": {
+      "name": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.confirmRemoveFriendTitle": {
+    "desc": "Heading or dialog title \"Remove Friend?\" in Friends screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.confirmRemoveMemberMessage": {
+    "desc": "Heading or dialog title \"They will be disconnected from this Watch Party.\" in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.confirmRemoveMemberTitle": {
+    "desc": "Confirmation dialog title for removing a member from the Watch Party in the player panel",
+    "params": {
+      "name": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.confirmRemoveNamedTitle": {
+    "desc": "Confirmation dialog title for removing a Watch Party member in the Watch Party sheet",
+    "params": {
+      "name": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.confirmTransferHostMessage": {
+    "desc": "Heading or dialog title \"They will be able to manage room rules, admit joiners, and end the party.\" in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.connectWithFriends": {
+    "desc": "UI label \"Connect with Friends\" in Friends screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.connectWithFriendsMessage": {
+    "desc": "Informational message or helper text in Friends screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.connected": {
+    "desc": "UI label \"Connected\" in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.connecting": {
+    "desc": "UI label \"Connecting…\" in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.controllerConnected": {
+    "desc": "Player toast notification when a Bluetooth or wired game controller connects",
+    "params": {
+      "name": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.controllerDisconnected": {
+    "desc": "Player toast notification when a game controller disconnects",
+    "params": {
+      "name": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.copiedDetails": {
+    "desc": "UI label \"Copied Details\" in iOS video player",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.copyCode": {
+    "desc": "UI label \"Copy Code\" in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.copyDetails": {
+    "desc": "UI label \"Copy Details\" in iOS player control panel and iOS video player",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.copyPartyLog": {
+    "desc": "UI label \"Copy Party Log\" in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.coreUnavailable": {
+    "desc": "UI label \"Core is unavailable.\" in Apple TV account controller and iOS video player",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.couldNotSendFriendRequest": {
+    "desc": "UI label \"Could not send request to that profile.\" in Friends screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.deband": {
+    "desc": "UI label \"Deband\" in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.decline": {
+    "desc": "UI label \"Decline\" in Friends screen and Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.deinterlace": {
+    "desc": "UI label \"Deinterlace\" in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.deinterlaceDetail": {
+    "desc": "Informational message or helper text in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.delay": {
+    "desc": "UI label \"Delay\" in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.dialogueBoost": {
+    "desc": "UI label \"Dialogue Boost\" in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.dialogueBoostDetail": {
+    "desc": "Informational message or helper text in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.doubleTapOrHold": {
+    "desc": "UI label \"Double-tap or hold\" in iOS video player",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.downloadStartedForEpisode": {
+    "desc": "Player toast confirming an episode download has begun",
+    "params": {
+      "episode": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.downloaded": {
+    "desc": "UI label \"Downloaded\" in iOS video player",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.drcLateNight": {
+    "desc": "UI label \"Late Night\" in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.drcLivingRoom": {
+    "desc": "UI label \"Living Room\" in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.drcPure": {
+    "desc": "UI label \"Pure\" in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.dynamicRange": {
+    "desc": "UI label \"Dynamic Range\" in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.enableFriendsForProfile": {
+    "desc": "UI label \"Enable Friends for This Profile\" in Friends screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.endPartyForEveryone": {
+    "desc": "UI label \"End Party for Everyone\" in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.exit": {
+    "desc": "UI label \"Exit\" in iOS video player",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.extendSleep15m": {
+    "desc": "UI label \"+15m\" in iOS video player",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.findingSource": {
+    "desc": "UI label \"Finding source…\" in iOS video player",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.fineScrubbing": {
+    "desc": "UI label \"Fine Scrubbing\" in iOS player timeline scrubber",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.fitToScreen": {
+    "desc": "UI label \"Fit to Screen\" in iOS video player",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.followingParty": {
+    "desc": "Player toast when switching playback to match the Watch Party host's current title",
+    "params": {
+      "title": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.fontFromSubtitles": {
+    "desc": "UI label \"From the Subtitles\" in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.friendCodeLengthProgress": {
+    "desc": "Validation helper text showing typed character progress for an 8-character friend code",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.friendCodeMustBe8Chars": {
+    "desc": "UI label \"Friend codes are 8 characters.\" in Friends screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.friendCodeUpdated": {
+    "desc": "UI label \"Friend code updated.\" in Friends screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.friendFallback": {
+    "desc": "UI label \"Friend\" in Friends screen and Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.friendRequestAccepted": {
+    "desc": "UI label \"Friend request accepted.\" in Friends screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.friendRequestDeclined": {
+    "desc": "UI label \"Request declined.\" in Friends screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.friendRequestSent": {
+    "desc": "UI label \"Friend request sent.\" in Friends screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.friendsCountHeader": {
+    "desc": "Friends list section header showing accepted friend count",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.friendsPrivacyOnboardingFooter": {
+    "desc": "Informational message or helper text in Friends screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.generateNewCode": {
+    "desc": "UI label \"Generate New Code\" in Friends screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.halfSpeedScrubbing": {
+    "desc": "UI label \"Half-Speed Scrubbing\" in iOS player timeline scrubber",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.hardwareDecoding": {
+    "desc": "UI label \"Hardware Decoding\" in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.hardwareDecodingDetail": {
+    "desc": "Informational message or helper text in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.hdrOutput": {
+    "desc": "UI label \"HDR Output\" in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.hdrToneMapSdr": {
+    "desc": "UI label \"Tone-Map SDR\" in shared player models",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.headerEpisodeQuoted": {
+    "desc": "Player top bar subtitle combining episode code and quoted episode title",
+    "params": {
+      "code": "string",
+      "title": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.hideStatsForNerds": {
+    "desc": "UI label \"Hide Stats for Nerds\" in iOS video player",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.holdSpeedBadge": {
+    "desc": "Player HUD badge displayed while long-pressing to fast-forward at elevated playback speed",
+    "params": {
+      "speed": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.hostBadge": {
+    "desc": "UI label \"Host\" in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.hostCurrentVideo": {
+    "desc": "UI label \"Host Current Video\" in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.hostCurrentVideoFooter": {
+    "desc": "Informational message or helper text in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.hostOnlyControlError": {
+    "desc": "UI label \"Only the host controls playback in this party.\" in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.hostOnlyControlsBadge": {
+    "desc": "UI label \"Host-Only Controls\" in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.incomingRequestsCount": {
+    "desc": "Friends section header showing the number of incoming friend requests",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.introSkipped": {
+    "desc": "UI label \"Intro skipped\" in shared player controller",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.invalidRealtimeUrl": {
+    "desc": "UI label \"Invalid Realtime WebSocket URL.\" in shared Watch Party session",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.invalidStreamUrl": {
+    "desc": "UI label \"Invalid stream URL\" in shared player controller",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.invite": {
+    "desc": "UI label \"Invite\" in Friends screen and Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.inviteFriends": {
+    "desc": "UI label \"Invite Friends\" in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.inviteToWatchParty": {
+    "desc": "UI label \"Invite to Watch Party\" in Friends screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.invited": {
+    "desc": "UI label \"Invited\" in Friends screen and Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.joinByCodeFooter": {
+    "desc": "Informational message or helper text in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.joinByCodeOrLink": {
+    "desc": "UI label \"Join by Code or Link\" in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.joining": {
+    "desc": "UI label \"Joining…\" in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.joiningPartyTryAgain": {
+    "desc": "UI label \"You're joining a watch party. Try again once you're in.\" in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.knockerWantsToJoin": {
+    "desc": "Watch Party banner notifying the host that a viewer requested to join a locked room",
+    "params": {
+      "name": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.leaveParty": {
+    "desc": "UI label \"Leave Party\" in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.letIn": {
+    "desc": "UI label \"Let In\" in iOS player control panel and Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.loadingFriends": {
+    "desc": "UI label \"Loading friends…\" in Friends screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.lockControls": {
+    "desc": "UI label \"Lock Controls\" in iOS video player",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.makeHost": {
+    "desc": "UI label \"Make Host\" in iOS player control panel and Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.manageAddons": {
+    "desc": "UI label \"Manage Add-ons\" in iOS video player",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.memberFallback": {
+    "desc": "UI label \"Member\" in iOS player control panel and Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.memberStatusAway": {
+    "desc": "Watch Party member playback status badge \"Away\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.memberStatusBuffering": {
+    "desc": "Watch Party member playback status badge \"Buffering\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.memberStatusDisconnected": {
+    "desc": "Watch Party member playback status badge \"Disconnected\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.memberStatusLoading": {
+    "desc": "Watch Party member playback status badge \"Loading\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.memberStatusPaused": {
+    "desc": "Watch Party member playback status badge \"Paused\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.memberStatusReconnecting": {
+    "desc": "Watch Party member playback status badge \"Reconnecting\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.memberStatusWatching": {
+    "desc": "Watch Party member playback status badge \"Watching\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.membersCountHeader": {
+    "desc": "Watch Party sheet section header showing member count",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.messagePartyPlaceholder": {
+    "desc": "Input field placeholder text in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.nextLine": {
+    "desc": "UI label \"Next Line\" in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.nextShort": {
+    "desc": "UI label \"Next\" in iOS video player",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.noDownloadableSourceForEpisode": {
+    "desc": "Player toast when an episode has no compatible source available for offline download",
+    "params": {
+      "episode": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.noFriendsMatch": {
+    "desc": "Friends search empty state message when no friends match the entered query",
+    "params": {
+      "query": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.noFriendsYet": {
+    "desc": "UI label \"No friends yet. Share your code above, or add a friend by theirs.\" in Friends screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.noMessagesPrompt": {
+    "desc": "UI label \"Send a message or tap a reaction below.\" in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.noMessagesSayHi": {
+    "desc": "UI label \"No messages yet — send a reaction or say hi!\" in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.noMessagesYet": {
+    "desc": "UI label \"No messages yet\" in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.noPlayableSourcesForTitle": {
+    "desc": "Heading or dialog title \"No playable sources found for this title.\" in iOS video player",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.noStreamingAddonsMessage": {
+    "desc": "Informational message or helper text in iOS video player",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.noStreamingAddonsTitle": {
+    "desc": "Heading or dialog title \"No Streaming Add-ons\" in iOS video player",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.notNow": {
+    "desc": "UI label \"Not Now\" in iOS video player and Apple TV Sign-In, Profiles, and Account screens",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.nowFriends": {
+    "desc": "UI label \"You are now friends!\" in Friends screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.onlineSubtitles": {
+    "desc": "UI label \"Online Subtitles\" in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.openAction": {
+    "desc": "Action button label \"Open\" in Friends screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.optionsAudioVideo": {
+    "desc": "UI label \"Options & Audio/Video\" in iOS video player",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.outlineMedium": {
+    "desc": "UI label \"Medium\" in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.outlineThick": {
+    "desc": "UI label \"Thick\" in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.outlineThin": {
+    "desc": "UI label \"Thin\" in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.ownFriendCodeError": {
+    "desc": "UI label \"That's your own friend code. Share it with a friend instead.\" in Friends screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.ownFriendCodeHint": {
+    "desc": "Informational message or helper text in Friends screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.partyCodeLengthProgress": {
+    "desc": "Validation helper text showing typed character progress for a 6-character Watch Party code",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.partyConnectingToRoom": {
+    "desc": "UI label \"Connecting to room…\" in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.partyConnectionLost": {
+    "desc": "UI label \"Connection lost. Reconnecting…\" in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.partyInviteReady": {
+    "desc": "UI label \"Party Invite Ready\" in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.partyLinkConfirmMessage": {
+    "desc": "Security confirmation message showing the full direct stream URL before opening a shared Watch Party link",
+    "params": {
+      "url": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.partyLogCopied": {
+    "desc": "UI label \"Party Log Copied\" in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.partyMemberPutLink": {
+    "desc": "Alert title informing viewers that a Watch Party member started playing a direct URL",
+    "params": {
+      "name": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.partyPutLink": {
+    "desc": "UI label \"The party put on a link\" in iOS video player and Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.partyRoomNavTitle": {
+    "desc": "Navigation bar title for the Watch Party sheet displaying the active room code",
+    "params": {
+      "code": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.pendingSentCount": {
+    "desc": "Friends section header showing the number of outgoing friend requests",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.pendingUserFallback": {
+    "desc": "UI label \"Pending User\" in Friends screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.pictureInPicture": {
+    "desc": "UI label \"Picture in Picture\" in iOS video player",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.pipFailedToStart": {
+    "desc": "UI label \"Picture in Picture couldn't start for this stream.\" in shared player controller",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.pipUnavailableForStream": {
+    "desc": "UI label \"Picture in Picture isn't available for this stream.\" in shared player controller",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.placeholderErrorClip": {
+    "desc": "UI label \"This source returned a placeholder error clip.\" in shared player controller",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.playNext": {
+    "desc": "UI label \"Play Next\" in iOS video player",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.playOnThisDevice": {
+    "desc": "UI label \"Play on This Device\" in iOS video player",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.playbackNetworkOrDecodeError": {
+    "desc": "UI label \"Playback stopped due to a network or decoding error\" in shared player controller",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.playbackProblem": {
+    "desc": "UI label \"Playback Problem\" in iOS video player",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.playingBadge": {
+    "desc": "UI label \"Playing\" in iOS video player",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.playingInPiP": {
+    "desc": "UI label \"Playing in Picture in Picture\" in iOS video player",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.playingInSync": {
+    "desc": "UI label \"Playing in sync\" in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.playingOnAirPlay": {
+    "desc": "UI label \"Playing on AirPlay\" in iOS video player",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.polarityUserFallback": {
+    "desc": "UI label \"Polarity User\" in Friends screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.positionBottom": {
+    "desc": "UI label \"Bottom\" in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.previousLine": {
+    "desc": "UI label \"Previous Line\" in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.privacyAllowJoinParties": {
+    "desc": "UI label \"Allow Friends to Join My Parties\" in Friends screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.privacyShowOnline": {
+    "desc": "UI label \"Show When Online\" in Friends screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.privacyShowWatching": {
+    "desc": "UI label \"Show What I'm Watching\" in Friends screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.profileFriendsFooter": {
+    "desc": "Informational message or helper text in Friends screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.putOnAction": {
+    "desc": "Action button label \"Put On\" in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.rateTitle": {
+    "desc": "Post-watch rating card heading prompting the user to rate a finished title",
+    "params": {
+      "title": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.ratedScoreOutOfTen": {
+    "desc": "Toast confirming the user's saved 1-to-10 rating",
+    "params": {
+      "score": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.reactionsAndChat": {
+    "desc": "UI label \"Reactions & Chat\" in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.readAheadBuffer": {
+    "desc": "UI label \"Read-Ahead Buffer\" in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.recapSkipped": {
+    "desc": "UI label \"Recap skipped\" in shared player controller",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.reconnecting": {
+    "desc": "UI label \"Reconnecting…\" in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.removeFriendAction": {
+    "desc": "Action button label \"Remove Friend\" in Friends screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.removeFriendMessage": {
+    "desc": "Informational message or helper text in Friends screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.removeFromParty": {
+    "desc": "UI label \"Remove from Party\" in iOS player control panel and Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.requestSentLabel": {
+    "desc": "UI label \"Request sent\" in Friends screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.resetFriendCodeAction": {
+    "desc": "Action button label \"Reset Friend Code\" in Friends screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.resetFriendCodeMessage": {
+    "desc": "Informational message or helper text in Friends screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.resetFriendCodeTitle": {
+    "desc": "Heading or dialog title \"Reset Friend Code?\" in Friends screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.resetSpeed1x": {
+    "desc": "UI label \"Reset 1x\" in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.resetToDefault": {
+    "desc": "UI label \"Reset to Default\" in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.resumeWatching": {
+    "desc": "UI label \"Resume Watching\" in iOS video player",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.returnAction": {
+    "desc": "Action button label \"Return\" in iOS video player",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.returnToFullScreen": {
+    "desc": "UI label \"Return to Full Screen\" in iOS video player",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.roomLockedBadge": {
+    "desc": "UI label \"Locked\" in iOS player control panel and Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.rotateToLandscape": {
+    "desc": "UI label \"Rotate to Landscape\" in iOS video player",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.rotateToPortrait": {
+    "desc": "UI label \"Rotate to Portrait\" in iOS video player",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.ruleApproveJoiners": {
+    "desc": "UI label \"Approve New Joiners\" in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.ruleApproveJoinersCaption": {
+    "desc": "UI label \"New people wait until you let them in.\" in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.ruleHostOnlyControls": {
+    "desc": "UI label \"Host-Only Playback Controls\" in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.ruleHostOnlyControlsCaption": {
+    "desc": "UI label \"Only you can play, pause, seek, or switch episodes.\" in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.ruleLockRoom": {
+    "desc": "UI label \"Lock Room\" in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.ruleLockRoomCaption": {
+    "desc": "UI label \"No new joins until you unlock the room.\" in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.rulePauseWhenBuffering": {
+    "desc": "UI label \"Pause When Anyone Buffers\" in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.rulePauseWhenBufferingCaption": {
+    "desc": "UI label \"Hold playback while a member's video stalls.\" in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.ruleQuietMode": {
+    "desc": "UI label \"Quiet Mode\" in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.ruleQuietModeCaption": {
+    "desc": "UI label \"Mute party chimes and join/leave notices.\" in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.ruleWaitWhileLoading": {
+    "desc": "UI label \"Wait While Loading\" in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.ruleWaitWhileLoadingCaption": {
+    "desc": "UI label \"Hold playback while someone is still loading.\" in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.saySomethingPlaceholder": {
+    "desc": "Input field placeholder text in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.searchFriendsPlaceholder": {
+    "desc": "Input field placeholder text in Friends screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.searchingOnlineSubtitles": {
+    "desc": "UI label \"Searching online subtitles…\" in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.secondsBehindShort": {
+    "desc": "Compact Watch Party drift label shown beside the playback timestamp",
+    "params": {
+      "seconds": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.sectionHostControls": {
+    "desc": "UI label \"Host Controls\" in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.sectionPicture": {
+    "desc": "UI label \"Picture\" in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.sectionPlaybackTools": {
+    "desc": "UI label \"Playback & Tools\" in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.sectionPrivacy": {
+    "desc": "UI label \"Privacy\" in Friends screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.sectionProfileFriends": {
+    "desc": "UI label \"Profile Friends\" in Friends screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.sectionRoom": {
+    "desc": "UI label \"Room\" in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.sectionRoomOptions": {
+    "desc": "UI label \"Room Options\" in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.sectionSound": {
+    "desc": "UI label \"Sound\" in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.segmentCredits": {
+    "desc": "UI label \"Credits\" in iOS player timeline scrubber",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.segmentIntro": {
+    "desc": "UI label \"Intro\" in iOS player timeline scrubber",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.segmentPostCredits": {
+    "desc": "UI label \"Post-Credits\" in iOS player timeline scrubber",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.segmentRecap": {
+    "desc": "UI label \"Recap\" in iOS player timeline scrubber",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.selectAProfile": {
+    "desc": "UI label \"Select a Profile\" in Friends screen and Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.selectProfileAction": {
+    "desc": "Action button label \"Select Profile\" in Friends screen and Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.selectProfileForFriendsMessage": {
+    "desc": "Informational message or helper text in Friends screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.selectProfileForWatchPartyMessage": {
+    "desc": "Informational message or helper text in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.selectProfileToJoinParty": {
+    "desc": "Notice prompting profile selection before joining a Watch Party deep link",
+    "params": {
+      "code": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.send": {
+    "desc": "UI label \"Send\" in Friends screen and Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.shareInvite": {
+    "desc": "UI label \"Share Invite\" in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.sharePartyGeneric": {
+    "desc": "Share sheet invite message for a Watch Party without a currently playing title",
+    "params": {
+      "code": "string",
+      "link": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.sharePartySubject": {
+    "desc": "UI label \"Join my Polarity Watch Party\" in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.sharePartyWithTitle": {
+    "desc": "Share sheet invite message for a Watch Party naming the currently playing title",
+    "params": {
+      "code": "string",
+      "link": "string",
+      "title": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.sharedLink": {
+    "desc": "UI label \"Shared Link\" in iOS video player and Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.signInToJoinParty": {
+    "desc": "Notice prompting account sign-in before joining a Watch Party deep link",
+    "params": {
+      "code": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.signInToUseFriends": {
+    "desc": "UI label \"Sign In to Use Friends\" in Friends screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.signInToUseFriendsMessage": {
+    "desc": "Informational message or helper text in Friends screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.signInToUseWatchParty": {
+    "desc": "UI label \"Sign In to Use Watch Party\" in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.signInToUseWatchPartyMessage": {
+    "desc": "Informational message or helper text in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.skipCredits": {
+    "desc": "Playback segment skip button label \"Skip Credits\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.skipPostCredits": {
+    "desc": "Playback segment skip button label \"Skip to Post-Credits\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.sleepEndOfEpisode": {
+    "desc": "Sleep timer option or status label in shared player models",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.sleepEndOfVideo": {
+    "desc": "Sleep timer option or status label in shared player models",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.sleepTimer": {
+    "desc": "Sleep timer option or status label in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.sleepTimerEnded": {
+    "desc": "Sleep timer option or status label in iOS video player",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.sleepingInSeconds": {
+    "desc": "Player sleep-timer countdown banner shown during the final seconds before playback pauses",
+    "params": {
+      "seconds": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.someone": {
+    "desc": "UI label \"Someone\" in iOS player control panel and iOS video player",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.sourceNotReady": {
+    "desc": "UI label \"This source isn't ready right now.\" in shared player controller",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.sourceSettings": {
+    "desc": "UI label \"Source Settings\" in iOS video player",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.sourceTimedOut": {
+    "desc": "UI label \"This source took too long to start.\" in shared player controller",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.sourcesHidden": {
+    "desc": "UI label \"Sources Hidden\" in iOS video player",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.speedNormal": {
+    "desc": "UI label \"Normal\" in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.speedShort": {
+    "desc": "UI label \"Speed\" in iOS video player",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.speedSyncedInWatchParty": {
+    "desc": "UI label \"Playback speed is synced in Watch Party\" in iOS video player",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.speedToast": {
+    "desc": "Player toast confirming the newly selected playback speed",
+    "params": {
+      "speed": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.speedWithValue": {
+    "desc": "Player toolbar button label showing the active non-1x playback speed",
+    "params": {
+      "speed": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.stageConnecting": {
+    "desc": "Player startup status stage \"Connecting\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.stagePreparing": {
+    "desc": "Player startup status stage \"Preparing\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.stageProbing": {
+    "desc": "Player startup status stage \"Probing\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.statsCache": {
+    "desc": "Stats for Nerds telemetry label in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.statsCacheAhead": {
+    "desc": "Stats for Nerds buffer row value showing seconds buffered ahead and playback speed",
+    "params": {
+      "seconds": "string",
+      "speed": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.statsColor": {
+    "desc": "Stats for Nerds telemetry label in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.statsDecode": {
+    "desc": "Stats for Nerds telemetry label in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.statsDrops": {
+    "desc": "Stats for Nerds telemetry label in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.statsEngine": {
+    "desc": "Stats for Nerds telemetry label in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.statsForNerds": {
+    "desc": "Stats for Nerds telemetry label in iOS player control panel and iOS video player",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.statsForNerdsDetail": {
+    "desc": "Stats for Nerds telemetry label in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.statsSource": {
+    "desc": "Stats for Nerds telemetry label in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.statsVideo": {
+    "desc": "Stats for Nerds telemetry label in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.stay": {
+    "desc": "UI label \"Stay\" in iOS video player",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.stayHere": {
+    "desc": "UI label \"Stay Here\" in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.streamStalled": {
+    "desc": "UI label \"Stream stalled\" in iOS video player",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.streamUnsupportedAirPlayPip": {
+    "desc": "UI label \"This stream format isn't supported by Apple AirPlay/PiP.\" in shared player controller",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.subtitleBackground": {
+    "desc": "UI label \"Background\" in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.subtitleColor": {
+    "desc": "Subtitle text or outline color option \"Color\" in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.subtitleDelayBadge": {
+    "desc": "Badge in the player tracks panel showing active non-zero subtitle delay",
+    "params": {
+      "delay": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.subtitleEarlier": {
+    "desc": "UI label \"Subtitles earlier\" in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.subtitleFont": {
+    "desc": "UI label \"Font\" in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.subtitleInSync": {
+    "desc": "UI label \"In sync\" in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.subtitleLater": {
+    "desc": "UI label \"Subtitles later\" in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.subtitleOpacity": {
+    "desc": "UI label \"Opacity\" in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.subtitleOutline": {
+    "desc": "Subtitle outline style option \"Outline\" in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.subtitleOutlineColor": {
+    "desc": "Subtitle outline style option \"Outline Color\" in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.subtitlePosition": {
+    "desc": "UI label \"Position\" in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.subtitlePreviewReadable": {
+    "desc": "UI label \"Readable subtitles look like this.\" in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.subtitlePreviewSample": {
+    "desc": "UI label \"Subtitles will look like this.\" in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.subtitleSize": {
+    "desc": "UI label \"Size\" in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.subtitleStyle": {
+    "desc": "UI label \"Subtitle Style\" in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.subtitleStyleAndSync": {
+    "desc": "UI label \"Subtitle Style & Sync\" in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.switchParty": {
+    "desc": "UI label \"Switch Party\" in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.switchPartyCurrentMessage": {
+    "desc": "Confirmation message before leaving the active Watch Party to join another room",
+    "params": {
+      "code": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.switchPartyFallbackMessage": {
+    "desc": "Informational message or helper text in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.switchRooms": {
+    "desc": "UI label \"Switch Rooms\" in iOS video player",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.switchSource": {
+    "desc": "UI label \"Switch Source\" in iOS player control panel and iOS video player",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.switchToPartyTitle": {
+    "desc": "Confirmation alert title when opening a Watch Party invite while already in another room",
+    "params": {
+      "code": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.switchWatchPartyMessage": {
+    "desc": "Player confirmation message when switching from the current Watch Party to a new room code",
+    "params": {
+      "currentCode": "string",
+      "newCode": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.switchWatchPartyTitle": {
+    "desc": "Heading or dialog title \"Switch Watch Party?\" in iOS video player",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.syncAction": {
+    "desc": "Action button label \"Sync\" in iOS player control panel and Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.syncAll": {
+    "desc": "UI label \"Sync All\" in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.syncEveryoneToMe": {
+    "desc": "UI label \"Sync Everyone to Me\" in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tapAgainOrHoldToUnlock": {
+    "desc": "UI label \"Tap again or hold to unlock\" in iOS video player",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.thisDevice": {
+    "desc": "UI label \"This Device\" in iOS video player",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.trackExternal": {
+    "desc": "UI label \"External\" in shared player models",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.trackForced": {
+    "desc": "UI label \"Forced\" in shared player models",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.trackNumber": {
+    "desc": "Fallback audio or subtitle track label when no title or language metadata is present",
+    "params": {
+      "number": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.transferHostControls": {
+    "desc": "UI label \"Transfer Host Controls\" in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tryAgain": {
+    "desc": "UI label \"Try Again\" in Apple TV Home screen and iOS video player",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tryNextSource": {
+    "desc": "UI label \"Try Next Source\" in iOS video player",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tryingNextSource": {
+    "desc": "UI label \"Trying next source…\" in shared player controller",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.turnOffFriendsAction": {
+    "desc": "Action button label \"Turn Off Friends\" in Friends screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.turnOffFriendsMessage": {
+    "desc": "Informational message or helper text in Friends screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.turnOffFriendsTitle": {
+    "desc": "Heading or dialog title \"Turn Off Friends?\" in Friends screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.turnOnFriends": {
+    "desc": "UI label \"Turn On Friends\" in Friends screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.turningOn": {
+    "desc": "UI label \"Turning On…\" in Friends screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvAccountBenefits": {
+    "desc": "Apple TV UI text \"Your account brings your library, watch history, add-ons, and keys to this Apple TV.\" in Apple TV Sign-In, Profiles, and Account screens",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvAccountUnavailable": {
+    "desc": "Apple TV UI text \"This build of Polarity has no account server, so it can't sign in. Home shows the standard rows.\" in Apple TV Sign-In, Profiles, and Account screens",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvAccountUnreachable": {
+    "desc": "Apple TV error message when the account service cannot be contacted",
+    "params": {
+      "reason": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvAddonsDidntAnswer": {
+    "desc": "Apple TV sources footnote listing installed add-ons that failed to respond",
+    "params": {
+      "addons": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvAgesPlus": {
+    "desc": "Apple TV profile card maturity restriction badge",
+    "params": {
+      "age": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvBestMatch": {
+    "desc": "Apple TV UI text \"Best Match\" in Apple TV Sources picker",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvCannotStart": {
+    "desc": "Apple TV UI text \"Polarity can't start\" in Apple TV app root",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvCodeExpired": {
+    "desc": "Apple TV UI text \"The code expired. Get a new one to try again.\" in Apple TV account controller",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvCodeWorksUntil": {
+    "desc": "Apple TV device sign-in helper text showing when the pairing code expires",
+    "params": {
+      "time": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvCreatedBy": {
+    "desc": "Apple TV UI text \"Created by\" in Apple TV Title details screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvCreditsLine": {
+    "desc": "Apple TV title details metadata line pairing a crew role with names",
+    "params": {
+      "names": "string",
+      "role": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvDirector": {
+    "desc": "Apple TV UI text \"Director\" in Apple TV Title details screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvFallbackTitle": {
+    "desc": "Heading or dialog title \"Title\" in Apple TV Search screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvFileNamesAnotherEpisode": {
+    "desc": "Apple TV UI text \"Its file names another episode\" in Apple TV Sources picker",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvGenericTryAgain": {
+    "desc": "Apple TV UI text \"Something went wrong. Try again.\" in Apple TV account controller",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvGetNewCode": {
+    "desc": "Apple TV UI text \"Get a New Code\" in Apple TV Sign-In, Profiles, and Account screens",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvGettingCode": {
+    "desc": "Apple TV UI text \"Getting a code…\" in Apple TV Sign-In, Profiles, and Account screens",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvHomeLoadFailed": {
+    "desc": "Apple TV UI text \"Home's rows couldn't be loaded. Check the Apple TV's network connection.\" in Apple TV Home screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvIncorrectPinTryAgain": {
+    "desc": "Apple TV UI text \"Incorrect PIN. Try again.\" in Apple TV account controller and Apple TV Sign-In, Profiles, and Account screens",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvKidsRating10Plus": {
+    "desc": "Apple TV UI text \"Kids · 10+\" in Apple TV Sign-In, Profiles, and Account screens",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvLicences": {
+    "desc": "Apple TV open-source licences screen copy",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvLicencesAppCoreBody": {
+    "desc": "Apple TV open-source licences screen copy",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvLicencesAppCoreSection": {
+    "desc": "Apple TV open-source licences screen copy",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvLicencesNone": {
+    "desc": "Apple TV open-source licences screen copy",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvLicencesPlayerSection": {
+    "desc": "Apple TV open-source licences screen copy",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvLookingForSources": {
+    "desc": "Apple TV UI text \"Looking for sources…\" in Apple TV Sources picker",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvMod90s": {
+    "desc": "Apple TV smart-search quick filter pill \"90s\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvModCozy": {
+    "desc": "Apple TV smart-search quick filter pill \"Cozy\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvModNotScary": {
+    "desc": "Apple TV smart-search quick filter pill \"Not scary\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvModTopRated": {
+    "desc": "Apple TV smart-search quick filter pill \"Top rated\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvModUnder100m": {
+    "desc": "Apple TV smart-search quick filter pill \"Under 100m\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvMoreLike": {
+    "desc": "Apple TV search shelf heading for titles similar to the matched anchor title",
+    "params": {
+      "title": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvMoreMatches": {
+    "desc": "Apple TV UI text \"More Matches\" in Apple TV Search screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvMoreSources": {
+    "desc": "Apple TV UI text \"More Sources\" in Apple TV Sources picker",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvMpvCreateFailed": {
+    "desc": "Apple TV UI text \"The player couldn't start (mpv_create failed).\" in Apple TV libmpv player",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvMpvDrawFailed": {
+    "desc": "Apple TV mpv error when initializing the OpenGL video renderer fails",
+    "params": {
+      "reason": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvMpvStartFailed": {
+    "desc": "Apple TV mpv error when initializing the libmpv core fails",
+    "params": {
+      "reason": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvMyLibrary": {
+    "desc": "Apple TV UI text \"My Library\" in Apple TV Home screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvNoAddonsNotice": {
+    "desc": "Informational message or helper text in Apple TV account controller",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvNoAddonsSourcesEmpty": {
+    "desc": "Apple TV UI text \"None of the account's add-ons has sources for this. Add-ons are set up on the account from another device.\" in Apple TV Sources picker",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvNoPlayableSourcesFromAddons": {
+    "desc": "Apple TV sources empty message naming which add-ons returned no playable streams",
+    "params": {
+      "addons": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvNoProfilesNotice": {
+    "desc": "Informational message or helper text in Apple TV account controller",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvNoSourcesTitle": {
+    "desc": "Heading or dialog title \"No sources\" in Apple TV Sources picker",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvNothingToShow": {
+    "desc": "Apple TV UI text \"Nothing to show yet\" in Apple TV Home screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvOtherEpisodes": {
+    "desc": "Apple TV UI text \"Other Episodes\" in Apple TV Sources picker",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvPassphrasePlaceholder": {
+    "desc": "Input field placeholder text in Apple TV Sign-In, Profiles, and Account screens",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvPinDigitsEntered": {
+    "desc": "Apple TV VoiceOver value describing how many profile PIN digits have been entered",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvPinLockedSubtitle": {
+    "desc": "Apple TV UI text \"This profile is locked with a 4-digit PIN.\" in Apple TV Sign-In, Profiles, and Account screens",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvPivotChip": {
+    "desc": "Apple TV removable search filter chip showing the active similarity anchor title",
+    "params": {
+      "title": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvPlayEpisode": {
+    "desc": "Apple TV primary Play button label for a specific episode code",
+    "params": {
+      "episode": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvPlayFirstEpisode": {
+    "desc": "Apple TV UI text \"Play First Episode\" in Apple TV Title details screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvPressMenuChooseAnother": {
+    "desc": "Apple TV player failure notice appending instructions to press Menu and pick another source",
+    "params": {
+      "problem": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvProfileSelectFailed": {
+    "desc": "Apple TV error message when switching to a selected account profile fails",
+    "params": {
+      "reason": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvRefineLikePrompt": {
+    "desc": "Apple TV search field placeholder when refining results similar to a chosen title",
+    "params": {
+      "title": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvResumeEpisode": {
+    "desc": "Apple TV primary Resume button label for an in-progress episode code",
+    "params": {
+      "episode": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvSearchEmptyHint": {
+    "desc": "Informational message or helper text in Apple TV Search screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvSearchPlaceholder": {
+    "desc": "Input field placeholder text in Apple TV Search screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvSecretsLockedNotice": {
+    "desc": "Informational message or helper text in Apple TV account controller",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvSeekHint": {
+    "desc": "Apple TV player remote hint indicating left/right directional skip interval",
+    "params": {
+      "seconds": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvServerUnreachable": {
+    "desc": "Apple TV UI text \"Can't reach the server. Check the Apple TV's network connection.\" in Apple TV account controller",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvSessionEnded": {
+    "desc": "Apple TV UI text \"Your sign-in on this Apple TV has ended. Sign in again.\" in Apple TV account controller",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvShowingResultsFor": {
+    "desc": "Apple TV UI text \"Showing results for\" in Apple TV Search screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvSignInCodeInstructions": {
+    "desc": "Apple TV UI text \"On your phone or computer, open Polarity, go to Settings → Account → Sign in a TV, and enter this code:\" in Apple TV Sign-In, Profiles, and Account screens",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvSignInDeclined": {
+    "desc": "Apple TV UI text \"The sign-in was declined on the other device.\" in Apple TV account controller",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvSignInTitle": {
+    "desc": "Heading or dialog title \"Sign in to Polarity\" in Apple TV Sign-In, Profiles, and Account screens",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvSignInWithCode": {
+    "desc": "Apple TV UI text \"Sign In with a Code\" in Apple TV Sign-In, Profiles, and Account screens",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvSignOutThisDevice": {
+    "desc": "Apple TV UI text \"Sign Out of This Apple TV\" in Apple TV Sign-In, Profiles, and Account screens",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvSimilarTo": {
+    "desc": "Apple TV search results shelf heading when pivoting from an anchor title",
+    "params": {
+      "title": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvSourceCouldntPlay": {
+    "desc": "Apple TV mpv error message when stream playback ends with an error",
+    "params": {
+      "reason": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvSourceDidntPlay": {
+    "desc": "Apple TV UI text \"This source didn't play\" in Apple TV player screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvStarringLine": {
+    "desc": "Apple TV title details cast credit line",
+    "params": {
+      "cast": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvStorageProblemNotice": {
+    "desc": "Apple TV home banner warning that local watch-progress storage failed to open",
+    "params": {
+      "reason": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvSyncFailed": {
+    "desc": "Apple TV error message when syncing profile settings fails",
+    "params": {
+      "reason": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvSyncing": {
+    "desc": "Apple TV UI text \"Syncing…\" in Apple TV Sign-In, Profiles, and Account screens",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvTitleLoadFailed": {
+    "desc": "Apple TV title screen error message when metadata loading fails",
+    "params": {
+      "reason": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvTopResults": {
+    "desc": "Apple TV UI text \"Top Results\" in Apple TV Search screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvTryVibeSearch": {
+    "desc": "Apple TV UI text \"Try Searching by Vibe\" in Apple TV Search screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvUnlockPassphraseInstructions": {
+    "desc": "Apple TV UI text \"Enter your Polarity sync passphrase to unlock this profile's add-ons and API keys on Apple TV.\" in Apple TV Sign-In, Profiles, and Account screens",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvUnlockSyncPassphrase": {
+    "desc": "Apple TV UI text \"Unlock Sync Passphrase\" in Apple TV Sign-In, Profiles, and Account screens",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvUnlocking": {
+    "desc": "Apple TV UI text \"Unlocking…\" in Apple TV Sign-In, Profiles, and Account screens",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvVibeA24Horror": {
+    "desc": "Apple TV smart-search vibe prompt suggestion \"a24 slow burn horror\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvVibeChristmas": {
+    "desc": "Apple TV smart-search vibe prompt suggestion \"comforting christmas movie\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvVibeCozyAnime": {
+    "desc": "Apple TV smart-search vibe prompt suggestion \"cozy anime without fighting\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvVibeFunScifi": {
+    "desc": "Apple TV smart-search vibe prompt suggestion \"fun sci-fi movie not depressing\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvVibeFunnierInception": {
+    "desc": "Apple TV smart-search vibe prompt suggestion \"like inception but funnier\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvVibeKoreanThriller": {
+    "desc": "Apple TV smart-search vibe prompt suggestion \"slow burn korean revenge thriller\"",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvWatchingAs": {
+    "desc": "Apple TV account status subtitle naming the active profile",
+    "params": {
+      "name": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.unblockAction": {
+    "desc": "Action button label \"Unblock\" in Friends screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.unlock": {
+    "desc": "UI label \"Unlock\" in iOS video player and Apple TV Sign-In, Profiles, and Account screens",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.upNextBanner": {
+    "desc": "Player Up Next card eyebrow pairing the Up Next label with the countdown in seconds",
+    "params": {
+      "label": "string",
+      "seconds": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.userBlocked": {
+    "desc": "UI label \"User blocked.\" in Friends screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.userUnblocked": {
+    "desc": "UI label \"User unblocked.\" in Friends screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.viewingLimit": {
+    "desc": "UI label \"Viewing Limit\" in iOS video player",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.volume": {
+    "desc": "UI label \"Volume\" in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.volumeLeveling": {
+    "desc": "UI label \"Volume Leveling\" in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.volumeLevelingDetail": {
+    "desc": "Informational message or helper text in iOS player control panel",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.waitingForEveryone": {
+    "desc": "UI label \"Waiting for everyone…\" in iOS video player",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.waitingForEveryoneToLoad": {
+    "desc": "UI label \"Waiting for everyone to load…\" in iOS player control panel and Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.waitingForHostApproval": {
+    "desc": "UI label \"Waiting for host approval…\" in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.waitingToJoinCount": {
+    "desc": "Watch Party host section header showing the number of viewers waiting for room approval",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.wantsToBeFriends": {
+    "desc": "UI label \"Wants to be friends\" in Friends screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.wantsToJoin": {
+    "desc": "UI label \"Wants to join\" in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.watchALink": {
+    "desc": "UI label \"Watch a Link\" in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.watchALinkInRoomFooter": {
+    "desc": "Informational message or helper text in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.watchALinkStartFooter": {
+    "desc": "Informational message or helper text in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.watchAction": {
+    "desc": "Action button label \"Watch\" in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.watchCurrentStream": {
+    "desc": "UI label \"Watch Current Stream\" in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.watchLinkPlaceholder": {
+    "desc": "Input field placeholder text in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.watchPartyChat": {
+    "desc": "UI label \"Watch Party Chat\" in iOS video player",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.watchPartyEnded": {
+    "desc": "UI label \"Watch Party Ended\" in iOS video player",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.watchPartyInviteSentNotice": {
+    "desc": "Informational message or helper text in Friends screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.watchPartyInviteSentRow": {
+    "desc": "UI label \"Watch party invite sent\" in Friends screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.watchTogetherInSync": {
+    "desc": "UI label \"Watch Together in Sync\" in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.watchTogetherInSyncMessage": {
+    "desc": "Informational message or helper text in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.watched": {
+    "desc": "UI label \"Watched\" in iOS video player and Apple TV Title details screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.withdrawAction": {
+    "desc": "Action button label \"Withdraw\" in Friends screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.withdrawFriendRequestTitle": {
+    "desc": "Heading or dialog title \"Withdraw Friend Request?\" in Friends screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.withdrawRequestAction": {
+    "desc": "Action button label \"Withdraw Request\" in Friends screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.you": {
+    "desc": "UI label \"You\" in iOS player control panel and Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.yourFriendCode": {
+    "desc": "UI label \"Your Friend Code\" in Friends screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.youtubeVideo": {
+    "desc": "UI label \"YouTube video\" in Watch Party sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.zoomToFill": {
+    "desc": "UI label \"Zoom to Fill\" in iOS video player",
+    "platforms": [
+      "apple"
+    ]
+  }
+}

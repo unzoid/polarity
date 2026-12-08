@@ -1,5 +1,6 @@
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useT } from "../../lib/i18n";
 import { PAGE_SECTIONS, type PageId } from "../../lib/settings/pages";
 import { prefersReducedMotion, springs, useFormFactor } from "../../lib/ui";
 import { ChevronRight, type Icon as IconT } from "../icons";
@@ -10,9 +11,11 @@ import { TextField, type TextFieldProps } from "../ui/TextField";
 import { FamilyTray, MoreDots } from "./FamilyTray";
 import { SECTION_ICONS } from "./pages";
 
-export function Card({ title, footer, children }: { title?: string; footer?: ReactNode; children: ReactNode }) {
+export function Card({ title, footer, setting, "data-setting": dataSetting, children }: {
+  title?: string; footer?: ReactNode; setting?: string; "data-setting"?: string; children: ReactNode;
+}) {
   return (
-    <section className="settings-group">
+    <section className="settings-group" data-setting={dataSetting ?? setting}>
       {title && <h2 className="settings-group-title">{title}</h2>}
       <div className="settings-card">{children}</div>
       {footer && <p className="settings-footer">{footer}</p>}
@@ -29,11 +32,11 @@ export function RowText({ title, caption, status }: { title: string; caption?: R
   );
 }
 
-export function PhoneChoiceButton({ setting, lead, title, caption, value, open, disabled, dots = true, onClick }: {
-  setting?: string; lead?: ReactNode; title: string; caption?: ReactNode; value?: ReactNode; open: boolean; disabled?: boolean; dots?: boolean; onClick: () => void;
+export function PhoneChoiceButton({ setting, "data-setting": dataSetting, lead, title, caption, value, open, disabled, dots = true, onClick }: {
+  setting?: string; "data-setting"?: string; lead?: ReactNode; title: string; caption?: ReactNode; value?: ReactNode; open: boolean; disabled?: boolean; dots?: boolean; onClick: () => void;
 }) {
   return (
-    <button type="button" className="settings-row settings-row-button ft-choice-row" data-setting={setting} disabled={disabled} aria-haspopup="dialog" aria-expanded={open} onClick={onClick}>
+    <button type="button" className="settings-row settings-row-button ft-choice-row" data-setting={dataSetting ?? setting} disabled={disabled} aria-haspopup="dialog" aria-expanded={open} onClick={onClick}>
       {lead}
       <RowText title={title} caption={caption} />
       <span className="ft-choice-right">{value != null && <span className="ft-choice-value">{value}</span>}{dots && <MoreDots size={16} className="ft-choice-dots" />}</span>
@@ -41,21 +44,23 @@ export function PhoneChoiceButton({ setting, lead, title, caption, value, open, 
   );
 }
 
-export function ToggleRow({ setting, title, caption, status, checked, onChange, disabled }: {
-  setting?: string; title: string; caption?: string; status?: string | null; checked: boolean; onChange: (v: boolean) => void; disabled?: boolean;
+export function ToggleRow({ setting, "data-setting": dataSetting, title, caption, status, checked, onChange, disabled }: {
+  setting?: string; "data-setting"?: string; title: string; caption?: string; status?: string | null; checked: boolean; onChange: (v: boolean) => void; disabled?: boolean;
 }) {
-  return <label className="settings-row" data-setting={setting}><RowText title={title} caption={caption} status={status} /><Switch checked={checked} disabled={disabled} onChange={onChange} /></label>;
+  return <label className="settings-row" data-setting={dataSetting ?? setting}><RowText title={title} caption={caption} status={status} /><Switch checked={checked} disabled={disabled} onChange={onChange} /></label>;
 }
 
-export function PickRow({ setting, title, caption, children }: { setting?: string; title: string; caption?: string; children: ReactNode }) {
-  return <div className="settings-row" data-setting={setting}><RowText title={title} caption={caption} />{children}</div>;
+export function PickRow({ setting, "data-setting": dataSetting, title, caption, children }: {
+  setting?: string; "data-setting"?: string; title: string; caption?: string; children: ReactNode;
+}) {
+  return <div className="settings-row" data-setting={dataSetting ?? setting}><RowText title={title} caption={caption} />{children}</div>;
 }
 
-export function ActionRow({ setting, title, caption, label, glyph, variant, onClick, disabled, pending, pendingLabel }: {
-  setting?: string; title: string; caption?: ReactNode; label: ReactNode; glyph?: ReactNode; variant?: ButtonVariant; onClick: () => void; disabled?: boolean; pending?: boolean; pendingLabel?: ReactNode;
+export function ActionRow({ setting, "data-setting": dataSetting, title, caption, label, glyph, variant, onClick, disabled, pending, pendingLabel }: {
+  setting?: string; "data-setting"?: string; title: string; caption?: ReactNode; label: ReactNode; glyph?: ReactNode; variant?: ButtonVariant; onClick: () => void; disabled?: boolean; pending?: boolean; pendingLabel?: ReactNode;
 }) {
   return (
-    <div className="settings-row" data-setting={setting}>
+    <div className="settings-row" data-setting={dataSetting ?? setting}>
       <RowText title={title} caption={caption} />
       <Button variant={variant} disabled={disabled || pending} onClick={onClick}>{glyph}{pending ? (pendingLabel ?? label) : label}</Button>
     </div>
@@ -63,13 +68,17 @@ export function ActionRow({ setting, title, caption, label, glyph, variant, onCl
 }
 
 export function FormRow({
-  setting, title, trayTitle, trayHint, emptyValue = "Add", icon: Icon, value, onChange, onSubmit, saved,
-  tidy = (v) => v.trim(), submit = "Save", glyph, pending, pendingLabel, error, look = "row", spellCheck = false, ...field
+  setting, "data-setting": dataSetting, title, trayTitle, trayHint, emptyValue, icon: Icon, value, onChange, onSubmit, saved,
+  tidy = (v) => v.trim(), submit, glyph, pending, pendingLabel, error, look = "row", spellCheck = false, ...field
 }: Omit<TextFieldProps, "onSubmit" | "look"> & {
-  setting?: string; title?: string; trayTitle?: string; trayHint?: string; emptyValue?: string; icon?: IconT;
+  setting?: string; "data-setting"?: string; title?: string; trayTitle?: string; trayHint?: string; emptyValue?: string; icon?: IconT;
   onSubmit: (value: string) => void | boolean | Promise<boolean | void>; saved?: string; tidy?: (value: string) => string; submit?: ReactNode;
   glyph?: ReactNode; pending?: boolean; pendingLabel?: ReactNode; error?: ReactNode; look?: "row" | "expand";
 }) {
+  const t = useT();
+  const resolvedEmpty = emptyValue ?? t("common.add");
+  const resolvedSubmit = submit ?? t("common.save");
+  const resolvedSetting = dataSetting ?? setting;
   const phone = useFormFactor().form === "phone";
   const [trayOpen, setTrayOpen] = useState(false);
   const submitSeq = useRef(0);
@@ -77,7 +86,7 @@ export function FormRow({
   const sawPending = useRef(false);
   const next = tidy(value);
   const ready = saved === undefined ? next !== "" : next !== saved;
-  const btnText = <>{glyph}{pending ? (pendingLabel ?? submit) : submit}</>;
+  const btnText = <>{glyph}{pending ? (pendingLabel ?? resolvedSubmit) : resolvedSubmit}</>;
 
   useEffect(() => () => { submitSeq.current++; }, []);
 
@@ -98,7 +107,7 @@ export function FormRow({
   }, [trayOpen, pending, error]);
 
   if (phone && look === "row") {
-    const rowTitle = title ?? (typeof field["aria-label"] === "string" ? field["aria-label"] : typeof submit === "string" ? submit : "Edit");
+    const rowTitle = title ?? (typeof field["aria-label"] === "string" ? field["aria-label"] : typeof resolvedSubmit === "string" ? resolvedSubmit : t("common.edit"));
     const closeTray = () => {
       submitSeq.current++;
       waitingPending.current = false;
@@ -107,7 +116,7 @@ export function FormRow({
     };
     return (
       <>
-        <PhoneChoiceButton setting={setting} lead={Icon && <Icon className="settings-row-icon" size={20} strokeWidth={1.9} />} title={rowTitle} value={saved?.trim() || emptyValue} open={trayOpen} onClick={() => setTrayOpen(true)} />
+        <PhoneChoiceButton setting={resolvedSetting} lead={Icon && <Icon className="settings-row-icon" size={20} strokeWidth={1.9} />} title={rowTitle} value={saved?.trim() || resolvedEmpty} open={trayOpen} onClick={() => setTrayOpen(true)} />
         <FamilyTray open={trayOpen} onClose={closeTray} title={trayTitle ?? rowTitle} stepKey={rowTitle}>
           {trayHint && <p className="ft-desc">{trayHint}</p>}
           <form
@@ -146,7 +155,7 @@ export function FormRow({
 
   return (
     <>
-      <form className={look === "row" ? "settings-row" : "settings-expand-form"} data-setting={setting} onSubmit={(e) => { e.preventDefault(); if (ready && !pending) void onSubmit(next); }}>
+      <form className={look === "row" ? "settings-row" : "settings-expand-form"} data-setting={resolvedSetting} onSubmit={(e) => { e.preventDefault(); if (ready && !pending) void onSubmit(next); }}>
         <TextField value={value} onChange={onChange} spellCheck={spellCheck} {...field} />
         <Button variant="primary" disabled={!ready || pending}>{btnText}</Button>
       </form>
@@ -155,17 +164,18 @@ export function FormRow({
   );
 }
 
-export function NumberRow({ setting, title, caption, ...slider }: {
-  setting?: string; title: string; caption?: string; value: number; min: number; max: number; step?: number; unit?: string; zero?: string; disabled?: boolean; onChange: (n: number) => void;
+export function NumberRow({ setting, "data-setting": dataSetting, title, caption, ...slider }: {
+  setting?: string; "data-setting"?: string; title: string; caption?: string; value: number; min: number; max: number; step?: number; unit?: string; zero?: string; disabled?: boolean; onChange: (n: number) => void;
 }) {
-  return <PickRow setting={setting} title={title} caption={caption}><SliderField label={title} {...slider} /></PickRow>;
+  return <PickRow setting={dataSetting ?? setting} title={title} caption={caption}><SliderField label={title} {...slider} /></PickRow>;
 }
 
 export type Expandable = { open: boolean; onToggle: () => void };
 
-export function ExpandRow({ icon: Icon, lead, title, caption, value, open, onToggle, setting, accessory, handle, inline, children }: Expandable & {
-  setting?: string; icon?: IconT; lead?: ReactNode; title: string; caption?: ReactNode; value?: ReactNode; accessory?: ReactNode; handle?: ReactNode; inline?: boolean; children: ReactNode;
+export function ExpandRow({ icon: Icon, lead, title, caption, value, open, onToggle, setting, "data-setting": dataSetting, accessory, handle, inline, children }: Expandable & {
+  setting?: string; "data-setting"?: string; icon?: IconT; lead?: ReactNode; title: string; caption?: ReactNode; value?: ReactNode; accessory?: ReactNode; handle?: ReactNode; inline?: boolean; children: ReactNode;
 }) {
+  const resolvedSetting = dataSetting ?? setting;
   const phone = useFormFactor().form === "phone";
   const iconNode = lead ?? (Icon && <Icon className="settings-row-icon" size={20} strokeWidth={1.9} />);
   const head = (row: ReactNode, acc?: ReactNode) =>
@@ -173,7 +183,7 @@ export function ExpandRow({ icon: Icon, lead, title, caption, value, open, onTog
 
   if (phone && !inline) {
     return (
-      <div className="settings-expand" data-open={open} data-setting={setting}>
+      <div className="settings-expand" data-open={open} data-setting={resolvedSetting}>
         {head(<PhoneChoiceButton lead={iconNode} title={title} caption={caption} value={value} open={open} onClick={onToggle} />)}
         <FamilyTray open={open} onClose={onToggle} title={title} stepKey={title}><div className="ft-tray-body">{children}</div></FamilyTray>
       </div>
@@ -181,7 +191,7 @@ export function ExpandRow({ icon: Icon, lead, title, caption, value, open, onTog
   }
 
   return (
-    <div className="settings-expand" data-open={open} data-setting={setting}>
+    <div className="settings-expand" data-open={open} data-setting={resolvedSetting}>
       {head(
         <button className="settings-row settings-row-button" aria-expanded={open} onClick={onToggle} data-accessory={accessory ? "" : undefined}>
           {iconNode}
@@ -202,9 +212,11 @@ export function ExpandRow({ icon: Icon, lead, title, caption, value, open, onTog
   );
 }
 
-export function LinkRow({ icon: Icon, title, caption, onClick }: { icon?: IconT; title: string; caption?: string; onClick: () => void }) {
+export function LinkRow({ setting, "data-setting": dataSetting, icon: Icon, title, caption, onClick }: {
+  setting?: string; "data-setting"?: string; icon?: IconT; title: string; caption?: string; onClick: () => void;
+}) {
   return (
-    <button className="settings-row settings-row-button" onClick={onClick}>
+    <button className="settings-row settings-row-button" data-setting={dataSetting ?? setting} onClick={onClick}>
       {Icon && <Icon className="settings-row-icon" size={20} strokeWidth={1.9} />}
       <RowText title={title} caption={caption} />
       <ChevronRight className="settings-chevron" size={18} strokeWidth={2.25} />
@@ -219,11 +231,13 @@ export const ALL_SECTIONS = "*";
 export type SectionProps = { section: string | null; openSection: (id: string) => void };
 
 export function SectionList({ page, openSection }: { page: PageId; openSection: (id: string) => void }) {
+  useT();
   return <Card>{(PAGE_SECTIONS[page] ?? []).map((s) => <LinkRow key={s.id} icon={SECTION_ICONS[s.id]} title={s.label} caption={s.caption} onClick={() => openSection(s.id)} />)}</Card>;
 }
 
 /** A sectioned page: the list of its sections, one of them, or all of them one after another. */
 export function Sections({ page, section, openSection, render }: SectionProps & { page: PageId; render: (id: string) => ReactNode }) {
+  useT();
   if (section === ALL_SECTIONS) {
     return (PAGE_SECTIONS[page] ?? []).map((s) => (
       <section key={s.id} className="settings-section" data-section={s.id} aria-labelledby={`settings-section-${s.id}`}>

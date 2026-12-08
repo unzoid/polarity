@@ -1,15 +1,16 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useAnimeHub } from "../components/shared/browseAnime";
+import { animeGenreLabel, formatAnimeCountdown, useAnimeHub } from "../components/shared/browseAnime";
 import {
   ANIME_GENRES,
   animeItemToPreview,
-  countdown,
   formatAnimeItemScore,
   untilAiring,
   useAnimeGenreShelf,
 } from "../lib/anime";
 import type { Shape } from "../lib/catalog";
 import { useMatureContent } from "../lib/catalog";
+import { useLocale, useT } from "../lib/i18n";
+import { formatDate } from "../lib/i18n/format";
 import { call } from "../lib/platform/bridge";
 import { useNavigation } from "../lib/router";
 import { usePref } from "../lib/settings";
@@ -18,15 +19,21 @@ import { TvBrowse, TvCard, TvRail, TvSkeletonRail, type RailRow } from "./TvRail
 import { TvNote } from "./TvScreens";
 import { useStage } from "./TvStage";
 
-const todayChip = (a: AnimeItem) =>
-  a.airing ? new Date(a.airing.airingAt * 1000).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) : "Today";
+const TIME_OPTS: Intl.DateTimeFormatOptions = { hour: "numeric", minute: "2-digit" };
 
 export function TvAnime() {
+  const t = useT();
+  const { locale } = useLocale();
   const hub = useAnimeHub("tv");
 
+  const todayChip = useCallback(
+    (a: AnimeItem) => (a.airing ? formatDate(a.airing.airingAt * 1000, TIME_OPTS, locale) : t("anime.sched.today")),
+    [t, locale],
+  );
+
   const todayRow = useMemo<RailRow[]>(
-    () => (hub.showToday ? [{ key: "today", render: () => <TvAnimeRail title="Airing Today" shape="landscape" items={hub.today.data} chip={todayChip} /> }] : []),
-    [hub.showToday, hub.today.data],
+    () => (hub.showToday ? [{ key: "today", render: () => <TvAnimeRail title={t("anime.airingToday")} shape="landscape" items={hub.today.data} chip={todayChip} /> }] : []),
+    [hub.showToday, hub.today.data, t, todayChip],
   );
   const shelfRows = useMemo<RailRow[]>(
     () => hub.on.map((s) => ({ key: s.id, render: () => <TvAnimeRail title={s.title} items={s.items} shape={s.shape} /> })),
@@ -47,14 +54,16 @@ export function TvAnime() {
     [shelfRows, hub.todayAt, todayRow, genreRows],
   );
 
-  if (hub.isError && !hub.data) return <TvNote title="Anime">Couldn't load anime right now. Check your connection and try again.</TvNote>;
-  return rows.length ? <TvBrowse rows={rows} /> : <TvNote title="Anime">Every shelf is turned off in Settings.</TvNote>;
+  if (hub.isError && !hub.data) return <TvNote title={t("anime.title")}>{t("anime.loadErrorNow")}</TvNote>;
+  return rows.length ? <TvBrowse rows={rows} /> : <TvNote title={t("anime.title")}>{t("anime.tv.allShelvesOff")}</TvNote>;
 }
 
 const TvGenreRail = memo(function TvGenreRail({ genre, near, shape }: { genre: string; near: boolean; shape: Shape }) {
+  const t = useT();
   const { data } = useAnimeGenreShelf(genre, near);
-  if (!near && !data) return <TvSkeletonRail title={genre} shape={shape} idle />;
-  return <TvAnimeRail title={genre} items={data} shape={shape} />;
+  const label = animeGenreLabel(t, genre);
+  if (!near && !data) return <TvSkeletonRail title={label} shape={shape} idle />;
+  return <TvAnimeRail title={label} items={data} shape={shape} />;
 });
 
 export const TvAnimeRail = memo(function TvAnimeRail({
@@ -85,6 +94,7 @@ export const TvAnimeRail = memo(function TvAnimeRail({
 });
 
 const TvAnimeCard = memo(function TvAnimeCard({ item, shape, chip }: { item: AnimeItem; shape: Shape; chip?: string }) {
+  const t = useT();
   const { navigate } = useNavigation();
   const stage = useStage();
   const animeTitles = usePref("animeTitles");
@@ -99,7 +109,7 @@ const TvAnimeCard = memo(function TvAnimeCard({ item, shape, chip }: { item: Ani
     () => (shape === "landscape" ? [item.poster] : [item.background]).filter((u): u is string => !!u),
     [shape, item.poster, item.background],
   );
-  const nextText = animeCardCountdown && item.airing ? `in ${countdown(untilAiring(item.airing.airingAt))}` : undefined;
+  const nextText = animeCardCountdown && item.airing ? t("anime.sched.inCountdown", { time: formatAnimeCountdown(untilAiring(item.airing.airingAt), t) }) : undefined;
   const kicker = [item.seasonLabel, score && `★ ${score}`, chip ?? nextText].filter(Boolean).join(" · ") || undefined;
 
   useEffect(() => {
@@ -130,6 +140,7 @@ const TvAnimeCard = memo(function TvAnimeCard({ item, shape, chip }: { item: Ani
 });
 
 export function TvAnimeDetail({ id }: { id: number }) {
+  const t = useT();
   const { replace } = useNavigation();
   const [missing, setMissing] = useState(false);
   useEffect(() => {
@@ -144,5 +155,5 @@ export function TvAnimeDetail({ id }: { id: number }) {
       });
     return () => { live = false; };
   }, [id, replace]);
-  return missing ? <TvNote title="Anime">Not available from your sources yet. Press Back to return.</TvNote> : null;
+  return missing ? <TvNote title={t("anime.title")}>{t("anime.tv.notAvailable")}</TvNote> : null;
 }

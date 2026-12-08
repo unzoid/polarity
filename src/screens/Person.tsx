@@ -9,6 +9,7 @@ import { EmptyState } from "../components/ui/EmptyState";
 import { Skeleton } from "../components/ui/Skeleton";
 import { bioPreview, creditLines, episodeCount, filmography, knownForLines, personFacts, professions, type CreditLine, type Filmography } from "../lib/catalog";
 import { errorMessage } from "../lib/errors";
+import { useLocale, useT } from "../lib/i18n";
 import { usePerson } from "../lib/net";
 import { useNavigation } from "../lib/router";
 import type { ContentType, MetaPreview } from "../lib/types";
@@ -18,21 +19,19 @@ type KindFilter = "all" | ContentType;
 
 const INITIAL_CREDITS = 30;
 const CREDITS_STEP = 30;
-const KIND_FILTER_OPTIONS: { id: KindFilter; label: string }[] = [
-  { id: "all", label: "All" },
-  { id: "movie", label: "Movies" },
-  { id: "series", label: "Series" },
-];
+
 export function Person({ id, name }: { id: number; name?: string }) {
+  const t = useT();
+  const { locale } = useLocale();
   const { data: person, isError, error } = usePerson(id);
   const [failedPhoto, setFailedPhoto] = useState<string>();
   const shownName = person?.name || name || "";
   const loading = !person && !isError;
   const photo = person?.photo && failedPhoto !== person.photo ? person.photo : undefined;
-  const rows = useMemo(() => (person ? filmography(person) : []), [person]);
+  const rows = useMemo(() => (person ? filmography(person, t) : []), [person, t]);
   const known = useMemo(() => (person ? knownForLines(person) : []), [person]);
-  const does = useMemo(() => (person ? professions(person) : []), [person]);
-  const facts = useMemo(() => (person ? personFacts(person) : []), [person]);
+  const does = useMemo(() => (person ? professions(person, t) : []), [person, t]);
+  const facts = useMemo(() => (person ? personFacts(person, undefined, t) : []), [person, t, locale]);
 
   return (
     <div className="scroll person-page">
@@ -67,8 +66,8 @@ export function Person({ id, name }: { id: number; name?: string }) {
           </div>
         )}
 
-        {isError && <EmptyState>Couldn't load this page: {errorMessage(error)}</EmptyState>}
-        {person && rows.length === 0 && <EmptyState>No titles to show for {shownName}.</EmptyState>}
+        {isError && <EmptyState>{t("detail.person.loadFailedReason", { error: errorMessage(error) })}</EmptyState>}
+        {person && rows.length === 0 && <EmptyState>{t("detail.person.noTitles", { name: shownName })}</EmptyState>}
 
         {loading && (
           <section className="pp-section" aria-hidden>
@@ -78,7 +77,7 @@ export function Person({ id, name }: { id: number; name?: string }) {
         )}
         {known.length > 2 && rows[0].items.length > known.length && (
           <section className="pp-section" aria-labelledby="pp-known">
-            <h2 className="pp-kicker" id="pp-known">Known for</h2>
+            <h2 className="pp-kicker" id="pp-known">{t("detail.person.knownFor")}</h2>
             <div className="pp-known">{known.map((line) => <KnownCard key={line.item.id} line={line} />)}</div>
           </section>
         )}
@@ -89,20 +88,30 @@ export function Person({ id, name }: { id: number; name?: string }) {
 }
 
 const Bio = memo(function Bio({ text }: { text?: string }) {
+  const t = useT();
   const [whole, setWhole] = useState(false);
   const bio = useMemo(() => bioPreview(text), [text]);
   if (!bio.text) return <div />;
   return (
     <div className="pp-bio">
       <p>{whole ? text : bio.text}</p>
-      {bio.more && <button type="button" className="pp-more" onClick={() => setWhole((w) => !w)} aria-expanded={whole}>{whole ? "Less" : "More"}</button>}
+      {bio.more && <button type="button" className="pp-more" onClick={() => setWhole((w) => !w)} aria-expanded={whole}>{whole ? t("detail.person.less") : t("detail.more")}</button>}
     </div>
   );
 });
 
 const Credits = memo(function Credits({ person, rows }: { person: Parameters<typeof creditLines>[0]; rows: Filmography[] }) {
+  const t = useT();
   const [list, setList] = useState(rows[0].key);
   const [kind, setKind] = useState<KindFilter>("all");
+  const kindFilterOptions = useMemo<{ id: KindFilter; label: string }[]>(
+    () => [
+      { id: "all", label: t("browse.all") },
+      { id: "movie", label: t("nav.movies") },
+      { id: "series", label: t("nav.series") },
+    ],
+    [t],
+  );
   const row = rows.find((r) => r.key === list) ?? rows[0];
   const lines = useMemo(() => creditLines(person, row), [person, row]);
   const both = useMemo(
@@ -142,16 +151,16 @@ const Credits = memo(function Credits({ person, rows }: { person: Parameters<typ
 
   return (
     <section className="pp-section" aria-labelledby="pp-credits">
-      <h2 className="pp-kicker" id="pp-credits">Credits</h2>
+      <h2 className="pp-kicker" id="pp-credits">{t("detail.person.credits")}</h2>
       <div className="pp-chips-bar">
-        {rows.length > 1 && <Chips label="Credits" value={row.key} onChange={onChangeList} options={rowOptions} />}
-        {both && <Chips label="Show" value={kind} onChange={setKind} options={KIND_FILTER_OPTIONS} />}
+        {rows.length > 1 && <Chips label={t("detail.person.credits")} value={row.key} onChange={onChangeList} options={rowOptions} />}
+        {both && <Chips label={t("detail.person.showFilter")} value={kind} onChange={setKind} options={kindFilterOptions} />}
       </div>
       <ol className="pp-lines">{visible.map((line) => <li key={line.item.id}><CreditRow line={line} /></li>)}</ol>
       {remaining > 0 && (
         <div ref={sentinelRef} className="pp-more-wrap">
           <button type="button" className="pp-more" onClick={() => setLimit((n) => Math.min(shown.length, n + CREDITS_STEP))}>
-            Show more ({remaining} left)
+            {t("detail.person.showMoreRemaining", { count: remaining })}
           </button>
         </div>
       )}
@@ -179,8 +188,6 @@ function Chips<T extends string>({ label, value, onChange, options }: { label: s
   );
 }
 
-const partOf = (line: CreditLine) => [line.role, line.episodes != null && episodeCount(line.episodes)].filter(Boolean).join(" · ");
-
 function useOpen(item: MetaPreview) {
   const { navigate } = useNavigation();
   return useCallback(() => navigate({ name: "detail", type: item.type, id: item.id, preview: item }), [navigate, item]);
@@ -203,11 +210,12 @@ const KnownCard = memo(function KnownCard({ line }: { line: CreditLine }) {
 });
 
 const CreditRow = memo(function CreditRow({ line }: { line: CreditLine }) {
+  const t = useT();
   const { item } = line;
   const open = useOpen(item);
   const intent = useIntent(item);
   const [noArt, setNoArt] = useState(false);
-  const part = partOf(line);
+  const part = [line.role, line.episodes != null && episodeCount(line.episodes, t)].filter(Boolean).join(" · ");
   const score = Number(item.imdbRating);
   const menu = useMemo(() => cardMenu(item), [item]);
   const posterSrc = useMemo(() => (item.poster ? sizedArt(item.poster, "w185") : undefined), [item.poster]);
@@ -218,10 +226,10 @@ const CreditRow = memo(function CreditRow({ line }: { line: CreditLine }) {
       <span className="pp-line-text">
         <span className="pp-line-name">{item.name}</span>
         <span className="pp-line-part">
-          {item.type === "series" ? "Series" : "Movie"}{part && ` · ${part}`}{line.year && <span className="pp-line-part-year"> · {line.year}</span>}
+          {item.type === "series" ? t("media.series") : t("media.movie")}{part && ` · ${part}`}{line.year && <span className="pp-line-part-year"> · {line.year}</span>}
         </span>
       </span>
-      {score > 0 && <span className="pp-line-score" aria-label={`Rated ${score.toFixed(1)} out of 10`}><Star size={12} />{score.toFixed(1)}</span>}
+      {score > 0 && <span className="pp-line-score" aria-label={t("detail.ratedOutOfTen", { score: score.toFixed(1) })}><Star size={12} />{score.toFixed(1)}</span>}
     </button>
   );
 });

@@ -7,9 +7,10 @@ import { Calendar, Close, Filters, Grid, Star } from "../components/icons";
 import { Img } from "../components/Img";
 import { Sheet } from "../components/Sheet";
 import {
-  ANIME_NO_FILTERS, ANIME_SORTS, AnimeMatureCover, airingTimeLabel, animeFilterOptions,
-  useAnimeCardData, useAnimeHub, useAnimeScheduleState, useOpenAnimeItem, useScheduleSlot,
-  type AnimeCardShape,
+  ANIME_NO_FILTERS, AnimeMatureCover, airingTimeLabel, animeFilterOptions, animeFormatLabel,
+  animeGenreLabel, animeSeasonLabel, animeSortOptions, animeStatusLabel, animeTagLabel,
+  formatAnimeCountdown, useAnimeCardData, useAnimeHub, useAnimeScheduleState, useOpenAnimeItem,
+  useScheduleSlot, type AnimeCardShape,
 } from "../components/shared/browseAnime";
 import { ClassicHeroContent } from "../components/shared/browseHome";
 import { ArtTitle, Card } from "../components/title/Card";
@@ -20,12 +21,12 @@ import { EmptyState } from "../components/ui/EmptyState";
 import { SearchField } from "../components/ui/SearchField";
 import { Skeleton } from "../components/ui/Skeleton";
 import {
-  ANIME_GENRES, ANIME_TAGS, FORMAT_LABEL, SEASON_LABEL, STATUS_LABEL, animeItemToPreview, countdown,
-  untilAiring, useAnimeBrowseCatalog, useAnimeGenreShelf,
+  ANIME_GENRES, ANIME_TAGS, animeItemToPreview, untilAiring, useAnimeBrowseCatalog, useAnimeGenreShelf,
   type BrowseFilters, type MediaFormat, type MediaSeason, type MediaStatus,
 } from "../lib/anime";
 import { api } from "../lib/api";
 import { joinFacts } from "../lib/format";
+import { useLocale, useT } from "../lib/i18n";
 import { keys } from "../lib/net";
 import { useNavigation, useRouter, type Route } from "../lib/router";
 import { usePref } from "../lib/settings";
@@ -36,6 +37,7 @@ import { HeroCarousel } from "../components/anime/HeroCarousel";
 const EMPTY_ANIME_ITEMS: AnimeItem[] = [];
 
 const ShowAnimeCard = memo(function ShowAnimeCard({ item, shape, label }: { item: AnimeItem; shape: AnimeCardShape; label?: string }) {
+  const t = useT();
   const { name, score, airing, open, hidden, blur } = useAnimeCardData(item, shape);
   const [art, artFallbacks] = useMemo(() => {
     const urls = (shape === "landscape" ? [item.background, item.poster] : [item.poster, item.background]).filter(
@@ -44,24 +46,25 @@ const ShowAnimeCard = memo(function ShowAnimeCard({ item, shape, label }: { item
     return [urls[0], urls.slice(1)] as const;
   }, [shape, item.background, item.poster]);
   if (hidden) return null;
-  const fmt = item.format && FORMAT_LABEL[item.format as MediaFormat];
-  const detail = label ?? item.seasonLabel ?? [airing ? fmt : item.year, airing ? `in ${countdown(untilAiring(airing.airingAt))}` : fmt].filter(Boolean).join(" · ");
+  const fmt = animeFormatLabel(t, item.format);
+  const detail = label ?? item.seasonLabel ?? [airing ? fmt : item.year, airing ? t("anime.sched.inCountdown", { time: formatAnimeCountdown(untilAiring(airing.airingAt), t) }) : fmt].filter(Boolean).join(" · ");
   return (
     <Card shape={shape} className="anime-card" frameClass="anime-card-frame" art={art} artFallbacks={artFallbacks} title={name} detail={detail} {...open}>
       {shape === "landscape" && <ArtTitle name={name} logo={item.logo} logos={item.logos} decorative />}
       {blur && <AnimeMatureCover size={24} />}
-      {shape === "poster" && score && <span className="card-score card-score-art anime-card-score tabular" title="Score"><Star size={11} />{score}</span>}
+      {shape === "poster" && score && <span className="card-score card-score-art anime-card-score tabular" title={t("anime.scoreTitle")}><Star size={11} />{score}</span>}
     </Card>
   );
 });
 
-const renderTodayCard = (item: AnimeItem) => <ShowAnimeCard key={item.id} item={item} shape="landscape" label={airingTimeLabel(item)} />;
-
 export function Anime() {
+  const t = useT();
+  const { locale } = useLocale();
   const hub = useAnimeHub("classic");
   const animeTitles = usePref("animeTitles");
   const { navigate } = useNavigation();
   const openSchedule = useCallback(() => navigate({ name: "anime-schedule" }), [navigate]);
+  const renderTodayCard = useCallback((item: AnimeItem) => <ShowAnimeCard key={item.id} item={item} shape="landscape" label={airingTimeLabel(item, t, locale)} />, [t, locale]);
   const heroPreviews = useMemo(() => (hub.heroSlides.length ? hub.heroSlides.map((i) => animeItemToPreview(i, animeTitles)) : undefined), [hub.heroSlides, animeTitles]);
   const heroHandlers = useCallback((preview: MetaPreview) => {
     const found = hub.heroSlides.find((a) => a.id === preview.id);
@@ -76,14 +79,14 @@ export function Anime() {
   if (hub.isError && !hub.data) {
     return (
       <div className="scroll anime">
-        <EmptyState className="anime-unreachable" action={{ label: "Try again", onClick: () => void hub.refetch() }}>
-          Couldn't load anime catalogs. Check your connection and try again.
+        <EmptyState className="anime-unreachable" action={{ label: t("anime.tryAgainLower"), onClick: () => void hub.refetch() }}>
+          {t("anime.loadError")}
         </EmptyState>
       </div>
     );
   }
   const todayRow = hub.showToday && (
-    <Shelf key="today" title="Airing Today" onOpen={openSchedule} shape="landscape" items={hub.today.data} skeletons={6} card={renderTodayCard} />
+    <Shelf key="today" title={t("anime.airingToday")} onOpen={openSchedule} shape="landscape" items={hub.today.data} skeletons={6} card={renderTodayCard} />
   );
   return (
     <div className="scroll home anime" data-hero={hub.hasHero}>
@@ -104,30 +107,32 @@ export function Anime() {
 }
 
 const AnimeNav = memo(function AnimeNav() {
+  const t = useT();
   const { navigate } = useNavigation();
   return (
-    <nav className="anime-nav" aria-label="Browse anime">
-      <Chip className="anime-nav-main" onClick={() => navigate({ name: "anime-schedule" })}><Calendar size={15} /> Schedule</Chip>
-      <Chip className="anime-nav-main" onClick={() => navigate({ name: "anime-browse" })}><Grid size={15} /> Browse All</Chip>
+    <nav className="anime-nav" aria-label={t("anime.browseAria")}>
+      <Chip className="anime-nav-main" onClick={() => navigate({ name: "anime-schedule" })}><Calendar size={15} /> {t("anime.schedule")}</Chip>
+      <Chip className="anime-nav-main" onClick={() => navigate({ name: "anime-browse" })}><Grid size={15} /> {t("anime.browseAllButton")}</Chip>
       <span className="anime-nav-sep" aria-hidden />
-      {ANIME_GENRES.map((g) => <Chip key={g} onClick={() => navigate({ name: "anime-browse", genre: g })}>{g}</Chip>)}
-      {ANIME_TAGS.map((t) => <Chip key={t} onClick={() => navigate({ name: "anime-browse", tag: t })}>{t}</Chip>)}
+      {ANIME_GENRES.map((g) => <Chip key={g} onClick={() => navigate({ name: "anime-browse", genre: g })}>{animeGenreLabel(t, g)}</Chip>)}
+      {ANIME_TAGS.map((tag) => <Chip key={tag} onClick={() => navigate({ name: "anime-browse", tag })}>{animeTagLabel(t, tag)}</Chip>)}
     </nav>
   );
 });
 
 const AnimeHeroContent = memo(function AnimeHeroContent({ item, preview }: { item: AnimeItem; preview: MetaPreview }) {
+  const t = useT();
   const open = useOpenAnimeItem(item);
   const phone = useFormFactor().form === "phone";
   const animeCardCountdown = usePref("animeCardCountdown");
   const airing = animeCardCountdown ? item.airing : undefined;
-  const tags = (item.genres ?? []).slice(0, 3);
+  const tags = (item.genres ?? []).slice(0, 3).map((g) => animeGenreLabel(t, g));
   return (
     <ClassicHeroContent
       item={preview} phone={phone} part={item.seasonLabel}
-      lead={item.format ? FORMAT_LABEL[item.format as MediaFormat] : "Anime"}
+      lead={animeFormatLabel(t, item.format) ?? t("anime.title")}
       phoneTags={tags.length ? tags : item.year ? [String(item.year)] : []}
-      facts={joinFacts([item.format && FORMAT_LABEL[item.format as MediaFormat], ...(item.genres ?? []).slice(0, 2), item.year, airing && `in ${countdown(untilAiring(airing.airingAt))}`])}
+      facts={joinFacts([animeFormatLabel(t, item.format), ...(item.genres ?? []).slice(0, 2).map((g) => animeGenreLabel(t, g)), item.year, airing && t("anime.sched.inCountdown", { time: formatAnimeCountdown(untilAiring(airing.airingAt), t) })])}
       onWatch={open.onClick}
     />
   );
@@ -145,15 +150,19 @@ const AnimeShelf = memo(function AnimeShelf({
 });
 
 const GenreShelf = memo(function GenreShelf({ genre, shape }: { genre: string; shape: AnimeCardShape }) {
+  const t = useT();
   const [ref, near] = useNearViewport<HTMLDivElement>(false);
   const { data } = useAnimeGenreShelf(genre, near);
   const { navigate } = useNavigation();
   const onOpen = useCallback(() => navigate({ name: "anime-browse", genre, sort: "TRENDING_DESC" }), [navigate, genre]);
-  return <div ref={ref}><AnimeShelf title={genre} shape={shape} items={data} onOpen={onOpen} /></div>;
+  return <div ref={ref}><AnimeShelf title={animeGenreLabel(t, genre)} shape={shape} items={data} onOpen={onOpen} /></div>;
 });
 
 const SubPage = ({ title, children }: { title: string; children: ReactNode }) => <div className="scroll anime"><header className="screen-header"><h1 className="t-title1">{title}</h1></header>{children}</div>;
-export const AnimeSchedule = () => <SubPage title="Schedule"><ScheduleView /></SubPage>;
+export function AnimeSchedule() {
+  const t = useT();
+  return <SubPage title={t("anime.schedule")}><ScheduleView /></SubPage>;
+}
 
 export type AnimeBrowseProps = Partial<Omit<Extract<Route, { name: "anime-browse" }>, "name">>;
 
@@ -174,6 +183,7 @@ export function AnimeBrowse(props: AnimeBrowseProps = {}) {
 }
 
 function ScheduleView() {
+  const t = useT();
   const qc = useQueryClient();
   const { days, dayIdx, setDayIdx, data, isLoading, isError } = useAnimeScheduleState();
 
@@ -196,7 +206,7 @@ function ScheduleView() {
 
   return (
     <div className="anime-schedule">
-      <div className="anime-days" role="radiogroup" aria-label="Day">
+      <div className="anime-days" role="radiogroup" aria-label={t("anime.sched.dayAria")}>
         {days.map((d, i) => (
           <button
             key={d.weekday} role="radio" className="anime-day" aria-checked={i === dayIdx}
@@ -208,35 +218,29 @@ function ScheduleView() {
           </button>
         ))}
       </div>
-      {isError && <EmptyState>Couldn't load the schedule.</EmptyState>}
+      {isError && <EmptyState>{t("anime.sched.loadError")}</EmptyState>}
       {isLoading && <div className="anime-slots">{Array.from({ length: 6 }, (_, i) => <Skeleton key={i} className="anime-slot" height={88} />)}</div>}
-      {data && !data.length && <EmptyState>Nothing airs this day.</EmptyState>}
+      {data && !data.length && <EmptyState>{t("anime.sched.emptyDay")}</EmptyState>}
       <div className="anime-slots">{(data ?? EMPTY_ANIME_ITEMS).map((item) => <ScheduleSlot key={item.id} item={item} />)}</div>
     </div>
   );
 }
 
 const ScheduleSlot = memo(function ScheduleSlot({ item }: { item: AnimeItem }) {
+  const t = useT();
   const { title, open, left, aired, time, sub } = useScheduleSlot(item);
   return (
     <button className="anime-slot" data-aired={aired} onClick={open.onClick} onContextMenu={open.onContextMenu}>
       <span className="anime-slot-time tabular">{time}</span>
       <Img src={item.poster} alt="" className="anime-slot-cover" />
       <span className="anime-slot-text"><span className="anime-slot-title t-headline">{title}</span><span className="t-caption muted tabular">{sub}</span></span>
-      <span className="anime-slot-when tabular">{item.airing ? (aired ? "Aired" : `in ${countdown(left)}`) : ""}</span>
+      <span className="anime-slot-when tabular">{item.airing ? (aired ? t("anime.sched.aired") : t("anime.sched.inCountdown", { time: formatAnimeCountdown(left, t) })) : ""}</span>
     </button>
   );
 });
 
 const THIS_YEAR = new Date().getFullYear();
-const BASE_FILTER_OPTIONS = animeFilterOptions(Array.from({ length: THIS_YEAR + 2 - 1970 }, (_, i) => THIS_YEAR + 1 - i));
-const ANY_OPT = { value: "any", label: "Any" } as const;
-const GENRE_OPTIONS = [ANY_OPT, ...BASE_FILTER_OPTIONS.genre];
-const TAG_OPTIONS = [ANY_OPT, ...BASE_FILTER_OPTIONS.tag];
-const YEAR_OPTIONS = [ANY_OPT, ...BASE_FILTER_OPTIONS.year];
-const SEASON_OPTIONS = [ANY_OPT, ...BASE_FILTER_OPTIONS.season];
-const FORMAT_OPTIONS = [ANY_OPT, ...BASE_FILTER_OPTIONS.format];
-const STATUS_OPTIONS = [ANY_OPT, ...BASE_FILTER_OPTIONS.status];
+const YEARS_LIST = Array.from({ length: THIS_YEAR + 2 - 1970 }, (_, i) => THIS_YEAR + 1 - i);
 
 function FilterField({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -249,13 +253,15 @@ function FilterField({ label, children }: { label: string; children: ReactNode }
 
 /** Isolated search field so typing keystrokes never re-renders BrowseView or its PosterGrid. */
 const BrowseSearchInput = memo(function BrowseSearchInput({ onDebounced }: { onDebounced: (search: string) => void }) {
+  const t = useT();
   const [text, setText] = useState("");
   useEffect(() => {
     const trimmed = text.trim();
-    const t = window.setTimeout(() => onDebounced(trimmed), 300);
-    return () => window.clearTimeout(t);
+    const timer = window.setTimeout(() => onDebounced(trimmed), 300);
+    return () => window.clearTimeout(timer);
   }, [text, onDebounced]);
-  return <SearchField className="anime-search" value={text} onChange={setText} label="Search anime" placeholder="Search anime" />;
+  const placeholder = t("anime.filter.searchPlaceholder");
+  return <SearchField className="anime-search" value={text} onChange={setText} label={placeholder} placeholder={placeholder} />;
 });
 
 const BrowseGrid = memo(function BrowseGrid({
@@ -267,6 +273,7 @@ const BrowseGrid = memo(function BrowseGrid({
 });
 
 function BrowseView({ from, title }: { from: Partial<BrowseFilters>; title?: string }) {
+  const t = useT();
   const [f, setF] = useState<BrowseFilters>(() => {
     const definedFrom = Object.fromEntries(Object.entries(from).filter(([, v]) => v !== undefined)) as Partial<BrowseFilters>;
     return { ...ANIME_NO_FILTERS, search: "", sort: "POPULARITY_DESC", ...definedFrom };
@@ -296,53 +303,67 @@ function BrowseView({ from, title }: { from: Partial<BrowseFilters>; title?: str
   const openPanel = useCallback(() => setPanel(true), []);
   const closePanel = useCallback(() => setPanel(false), []);
 
-  type Active = { label: string; clear: Partial<BrowseFilters> };
+  const { genreOptions, tagOptions, yearOptions, seasonOptions, formatOptions, statusOptions, sortOptions } = useMemo(() => {
+    const base = animeFilterOptions(YEARS_LIST, t);
+    const anyOpt = { value: "any", label: t("anime.filter.any") } as const;
+    return {
+      genreOptions: [anyOpt, ...base.genre],
+      tagOptions: [anyOpt, ...base.tag],
+      yearOptions: [anyOpt, ...base.year],
+      seasonOptions: [anyOpt, ...base.season],
+      formatOptions: [anyOpt, ...base.format],
+      statusOptions: [anyOpt, ...base.status],
+      sortOptions: animeSortOptions(t),
+    };
+  }, [t]);
+
+  type Active = { key: string; label: string; clear: Partial<BrowseFilters> };
   const activeFilters = useMemo(
     () =>
       [
-        f.genre ? { label: f.genre, clear: { genre: "" } } : null,
-        f.tag ? { label: f.tag, clear: { tag: "" } } : null,
-        f.year ? { label: String(f.year), clear: { year: 0 } } : null,
-        f.season ? { label: SEASON_LABEL[f.season], clear: { season: "" } } : null,
-        f.format ? { label: FORMAT_LABEL[f.format], clear: { format: "" } } : null,
-        f.status ? { label: STATUS_LABEL[f.status], clear: { status: "" } } : null,
+        f.genre ? { key: `genre:${f.genre}`, label: animeGenreLabel(t, f.genre), clear: { genre: "" } } : null,
+        f.tag ? { key: `tag:${f.tag}`, label: animeTagLabel(t, f.tag), clear: { tag: "" } } : null,
+        f.year ? { key: `year:${f.year}`, label: String(f.year), clear: { year: 0 } } : null,
+        f.season ? { key: `season:${f.season}`, label: animeSeasonLabel(t, f.season), clear: { season: "" } } : null,
+        f.format ? { key: `format:${f.format}`, label: animeFormatLabel(t, f.format) ?? f.format, clear: { format: "" } } : null,
+        f.status ? { key: `status:${f.status}`, label: animeStatusLabel(t, f.status), clear: { status: "" } } : null,
       ].filter(Boolean) as Active[],
-    [f.genre, f.tag, f.year, f.season, f.format, f.status],
+    [f.genre, f.tag, f.year, f.season, f.format, f.status, t],
   );
 
   const routeTitle = title && title !== from.genre && title !== from.tag ? title : undefined;
-  const headerTitle = f.genre || f.tag || routeTitle || "Browse Anime";
+  const headerTitle = (f.genre ? animeGenreLabel(t, f.genre) : "") || (f.tag ? animeTagLabel(t, f.tag) : "") || routeTitle || t("anime.browseAll");
 
   return (
     <SubPage title={headerTitle}>
       <div className="anime-browse">
         <div className="anime-filters">
           <BrowseSearchInput onDebounced={onSearch} />
-          <button className="anime-filter-button pressable" aria-label="Filters" title="Filters" aria-expanded={panel} onClick={openPanel}>
+          <button className="anime-filter-button pressable" aria-label={t("anime.filter.filters")} title={t("anime.filter.filters")} aria-expanded={panel} onClick={openPanel}>
             <Filters size={18} />{activeFilters.length > 0 && <span className="anime-filter-count tabular">{activeFilters.length}</span>}
           </button>
-          <span className="anime-sort"><Dropdown label="Sort" value={f.sort} onChange={(v) => set({ sort: v })} options={ANIME_SORTS} /></span>
+          <span className="anime-sort"><Dropdown label={t("anime.sort.label")} value={f.sort} onChange={(v) => set({ sort: v })} options={sortOptions} /></span>
         </div>
-        <Sheet open={panel} onClose={closePanel} title="Filters" subtitle={activeFilters.length ? `${activeFilters.length} on` : "Narrow the list down"}>
+        <Sheet open={panel} onClose={closePanel} title={t("anime.filter.filters")} subtitle={activeFilters.length ? t("anime.filter.activeCount", { count: activeFilters.length }) : t("anime.filter.narrowDown")}>
           <div className="anime-filter-panel">
-            <FilterField label="Genre"><Dropdown label="Genre" value={f.genre || "any"} onChange={(v) => set({ genre: v === "any" ? "" : v })} options={GENRE_OPTIONS} /></FilterField>
-            <FilterField label="Kind"><Dropdown label="Kind" value={f.tag || "any"} onChange={(v) => set({ tag: v === "any" ? "" : v })} options={TAG_OPTIONS} /></FilterField>
-            <FilterField label="Year"><Dropdown label="Year" value={String(f.year || "any")} onChange={(v) => set({ year: v === "any" ? 0 : Number(v) })} options={YEAR_OPTIONS} /></FilterField>
-            <FilterField label="Season"><Dropdown label="Season" value={f.season || "any"} onChange={(v) => set({ season: v === "any" ? "" : (v as MediaSeason) })} options={SEASON_OPTIONS} /></FilterField>
-            <FilterField label="Format"><Dropdown label="Format" value={f.format || "any"} onChange={(v) => set({ format: v === "any" ? "" : (v as MediaFormat) })} options={FORMAT_OPTIONS} /></FilterField>
-            <FilterField label="Status"><Dropdown label="Status" value={f.status || "any"} onChange={(v) => set({ status: v === "any" ? "" : (v as MediaStatus) })} options={STATUS_OPTIONS} /></FilterField>
-            {activeFilters.length > 0 && <button className="anime-row-link anime-clear" onClick={clearAll}>Clear all</button>}
+            <FilterField label={t("anime.filter.genre")}><Dropdown label={t("anime.filter.genre")} value={f.genre || "any"} onChange={(v) => set({ genre: v === "any" ? "" : v })} options={genreOptions} /></FilterField>
+            <FilterField label={t("anime.filter.kind")}><Dropdown label={t("anime.filter.kind")} value={f.tag || "any"} onChange={(v) => set({ tag: v === "any" ? "" : v })} options={tagOptions} /></FilterField>
+            <FilterField label={t("anime.filter.year")}><Dropdown label={t("anime.filter.year")} value={String(f.year || "any")} onChange={(v) => set({ year: v === "any" ? 0 : Number(v) })} options={yearOptions} /></FilterField>
+            <FilterField label={t("anime.filter.season")}><Dropdown label={t("anime.filter.season")} value={f.season || "any"} onChange={(v) => set({ season: v === "any" ? "" : (v as MediaSeason) })} options={seasonOptions} /></FilterField>
+            <FilterField label={t("anime.filter.format")}><Dropdown label={t("anime.filter.format")} value={f.format || "any"} onChange={(v) => set({ format: v === "any" ? "" : (v as MediaFormat) })} options={formatOptions} /></FilterField>
+            <FilterField label={t("anime.filter.status")}><Dropdown label={t("anime.filter.status")} value={f.status || "any"} onChange={(v) => set({ status: v === "any" ? "" : (v as MediaStatus) })} options={statusOptions} /></FilterField>
+            {activeFilters.length > 0 && <button className="anime-row-link anime-clear" onClick={clearAll}>{t("anime.filter.clearAll")}</button>}
           </div>
         </Sheet>
         {activeFilters.length > 0 && (
           <div className="anime-active-filters">
-            {activeFilters.map((a) => <Chip key={a.label} variant="tag" pressed onClick={() => set(a.clear)} aria-label={`Remove ${a.label}`}>{a.label}<Close size={11} strokeWidth={2.5} /></Chip>)}
-            {activeFilters.length > 1 && <button className="anime-row-link anime-clear" onClick={clearAll}>Clear all</button>}
+            {activeFilters.map((a) => <Chip key={a.key} variant="tag" pressed onClick={() => set(a.clear)} aria-label={t("anime.filter.removeFilterAria", { label: a.label })}>{a.label}<Close size={11} strokeWidth={2.5} /></Chip>)}
+            {activeFilters.length > 1 && <button className="anime-row-link anime-clear" onClick={clearAll}>{t("anime.filter.clearAll")}</button>}
           </div>
         )}
         <BrowseGrid items={items} pager={q} />
-        {q.data && !items.length && <EmptyState>Nothing matches. Try fewer filters.</EmptyState>}
-        {q.isError && <EmptyState>Couldn't load anime right now. Try again in a moment.</EmptyState>}
+        {q.data && !items.length && <EmptyState>{t("anime.filter.emptyClassic")}</EmptyState>}
+        {q.isError && <EmptyState>{t("anime.loadErrorMoment")}</EmptyState>}
       </div>
     </SubPage>
   );

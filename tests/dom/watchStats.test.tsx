@@ -3,7 +3,8 @@ import { act } from "react";
 import { DeskMy } from "../../src/desk/DeskMy";
 import { WatchStatsSheet } from "../../src/desk/WatchStatsSheet";
 import type { Download } from "../../src/lib/library/downloads";
-import { computeWatchStats, type TopShow } from "../../src/lib/library/watchStats";
+import type { InsightsTitle } from "../../src/desk/WatchStatsSheet";
+import { computeWatchStats } from "../../src/lib/library/watchStats";
 import { keys } from "../../src/lib/net/queryKeys";
 import { useRouter, type Route } from "../../src/lib/router";
 import type { LibraryItem, Progress } from "../../src/lib/types";
@@ -124,7 +125,7 @@ describe("DeskMy Watch Insights", () => {
     expect(document.querySelector(".dk-ws-layer")).toBeNull();
   });
 
-  test("renders summary strip, opens insights modal with metrics & 84-day heatmap, navigates to top show, and dismisses on Escape", async () => {
+  test("renders summary strip, opens insights with the total, 12 weeks and findings, navigates to a show, and dismisses on Escape", async () => {
     let latestRoute: Route | null = null;
 
     const { container } = await renderWithQuery(
@@ -161,28 +162,27 @@ describe("DeskMy Watch Insights", () => {
     expect(dialog!.getAttribute("aria-modal")).toBe("true");
     expect(dialog!.textContent).toContain("Watch Insights");
     expect(dialog!.textContent).toContain("4h 20m");
-    expect(dialog!.textContent).toContain("3 on My List, 2 not started.");
+    expect(dialog!.textContent).toContain("You haven't started 2 of the 3 titles on My List");
     expect(dialog!.textContent).toContain("Offline library");
     expect(dialog!.textContent).toContain("2.4 GB");
 
-    // 84 daily bars; hovering an active day swaps the streak readout for that day's detail
-    const cells = [...dialog!.querySelectorAll<HTMLElement>(".dk-ws-cell")];
-    expect(cells).toHaveLength(84);
-    const activeCells = cells.filter((c) => c.dataset.active !== undefined);
-    expect(activeCells.length).toBeGreaterThanOrEqual(3);
-    const readout = dialog!.querySelector<HTMLElement>(".dk-ws-readout")!;
-    expect(readout.textContent).toContain("of the last 30 days");
-    await act(async () => void activeCells[0].firstElementChild!.dispatchEvent(new MouseEvent("pointerover", { bubbles: true })));
-    expect(readout.textContent).toContain("item");
+    // 12 weekly bars; hovering one swaps the last-7-days readout for that week
+    const weeks = [...dialog!.querySelectorAll<HTMLElement>(".dk-ws-week")];
+    expect(weeks).toHaveLength(12);
+    expect(weeks[11].dataset.on).toBeDefined();
+    const readout = dialog!.querySelector<HTMLElement>(".dk-ws-trend .dk-ws-readout")!;
+    expect(readout.textContent).toContain("in the last 7 days");
+    await act(async () => void weeks[5].firstElementChild!.dispatchEvent(new MouseEvent("pointerover", { bubbles: true })));
+    expect(readout.textContent).toContain("Nothing watched");
 
-    // Movie vs series split in the lead sentence (7200 vs 8400 => 46% vs 54%)
-    expect(dialog!.textContent).toContain("46% movies and 54% series");
+    // Shows carry their share of the time (series 8400s of 15600s => 54%)
+    expect(dialog!.textContent).toContain("54% of your time");
 
-    // Top Watched Shows: Low Water Station (1 ep + 5400s) beats Blue Hour (1 ep + 3000s)
+    // Shows by time: Low Water Station (2 episodes, 5400s) beats Blue Hour (1 episode, 3000s)
     const showButtons = [...dialog!.querySelectorAll<HTMLButtonElement>(".dk-ws-show")];
     expect(showButtons).toHaveLength(2);
     expect(showButtons[0].textContent).toContain("Low Water Station");
-    expect(showButtons[0].textContent).toContain("1 episode");
+    expect(showButtons[0].textContent).toContain("S1 E2 · 2 episodes");
     expect(showButtons[0].textContent).toContain("1h 30m");
     expect(showButtons[1].textContent).toContain("Blue Hour");
 
@@ -211,7 +211,7 @@ describe("DeskMy Watch Insights", () => {
     });
   });
 
-  test("WatchStatsSheet renders multi-episode ranking and fires onOpenShow / onClose cleanly", async () => {
+  test("WatchStatsSheet renders multi-episode ranking and fires onOpenTitle / onClose cleanly", async () => {
     const stats = computeWatchStats({
       history: [
         ...Array.from({ length: 4 }, (_, i) => ({
@@ -226,7 +226,7 @@ describe("DeskMy Watch Insights", () => {
       ],
       now,
     });
-    let opened: TopShow | null = null;
+    let opened: InsightsTitle | null = null;
     let closed = 0;
 
     await renderWithQuery(
@@ -235,7 +235,7 @@ describe("DeskMy Watch Insights", () => {
         stats={stats}
         profileName="Alex"
         onClose={() => { closed += 1; }}
-        onOpenShow={(show) => { opened = show; }}
+        onOpenTitle={(title) => { opened = title; }}
       />,
     );
 
@@ -246,10 +246,55 @@ describe("DeskMy Watch Insights", () => {
     expect(dialog!.textContent).toContain("4 episodes");
 
     await click(dialog!.querySelector(".dk-ws-show"));
-    expect(opened).toMatchObject({ metaId: "tt9200010", name: "Kingsbridge", episodes: 4 });
+    expect(opened).toMatchObject({ id: "tt9200010", type: "series", name: "Kingsbridge" });
 
     await click(dialog!.querySelector(".dk-ws-close"));
     expect(closed).toBe(1);
+  });
+
+  test("WatchStatsSheet leads each section with what the history says, and opens a waiting title", async () => {
+    const base = new Date(now);
+    // Stopped at 11:30pm, `back` days ago.
+    const night = (back: number) => new Date(base.getFullYear(), base.getMonth(), base.getDate() - back, 23, 30).getTime();
+    const episode = (metaId: string, name: string, e: number, back: number): Progress => ({
+      metaId, videoId: `${metaId}:1:${e}`, type: "series", name, season: 1, episode: e, position: 1500, duration: 1500, updatedAt: night(back),
+    });
+    const movie = (metaId: string, name: string, position: number, back: number): Progress => ({
+      metaId, videoId: metaId, type: "movie", name, position, duration: 6000, updatedAt: night(back),
+    });
+    const stats = computeWatchStats({
+      history: [
+        episode("kept", "Harbor Lights", 1, 9), episode("kept", "Harbor Lights", 2, 9), episode("kept", "Harbor Lights", 3, 9), episode("kept", "Harbor Lights", 4, 8),
+        ...["Pilot A", "Pilot B", "Pilot C", "Pilot D", "Pilot E"].map((name, i) => episode(`p${i}`, name, 1, 10 + i)),
+        movie("m1", "The Long Field", 6000, 3),
+        movie("m2", "Cold Open", 1800, 20), movie("m3", "Paper Moon Run", 1800, 30), movie("m4", "North Shore", 1800, 40),
+      ],
+      saved: [
+        { id: "w1", type: "movie", name: "Saltwater", addedAt: now - 100 * day },
+        { id: "w2", type: "series", name: "Glasshouse", addedAt: now - 3 * day },
+      ],
+      now,
+    });
+    let opened: InsightsTitle | null = null;
+    await renderWithQuery(<WatchStatsSheet open stats={stats} onClose={() => {}} onOpenTitle={(t) => { opened = t; }} />);
+    const text = document.querySelector(".dk-ws-layer")!.textContent!;
+
+    expect(text).toContain("100% of your watching is after 9pm");
+    expect(document.querySelectorAll(".dk-ws-rc")).toHaveLength(7 * 24);
+
+    expect(text).toContain("1 of the 6 shows you started went past the first episode");
+    expect(text).toContain("You watched 3 episodes of Harbor Lights on");
+
+    expect(text).toContain("You finished 1 of 4 movies");
+    expect(text).toContain("3 stopped partway, at a median of 30m");
+    expect(document.querySelectorAll(".dk-ws-stop")).toHaveLength(4);
+
+    expect(text).toContain("You haven't started any of the 2 titles on My List");
+    expect(text).toContain("The oldest, Saltwater, was added in");
+    const waiting = [...document.querySelectorAll<HTMLButtonElement>(".dk-ws-wait")];
+    expect(waiting.map((b) => b.getAttribute("aria-label"))).toEqual(["Saltwater, on My List for 3 months", "Glasshouse, on My List for 3 days"]);
+    await click(waiting[0]);
+    expect(opened).toMatchObject({ id: "w1", type: "movie", name: "Saltwater" });
   });
 
   test("WatchStatsSheet fetches per-episode progress via progress_for for every series when opened", async () => {

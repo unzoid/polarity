@@ -1,0 +1,811 @@
+{
+  "social.friends.accept": {
+    "desc": "Button label to accept an incoming friend request"
+  },
+  "social.friends.addedAccepted": {
+    "desc": "Status feedback when adding a friend code accepts their pending request"
+  },
+  "social.friends.addedAlready": {
+    "desc": "Status feedback when adding a friend code for an existing friend or pending request"
+  },
+  "social.friends.addedBlocked": {
+    "desc": "Status feedback when entering the friend code of a blocked profile"
+  },
+  "social.friends.addedSent": {
+    "desc": "Status feedback when a friend request is sent successfully"
+  },
+  "social.friends.block": {
+    "desc": "Menu item label to block a profile from Friends"
+  },
+  "social.friends.canJoinParty": {
+    "desc": "Toggle setting allowing friends to join your watch party directly"
+  },
+  "social.friends.codeAria": {
+    "desc": "Accessible label reading the user's friend code character by character",
+    "params": {
+      "code": "string"
+    }
+  },
+  "social.friends.codeOptions": {
+    "desc": "Tooltip and accessible label for the friend code overflow menu"
+  },
+  "social.friends.codePlaceholder": {
+    "desc": "Placeholder text in the Add Friend code input"
+  },
+  "social.friends.copyMessage": {
+    "desc": "Clipboard message copied when sharing your friend code",
+    "params": {
+      "code": "string"
+    }
+  },
+  "social.friends.decline": {
+    "desc": "Button label to decline a friend request or party join request"
+  },
+  "social.friends.empty": {
+    "desc": "Empty-state text in the Friends list when no friends have been added"
+  },
+  "social.friends.friendList": {
+    "desc": "Settings link row opening the Friends panel"
+  },
+  "social.friends.introDesc": {
+    "desc": "Onboarding description shown before enabling Friends for a profile"
+  },
+  "social.friends.introFine": {
+    "desc": "Privacy fine print shown before enabling Friends for a profile"
+  },
+  "social.friends.invite": {
+    "desc": "Button label and section label for inviting a friend to a watch party"
+  },
+  "social.friends.inviteToastSub": {
+    "desc": "Toast subtitle on desktop/phone when a friend invites you to a watch party"
+  },
+  "social.friends.inviteToastTvSub": {
+    "desc": "Toast subtitle on TV when a friend invites you to a watch party"
+  },
+  "social.friends.invited": {
+    "desc": "Button state label after sending a watch party invite to a friend"
+  },
+  "social.friends.invitedRowLine": {
+    "desc": "Subtitle on an incoming watch party invite row in the Friends panel"
+  },
+  "social.friends.invitedToParty": {
+    "desc": "Toast headline when a friend invites you to a watch party without a title",
+    "params": {
+      "name": "string"
+    }
+  },
+  "social.friends.invitedToWatch": {
+    "desc": "Toast headline when a friend invites you to watch a specific title",
+    "params": {
+      "name": "string",
+      "title": "string"
+    }
+  },
+  "social.friends.moreFor": {
+    "desc": "Accessible label on the overflow menu for a friend row",
+    "params": {
+      "name": "string"
+    }
+  },
+  "social.friends.newCode": {
+    "desc": "Menu item label to rotate your friend code"
+  },
+  "social.friends.notNow": {
+    "desc": "Secondary dismiss button on watch party invite and link confirmation prompts"
+  },
+  "social.friends.privacyLink": {
+    "desc": "Footer link button in the Friends dialog opening Account privacy settings"
+  },
+  "social.friends.removeFriend": {
+    "desc": "Menu item label to remove an existing friend"
+  },
+  "social.friends.requestSentLine": {
+    "desc": "Subtitle under an outgoing friend request row"
+  },
+  "social.friends.sectionBlocked": {
+    "desc": "Section title and row status for blocked profiles in Friends"
+  },
+  "social.friends.sectionInvites": {
+    "desc": "Section heading for incoming watch party invites in Friends"
+  },
+  "social.friends.sectionRequests": {
+    "desc": "Section heading for incoming friend requests in Friends"
+  },
+  "social.friends.sectionSent": {
+    "desc": "Section heading for outgoing friend requests in Friends"
+  },
+  "social.friends.turnOn": {
+    "desc": "Primary button enabling Friends for the current profile"
+  },
+  "social.friends.tvEmpty": {
+    "desc": "TV Friends panel empty-state message"
+  },
+  "social.friends.tvInvitedJoin": {
+    "desc": "Subtitle on a watch party invite row in the TV Friends panel"
+  },
+  "social.friends.tvOff": {
+    "desc": "TV Friends panel message when Friends has not been enabled yet"
+  },
+  "social.friends.tvPendingRequests": {
+    "desc": "TV Friends panel note counting pending incoming friend requests",
+    "params": {
+      "count": "int"
+    }
+  },
+  "social.friends.unblock": {
+    "desc": "Action button to unblock a previously blocked profile"
+  },
+  "social.friends.wantsToBeFriends": {
+    "desc": "Subtitle under an incoming friend request row"
+  },
+  "social.friends.whoSeesOnline": {
+    "desc": "Settings row label controlling online presence visibility"
+  },
+  "social.friends.whoSeesWatching": {
+    "desc": "Settings row label controlling now-watching activity visibility"
+  },
+  "social.friends.withdraw": {
+    "desc": "Button label to cancel an outgoing friend request"
+  },
+  "social.friends.yourCode": {
+    "desc": "Label above or before the user's own friend code"
+  },
+  "social.inWatchParty": {
+    "desc": "Friend status line when a friend is in a watch party without a visible title"
+  },
+  "social.inWatchPartyWatching": {
+    "desc": "Friend status line when a friend is watching a title in a watch party",
+    "params": {
+      "title": "string"
+    }
+  },
+  "social.nobody": {
+    "desc": "Privacy dropdown option hiding friend presence or watching activity"
+  },
+  "social.notifications.downloadFailed": {
+    "desc": "Notification title when an offline download fails"
+  },
+  "social.notifications.downloadFinished": {
+    "desc": "Notification title when an offline download completes"
+  },
+  "social.notifications.emptyHint": {
+    "desc": "Empty-state explanation in the phone Notifications sheet"
+  },
+  "social.notifications.episodeOut": {
+    "desc": "Notification body when a single new episode releases without a distinct title",
+    "params": {
+      "episode": "string"
+    }
+  },
+  "social.notifications.episodeOutWithTitle": {
+    "desc": "Notification body when a single new episode releases with a title",
+    "params": {
+      "episode": "string",
+      "title": "string"
+    }
+  },
+  "social.notifications.episodeSpanCrossSeason": {
+    "desc": "Episode span crossing seasons in a notification",
+    "params": {
+      "end": "string",
+      "start": "string"
+    }
+  },
+  "social.notifications.episodeSpanSameSeason": {
+    "desc": "Episode span within a single season in a notification",
+    "params": {
+      "endEpisode": "int",
+      "start": "string"
+    }
+  },
+  "social.notifications.newEpisodesManyShows": {
+    "desc": "Summary notification title when new episodes release across multiple shows",
+    "params": {
+      "count": "int"
+    }
+  },
+  "social.notifications.newEpisodesSpan": {
+    "desc": "Notification body when multiple episodes of a show release together",
+    "params": {
+      "count": "int",
+      "span": "string"
+    }
+  },
+  "social.notifications.seasonEpisodeShort": {
+    "desc": "Short season-and-episode code used in release notifications",
+    "params": {
+      "episode": "int",
+      "season": "int"
+    }
+  },
+  "social.notifications.seasonOut": {
+    "desc": "Notification body when a new season releases with 1 episode",
+    "params": {
+      "season": "int"
+    }
+  },
+  "social.notifications.seasonOutWithCount": {
+    "desc": "Notification body when a full season releases with multiple episodes",
+    "params": {
+      "count": "int",
+      "season": "int"
+    }
+  },
+  "social.notifications.showsAndMore": {
+    "desc": "Summary notification body listing two show names and remaining show count",
+    "params": {
+      "count": "int",
+      "first": "string",
+      "second": "string"
+    }
+  },
+  "social.notifications.specialEpisode": {
+    "desc": "Label for a Season 0 special episode in release notifications",
+    "params": {
+      "episode": "int"
+    }
+  },
+  "social.party.badgeAria": {
+    "desc": "Accessible label on the active watch party badge pill",
+    "params": {
+      "count": "int"
+    }
+  },
+  "social.party.badgeAriaWaiting": {
+    "desc": "Accessible label on the active watch party badge pill when knockers are waiting",
+    "params": {
+      "count": "int",
+      "waiting": "int"
+    }
+  },
+  "social.party.chatAria": {
+    "desc": "Accessible label for the watch party chat message log"
+  },
+  "social.party.chatHeading": {
+    "desc": "Section heading for Watch Party chat in the desktop sheet"
+  },
+  "social.party.chatInputAria": {
+    "desc": "Accessible label for the Watch Party chat text input"
+  },
+  "social.party.chatPlaceholder": {
+    "desc": "Placeholder text for the Watch Party chat input"
+  },
+  "social.party.codeAria": {
+    "desc": "Accessible label reading the 6-character party code aloud",
+    "params": {
+      "code": "string"
+    }
+  },
+  "social.party.codeHint": {
+    "desc": "Helper note under the Watch Party invite code"
+  },
+  "social.party.codeLabel": {
+    "desc": "Kicker and input placeholder label for a Watch Party room code"
+  },
+  "social.party.connectionLost": {
+    "desc": "Status note shown in Watch Party when realtime connection drops"
+  },
+  "social.party.copyInvite": {
+    "desc": "Title-case button label copying a Watch Party invite to clipboard"
+  },
+  "social.party.copyInviteLower": {
+    "desc": "Sentence-case tooltip and button label copying a Watch Party invite"
+  },
+  "social.party.copyLog": {
+    "desc": "Title-case button label copying Watch Party diagnostics log"
+  },
+  "social.party.copyLogLower": {
+    "desc": "Sentence-case row label in the desktop Watch Party sheet copying diagnostics log"
+  },
+  "social.party.deniedError": {
+    "desc": "Error message shown when a party host denies a join request"
+  },
+  "social.party.denyAria": {
+    "desc": "Accessible label on the Decline button for a waiting party knocker",
+    "params": {
+      "name": "string"
+    }
+  },
+  "social.party.discord.allow": {
+    "desc": "Primary button letting a Discord join requester into the watch party"
+  },
+  "social.party.discord.askToJoin": {
+    "desc": "Primary button confirming a Discord/link request to join someone's watch party"
+  },
+  "social.party.discord.askedFromProfile": {
+    "desc": "Modal body when a single user asks to join via Discord Rich Presence"
+  },
+  "social.party.discord.askedWithMore": {
+    "desc": "Modal body when a Discord join request arrives with additional requesters queued",
+    "params": {
+      "count": "int"
+    }
+  },
+  "social.party.discord.busy": {
+    "desc": "Error message when a Discord join request is rejected because the host queue is full"
+  },
+  "social.party.discord.closed": {
+    "desc": "Error message when Discord joining has been turned off for a watch party"
+  },
+  "social.party.discord.couldntJoinTitle": {
+    "desc": "Modal title when a Discord/link watch party join fails"
+  },
+  "social.party.discord.declined": {
+    "desc": "Error message when the host declines a Discord join request"
+  },
+  "social.party.discord.expired": {
+    "desc": "Error message when a Discord/link join secret has expired"
+  },
+  "social.party.discord.joinConfirmBody": {
+    "desc": "Confirmation dialog body before sending a Discord/link join request",
+    "params": {
+      "name": "string"
+    }
+  },
+  "social.party.discord.joinConfirmTitle": {
+    "desc": "Confirmation dialog title when opened from a Discord/party join link"
+  },
+  "social.party.discord.joiningTitle": {
+    "desc": "Modal title while a Discord/link join request is in progress"
+  },
+  "social.party.discord.locked": {
+    "desc": "Error message when attempting to join a locked watch party from Discord"
+  },
+  "social.party.discord.progressAsking": {
+    "desc": "Progress status while submitting a Discord watch party join request"
+  },
+  "social.party.discord.progressJoining": {
+    "desc": "Progress status after approval while connecting to the watch party"
+  },
+  "social.party.discord.wantsToJoin": {
+    "desc": "Modal title shown to the host when someone requests to join from Discord",
+    "params": {
+      "name": "string"
+    }
+  },
+  "social.party.endForEveryoneConfirm": {
+    "desc": "Title-case second-press confirmation button label to end a watch party for everyone"
+  },
+  "social.party.endForEveryoneLower": {
+    "desc": "Sentence-case second-press confirmation row label in desktop Watch Party sheet"
+  },
+  "social.party.endParty": {
+    "desc": "Title-case host button label to end a watch party"
+  },
+  "social.party.endPartyLower": {
+    "desc": "Sentence-case host row label in desktop Watch Party sheet to end a watch party"
+  },
+  "social.party.ended": {
+    "desc": "Exit dialog message shown to members when the host ends the party"
+  },
+  "social.party.enterCodePrompt": {
+    "desc": "Subtitle text in the Join a Watch Party form"
+  },
+  "social.party.goToCurrentStream": {
+    "desc": "Sentence-case row label jumping to what the watch party is currently playing"
+  },
+  "social.party.goToCurrentStreamTitle": {
+    "desc": "Title-case button label jumping to what the watch party is currently playing"
+  },
+  "social.party.hostActionsAria": {
+    "desc": "Accessible label on the host overflow menu for a party member",
+    "params": {
+      "name": "string"
+    }
+  },
+  "social.party.hostControls": {
+    "desc": "Section heading above host room-rule toggles in Watch Party settings"
+  },
+  "social.party.hostOnlyControls": {
+    "desc": "Notice shown when a non-host tries to control playback in a host-only party"
+  },
+  "social.party.hostStatus": {
+    "desc": "Member detail line prefixing the room host's playback status",
+    "params": {
+      "status": "string"
+    }
+  },
+  "social.party.invalidCode": {
+    "desc": "Validation error when an entered watch party code is not 6 alphanumeric characters"
+  },
+  "social.party.inviteMessage": {
+    "desc": "Clipboard invite text when no title is currently playing in the watch party",
+    "params": {
+      "code": "string",
+      "link": "string"
+    }
+  },
+  "social.party.inviteMessageWithTitle": {
+    "desc": "Clipboard invite text naming the title currently playing in the watch party",
+    "params": {
+      "code": "string",
+      "link": "string",
+      "title": "string"
+    }
+  },
+  "social.party.inviteOnlineFriends": {
+    "desc": "Subheading above the list of online friends who can be invited to the party"
+  },
+  "social.party.joinButton": {
+    "desc": "Short primary button label to join a watch party"
+  },
+  "social.party.joinTitle": {
+    "desc": "Title-case dialog and view heading for joining a watch party"
+  },
+  "social.party.joinTitleLower": {
+    "desc": "Accessible dialog label on the TV Join Party screen"
+  },
+  "social.party.joinWithCodeHeading": {
+    "desc": "Section heading in the desktop Watch Party sheet above the room code input"
+  },
+  "social.party.joining": {
+    "desc": "Status line while connecting to a watch party"
+  },
+  "social.party.joiningTryAgain": {
+    "desc": "Message when trying to start a link while still joining a watch party"
+  },
+  "social.party.kicked": {
+    "desc": "Exit dialog message shown when removed from a watch party by the host"
+  },
+  "social.party.leaveParty": {
+    "desc": "Title-case button label to leave the current watch party"
+  },
+  "social.party.leavePartyLower": {
+    "desc": "Sentence-case row label in the desktop Watch Party sheet to leave the party"
+  },
+  "social.party.leftPartyError": {
+    "desc": "Error rejecting a pending join attempt when the user leaves before joining finishes"
+  },
+  "social.party.letIn": {
+    "desc": "Host button admitting a waiting member into the watch party"
+  },
+  "social.party.linkCheckFailed": {
+    "desc": "Error message when checking a watch-together video URL throws",
+    "params": {
+      "error": "string"
+    }
+  },
+  "social.party.linkConfirmBody": {
+    "desc": "Explanation before showing the URL shared in a watch party"
+  },
+  "social.party.linkConfirmTitle": {
+    "desc": "Confirmation dialog title when the party puts on an external link without a named sender"
+  },
+  "social.party.linkConfirmTitleNamed": {
+    "desc": "Confirmation dialog title naming who put on an external link in the party",
+    "params": {
+      "name": "string"
+    }
+  },
+  "social.party.linkConfirmTrust": {
+    "desc": "Safety reminder before opening a link shared in a watch party"
+  },
+  "social.party.linkDidntPlay": {
+    "desc": "Error message when a pasted watch-together video link fails playback probe",
+    "params": {
+      "reason": "string"
+    }
+  },
+  "social.party.linkEmpty": {
+    "desc": "Validation error when submitting an empty watch-together URL"
+  },
+  "social.party.linkHasCredentials": {
+    "desc": "Validation error rejecting URLs containing embedded username or password credentials"
+  },
+  "social.party.linkNotUrl": {
+    "desc": "Validation error when pasted watch-together text is not a valid URL"
+  },
+  "social.party.linkNotVideo": {
+    "desc": "Error message when a pasted watch-together link does not point to a playable video or YouTube URL"
+  },
+  "social.party.linkTooLong": {
+    "desc": "Validation error when a watch-together URL exceeds the maximum allowed length"
+  },
+  "social.party.linkWebOnly": {
+    "desc": "Validation error rejecting non-HTTP(S) links in Watch Party"
+  },
+  "social.party.localFileLede": {
+    "desc": "Explanation shown in Watch Party when playing a local video file"
+  },
+  "social.party.lockedError": {
+    "desc": "Error message when joining a locked watch party by code"
+  },
+  "social.party.makeHost": {
+    "desc": "Host menu action transferring party host role to another member"
+  },
+  "social.party.membersAria": {
+    "desc": "Accessible section label for the list of watch party members"
+  },
+  "social.party.muteSounds": {
+    "desc": "Switch row label muting Watch Party join/leave chimes and notices"
+  },
+  "social.party.muteSoundsCaption": {
+    "desc": "Switch row caption explaining what muting party sounds disables"
+  },
+  "social.party.notFoundCode": {
+    "desc": "Error message when no active watch party exists for an entered room code"
+  },
+  "social.party.notSetUp": {
+    "desc": "Error shown when the connected account server does not have the watch parties backend configured"
+  },
+  "social.party.noteChangedPlaying": {
+    "desc": "Activity note appended after a member's name when they change the stream without a title"
+  },
+  "social.party.noteIsHost": {
+    "desc": "Activity note appended after a member's name when they become party host"
+  },
+  "social.party.noteJoined": {
+    "desc": "Activity note appended after a member's name when they join the party"
+  },
+  "social.party.noteJumpedTo": {
+    "desc": "Activity note appended after a member's name when they seek playback",
+    "params": {
+      "time": "string"
+    }
+  },
+  "social.party.noteLeft": {
+    "desc": "Activity note appended after a member's name when they leave the party"
+  },
+  "social.party.notePaused": {
+    "desc": "Activity note appended after a member's name when they pause playback"
+  },
+  "social.party.notePutOn": {
+    "desc": "Activity note appended after a member's name when they start a named title",
+    "params": {
+      "title": "string"
+    }
+  },
+  "social.party.noteRemoved": {
+    "desc": "Activity note appended after a member's name when the host removes them"
+  },
+  "social.party.noteRemovedByHost": {
+    "desc": "Activity note shown to other members when the host removes someone"
+  },
+  "social.party.noteResumed": {
+    "desc": "Activity note appended after a member's name when they resume playback"
+  },
+  "social.party.noteSyncedEveryone": {
+    "desc": "Activity note appended after the host's name when they sync everyone's playback position"
+  },
+  "social.party.nowPlaying": {
+    "desc": "Kicker label above the currently playing title card in the Watch Party panel"
+  },
+  "social.party.openingRoom": {
+    "desc": "Status note while initially creating or connecting to a watch party room"
+  },
+  "social.party.orJoinWithCode": {
+    "desc": "Divider label between starting a party and entering a room code"
+  },
+  "social.party.orWatchLink": {
+    "desc": "Compact divider label above the Watch a link input in the player party start view"
+  },
+  "social.party.orWatchLinkTogether": {
+    "desc": "Divider label above the Watch a link input in the Join Watch Party form"
+  },
+  "social.party.overTitle": {
+    "desc": "Dialog title when a watch party ends or the user is removed"
+  },
+  "social.party.playbackAria": {
+    "desc": "Accessible label for the playback sync actions section in the desktop Watch Party sheet"
+  },
+  "social.party.pressAgainToEnd": {
+    "desc": "Detail caption under the armed End Party row in the desktop Watch Party sheet"
+  },
+  "social.party.reactWithAria": {
+    "desc": "Accessible label on a Watch Party emoji reaction button",
+    "params": {
+      "emoji": "string"
+    }
+  },
+  "social.party.reactionsAndChatAria": {
+    "desc": "Accessible label for the reactions and chat section in Watch Party"
+  },
+  "social.party.reconnectingToParty": {
+    "desc": "Player overlay status pill while reconnecting to an active watch party"
+  },
+  "social.party.removeFromParty": {
+    "desc": "Host menu item removing a member from the watch party"
+  },
+  "social.party.roomSettings": {
+    "desc": "Section heading for Watch Party host settings in the desktop sheet"
+  },
+  "social.party.ruleApprove": {
+    "desc": "Host rule toggle label requiring host approval before new members enter"
+  },
+  "social.party.ruleApproveCaption": {
+    "desc": "Host rule toggle caption explaining join approval"
+  },
+  "social.party.ruleControl": {
+    "desc": "Host rule toggle label restricting playback controls to the host"
+  },
+  "social.party.ruleControlCaption": {
+    "desc": "Host rule toggle caption listing host-only playback actions"
+  },
+  "social.party.ruleLock": {
+    "desc": "Host rule toggle label preventing any new members from joining"
+  },
+  "social.party.ruleLockCaption": {
+    "desc": "Host rule toggle caption explaining Lock party"
+  },
+  "social.party.ruleStall": {
+    "desc": "Host rule toggle label pausing playback when a member buffers"
+  },
+  "social.party.ruleStallCaption": {
+    "desc": "Host rule toggle caption explaining stall hold"
+  },
+  "social.party.ruleWait": {
+    "desc": "Host rule toggle label holding playback until all members finish loading"
+  },
+  "social.party.ruleWaitCaption": {
+    "desc": "Host rule toggle caption explaining Wait for everyone"
+  },
+  "social.party.rulesOnCount": {
+    "desc": "Detail badge on the Party Settings row showing how many room rules are active",
+    "params": {
+      "count": "int"
+    }
+  },
+  "social.party.sendButton": {
+    "desc": "Submit button label and accessible label for sending a Watch Party chat message"
+  },
+  "social.party.sendReactionAria": {
+    "desc": "Accessible label for the Watch Party emoji reaction bar"
+  },
+  "social.party.settingsTitle": {
+    "desc": "Row title opening the Watch Party settings view"
+  },
+  "social.party.signInToWatchTogether": {
+    "desc": "Error message when opening a watch-together offer while signed out"
+  },
+  "social.party.someone": {
+    "desc": "Fallback display name when a party member or requester has no name"
+  },
+  "social.party.something": {
+    "desc": "Fallback title in the Watch Party Now Playing card when no title metadata is known"
+  },
+  "social.party.soundHeading": {
+    "desc": "Section heading above the Mute party sounds toggle"
+  },
+  "social.party.startButton": {
+    "desc": "Primary button label to start a new watch party from the player"
+  },
+  "social.party.startLede": {
+    "desc": "Introductory explanation on the Watch Party start pane"
+  },
+  "social.party.statusAway": {
+    "desc": "Party member status when they left the current title or player"
+  },
+  "social.party.statusBehind": {
+    "desc": "Party member status showing how many seconds behind room playback they are",
+    "params": {
+      "seconds": "int",
+      "status": "string"
+    }
+  },
+  "social.party.statusBuffering": {
+    "desc": "Party member status while their stream is buffering"
+  },
+  "social.party.statusDisconnected": {
+    "desc": "Party member status when their connection has been lost"
+  },
+  "social.party.statusLoading": {
+    "desc": "Party member status while loading the stream"
+  },
+  "social.party.statusPaused": {
+    "desc": "Party member and room playback status when paused"
+  },
+  "social.party.statusPlaying": {
+    "desc": "Room playback status in the Watch Party Now Playing card when playing"
+  },
+  "social.party.statusReconnecting": {
+    "desc": "Party member status while attempting to reconnect"
+  },
+  "social.party.statusWatching": {
+    "desc": "Party member status while actively watching, also used as members heading in desktop sheet"
+  },
+  "social.party.syncEveryone": {
+    "desc": "Host action syncing all party members to the host's current timestamp"
+  },
+  "social.party.syncEveryoneDetail": {
+    "desc": "Detail caption under Sync everyone in the desktop Watch Party sheet"
+  },
+  "social.party.syncNow": {
+    "desc": "Title-case button label jumping back in sync with the watch party"
+  },
+  "social.party.syncNowDetail": {
+    "desc": "Detail caption under Sync now in the desktop Watch Party sheet"
+  },
+  "social.party.syncNowLower": {
+    "desc": "Sentence-case row label in the desktop Watch Party sheet to resync playback"
+  },
+  "social.party.togetherErrorTitle": {
+    "desc": "Modal title when a browser watch-together offer cannot start"
+  },
+  "social.party.togetherInPartyPrompt": {
+    "desc": "Modal prompt when a browser extension offers a video while already in a watch party"
+  },
+  "social.party.togetherPlaysFromAddress": {
+    "desc": "Modal note explaining that party members play the offered URL directly"
+  },
+  "social.party.togetherStartPrompt": {
+    "desc": "Modal prompt when a browser extension offers to start a new watch party with a URL"
+  },
+  "social.party.togetherStartsAt": {
+    "desc": "Modal note indicating the offered browser video will resume from the user's current timestamp",
+    "params": {
+      "time": "string"
+    }
+  },
+  "social.party.togetherTitle": {
+    "desc": "Modal title confirming a browser watch-together offer"
+  },
+  "social.party.unavailable": {
+    "desc": "Player overlay status pill when the watch party encounters an unrecoverable error"
+  },
+  "social.party.unreachable": {
+    "desc": "Error shown when connecting to the watch party server fails"
+  },
+  "social.party.videoLinkAria": {
+    "desc": "Accessible label for the Watch a link URL input field"
+  },
+  "social.party.videoLinkPlaceholderDesk": {
+    "desc": "Placeholder text for the desktop Watch a link URL input"
+  },
+  "social.party.videoLinkPlaceholderMenu": {
+    "desc": "Placeholder text for the menu Watch a link URL input"
+  },
+  "social.party.waitingForPeople": {
+    "desc": "Player overlay status pill when playback is held waiting for multiple members",
+    "params": {
+      "count": "int"
+    }
+  },
+  "social.party.waitingForPerson": {
+    "desc": "Player overlay status pill when playback is held waiting for a single named member",
+    "params": {
+      "name": "string"
+    }
+  },
+  "social.party.waitingHost": {
+    "desc": "Status line shown while waiting for the party host to approve a join request"
+  },
+  "social.party.waitingToJoinAria": {
+    "desc": "Accessible label on the list of pending knockers waiting for host approval"
+  },
+  "social.party.wantsToJoin": {
+    "desc": "Subtitle on a waiting knocker row inside the Watch Party members list"
+  },
+  "social.party.watchALink": {
+    "desc": "Section heading above the Watch a link URL input"
+  },
+  "social.party.watchButton": {
+    "desc": "Submit button label next to the Watch a link URL input"
+  },
+  "social.party.watchPartyLower": {
+    "desc": "Tooltip and accessible dialog label for Watch Party"
+  },
+  "social.party.watchTogetherButton": {
+    "desc": "Primary confirmation button on the browser Watch Together offer modal"
+  },
+  "social.party.watchingCount": {
+    "desc": "Kicker heading above the party members list showing member count",
+    "params": {
+      "count": "int"
+    }
+  },
+  "social.party.youTag": {
+    "desc": "Parenthetical label shown next to the current user's own name in the party members list"
+  },
+  "social.party.youtubeAndroidUnsupported": {
+    "desc": "Error message explaining why YouTube links cannot be watched together on Android"
+  },
+  "social.party.youtubeVideo": {
+    "desc": "Fallback label for a YouTube URL shared in a watch party"
+  },
+  "social.waitingCount": {
+    "desc": "Accessible label on the Friends unread badge pill showing pending request/invite count",
+    "params": {
+      "count": "int"
+    }
+  }
+}

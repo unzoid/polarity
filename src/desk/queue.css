@@ -7,7 +7,8 @@
   align-items: center;
   gap: calc(7 * var(--pt));
   height: calc(36 * var(--pt));
-  padding: 0 calc(8 * var(--pt)) 0 calc(11 * var(--pt));
+  padding-block: 0;
+  padding-inline: calc(11 * var(--pt)) calc(8 * var(--pt));
   border: 0;
   border-radius: var(--r-pill);
   background: rgb(var(--ink) / 0.1);
@@ -95,7 +96,8 @@
   align-items: baseline;
   justify-content: space-between;
   gap: 12px;
-  padding: 16px 16px 0 18px;
+  padding-block: 16px 0;
+  padding-inline: 18px 16px;
 }
 
 .dk-queue-heading {
@@ -220,7 +222,8 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 6px 10px 6px 4px;
+  padding-block: 6px;
+  padding-inline: 4px 10px;
   border-radius: 12px;
   corner-shape: superellipse(1.45);
   transition: background-color 140ms ease, opacity 140ms ease;
@@ -339,15 +342,19 @@
 .dk-queue-controls {
   position: absolute;
   inset-block: 0;
-  right: 6px;
+  inset-inline-end: 6px;
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  padding-left: 28px;
+  padding-inline-start: 28px;
   background: linear-gradient(to right, transparent, var(--q-row-bg) 24px);
   opacity: 0;
   pointer-events: none;
   transition: opacity 140ms ease;
+}
+
+:where([dir="rtl"]) .dk-queue-controls {
+  background: linear-gradient(to left, transparent, var(--q-row-bg) 24px);
 }
 
 .dk-queue-row:focus-within {
@@ -434,7 +441,7 @@
 /* With a poster, the toast becomes a small card: art on the left, rounded corners nested inside the toast's. */
 .toast.dk-queue-toast-art {
   gap: 12px;
-  padding-left: 6px;
+  padding-inline-start: 6px;
   border-radius: 16px;
   corner-shape: superellipse(1.45);
 }
@@ -461,4 +468,8 @@
   :root:not([data-reduce-motion="off"]) .dk-queue-panel:is([data-starting-style], [data-ending-style]) {
     transform: none;
   }
+}
+
+:root[dir="rtl"] :is(.dk-queue-title-main, .dk-queue-play-all, .dk-queue-save, .dk-queue-item-title) {
+  letter-spacing: 0;
 }

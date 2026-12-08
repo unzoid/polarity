@@ -9,6 +9,7 @@ import {
   undoLastEpisodeBatch,
   useEpisodeBatchUndo,
 } from "../lib/anime/bingePlan";
+import { useT } from "../lib/i18n";
 import { createStore } from "../lib/store";
 
 export const EPISODE_BATCH_UNDO_TOAST_MS = 7_000;
@@ -33,6 +34,7 @@ function usePrimaryToastHost(primary: boolean): boolean {
 
 /** Crisp bottom Undo toast shown when bulk "Mark up to Ep N as Watched" runs. */
 export const EpisodeBatchUndoToast = memo(function EpisodeBatchUndoToast({ primary = false }: { primary?: boolean } = {}) {
+  const t = useT();
   const isPrimary = usePrimaryToastHost(primary);
   const batch = useEpisodeBatchUndo();
   const qc = useContext(QueryClientContext) ?? undefined;
@@ -51,7 +53,7 @@ export const EpisodeBatchUndoToast = memo(function EpisodeBatchUndoToast({ prima
         icon={<ArrowUturnLeftIcon className="toast-icon" width={20} height={20} strokeWidth={1.7} aria-hidden />}
         itemKey={(s) => s.key}
         action={() => ({
-          label: "Undo",
+          label: t("browse.continue.undo"),
           variant: "glass",
           className: "toast-action",
           onClick: () => {
@@ -61,7 +63,7 @@ export const EpisodeBatchUndoToast = memo(function EpisodeBatchUndoToast({ prima
       >
         {(shown) => (
           <strong className="dk-epg-toast-msg tabular">
-            Marked {shown.count.toLocaleString()} {shown.count === 1 ? "episode" : "episodes"} as watched
+            {t("detail.episode.markedBatchWatchedToast", { count: shown.count })}
           </strong>
         )}
       </NoticeToast>

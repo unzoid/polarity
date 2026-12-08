@@ -2,6 +2,7 @@ import { memo, Suspense, useCallback, useEffect, useRef, useState, type ReactNod
 import { createPortal } from "react-dom";
 import { useDeskUi } from "../desk/mode";
 import { episodeCode } from "../lib/format";
+import { useT, type TranslateFn } from "../lib/i18n";
 import {
   canRevealDownloads, downloadFraction, pauseDownload, removeDownload, resumeDownload,
   revealDownload, startDownload, useDownload, type Download as DownloadRecord,
@@ -20,12 +21,15 @@ import { Tip } from "./ui/Tooltip";
 
 const SourcesOverlay = lazyNamed(() => import("../phone/SourcesOverlay"), "SourcesOverlay");
 
+type DownloadTargetKind = "movie" | "episode" | "code";
+
 /** The download control: idle arrow, progress ring menu, or Show in Folder + two-step Delete when finished. */
 export const DownloadButton = memo(function DownloadButton({
   item, video, className = buttonClass("glass", true), size = 20, labelled = false, text,
 }: {
   item: MetaPreview; video?: Video; className?: string; size?: number; labelled?: boolean; text?: string;
 }) {
+  const t = useT();
   const videoId = video?.id ?? item.id;
   const { download: d, pending } = useDownload(videoId);
   const [choosing, setChoosing] = useState(false);
@@ -35,7 +39,10 @@ export const DownloadButton = memo(function DownloadButton({
     setChoosing(true);
   }, []);
   const closeChooser = useCallback(() => setChoosing(false), []);
-  const what = video ? (labelled ? `S${video.season} E${video.episode}` : "Episode") : "Movie";
+  const targetKind: DownloadTargetKind = video ? (labelled ? "code" : "episode") : "movie";
+  const what = video
+    ? (labelled ? t("library.calendar.episodeCode", { season: video.season, episode: video.episode }) : t("library.dl.episode"))
+    : t("media.movie");
 
   // The glyph pops in when the state changes, not on first paint.
   const settled = useRef(false);
@@ -45,10 +52,16 @@ export const DownloadButton = memo(function DownloadButton({
 
   let control: ReactNode;
   if (state === "starting") {
-    control = <button className={className} data-download="starting" aria-label="Starting download" title="Starting download…" disabled>{glyph(<Spinner size={size - 2} />)}</button>;
+    control = <button className={className} data-download="starting" aria-label={t("library.dl.startingAria")} title={t("library.dl.startingTip")} disabled>{glyph(<Spinner size={size - 2} />)}</button>;
   } else if (!d) {
     const failed = pending?.kind === "error" ? pending.message : undefined;
-    const tipText = failed ? `${failed} Click to choose another source.` : labelled && video ? `Download ${what} · ${video.title}` : text ? undefined : `Download ${what}`;
+    const tipText = failed
+      ? t("library.dl.failedRetryTip", { error: failed })
+      : labelled && video
+        ? t("library.dl.downloadTargetWithTitle", { target: what, title: video.title })
+        : text
+          ? undefined
+          : t("library.dl.downloadTarget", { target: what });
     const iconSize = labelled ? 18 : size;
     control = (
       <Tip content={tipText} multiline={!!failed} side="top">
@@ -56,10 +69,10 @@ export const DownloadButton = memo(function DownloadButton({
           className={labelled ? buttonClass("glass", false, "download-labelled") : className}
           data-download={failed ? "failed" : "none"}
           onClick={openChooser}
-          aria-label={failed ? `Download failed: ${failed}. Choose another source` : `Download ${what}`}
+          aria-label={failed ? t("library.dl.failedRetryAria", { error: failed }) : t("library.dl.downloadTarget", { target: what })}
         >
           {glyph(failed ? <AlertCircle size={iconSize} /> : <Download size={iconSize} />)}
-          {labelled ? `Download ${what}` : text}
+          {labelled ? t("library.dl.downloadTarget", { target: what }) : text}
         </button>
       </Tip>
     );
@@ -67,12 +80,12 @@ export const DownloadButton = memo(function DownloadButton({
     // A labelled pill (title pages) holds one slot, so its folder/delete actions go in a menu instead of two more pills.
     control = text != null
       ? <DownloadedMenu d={d} className={className} what={what} glyph={glyph(<DownloadGlyph d={d} size={size} />)} />
-      : <DownloadedActions d={d} className={className} size={size} what={what} />;
+      : <DownloadedActions d={d} className={className} size={size} what={what} targetKind={targetKind} />;
   } else {
     control = (
       <DownloadMenu
         d={d} className={className} what={labelled ? what : undefined} onRetry={openChooser}
-        glyph={glyph(<DownloadGlyph d={d} size={size} />)} text={text != null ? progressText(d) : undefined}
+        glyph={glyph(<DownloadGlyph d={d} size={size} />)} text={text != null ? progressText(t, d) : undefined}
       />
     );
   }
@@ -99,6 +112,7 @@ function DownloadPickerSheet({
   video?: Video;
   videoId: string;
 }) {
+  const t = useT();
   const desk = useDeskUi();
   const phone = useFormFactor().form === "phone" || desk;
   const subtitle = video ? `${episodeCode(video.season, video.episode)} · ${video.title}` : item.name;
@@ -113,33 +127,40 @@ function DownloadPickerSheet({
   if (phone) {
     return (
       <Suspense fallback={null}>
-        <SourcesOverlay open={open} onClose={onClose} title="Download" subtitle={subtitle} request={{ type: item.type, videoId }} onPick={onPick} />
+        <SourcesOverlay open={open} onClose={onClose} title={t("library.dl.download")} subtitle={subtitle} request={{ type: item.type, videoId }} onPick={onPick} />
       </Suspense>
     );
   }
   return createPortal(
-    <Sheet open={open} onClose={onClose} title="Download" subtitle={subtitle}>
+    <Sheet open={open} onClose={onClose} title={t("library.dl.download")} subtitle={subtitle}>
       <StreamList type={item.type} videoId={videoId} onPick={onPick} />
     </Sheet>,
     document.body,
   );
 }
 
-function DownloadedActions({ d, className, size, what }: { d: DownloadRecord; className: string; size: number; what: string }) {
-  const { armed, props } = useConfirmDelete(() => void removeDownload(d.id), "Delete Download");
+function DownloadedActions({ d, className, size, what, targetKind }: { d: DownloadRecord; className: string; size: number; what: string; targetKind: DownloadTargetKind }) {
+  const t = useT();
+  const { armed, props } = useConfirmDelete(() => void removeDownload(d.id), t("library.dl.deleteDownload"));
+  const armedAria =
+    targetKind === "movie"
+      ? t("library.dl.clickAgainDeleteMovieAria")
+      : targetKind === "episode"
+        ? t("library.dl.clickAgainDeleteEpisodeAria")
+        : t("library.dl.clickAgainDeleteTargetAria", { target: what });
   return (
     <>
       {canRevealDownloads && (
-        <Tip content="Show in Folder" side="top">
-          <button className={`${className} download-reveal`} data-download="done" onClick={() => void revealDownload(d.id)} aria-label={`Show Downloaded ${what} in Folder`}>
+        <Tip content={t("library.dl.showInFolder")} side="top">
+          <button className={`${className} download-reveal`} data-download="done" onClick={() => void revealDownload(d.id)} aria-label={t("library.dl.showDownloadedInFolderAria", { target: what })}>
             <Folder size={size} />
           </button>
         </Tip>
       )}
-      <Tip content={armed ? "Click again to delete" : `Delete Download${d.quality ? ` (${d.quality})` : ""}`} closeOnPress={false} side="top">
+      <Tip content={armed ? t("library.dl.clickAgainDelete") : d.quality ? t("library.dl.deleteDownloadQuality", { quality: d.quality }) : t("library.dl.deleteDownload")} closeOnPress={false} side="top">
         <button
           className={`${className} confirm-delete`} data-download="done"
-          aria-label={armed ? `Click again to delete the downloaded ${/^S\d/.test(what) ? what : what.toLowerCase()}` : `Delete Downloaded ${what}`}
+          aria-label={armed ? armedAria : t("library.dl.deleteDownloadedAria", { target: what })}
           {...props}
         >
           <TrashLid size={size} />
@@ -150,31 +171,35 @@ function DownloadedActions({ d, className, size, what }: { d: DownloadRecord; cl
 }
 
 /** Short pill text for a download in flight; the menu header carries the full sentence. */
-function progressText(d: DownloadRecord): string {
-  if (d.state === "failed") return "Download Failed";
+function progressText(t: TranslateFn, d: DownloadRecord): string {
+  if (d.state === "failed") return t("library.dl.downloadFailed");
   const fraction = downloadFraction(d);
-  const pct = fraction != null ? ` ${Math.round(fraction * 100)}%` : "";
-  return d.state === "paused" ? `Paused${pct}` : `Downloading${pct}`;
+  if (fraction != null) {
+    const percent = Math.round(fraction * 100);
+    return d.state === "paused" ? t("library.dl.pausedPercent", { percent }) : t("library.dl.downloadingPercent", { percent });
+  }
+  return d.state === "paused" ? t("library.dl.paused") : t("library.dl.downloading");
 }
 
 function DownloadedMenu({ d, className, glyph, what }: { d: DownloadRecord; className: string; glyph: ReactNode; what: string }) {
+  const t = useT();
   const [open, setOpen] = useState(false);
   const [armed, setArmed] = useState(false);
   return (
     <MenuRoot modal={false} open={open} onOpenChange={(next) => { setOpen(next); if (!next) setArmed(false); }}>
-      <MenuTrigger className={className} data-download="done" aria-label={`Downloaded ${what}. Download options`}>
+      <MenuTrigger className={className} data-download="done" aria-label={t("library.dl.downloadedTargetOptionsAria", { target: what })}>
         {glyph}
-        Downloaded
+        {t("library.dl.downloaded")}
       </MenuTrigger>
-      <MenuPopup side="bottom" align="center" sideOffset={8} collisionPadding={12} aria-label="Download">
-        <MenuHeader title={`Downloaded ${what}`} detail={d.quality} />
-        {canRevealDownloads && <MenuItem icon={<Folder />} onClick={() => void revealDownload(d.id)}>Show in Folder</MenuItem>}
+      <MenuPopup side="bottom" align="center" sideOffset={8} collisionPadding={12} aria-label={t("library.dl.download")}>
+        <MenuHeader title={t("library.dl.downloadedTarget", { target: what })} detail={d.quality} />
+        {canRevealDownloads && <MenuItem icon={<Folder />} onClick={() => void revealDownload(d.id)}>{t("library.dl.showInFolder")}</MenuItem>}
         {canRevealDownloads && <MenuSeparator />}
         <MenuItem
           icon={<Trash />} danger closeOnClick={armed}
           onClick={() => (armed ? void removeDownload(d.id) : setArmed(true))}
         >
-          {armed ? "Click Again to Delete" : "Delete Download"}
+          {armed ? t("library.playlist.clickAgainDelete") : t("library.dl.deleteDownload")}
         </MenuItem>
       </MenuPopup>
     </MenuRoot>
@@ -182,11 +207,28 @@ function DownloadedMenu({ d, className, glyph, what }: { d: DownloadRecord; clas
 }
 
 function DownloadMenu({ d, className, glyph, onRetry, what, text }: { d: DownloadRecord; className: string; glyph: ReactNode; onRetry: () => void; what?: string; text?: string }) {
+  const t = useT();
   const [open, setOpen] = useState(false);
   const fraction = downloadFraction(d);
-  const of = what ? ` ${what}` : "";
-  const pct = fraction != null ? `, ${Math.round(fraction * 100)}%` : "";
-  const label = d.state === "failed" ? `Download${of} failed${d.error ? `: ${d.error}` : ""}` : d.state === "paused" ? `Download${of} paused${pct}` : `Downloading${of}${pct}`;
+  const percent = fraction != null ? Math.round(fraction * 100) : null;
+  let headerTitle: string;
+  let label: string;
+  if (d.state === "failed") {
+    headerTitle = what ? t("library.dl.statusFailedTarget", { target: what }) : t("library.dl.statusFailed");
+    label = d.error
+      ? (what ? t("library.dl.statusFailedTargetReason", { target: what, error: d.error }) : t("library.dl.statusFailedReason", { error: d.error }))
+      : headerTitle;
+  } else if (d.state === "paused") {
+    label = percent != null
+      ? (what ? t("library.dl.statusPausedTargetPercent", { target: what, percent }) : t("library.dl.statusPausedPercent", { percent }))
+      : (what ? t("library.dl.statusPausedTarget", { target: what }) : t("library.dl.statusPaused"));
+    headerTitle = label;
+  } else {
+    label = percent != null
+      ? (what ? t("library.dl.statusDownloadingTargetPercent", { target: what, percent }) : t("library.dl.statusDownloadingPercent", { percent }))
+      : (what ? t("library.dl.statusDownloadingTarget", { target: what }) : t("library.dl.statusDownloading"));
+    headerTitle = label;
+  }
 
   return (
     <MenuRoot modal={false} open={open} onOpenChange={setOpen}>
@@ -199,19 +241,19 @@ function DownloadMenu({ d, className, glyph, onRetry, what, text }: { d: Downloa
           {text}
         </MenuTrigger>
       </Tip>
-      <MenuPopup side="bottom" align="center" sideOffset={8} collisionPadding={12} aria-label="Download">
-        <MenuHeader title={label.split(":")[0]} detail={d.state === "failed" && d.error ? <span className="menu-error">{d.error}</span> : d.quality} />
-        {d.state === "downloading" && <MenuItem icon={<Pause fill="currentColor" />} onClick={() => void pauseDownload(d.id)}>Pause Download</MenuItem>}
-        {d.state === "paused" && <MenuItem icon={<Download />} onClick={() => void resumeDownload(d.id)}>Resume Download</MenuItem>}
+      <MenuPopup side="bottom" align="center" sideOffset={8} collisionPadding={12} aria-label={t("library.dl.download")}>
+        <MenuHeader title={headerTitle} detail={d.state === "failed" && d.error ? <span className="menu-error">{d.error}</span> : d.quality} />
+        {d.state === "downloading" && <MenuItem icon={<Pause fill="currentColor" />} onClick={() => void pauseDownload(d.id)}>{t("library.dl.pauseDownload")}</MenuItem>}
+        {d.state === "paused" && <MenuItem icon={<Download />} onClick={() => void resumeDownload(d.id)}>{t("library.dl.resumeDownload")}</MenuItem>}
         {d.state === "failed" && (
           <>
-            <MenuItem icon={<Download />} onClick={() => void resumeDownload(d.id)}>Try Again</MenuItem>
-            <MenuItem icon={<Reset />} onClick={onRetry}>Choose Another Source</MenuItem>
+            <MenuItem icon={<Download />} onClick={() => void resumeDownload(d.id)}>{t("library.dl.tryAgain")}</MenuItem>
+            <MenuItem icon={<Reset />} onClick={onRetry}>{t("library.dl.chooseAnotherSource")}</MenuItem>
           </>
         )}
-        {canRevealDownloads && d.received > 0 && <MenuItem icon={<Folder />} onClick={() => void revealDownload(d.id)}>Show in Folder</MenuItem>}
+        {canRevealDownloads && d.received > 0 && <MenuItem icon={<Folder />} onClick={() => void revealDownload(d.id)}>{t("library.dl.showInFolder")}</MenuItem>}
         <MenuSeparator />
-        <MenuItem icon={<Trash />} onClick={() => void removeDownload(d.id)}>{d.state === "failed" ? "Remove Failed Download" : "Cancel Download"}</MenuItem>
+        <MenuItem icon={<Trash />} onClick={() => void removeDownload(d.id)}>{d.state === "failed" ? t("library.dl.removeFailed") : t("library.dl.cancelDownload")}</MenuItem>
       </MenuPopup>
     </MenuRoot>
   );

@@ -1,3 +1,5 @@
+import { t, type PlainKey } from "../i18n";
+
 /**
  * How the player crops the picture (#330): one setting shared by the player's button, its shortcut,
  * TV's controller binding and Settings → Advanced.
@@ -14,9 +16,13 @@ export type CropMode = "fit" | "bars" | "fill";
 
 export const CROP_MODES: readonly CropMode[] = ["fit", "bars", "fill"];
 
-const LABELS: Record<CropMode, string> = { fit: "Fit", bars: "Crop black bars", fill: "Fill window" };
+const LABEL_KEYS: Record<CropMode, PlainKey> = {
+  fit: "settings.advanced.cropMode.fit",
+  bars: "settings.advanced.cropMode.bars",
+  fill: "settings.advanced.cropMode.fill",
+};
 
-export const cropModeLabel = (mode: CropMode) => LABELS[mode];
+export const cropModeLabel = (mode: CropMode) => t(LABEL_KEYS[mode]);
 
 export const isCropMode = (v: unknown): v is CropMode => CROP_MODES.includes(v as CropMode);
 

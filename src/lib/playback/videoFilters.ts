@@ -1,4 +1,5 @@
 import type { MpvChapter } from "../../components/player/mpvMedia";
+import { t } from "../i18n";
 import type { SkipSegments } from "../types";
 
 export interface VideoAdjust {
@@ -243,12 +244,14 @@ export interface ChapterItem {
 export const CHAPTER_RESTART_THRESHOLD_S = 3;
 
 const SEGMENT_ORDER: readonly ChapterSegmentKind[] = ["recap", "intro", "outro", "postCredits"];
-const SEGMENT_LABELS: Record<ChapterSegmentKind, string> = {
-  recap: "Recap",
-  intro: "Intro",
-  outro: "Credits",
-  postCredits: "Post-Credits",
-};
+function segmentLabel(kind: ChapterSegmentKind): string {
+  switch (kind) {
+    case "recap": return t("player.chapters.recap");
+    case "intro": return t("player.chapters.intro");
+    case "outro": return t("player.chapters.credits");
+    case "postCredits": return t("player.chapters.postCredits");
+  }
+}
 const MIN_SYNTHETIC_GAP_S = 5;
 
 /**
@@ -286,7 +289,7 @@ export function buildChapterList(
       return {
         id: `chapter-${i}-${Math.round(ch.time * 1000)}`,
         index: i,
-        title: ch.title || `Chapter ${i + 1}`,
+        title: ch.title || t("player.chapters.numbered", { number: i + 1 }),
         time: ch.time,
         end,
         duration: Math.max(0, end - ch.time),
@@ -304,7 +307,7 @@ export function buildChapterList(
     const start = Math.max(0, sp.start);
     const rawEnd = Number.isFinite(validDuration) ? Math.min(validDuration, sp.end) : sp.end;
     if (rawEnd <= start) continue;
-    spans.push({ kind, title: SEGMENT_LABELS[kind], start, end: rawEnd });
+    spans.push({ kind, title: segmentLabel(kind), start, end: rawEnd });
   }
 
   if (spans.length === 0) return [];
@@ -318,11 +321,11 @@ export function buildChapterList(
       const label =
         cursor === 0
           ? sp.kind === "outro" || sp.kind === "postCredits"
-            ? "Main"
-            : "Start"
+            ? t("player.chapters.main")
+            : t("player.chapters.start")
           : sp.kind === "intro"
-            ? "Opening"
-            : "Main";
+            ? t("player.chapters.opening")
+            : t("player.chapters.main");
       built.push({
         title: label,
         time: cursor,
@@ -345,7 +348,7 @@ export function buildChapterList(
   if (Number.isFinite(validDuration) && validDuration - cursor >= MIN_SYNTHETIC_GAP_S) {
     const lastKind = spans[spans.length - 1]?.kind;
     built.push({
-      title: lastKind === "outro" ? "After Credits" : "Main",
+      title: lastKind === "outro" ? t("player.chapters.afterCredits") : t("player.chapters.main"),
       time: cursor,
       end: validDuration,
       duration: validDuration - cursor,

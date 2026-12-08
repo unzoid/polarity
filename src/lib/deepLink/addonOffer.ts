@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 import { createStore } from "../store";
 import type { Manifest } from "../types";
 
@@ -17,7 +18,7 @@ let nextId = 1;
 
 const clip = (text: string | undefined, max: number) => (text && text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text);
 const describe = (e: unknown) =>
-  e && typeof e === "object" && "message" in e && typeof e.message === "string" && e.message ? e.message : "Couldn't reach the add-on.";
+  e && typeof e === "object" && "message" in e && typeof e.message === "string" && e.message ? e.message : t("errors.addonUnreachable");
 
 export function offerAddon(manifestUrl: string, deps: OfferDeps) {
   const id = nextId++;
@@ -25,7 +26,7 @@ export function offerAddon(manifestUrl: string, deps: OfferDeps) {
   void deps.preview(manifestUrl).then(
     (m) =>
       offerStore.get()?.id === id &&
-      offerStore.set({ id, step: "confirm", manifestUrl, name: clip(m.name?.trim(), 80) || "Unnamed add-on", description: clip(m.description?.trim(), 500) || undefined }),
+      offerStore.set({ id, step: "confirm", manifestUrl, name: clip(m.name?.trim(), 80) || t("common.unnamedAddon"), description: clip(m.description?.trim(), 500) || undefined }),
     (e) => offerStore.get()?.id === id && offerStore.set({ id, step: "error", manifestUrl, error: describe(e) }),
   );
 }

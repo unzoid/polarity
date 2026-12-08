@@ -20,14 +20,17 @@ struct SourcesView: View {
         Group {
             if let response {
                 if response.sources.isEmpty {
-                    Notice(title: "No sources", message: emptyReason(response))
+                    Notice(
+                        title: PolarL10n.string("apple_player.tvNoSourcesTitle", defaultValue: "No sources"),
+                        message: emptyReason(response)
+                    )
                 } else {
                     list(response)
                 }
             } else {
                 VStack(spacing: 24) {
                     ProgressView()
-                    Text("Looking for sources…").foregroundStyle(.secondary)
+                    Text(PolarL10n.string("apple_player.tvLookingForSources", defaultValue: "Looking for sources…")).foregroundStyle(.secondary)
                 }
             }
         }
@@ -40,7 +43,7 @@ struct SourcesView: View {
 
     private var heading: String {
         guard let episode = playing.episode else { return playing.card.name }
-        return "\(playing.card.name) · S\(episode.season) E\(episode.episode)"
+        return "\(playing.card.name) · \(L10n.Media.seasonEpisode(season: Int(episode.season), episode: Int(episode.episode)))"
     }
 
     private func list(_ response: ScoredSourcesResponse) -> some View {
@@ -49,26 +52,32 @@ struct SourcesView: View {
         return List {
             if !response.failed.isEmpty {
                 Section {
-                    Text("Didn't answer: \(response.failed.joined(separator: ", "))")
+                    Text(
+                        PolarL10n.format(
+                            "apple_player.tvAddonsDidntAnswer",
+                            defaultValue: "Didn't answer: %1$@",
+                            response.failed.joined(separator: ", ")
+                        )
+                    )
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
             }
             if let best = matching.first {
-                Section("Best Match") {
+                Section(PolarL10n.string("apple_player.tvBestMatch", defaultValue: "Best Match")) {
                     sourceRow(best)
                 }
             }
             let more = Array(matching.dropFirst())
             if !more.isEmpty {
-                Section("More Sources") {
+                Section(PolarL10n.string("apple_player.tvMoreSources", defaultValue: "More Sources")) {
                     ForEach(Array(more.enumerated()), id: \.offset) { _, item in
                         sourceRow(item)
                     }
                 }
             }
             if !others.isEmpty {
-                Section("Other Episodes") {
+                Section(PolarL10n.string("apple_player.tvOtherEpisodes", defaultValue: "Other Episodes")) {
                     ForEach(Array(others.enumerated()), id: \.offset) { _, item in
                         sourceRow(item)
                     }
@@ -89,7 +98,9 @@ struct SourcesView: View {
                     Text(source.text).font(.caption).foregroundStyle(.secondary).lineLimit(3)
                 }
                 if source.otherEpisode {
-                    Text("Its file names another episode").font(.caption).foregroundStyle(.orange)
+                    Text(PolarL10n.string("apple_player.tvFileNamesAnotherEpisode", defaultValue: "Its file names another episode"))
+                        .font(.caption)
+                        .foregroundStyle(.orange)
                 }
             }
         }
@@ -112,9 +123,16 @@ struct SourcesView: View {
 
     private func emptyReason(_ response: ScoredSourcesResponse) -> String {
         if response.asked.isEmpty {
-            return "None of the account's add-ons has sources for this. Add-ons are set up on the account from another device."
+            return PolarL10n.string(
+                "apple_player.tvNoAddonsSourcesEmpty",
+                defaultValue: "None of the account's add-ons has sources for this. Add-ons are set up on the account from another device."
+            )
         }
-        return "The add-ons asked (\(response.asked.joined(separator: ", "))) have no source the Apple TV can play for this."
+        return PolarL10n.format(
+            "apple_player.tvNoPlayableSourcesFromAddons",
+            defaultValue: "The add-ons asked (%1$@) have no source the Apple TV can play for this.",
+            response.asked.joined(separator: ", ")
+        )
     }
 
     private func load() async {

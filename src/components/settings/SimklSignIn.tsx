@@ -1,14 +1,11 @@
+import { useT } from "../../lib/i18n";
 import { linkSimkl, SimklReadOnly, startDeviceSignIn, waitForDeviceSignIn, type DeviceCode } from "../../lib/simkl";
 import { DeviceCodeSignIn, type SignInEnd } from "./DeviceCodeSignIn";
 
 type Why = "expired" | "refused" | "readOnly";
-const WHY: Record<Why, string> = {
-  expired: "The code ran out before it was allowed. Get a new code to try again.",
-  refused: "Simkl didn't accept the sign-in. Try again later.",
-  readOnly: "Simkl only allowed reading your lists, so nothing could be sent. Get a new code and allow changes too.",
-};
 
 export function SimklSignIn({ space }: { space: string | null }) {
+  const t = useT();
   const finish = async (code: DeviceCode, signal: AbortSignal, linking: () => void): Promise<SignInEnd<Why>> => {
     const result = await waitForDeviceSignIn(code, { signal });
     if (result.state !== "allowed") return { linked: false, why: result.state === "expired" ? "expired" : "refused" };
@@ -23,11 +20,15 @@ export function SimklSignIn({ space }: { space: string | null }) {
   };
   return (
     <DeviceCodeSignIn
-      service="Simkl"
-      intro="Polarity shows a short code to enter on Simkl's site from any browser or phone. The sign-in stays on this device."
+      service={t("settings.services.simkl.title")}
+      intro={t("settings.services.simkl.intro")}
       start={() => startDeviceSignIn().then((code) => ({ ...code, openUrl: code.completeUrl }))}
       finish={finish}
-      why={WHY}
+      why={{
+        expired: t("settings.services.simkl.expired"),
+        refused: t("settings.services.simkl.refused"),
+        readOnly: t("settings.services.simkl.readOnly"),
+      }}
     />
   );
 }

@@ -15,6 +15,7 @@
 .pin-cancel { margin-top: 0.25rem; }
 .pin-pad {
   display: flex; flex-direction: column; align-items: center; gap: 1rem;
+  direction: ltr;
 }
 .pin-dots {
   display: flex; gap: 0.875rem;

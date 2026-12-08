@@ -3,10 +3,11 @@ import { Fragment, memo, Suspense, useCallback, useEffect, useMemo, useRef, useS
 import { prefetchTitlePage, useEntryShown } from "../../lib/anime";
 import { api } from "../../lib/api";
 import {
-  BROWSE_GENRES, catalogKey, catalogTitle, progressItem, shelfKey, shelfRoute,
+  BROWSE_GENRES, catalogKey, catalogTitle, genreLabel, progressItem, shelfKey, shelfRoute,
   useAddonCatalogRow, useBrowseVisible, useListable, type AddonCatalog, type Shelf,
 } from "../../lib/catalog";
 import { formatRemaining } from "../../lib/format";
+import { useT, type TranslateFn } from "../../lib/i18n";
 import { dismissUpNext, type ContinueEntry } from "../../lib/library";
 import { keys, useProgress } from "../../lib/net";
 import { useNavigation } from "../../lib/router";
@@ -32,24 +33,43 @@ export type HomeView = { kind: "all" } | { kind: "type"; type: ContentType } | {
 
 const FEATURED = 6, EAGER_ROWS = 2, NONE = new Set<string>(), DESK_BLOCKER = ".dk-layer, .dk-pushed, .player-layer, .t3s";
 
-function genreShelves(genre: string, alternating: boolean, only?: ContentType): Shelf[] {
-  const types: ContentType[] = (only ? [only] : (["series", "movie"] as const)).filter((t) => BROWSE_GENRES[t].includes(genre));
+function genreShelves(genre: string, alternating: boolean, t: TranslateFn, only?: ContentType): Shelf[] {
+  const types: ContentType[] = (only ? [only] : (["series", "movie"] as const)).filter((ty) => BROWSE_GENRES[ty].includes(genre));
   const wide = alternating ? "landscape" : "poster";
+  const label = genreLabel(genre, t);
   return [
-    ...types.map((type): Shelf => ({ kind: "catalog", type, id: "popular", genre, title: `Popular ${genre} ${type === "movie" ? "Movies" : "Shows"}`, shape: wide })),
-    ...types.map((type): Shelf => ({ kind: "catalog", type, id: "new", genre, title: `New ${genre} ${type === "movie" ? "Movies" : "Shows"}`, shape: "poster" })),
-    ...types.map((type): Shelf => ({ kind: "catalog", type, id: "top_rated", genre, title: `Critically Acclaimed ${genre} ${type === "movie" ? "Movies" : "Shows"}`, shape: wide })),
+    ...types.map((type): Shelf => ({
+      kind: "catalog", type, id: "popular", genre,
+      title: type === "movie" ? t("browse.shelf.popularGenreMovies", { genre: label }) : t("browse.shelf.popularGenreShows", { genre: label }),
+      shape: wide,
+    })),
+    ...types.map((type): Shelf => ({
+      kind: "catalog", type, id: "new", genre,
+      title: type === "movie" ? t("browse.shelf.newGenreMovies", { genre: label }) : t("browse.shelf.newGenreShows", { genre: label }),
+      shape: "poster",
+    })),
+    ...types.map((type): Shelf => ({
+      kind: "catalog", type, id: "top_rated", genre,
+      title: type === "movie" ? t("browse.shelf.criticallyAcclaimedGenreMovies", { genre: label }) : t("browse.shelf.criticallyAcclaimedGenreShows", { genre: label }),
+      shape: wide,
+    })),
   ];
 }
 
-function typeExtras(type: ContentType, have: Shelf[], alternating: boolean): Shelf[] {
+function typeExtras(type: ContentType, have: Shelf[], alternating: boolean, t: TranslateFn): Shelf[] {
   const seen = new Set(have.map((s) => shelfKey(s).join("/")));
+  const kind = type === "movie" ? t("nav.movies") : t("browse.shows");
   return BROWSE_GENRES[type]
-    .map((genre, i): Shelf => ({ kind: "catalog", type, id: "popular", genre, title: `${genre} ${type === "movie" ? "Movies" : "Shows"}`, shape: alternating && i % 2 === 0 ? "landscape" : "poster" }))
+    .map((genre, i): Shelf => ({
+      kind: "catalog", type, id: "popular", genre,
+      title: t("browse.discover.genreOfKind", { genre: genreLabel(genre, t), kind }),
+      shape: alternating && i % 2 === 0 ? "landscape" : "poster",
+    }))
     .filter((s) => !seen.has(shelfKey(s).join("/")));
 }
 
 export function useHomeController(view: HomeView, { requireBackdrop, alternatingShapes }: { requireBackdrop: boolean; alternatingShapes: boolean }) {
+  const t = useT();
   const { items, shelves, excludes, settings, addonRows } = useHomeFeed();
   const typed = view.kind === "all" ? undefined : view.type;
   const featured = useMemo(() => {
@@ -61,12 +81,12 @@ export function useHomeController(view: HomeView, { requireBackdrop, alternating
   const [shown, setShown] = useState(0);
   const current = featured[Math.min(shown, featured.length - 1)];
   const rows = useMemo((): { shelf: Shelf; exclude: Set<string> }[] => {
-    if (view.kind === "genre") return genreShelves(view.genre, alternatingShapes, view.type).map((shelf) => ({ shelf, exclude: NONE }));
+    if (view.kind === "genre") return genreShelves(view.genre, alternatingShapes, t, view.type).map((shelf) => ({ shelf, exclude: NONE }));
     const all = shelves.map((shelf, i) => ({ shelf, exclude: excludes[i] }));
     if (!typed) return all;
     const own = all.filter((r) => r.shelf.type === typed);
-    return [...own, ...typeExtras(typed, own.map((r) => r.shelf), alternatingShapes).map((shelf) => ({ shelf, exclude: NONE }))];
-  }, [view, shelves, excludes, typed, alternatingShapes]);
+    return [...own, ...typeExtras(typed, own.map((r) => r.shelf), alternatingShapes, t).map((shelf) => ({ shelf, exclude: NONE }))];
+  }, [view, shelves, excludes, typed, alternatingShapes, t]);
   const tint = useArtTint(current ? sizedArt(current.background ?? current.poster, "w300") : undefined);
   const tintStyle = useMemo<CSSProperties | undefined>(() => tintToStyle(tint), [tint]);
   return { items, typed, featured, setShown, rows, tint, tintStyle, settings, addonRows, heroKey: `${view.kind}:${typed ?? ""}:${view.kind === "genre" ? view.genre : ""}` };
@@ -132,6 +152,7 @@ export function ClassicHeroContent({ item, phone, part, lead, phoneTags, facts, 
   item: MetaPreview; phone: boolean; part?: string; lead: string; phoneTags: string[]; facts: string;
   kindBefore?: ReactNode; kindAfter?: ReactNode; extra?: ReactNode; onWatch: () => void; watchProps?: Record<string, unknown>;
 }) {
+  const t = useT();
   return (
     <div className="hero-content">
       <TitleHeading name={item.name} logo={item.logo} logos={item.logos} backdrop={item.background} look="hero" />
@@ -149,7 +170,7 @@ export function ClassicHeroContent({ item, phone, part, lead, phoneTags, facts, 
       {extra}
       <p className="hero-description t-body">{item.description}</p>
       <div className="hero-actions">
-        <Button variant="primary" onClick={onWatch} {...watchProps}><Play size={18} fill="currentColor" /> Watch Now</Button>
+        <Button variant="primary" onClick={onWatch} {...watchProps}><Play size={18} fill="currentColor" /> {t("browse.discover.watchNow")}</Button>
         <LibraryButton item={item} labelled={phone} />
       </div>
     </div>
@@ -192,6 +213,7 @@ export function DeskBillboardFrame<T extends { id: string; background?: string; 
 }
 
 export function HeroPlayMyList({ item, prefix }: { item: MetaPreview; prefix: "dk" | "ph" }) {
+  const t = useT();
   const { data: progress } = useProgress(item.id);
   const { inLibrary, toggle } = useLibraryToggle(item);
   const [playing, setPlaying] = useState(false);
@@ -200,10 +222,10 @@ export function HeroPlayMyList({ item, prefix }: { item: MetaPreview; prefix: "d
     <>
       <div className={prefix === "dk" ? "dk-bb-actions" : "ph-hero-actions"}>
         <button type="button" className={`${prefix}-btn ${prefix}-btn-white`} onPointerDown={() => void PlayNow.preload().catch(() => {})} onClick={(e) => { e.stopPropagation(); setPlaying(true); }}>
-          <IconPlay size={22} />{started ? "Resume" : "Play"}
+          <IconPlay size={22} />{started ? t("detail.resume") : t("detail.play")}
         </button>
         <button type="button" className={`${prefix}-btn ${prefix}-btn-glass`} aria-pressed={inLibrary} onClick={(e) => { e.stopPropagation(); toggle(); }}>
-          {inLibrary ? <IconCheck size={24} stroke={2} /> : <IconPlus size={24} stroke={2} />}My List
+          {inLibrary ? <IconCheck size={24} stroke={2} /> : <IconPlus size={24} stroke={2} />}{t("browse.myList")}
         </button>
       </div>
       {playing && <Suspense fallback={null}><PlayNow item={item} onDone={() => setPlaying(false)} /></Suspense>}
@@ -212,22 +234,23 @@ export function HeroPlayMyList({ item, prefix }: { item: MetaPreview; prefix: "d
 }
 
 export function HomeChips({ view, onView, prefix, onCategories }: { view: HomeView; onView: (v: HomeView) => void; prefix: "dk" | "ph"; onCategories: (scope: "all" | ContentType) => void }) {
+  const t = useT();
   const glyph = prefix === "dk" ? <ChipCaret /> : <IconChevronDown size={14} />;
   if (view.kind === "all") {
     return (
-      <nav className={`${prefix}-chips`} aria-label="Browse">
-        <button type="button" className={`${prefix}-chip`} onClick={() => onView({ kind: "type", type: "series" })}>Shows</button>
-        <button type="button" className={`${prefix}-chip`} onClick={() => onView({ kind: "type", type: "movie" })}>Movies</button>
-        <button type="button" className={`${prefix}-chip`} onClick={() => onCategories("all")}>Categories{glyph}</button>
+      <nav className={`${prefix}-chips`} aria-label={t("browse.browse")}>
+        <button type="button" className={`${prefix}-chip`} onClick={() => onView({ kind: "type", type: "series" })}>{t("browse.shows")}</button>
+        <button type="button" className={`${prefix}-chip`} onClick={() => onView({ kind: "type", type: "movie" })}>{t("nav.movies")}</button>
+        <button type="button" className={`${prefix}-chip`} onClick={() => onCategories("all")}>{t("browse.categories")}{glyph}</button>
       </nav>
     );
   }
   const type = view.type;
   return (
-    <nav className={`${prefix}-chips`} aria-label="Browse">
-      <button type="button" className={`${prefix}-chip ${prefix}-chip-x`} aria-label="Back to everything" onClick={() => onView({ kind: "all" })}><IconClose size={20} stroke={2} /></button>
-      {type && <button type="button" className={`${prefix}-chip`} aria-pressed onClick={() => view.kind === "genre" && onView({ kind: "type", type })}>{type === "movie" ? "Movies" : "Shows"}</button>}
-      <button type="button" className={`${prefix}-chip`} aria-pressed={view.kind === "genre" || undefined} onClick={() => onCategories(type ?? "all")}>{view.kind === "genre" ? view.genre : "Categories"}{glyph}</button>
+    <nav className={`${prefix}-chips`} aria-label={t("browse.browse")}>
+      <button type="button" className={`${prefix}-chip ${prefix}-chip-x`} aria-label={t("browse.backToEverything")} onClick={() => onView({ kind: "all" })}><IconClose size={20} stroke={2} /></button>
+      {type && <button type="button" className={`${prefix}-chip`} aria-pressed onClick={() => view.kind === "genre" && onView({ kind: "type", type })}>{type === "movie" ? t("nav.movies") : t("browse.shows")}</button>}
+      <button type="button" className={`${prefix}-chip`} aria-pressed={view.kind === "genre" || undefined} onClick={() => onCategories(type ?? "all")}>{view.kind === "genre" ? genreLabel(view.genre, t) : t("browse.categories")}{glyph}</button>
     </nav>
   );
 }
@@ -364,6 +387,7 @@ export const SurfaceHomeRows = memo(function SurfaceHomeRows({ prefix, RowComp, 
 const CONTINUE_INTENT_DELAY = 120;
 
 export function useContinueCardModel(cw: ContinueEntry, artMode: "raw" | "landscape") {
+  const t = useT();
   const { progress: p, upNext } = cw;
   const { navigate } = useNavigation();
   const stored = useMemo(() => progressItem(p), [p]);
@@ -393,7 +417,7 @@ export function useContinueCardModel(cw: ContinueEntry, artMode: "raw" | "landsc
     open, resume,
     fraction: p.duration ? Math.min(1, Math.max(0, p.position / p.duration)) : 0,
     remaining: formatRemaining(p.position, p.duration),
-    playLabel: upNext ? `Play next episode of ${item.name}` : `Resume ${item.name}`,
+    playLabel: upNext ? t("browse.continue.playNextEpisodeOf", { title: item.name }) : t("browse.continue.resumeTitle", { title: item.name }),
     menu,
   };
 }

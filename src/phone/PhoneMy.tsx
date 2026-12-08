@@ -6,6 +6,7 @@ import { NewPlaylistTray } from "../components/library/NewPlaylistTray";
 import { openProfileSheet } from "../components/ProfileMenu";
 import { DownloadsSummaryCard, MyProfileButton, useMyLibrary } from "../components/shared/browseLibrary";
 import { progressFraction, progressItem } from "../lib/catalog";
+import { useT } from "../lib/i18n";
 import { MAX_PLAYLISTS, type Playlist } from "../lib/library";
 import { sizedArt } from "../lib/ui";
 import { TabHeader } from "./Header";
@@ -18,6 +19,7 @@ import { Poster, Row } from "./Rows";
  * playlists. With nothing yet, one quiet note and a way to Home.
  */
 export const PhoneMy = memo(function PhoneMy() {
+  const t = useT();
   const scroller = useRef<HTMLDivElement>(null);
   const { me, saved, history, playlists, importing, setImporting, navigate, tab } = useMyLibrary();
   const [naming, setNaming] = useState(false);
@@ -65,19 +67,19 @@ export const PhoneMy = memo(function PhoneMy() {
               <rect x="42" y="12" width="48" height="70" rx="6" fill="var(--bg)" stroke="currentColor" strokeOpacity="0.7" strokeWidth="1.5" />
               <path d="M66 39v18M57 48h18" stroke="currentColor" strokeOpacity="0.7" strokeWidth="1.6" strokeLinecap="round" />
             </svg>
-            <h2>Make it yours</h2>
-            <p>Add titles to My List, start watching or make a playlist, and they'll gather here.</p>
+            <h2>{t("library.phoneEmptyTitle")}</h2>
+            <p>{t("library.phoneEmptyBody")}</p>
             <button type="button" className="ph-btn ph-btn-white" onClick={goHome}>
-              Find Something to Watch
+              {t("library.findSomethingToWatch")}
             </button>
             <div className="ph-my-empty-actions">
               <button type="button" className="ph-btn" onClick={openNaming}>
                 <IconPlus size={20} stroke={2} />
-                New Playlist
+                {t("library.playlist.newTitle")}
               </button>
               <button type="button" className="ph-btn" onClick={openImport}>
                 <IconDownload size={19} />
-                Import Playlist
+                {t("library.playlist.import")}
               </button>
             </div>
           </div>
@@ -85,20 +87,20 @@ export const PhoneMy = memo(function PhoneMy() {
           <div className="ph-rows">
             <ContinueRow />
             {!!savedItems?.length && (
-              <Row title="My List" count={saved?.length} onMore={onMoreSaved}>
+              <Row title={t("library.myList")} count={saved?.length} onMore={onMoreSaved}>
                 {savedItems.map((item) => (
                   <Poster key={item.id} item={item} />
                 ))}
               </Row>
             )}
             {!!watchedItems?.length && (
-              <Row title="Watched" count={history?.length} onMore={onMoreWatched}>
+              <Row title={t("library.watched")} count={history?.length} onMore={onMoreWatched}>
                 {watchedItems.map(({ p, item, progress }) => (
                   <Poster key={p.metaId} item={item} entry={p} progress={progress} />
                 ))}
               </Row>
             )}
-            <Row title="Playlists" count={playlists.length || undefined} onMore={playlists.length ? onMorePlaylists : undefined}>
+            <Row title={t("library.playlists")} count={playlists.length || undefined} onMore={playlists.length ? onMorePlaylists : undefined}>
               {playlists.map((p) => (
                 <PlaylistCard key={p.id} playlist={p} onOpen={openPlaylist} />
               ))}
@@ -110,7 +112,7 @@ export const PhoneMy = memo(function PhoneMy() {
                         <IconPlus size={26} stroke={2} />
                       </span>
                     </span>
-                    <span className="ph-list-name">New Playlist</span>
+                    <span className="ph-list-name">{t("library.playlist.newTitle")}</span>
                   </button>
                   <button type="button" className="ph-list-card ph-list-new" onClick={openImport}>
                     <span className="ph-list-mosaic">
@@ -118,7 +120,7 @@ export const PhoneMy = memo(function PhoneMy() {
                         <IconDownload size={24} />
                       </span>
                     </span>
-                    <span className="ph-list-name">Import Playlist</span>
+                    <span className="ph-list-name">{t("library.playlist.import")}</span>
                   </button>
                 </>
               )}
@@ -134,17 +136,17 @@ export const PhoneMy = memo(function PhoneMy() {
 
 /** A playlist as a poster-sized tile: its first four titles' posters as a mosaic, its name and size under it. */
 const PlaylistCard = memo(function PlaylistCard({ playlist, onOpen }: { playlist: Playlist; onOpen: (id: string) => void }) {
+  const t = useT();
   const posters = useMemo(() => playlist.items.map((i) => i.poster).filter((p): p is string => !!p).slice(0, 4), [playlist.items]);
   const handleClick = useCallback(() => onOpen(playlist.id), [onOpen, playlist.id]);
+  const countText = t("library.itemCount", { count: playlist.items.length });
   return (
-    <button type="button" className="ph-list-card" onClick={handleClick} aria-label={`${playlist.name}, ${playlist.items.length} titles`}>
+    <button type="button" className="ph-list-card" onClick={handleClick} aria-label={t("library.playlist.tileAria", { name: playlist.name, summary: countText })}>
       <span className="ph-list-mosaic" data-n={posters.length}>
         {posters.length ? posters.map((p, i) => <Img key={i} src={sizedArt(p, "w185")} alt="" loading="lazy" decoding="async" />) : <BrandMark size={30} />}
       </span>
       <span className="ph-list-name">{playlist.name}</span>
-      <span className="ph-list-count">
-        {playlist.items.length} {playlist.items.length === 1 ? "title" : "titles"}
-      </span>
+      <span className="ph-list-count">{countText}</span>
     </button>
   );
 });

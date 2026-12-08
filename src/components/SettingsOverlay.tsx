@@ -9,6 +9,7 @@ import {
   Bell, Captions, Cloud, Flame, Gamepad2, Info, Keyboard, Layers, LayoutGrid, Palette, Play, Puzzle, RotateCcw, Search as SearchIcon, Settings2, Store, UserRound, X, type LucideIcon,
 } from "lucide-react";
 import { memo, useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from "react";
+import { useT, type PlainKey } from "../lib/i18n";
 import { buildChannel } from "../lib/platform";
 import { closeSettings, prefsCustomized, resetPrefs, sectionOf, usePrefs, useSettingsOverlay, type PageId } from "../lib/settings";
 import type { SettingEntry } from "../lib/settings/catalog";
@@ -36,11 +37,13 @@ const EXIT_FAST_STYLE: CSSProperties = { transitionDuration: "80ms" };
 
 /** Leaf subscriber for "Restore device defaults" so pref toggles never re-render SettingsOverlay. */
 const DesktopRestoreButton = memo(function DesktopRestoreButton({ onOpen }: { onOpen: () => void }) {
+  const t = useT();
   const prefs = usePrefs();
+  const label = t("settings.shell.restoreTitle");
   return (
-    <button className="t3s-ghost" disabled={!prefsCustomized(prefs)} onClick={onOpen} aria-haspopup="dialog" title="Restore device defaults">
+    <button className="t3s-ghost" disabled={!prefsCustomized(prefs)} onClick={onOpen} aria-haspopup="dialog" title={label}>
       <RotateCcw size={14} aria-hidden />
-      <span className="t3s-ghost-label">Restore device defaults</span>
+      <span className="t3s-ghost-label">{label}</span>
     </button>
   );
 });
@@ -61,11 +64,11 @@ const NAV_ICONS: Record<PageId, LucideIcon> = {
   marketplace: Store, addons: Puzzle, services: Cloud, advanced: Settings2, about: Info,
 };
 
-const GROUPS: { heading?: string; pages: PageId[] }[] = [
+const GROUPS: { headingKey?: PlainKey; pages: PageId[] }[] = [
   { pages: ["playback", "subtitles", "appearance", "browsing", "anime", "notifications"] },
-  { heading: "Input", pages: ["controls", "controller"] },
-  { heading: "Sources", pages: ["sources", "marketplace", "addons", "services"] },
-  { heading: "System", pages: ["advanced", "about"] },
+  { headingKey: "settings.group.input", pages: ["controls", "controller"] },
+  { headingKey: "settings.section.sources", pages: ["sources", "marketplace", "addons", "services"] },
+  { headingKey: "settings.group.system", pages: ["advanced", "about"] },
 ];
 
 export type SettingsHead = { label: string; back: () => void };
@@ -75,6 +78,7 @@ export function SettingsOverlay(props: { embedded?: boolean; onExit?: () => void
 }
 
 function DesktopSettingsOverlay({ embedded = false, onExit, onHead }: { embedded?: boolean; onExit?: () => void; onHead?: (head: SettingsHead) => void } = {}) {
+  const t = useT();
   const { open, page: requested, settingId } = useSettingsOverlay();
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
@@ -118,7 +122,7 @@ function DesktopSettingsOverlay({ embedded = false, onExit, onHead }: { embedded
     >
       <Dialog.Portal>
         <Dialog.Backdrop className="t3s-backdrop" data-t3="" style={exitStyle} />
-        <Dialog.Popup ref={popup} initialFocus={popup} tabIndex={-1} className="t3s" data-t3="" style={exitStyle} aria-label="Settings" onKeyDown={handleRootKeyDown}>
+        <Dialog.Popup ref={popup} initialFocus={popup} tabIndex={-1} className="t3s" data-t3="" style={exitStyle} aria-label={t("settings.title")} onKeyDown={handleRootKeyDown}>
           <DropdownLook.Provider value="t3">
             <DesktopSettingsContent
               embedded={false}
@@ -137,12 +141,12 @@ function DesktopSettingsOverlay({ embedded = false, onExit, onHead }: { embedded
               <AlertDialog.Backdrop className="t3s-alert-backdrop" forceRender />
               <AlertDialog.Popup className="t3s-alert" data-t3="">
                 <div className="t3s-alert-head">
-                  <AlertDialog.Title className="t3s-alert-title">Restore device defaults?</AlertDialog.Title>
-                  <AlertDialog.Description className="t3s-alert-desc">Resets playback, layout, downloads and sounds saved on this device. Your library and add-ons stay as they are.</AlertDialog.Description>
+                  <AlertDialog.Title className="t3s-alert-title">{t("settings.shell.restorePrompt")}</AlertDialog.Title>
+                  <AlertDialog.Description className="t3s-alert-desc">{t("settings.shell.restoreDesc")}</AlertDialog.Description>
                 </div>
                 <div className="t3s-alert-foot">
-                  <AlertDialog.Close className="btn">Cancel</AlertDialog.Close>
-                  <button type="button" className="btn btn-destructive" onClick={() => { resetPrefs(); setResetTray(false); }}>Restore defaults</button>
+                  <AlertDialog.Close className="btn">{t("common.cancel")}</AlertDialog.Close>
+                  <button type="button" className="btn btn-destructive" onClick={() => { resetPrefs(); setResetTray(false); }}>{t("settings.shell.restoreConfirm")}</button>
                 </div>
               </AlertDialog.Popup>
             </AlertDialog.Portal>
@@ -160,6 +164,7 @@ function DesktopSettingsContent({
   onExit?: () => void; onHead?: (head: SettingsHead) => void; onOpenReset: () => void;
   rootKeyRef: RefObject<((e: ReactKeyboardEvent<HTMLElement>) => void) | null>;
 }) {
+  const t = useT();
   const { touch } = useFormFactor();
   const appearance = useAppliedScheme();
   const [selected, setSelected] = useState(0);
@@ -219,13 +224,13 @@ function DesktopSettingsContent({
   rootKeyRef.current = onRootKeyDown;
   const body = (
     <>
-      <nav className="t3s-sidebar" aria-label="Settings pages">
+      <nav className="t3s-sidebar" aria-label={t("settings.shell.pagesAria")}>
         <div className="t3s-nav-scroll">
           <div className="t3s-search">
             <SearchIcon size={16} aria-hidden />
             <input
               ref={searchInput} className="t3s-search-input" type="text" value={s.query} onChange={(e) => s.setQuery(e.target.value)}
-              placeholder="Search" aria-label="Search settings" role="combobox" aria-autocomplete="list"
+              placeholder={t("common.search")} aria-label={t("settings.searchPlaceholder")} role="combobox" aria-autocomplete="list"
               aria-expanded={s.searching && s.results.length > 0} aria-controls={s.searching && s.results.length ? "t3s-results" : undefined}
               aria-activedescendant={s.searching && s.results.length ? `t3s-result-${selected}` : undefined}
               onKeyDown={(e) => {
@@ -236,7 +241,7 @@ function DesktopSettingsContent({
               }}
             />
             {s.searching ? (
-              <button type="button" className="t3s-search-clear" aria-label="Clear settings search" onClick={() => { s.setQuery(""); searchInput.current?.focus(); }}><X size={12} aria-hidden /></button>
+              <button type="button" className="t3s-search-clear" aria-label={t("settings.shell.clearSearch")} onClick={() => { s.setQuery(""); searchInput.current?.focus(); }}><X size={12} aria-hidden /></button>
             ) : (
               <kbd className="t3s-kbd">/</kbd>
             )}
@@ -245,7 +250,7 @@ function DesktopSettingsContent({
           <div className="t3s-groups">
             {s.searching ? (
               s.results.length ? (
-                <div className="t3s-results" id="t3s-results" role="listbox" aria-label="Settings search results" ref={resultsList}>
+                <div className="t3s-results" id="t3s-results" role="listbox" aria-label={t("settings.shell.resultsAria")} ref={resultsList}>
                   {s.results.map((entry, i) => {
                     const p = s.pageOf(entry.page);
                     const sec = sectionOf(entry.page, entry.id);
@@ -262,16 +267,17 @@ function DesktopSettingsContent({
                   })}
                 </div>
               ) : (
-                <p className="t3s-empty" role="status">No settings found</p>
+                <p className="t3s-empty" role="status">{t("settings.shell.noResults")}</p>
               )
             ) : (
               GROUPS.map((g, i) => {
                 const items = s.pages.filter((p) => g.pages.includes(p.id));
                 if (!items.length) return null;
+                const heading = g.headingKey ? t(g.headingKey) : undefined;
                 return (
-                  <div className="t3s-group" key={g.heading ?? i}>
-                    {g.heading && <h3 className="t3s-group-heading" id={`t3s-group-${i}`}>{g.heading}</h3>}
-                    <div className="t3s-group-items" role="group" aria-labelledby={g.heading ? `t3s-group-${i}` : undefined}>
+                  <div className="t3s-group" key={g.headingKey ?? i}>
+                    {heading && <h3 className="t3s-group-heading" id={`t3s-group-${i}`}>{heading}</h3>}
+                    <div className="t3s-group-items" role="group" aria-labelledby={heading ? `t3s-group-${i}` : undefined}>
                       {items.map((p) => <NavItem key={p.id} page={p} active={p.id === s.page} onSelect={go} />)}
                     </div>
                   </div>
@@ -291,8 +297,8 @@ function DesktopSettingsContent({
         {s.account.enabled && (
           <div className="t3s-sidebar-foot">
             {s.account.status === "guest" ? (
-              <button className="t3s-nav-item" aria-label="Sign in to sync" title="Sign in to sync" onClick={s.account.showSignIn}>
-                <SignOut size={16} strokeWidth={2} style={{ transform: "scaleX(-1)" }} /><span>Sign in to sync</span>
+              <button className="t3s-nav-item" aria-label={t("settings.shell.signInSync")} title={t("settings.shell.signInSync")} onClick={s.account.showSignIn}>
+                <SignOut size={16} strokeWidth={2} style={{ transform: "scaleX(-1)" }} /><span>{t("settings.shell.signInSync")}</span>
               </button>
             ) : s.account.profile ? (
               <button className="t3s-nav-item t3s-profile-item" data-active={s.page === "account"} aria-current={s.page === "account" ? "page" : undefined} title={s.account.profile.name} onClick={() => go("account")}>
@@ -307,13 +313,13 @@ function DesktopSettingsContent({
         {!embedded && (
           <header className="t3s-header">
             <Dialog.Title className="t3s-crumbs">
-              <span className="t3s-crumb-root">Settings</span><span className="t3s-crumb-sep" aria-hidden>/</span>
+              <span className="t3s-crumb-root">{t("settings.title")}</span><span className="t3s-crumb-sep" aria-hidden>/</span>
               <span className="t3s-crumb-page">{s.current.label}</span>
             </Dialog.Title>
             <div className="t3s-header-actions">
               <DesktopRestoreButton onOpen={onOpenReset} />
-              <Tip content="Close" shortcut="Esc" side="bottom">
-                <Dialog.Close className="t3s-round" aria-label="Close settings"><X size={16} aria-hidden /></Dialog.Close>
+              <Tip content={t("common.close")} shortcut="Esc" side="bottom">
+                <Dialog.Close className="t3s-round" aria-label={t("settings.shell.closeSettings")}><X size={16} aria-hidden /></Dialog.Close>
               </Tip>
             </div>
           </header>
@@ -341,6 +347,7 @@ const NavItem = memo(function NavItem({
   active: boolean;
   onSelect: (id: PageId) => void;
 }) {
+  useT();
   const Icon = NAV_ICONS[page.id];
   const warm = () => preloadSettingsPage(page.id);
   return (

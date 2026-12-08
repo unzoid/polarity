@@ -29,9 +29,21 @@ struct RootView: View {
     @EnvironmentObject private var account: Account
 
     var body: some View {
+        let l10n = PolarL10n.shared
+        let resolvedCode = l10n.settingCode == library.settings.displayLanguage
+            ? l10n.activeCode
+            : PolarL10n.resolveCode(for: library.settings.displayLanguage)
+        let effectiveLocale = Locale(identifier: resolvedCode)
+        let effectiveDirection: LayoutDirection = PolarInterfaceLanguage.rtlCodes.contains(resolvedCode)
+            ? .rightToLeft
+            : .leftToRight
+
         Group {
             if let problem = library.startProblem {
-                Notice(title: "Polarity can't start", message: problem)
+                Notice(
+                    title: PolarL10n.string("apple_player.tvCannotStart", defaultValue: "Polarity can't start"),
+                    message: problem
+                )
             } else {
                 switch account.state {
                 case .starting:
@@ -61,6 +73,15 @@ struct RootView: View {
                     }
                 }
             }
+        }
+        .environment(\.locale, effectiveLocale)
+        .environment(\.layoutDirection, effectiveDirection)
+        .environment(\.polarL10n, l10n)
+        .onAppear {
+            PolarL10n.shared.apply(settingCode: library.settings.displayLanguage)
+        }
+        .onChange(of: library.settings.displayLanguage) { _, next in
+            PolarL10n.shared.apply(settingCode: next)
         }
         .task { await account.start() }
     }

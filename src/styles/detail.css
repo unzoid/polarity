@@ -102,10 +102,16 @@
   position: absolute; inset: 0;
   background: linear-gradient( to top, color-mix(in srgb, var(--bg) 95%, transparent) 0%, color-mix(in srgb, var(--bg) 80%, transparent) 10%, color-mix(in srgb, var(--bg) 59%, transparent) 21%, color-mix(in srgb, var(--bg) 37%, transparent) 33%, color-mix(in srgb, var(--bg) 18%, transparent) 45%, color-mix(in srgb, var(--bg) 6%, transparent) 57%, transparent 68% ), linear-gradient( to right, color-mix(in srgb, var(--bg) 84%, transparent) 0%, color-mix(in srgb, var(--bg) 68%, transparent) 12%, color-mix(in srgb, var(--bg) 48%, transparent) 25%, color-mix(in srgb, var(--bg) 29%, transparent) 38%, color-mix(in srgb, var(--bg) 13%, transparent) 50%, color-mix(in srgb, var(--bg) 4%, transparent) 60%, transparent 70% );
 }
+:where([dir="rtl"]) .detail-bg-scrim {
+  background: linear-gradient( to top, color-mix(in srgb, var(--bg) 95%, transparent) 0%, color-mix(in srgb, var(--bg) 80%, transparent) 10%, color-mix(in srgb, var(--bg) 59%, transparent) 21%, color-mix(in srgb, var(--bg) 37%, transparent) 33%, color-mix(in srgb, var(--bg) 18%, transparent) 45%, color-mix(in srgb, var(--bg) 6%, transparent) 57%, transparent 68% ), linear-gradient( to left, color-mix(in srgb, var(--bg) 84%, transparent) 0%, color-mix(in srgb, var(--bg) 68%, transparent) 12%, color-mix(in srgb, var(--bg) 48%, transparent) 25%, color-mix(in srgb, var(--bg) 29%, transparent) 38%, color-mix(in srgb, var(--bg) 13%, transparent) 50%, color-mix(in srgb, var(--bg) 4%, transparent) 60%, transparent 70% );
+}
 .detail-top .detail-bg-scrim {
   --melt: 1;
   --m: calc(var(--melt) * 100%);
   background: linear-gradient( to top, color-mix(in srgb, var(--bg) var(--m), transparent) 0%, color-mix(in srgb, var(--bg) calc(var(--m) * 0.972), transparent) 5.2%, color-mix(in srgb, var(--bg) calc(var(--m) * 0.896), transparent) 10.4%, color-mix(in srgb, var(--bg) calc(var(--m) * 0.784), transparent) 15.6%, color-mix(in srgb, var(--bg) calc(var(--m) * 0.648), transparent) 20.8%, color-mix(in srgb, var(--bg) calc(var(--m) * 0.5), transparent) 26%, color-mix(in srgb, var(--bg) calc(var(--m) * 0.352), transparent) 31.2%, color-mix(in srgb, var(--bg) calc(var(--m) * 0.216), transparent) 36.4%, color-mix(in srgb, var(--bg) calc(var(--m) * 0.104), transparent) 41.6%, color-mix(in srgb, var(--bg) calc(var(--m) * 0.028), transparent) 46.8%, transparent 52% ), linear-gradient( to right, color-mix(in srgb, var(--bg) 62%, transparent) 0%, color-mix(in srgb, var(--bg) 52%, transparent) 10%, color-mix(in srgb, var(--bg) 36%, transparent) 20%, color-mix(in srgb, var(--bg) 20%, transparent) 30%, color-mix(in srgb, var(--bg) 8%, transparent) 40%, color-mix(in srgb, var(--bg) 2%, transparent) 48%, transparent 56% );
+}
+:where([dir="rtl"]) .detail-top .detail-bg-scrim {
+  background: linear-gradient( to top, color-mix(in srgb, var(--bg) var(--m), transparent) 0%, color-mix(in srgb, var(--bg) calc(var(--m) * 0.972), transparent) 5.2%, color-mix(in srgb, var(--bg) calc(var(--m) * 0.896), transparent) 10.4%, color-mix(in srgb, var(--bg) calc(var(--m) * 0.784), transparent) 15.6%, color-mix(in srgb, var(--bg) calc(var(--m) * 0.648), transparent) 20.8%, color-mix(in srgb, var(--bg) calc(var(--m) * 0.5), transparent) 26%, color-mix(in srgb, var(--bg) calc(var(--m) * 0.352), transparent) 31.2%, color-mix(in srgb, var(--bg) calc(var(--m) * 0.216), transparent) 36.4%, color-mix(in srgb, var(--bg) calc(var(--m) * 0.104), transparent) 41.6%, color-mix(in srgb, var(--bg) calc(var(--m) * 0.028), transparent) 46.8%, transparent 52% ), linear-gradient( to left, color-mix(in srgb, var(--bg) 62%, transparent) 0%, color-mix(in srgb, var(--bg) 52%, transparent) 10%, color-mix(in srgb, var(--bg) 36%, transparent) 20%, color-mix(in srgb, var(--bg) 20%, transparent) 30%, color-mix(in srgb, var(--bg) 8%, transparent) 40%, color-mix(in srgb, var(--bg) 2%, transparent) 48%, transparent 56% );
 }
 :root[data-scheme="light"] .detail-top .detail-bg-scrim { --melt: 0.84; }
 .detail-fold {
@@ -120,7 +126,8 @@
   position: relative;
   min-height: calc(100dvh + 1rem);
   display: flex; align-items: flex-end; justify-content: space-between; gap: 2rem;
-  padding: calc(var(--nav-h) + 4rem) var(--gutter) 11rem var(--content-start);
+  padding-block: calc(var(--nav-h) + 4rem) 11rem;
+  padding-inline: var(--content-start) var(--gutter);
 }
 .detail[data-type="movie"] .detail-hero { min-height: calc(100dvh - 3rem); padding-bottom: 9rem; }
 .btn.detail-trailer-btn {
@@ -160,6 +167,7 @@
   margin-bottom: 0.75rem;
   filter: drop-shadow(0 2px 18px var(--scrim-1));
 }
+:where([dir="rtl"]) .detail-logo { object-position: right bottom; }
 .detail-title {
   margin: 0 0 0.25rem;
   display: -webkit-box;
@@ -189,7 +197,7 @@
 .rating-ring {
   position: relative;
   display: inline-grid; place-items: center; flex: none;
-  margin-right: 0.25rem;
+  margin-inline-end: 0.25rem;
 }
 .rating-link {
   display: inline-flex; flex: none;
@@ -234,13 +242,15 @@
   display: flex; align-items: center; gap: 0.75rem;
   min-width: 0;
   overflow: hidden;
-  padding: 4px 4px 4px 0.75rem; margin: -4px -4px -4px 0;
+  padding-block: 4px; padding-inline: 0.75rem 4px;
+  margin-block: -4px; margin-inline: 0 -4px;
 }
 .detail-more-item {
   display: inline-flex; flex: none; gap: 0.75rem;
   opacity: 0;
   transform: translateX(-8px) scale(0.92); transition: opacity 120ms var(--ease-out), transform 120ms var(--ease-out);
 }
+:root[dir="rtl"] .detail-more:not([data-open]) .detail-more-item { transform: translateX(8px) scale(0.92); }
 .detail-more[data-open] .detail-more-item {
   opacity: 1;
   transform: none;
@@ -289,7 +299,8 @@
 .seasons { position: relative; padding-bottom: 2rem; }
 .seasons-bar {
   display: flex; align-items: center; gap: 1rem;
-  padding: 0 var(--gutter) 1.25rem var(--content-start);
+  padding-block: 0 1.25rem;
+  padding-inline: var(--content-start) var(--gutter);
   & > .segmented {
     background: transparent;
     -webkit-backdrop-filter: none; backdrop-filter: none; box-shadow: none;
@@ -320,11 +331,14 @@
     transform-origin: left; transition: transform var(--dur-base) var(--ease-out);
   }
 }
+:root[dir="rtl"] .batch-download-bar > span { transform-origin: right; }
 .batch-download[data-state="paused"] .batch-download-bar > span { background: var(--text-3); }
 .seasons-picker::-webkit-scrollbar, .seasons-tabs::-webkit-scrollbar { display: none; }
 .seasons-tabs {
   overflow-x: auto; scrollbar-width: none;
-  padding: 4px var(--gutter) 4px var(--content-start); margin-bottom: 0.75rem;
+  padding-block: 4px;
+  padding-inline: var(--content-start) var(--gutter);
+  margin-bottom: 0.75rem;
   & > .segmented { width: max-content; }
   &:has(.seasons-loading) { display: flex; align-items: center; gap: 1rem; }
 }
@@ -356,7 +370,7 @@
   & .card-img { filter: brightness(0.45) saturate(0.7); }
 }
 .episode-runtime {
-  position: absolute; left: 12px; bottom: 10px;
+  position: absolute; inset-inline-start: 12px; bottom: 10px;
   display: inline-flex; align-items: center; gap: 0.3125rem;
   font-weight: 600;
   text-shadow: 0 1px 6px var(--scrim-2);
@@ -380,14 +394,14 @@
   transition: opacity var(--dur-fast) var(--ease-std), transform var(--dur-fast) var(--ease-out);
 }
 .episode-watched {
-  position: absolute; top: 10px; left: 10px;
+  position: absolute; top: 10px; inset-inline-start: 10px;
   width: 22px; height: 22px;
   border-radius: var(--r-pill);
   display: grid; place-items: center;
   background: var(--pill-light); color: var(--text-on-light);
 }
 .episode-tag {
-  position: absolute; top: 10px; left: 10px;
+  position: absolute; top: 10px; inset-inline-start: 10px;
   max-width: calc(100% - 96px);
   white-space: nowrap;
   overflow: hidden;
@@ -398,7 +412,7 @@
   font-weight: 700; letter-spacing: 0.02em;
 }
 .episode-watched[data-animate="true"] { animation: icon-swap 200ms var(--ease-out); }
-.episode-watched ~ .episode-tag { left: 40px; max-width: calc(100% - 126px); }
+.episode-watched ~ .episode-tag { inset-inline-start: 40px; max-width: calc(100% - 126px); }
 .episode-card:has(.download-reveal) {
   & .episode-tag { max-width: calc(100% - 134px); }
   & .episode-watched ~ .episode-tag { max-width: calc(100% - 164px); }
@@ -414,7 +428,7 @@
   text-overflow: ellipsis;
 }
 .episode-card-overview { margin: 0; color: var(--text-2); -webkit-line-clamp: 3; }
-.episode-rating { margin-left: 0.5rem; }
+.episode-rating { margin-inline-start: 0.5rem; }
 .episode-card .btn.btn-icon:is(.episode-sources, .episode-download) {
   position: absolute; z-index: 2;
   width: 32px; height: 32px;
@@ -433,19 +447,19 @@
     border-radius: 50%;
   }
 }
-.episode-sources { top: 10px; right: 10px; }
-.episode-download { top: 10px; right: 48px; }
+.episode-sources { top: 10px; inset-inline-end: 10px; }
+.episode-download { top: 10px; inset-inline-end: 48px; }
 .episode-card .btn.btn-icon:is(.episode-sources, .episode-download):active { background: rgb(0 0 0 / 0.7); }
-.episode-card[data-layout="list"] .episode-download { top: 50%; right: calc(0.75rem + 38px); margin-top: -16px; }
-.episode-card .btn.btn-icon.episode-download.download-reveal { right: 86px; }
-.episode-card[data-layout="list"] .btn.btn-icon.episode-download.download-reveal { right: calc(0.75rem + 76px); }
-.episode-card[data-layout="list"]:has(.download-reveal) .episode-card-main { padding-right: 9rem; }
+.episode-card[data-layout="list"] .episode-download { top: 50%; inset-inline-end: calc(0.75rem + 38px); margin-top: -16px; }
+.episode-card .btn.btn-icon.episode-download.download-reveal { inset-inline-end: 86px; }
+.episode-card[data-layout="list"] .btn.btn-icon.episode-download.download-reveal { inset-inline-end: calc(0.75rem + 76px); }
+.episode-card[data-layout="list"]:has(.download-reveal) .episode-card-main { padding-inline-end: 9rem; }
 .episode-card .btn.btn-icon.episode-download.confirm-delete[data-armed] {
   color: var(--danger); background: rgb(0 0 0 / 0.72);
   box-shadow: inset 0 0 0 1px rgb(255 107 94 / 0.6);
 }
 .download-ring-fill { transition: stroke-dashoffset 1s linear; }
-.episode-list { display: flex; flex-direction: column; padding: 0.5rem var(--gutter) 0 var(--content-start); }
+.episode-list { display: flex; flex-direction: column; padding-block: 0.5rem 0; padding-inline: var(--content-start) var(--gutter); }
 .episode-card[data-layout="list"] {
   border-bottom: 1px solid var(--hairline);
   &:last-child { border-bottom: none; }
@@ -455,7 +469,7 @@
   display: grid; grid-template-columns: 2.5rem clamp(10rem, 14vw, 15rem) minmax(0, 1fr);
   grid-template-areas: "num still text";
   align-items: center; gap: 1.25rem;
-  padding: 0.75rem 4rem 0.75rem 0.25rem;
+  padding-block: 0.75rem; padding-inline: 0.25rem 4rem;
   border-radius: var(--r-lg);
   transition: background-color var(--dur-fast) var(--ease-std);
 }
@@ -472,7 +486,7 @@
 }
 .episode-card[data-layout="list"] {
   & .episode-card-title { font-size: var(--fs-lg); }
-  & .episode-runtime { left: 8px; bottom: 6px; font-size: var(--fs-xs); }
+  & .episode-runtime { inset-inline-start: 8px; bottom: 6px; font-size: var(--fs-xs); }
   & .progress-track { inset-inline: 8px; bottom: 5px; height: 3px; }
   & .card-frame:has(.progress-track) .episode-runtime { bottom: 13px; }
 }
@@ -484,7 +498,7 @@
 }
 .episode-card[data-layout="list"] {
   & .episode-card-overview { -webkit-line-clamp: 2; }
-  & .episode-sources { top: 50%; right: 0.75rem; margin-top: -16px; }
+  & .episode-sources { top: 50%; inset-inline-end: 0.75rem; margin-top: -16px; }
   & .episode-card-main:focus-visible {
     outline: 2px solid var(--text); outline-offset: -2px;
     & .card-frame { transform: none; outline: none; }
@@ -495,7 +509,8 @@
 /* --- Movie "About" */
 .about {
   position: relative;
-  padding: 1rem var(--gutter) 2rem var(--content-start);
+  padding-block: 1rem 2rem;
+  padding-inline: var(--content-start) var(--gutter);
   & h2 { margin: 0 0 1rem; }
 }
 .backdrop-trailer {
@@ -563,7 +578,7 @@
     grid-template-columns: 8.5rem minmax(0, 1fr);
     grid-template-areas: "still num" "still text";
     align-items: start; gap: 0.125rem 0.75rem;
-    padding-right: 3.25rem;
+    padding-inline-end: 3.25rem;
   }
   .episode-number { justify-self: start; font-size: var(--fs-base); }
 }
@@ -701,7 +716,7 @@
   .seasons-bar { flex-wrap: wrap; row-gap: 0.75rem; }
   .seasons-bar > .seasons-tabs, .anime-seasons-bar > .seasons-picker { flex: 1 0 100%; }
   .seasons-bar:not(.anime-seasons-bar) > .seasons-picker { flex: 0 1 auto; }
-  .seasons-bar > .segmented { margin-left: auto; }
+  .seasons-bar > .segmented { margin-inline-start: auto; }
   .anime-seasons-bar > .anime-episodes-tools { flex: 1 1 100%; justify-content: flex-end; }
   .seasons-tabs:has(> :is(.batch-download, .batch-download-start)) { display: flex; align-items: center; gap: 0.75rem; }
   .seasons-tabs > :is(.batch-download, .batch-download-start) { flex: none; }
@@ -714,7 +729,7 @@
     }
   }
   .episode-card[data-layout="list"] .episode-card-main, .episode-card[data-layout="list"]:has(.download-reveal) .episode-card-main {
-    padding-right: 0.25rem;
+    padding-inline-end: 0.25rem;
   }
   .episode-card[data-layout="list"] {
     & .btn.btn-icon:is(.episode-sources, .episode-download) {
@@ -763,7 +778,7 @@
 }
 .extras, .detail-shelf { position: relative; padding: 0 0 1.25rem; }
 .extra-play {
-  position: absolute; left: 10px; bottom: 10px;
+  position: absolute; inset-inline-start: 10px; bottom: 10px;
   width: 34px; height: 34px;
   padding-left: 2px;
   border-radius: var(--r-pill);
@@ -822,3 +837,4 @@
   .episode-still-play { transform: none; transition: none; }
   .person-open:hover .person-photo, .extras .card:hover .extra-play { transform: none; }
 }
+:root[dir="rtl"] :is(.rating-ring-value, .episode-tag, .format-badge, .format-badge[data-long]) { letter-spacing: 0; }

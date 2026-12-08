@@ -1,16 +1,19 @@
 import "./watchStats.css";
 import { useQueries } from "@tanstack/react-query";
-import { Fragment, memo, useMemo, useRef, useState } from "react";
+import { Fragment, memo, useMemo, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Img } from "../components/Img";
 import { Tip } from "../components/ui/Tooltip";
 import { api } from "../lib/api";
 import { formatBytes } from "../lib/format";
 import type { Download } from "../lib/library/downloads";
-import { computeWatchStats, formatWatchDuration, type HeatmapDay, type TopShow, type WatchStats } from "../lib/library/watchStats";
+import {
+  computeWatchStats, formatWatchDuration, type Daypart, type MovieHabits, type MovieRun, type ShowHabits, type TopShow,
+  type WaitingItem, type WatchRhythm, type WatchStats,
+} from "../lib/library/watchStats";
 import { keys } from "../lib/net/queryKeys";
 import { createStore } from "../lib/store";
-import type { LibraryItem, Progress } from "../lib/types";
+import type { ContentType, LibraryItem, Progress } from "../lib/types";
 import { cardArtUrl, useLayer } from "../lib/ui";
 import { IconChevronRight, IconClose, IconDownload } from "../phone/icons";
 
@@ -95,115 +98,279 @@ export const WatchStatsStrip = memo(function WatchStatsStrip({
   );
 });
 
-function dayReadout(day: HeatmapDay): string {
-  if (day.count === 0) return `${day.label} · Nothing watched`;
-  const items = plural(day.count, "item");
-  return day.seconds >= 60 ? `${day.label} · ${items} · ${formatWatchDuration(day.seconds)}` : `${day.label} · ${items}`;
+/** What a row or poster in Watch Insights opens. */
+export interface InsightsTitle { id: string; type: ContentType; name: string; poster?: string; background?: string }
+
+const DAY = 86_400_000;
+const WEEKDAY = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+/** Monday first, so the weekend sits together at the bottom. */
+const ROWS = [1, 2, 3, 4, 5, 6, 0];
+const DAYPART: Record<Daypart, { when: string; hours: number[] }> = {
+  late: { when: "after 9pm", hours: [21, 22, 23, 0, 1, 2, 3, 4] },
+  evening: { when: "between 5 and 9pm", hours: [17, 18, 19, 20] },
+  afternoon: { when: "between noon and 5pm", hours: [12, 13, 14, 15, 16] },
+  morning: { when: "between 5am and noon", hours: [5, 6, 7, 8, 9, 10, 11] },
+};
+
+const dayFmt = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" });
+const dayYearFmt = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric" });
+const weekdayDayFmt = new Intl.DateTimeFormat("en-US", { weekday: "short", month: "short", day: "numeric" });
+const monthFmt = new Intl.DateTimeFormat("en-US", { month: "long" });
+const monthYearFmt = new Intl.DateTimeFormat("en-US", { month: "long", year: "numeric" });
+
+const sameYear = (ms: number) => new Date(ms).getFullYear() === new Date().getFullYear();
+const dateLabel = (ms: number) => (sameYear(ms) ? dayFmt : dayYearFmt).format(ms);
+/** "in August" for anything over two months back, "on Nov 12" for more recent. */
+const addedLabel = (ms: number) => (Date.now() - ms > 60 * DAY ? `in ${(sameYear(ms) ? monthFmt : monthYearFmt).format(ms)}` : `on ${dateLabel(ms)}`);
+const hourLabel = (h: number) => (h % 24 === 0 ? "12am" : h === 12 ? "12pm" : h < 12 ? `${h}am` : `${h - 12}pm`);
+
+function waitedLabel(addedAt: number): string {
+  if (!addedAt) return "";
+  const days = Math.floor((Date.now() - addedAt) / DAY);
+  if (days < 1) return "Today";
+  if (days < 14) return plural(days, "day");
+  if (days < 61) return plural(Math.floor(days / 7), "week");
+  if (days < 365) return plural(Math.floor(days / 30.4), "month");
+  return plural(Math.floor(days / 365), "year");
 }
 
-function streakReadout(stats: WatchStats): string {
-  const parts = [`${stats.activeDaysLast30} of the last 30 days`];
-  if (stats.activeWeeksStreak > 1) parts.push(`${stats.activeWeeksStreak} weeks in a row`);
-  if (stats.currentDayStreak > 0) {
-    const best = stats.longestDayStreak > stats.currentDayStreak ? `, best ${stats.longestDayStreak}` : "";
-    parts.push(`${plural(stats.currentDayStreak, "day")} streak${best}`);
-  }
-  return parts.join(" · ");
+interface Finding { headline?: string; detail?: string }
+
+function rhythmFinding(r: WatchRhythm): (Finding & { band: Daypart }) | null {
+  if (r.totalSeconds < 30 * 60) return null;
+  const [band, share] = (Object.entries(r.dayparts) as [Daypart, number][]).sort((a, b) => b[1] - a[1])[0];
+  const day = r.topWeekday != null && r.activeDays >= 5 && r.topWeekdayShare >= 0.25 ? `${WEEKDAY[r.topWeekday]} has more watch time than any other day` : undefined;
+  return { band, headline: `${Math.round(share * 100)}% of your watching is ${DAYPART[band].when}`, detail: day };
 }
 
-/** Bar height as a share of the strip: square-root scaled so one long night doesn't flatten every other day. */
-function barHeight(day: HeatmapDay, maxSeconds: number): string {
-  if (day.count === 0) return "0%";
-  const share = maxSeconds > 0 && day.seconds > 0 ? Math.sqrt(day.seconds / maxSeconds) : day.level / 4;
-  return `${Math.max(12, Math.round(share * 100))}%`;
+function showsFinding(h: ShowHabits): Finding {
+  const run = h.longestRun && h.longestRun.episodes >= 3 ? h.longestRun : undefined;
+  const runText = run ? `You watched ${run.episodes} episodes of ${run.name} on ${weekdayDayFmt.format(run.at)}, the most of any show in one day` : undefined;
+  if (h.started < 3) return { headline: runText };
+  return { headline: `${h.keptGoing} of the ${h.started} shows you started went past the first episode`, detail: runText };
 }
 
-/** Month names placed where each month starts, kept clear of the strip's ends so they never collide with "Today". */
-function monthMarks(days: readonly HeatmapDay[]): { index: number; label: string }[] {
-  const marks: { index: number; label: string }[] = [];
-  for (let i = 0; i < days.length; i++) {
-    if (days[i].dayOfMonth === 1 && i > 3 && i < days.length - 8) marks.push({ index: i, label: days[i].monthShort });
-  }
-  return marks;
-}
-
-function Lead({ stats }: { stats: WatchStats }) {
-  const done = [
-    stats.moviesCompleted > 0 && <b key="m">{plural(stats.moviesCompleted, "movie")}</b>,
-    stats.episodesCompleted > 0 && <b key="e">{plural(stats.episodesCompleted, "episode")}</b>,
+function moviesFinding(m: MovieHabits): Finding | null {
+  const total = m.movies.length;
+  if (total < 2) return null;
+  const stop = formatWatchDuration(m.medianStopSeconds);
+  const parts = [
+    m.stopped === 1 && `1 stopped partway, at ${stop}`,
+    m.stopped > 1 && `${m.stopped} stopped partway, at a median of ${stop}`,
+    m.watching > 0 && `${m.watching} still in progress`,
   ].filter(Boolean);
-  const { moviePct, seriesPct, movieSeconds, seriesSeconds } = stats.movieVsSeriesSplit;
+  return { headline: `You finished ${m.finished} of ${total} movies`, detail: parts.join(" · ") || undefined };
+}
+
+function listFinding(waiting: readonly WaitingItem[], savedCount: number): Finding | null {
+  if (savedCount === 0) return null;
+  if (waiting.length === 0) return { headline: "You've started every title on My List" };
+  const oldest = waiting[0];
+  return {
+    headline: waiting.length === savedCount
+      ? `You haven't started ${savedCount === 1 ? "the title" : `any of the ${savedCount} titles`} on My List`
+      : `You haven't started ${waiting.length} of the ${savedCount} titles on My List`,
+    detail: oldest.addedAt && Date.now() - oldest.addedAt >= 14 * DAY ? `The oldest, ${oldest.name}, was added ${addedLabel(oldest.addedAt)}` : undefined,
+  };
+}
+
+/** Index of the hovered `[data-index]` child, for charts that read out what's under the pointer. */
+function useHoverIndex() {
+  const [hover, setHover] = useState<number | null>(null);
+  const bind = {
+    onPointerOver: (e: PointerEvent) => {
+      const i = Number((e.target as HTMLElement).closest<HTMLElement>("[data-index]")?.dataset.index);
+      setHover(Number.isInteger(i) ? i : null);
+    },
+    onPointerLeave: () => setHover(null),
+  };
+  return [hover, bind] as const;
+}
+
+function Section({ label, meta, finding, children }: { label: string; meta?: ReactNode; finding?: Finding | null; children?: ReactNode }) {
   return (
-    <p className="dk-ws-lead">
-      {done.length > 0 ? (
-        <>
-          {stats.totalSeconds > 0 ? "spent on" : "including"} {done.length === 2 ? <>{done[0]} and {done[1]}</> : done[0]}
-          {stats.episodesCompleted > 0 && stats.showsStarted > 0 && <> across <b>{plural(stats.showsStarted, "show")}</b></>}.
-        </>
-      ) : (
-        <>in progress, nothing finished yet.</>
-      )}
-      {movieSeconds + seriesSeconds > 0 && moviePct > 0 && seriesPct > 0 && (
-        <> That&rsquo;s <b>{moviePct}%</b> movies and <b>{seriesPct}%</b> series.</>
-      )}
-      {stats.savedCount > 0 && (
-        <>
-          {" "}<b>{stats.savedCount.toLocaleString()}</b> on My List,{" "}
-          {stats.backlogCount > 0 ? <><b>{stats.backlogCount.toLocaleString()}</b> not started.</> : <>all watched.</>}
-        </>
-      )}
-    </p>
+    <section className="dk-ws-section" aria-label={label}>
+      <div className="dk-ws-label">
+        <h3>{label}</h3>
+        {meta && <span className="dk-ws-readout tabular">{meta}</span>}
+      </div>
+      {finding?.headline && <p className="dk-ws-headline">{finding.headline}</p>}
+      {finding?.detail && <p className="dk-ws-detail">{finding.detail}</p>}
+      {children}
+    </section>
   );
 }
 
-function ActivityStrip({ stats }: { stats: WatchStats }) {
-  const [hover, setHover] = useState<number | null>(null);
-  const days = stats.heatmap;
-  const maxSeconds = useMemo(() => days.reduce((m, d) => Math.max(m, d.seconds), 0), [days]);
-  const marks = useMemo(() => monthMarks(days), [days]);
-  const hovered = hover == null ? undefined : days[hover];
+function Hero({ stats }: { stats: WatchStats }) {
+  const [hover, bind] = useHoverIndex();
+  const { weeks, averageWeekSeconds: avg } = stats;
+  const last = weeks.length - 1;
+  const top = Math.max(avg, ...weeks.map((w) => w.seconds)) || 1;
+  const hovered = hover == null ? undefined : weeks[hover];
+  const thisWeek = weeks[last]?.seconds ?? 0;
+  const readout = hovered
+    ? `${hover === last ? "Last 7 days" : hovered.label} · ${hovered.seconds > 0 ? formatWatchDuration(hovered.seconds) : "Nothing watched"}`
+    : `${thisWeek > 0 ? `${formatWatchDuration(thisWeek)} in the last 7 days` : "Nothing in the last 7 days"}${avg > 0 ? ` · average ${formatWatchDuration(avg)}` : ""}`;
   return (
-    <section className="dk-ws-section" aria-label="Last 12 weeks">
-      <div className="dk-ws-section-head">
-        <h3 className="dk-ws-section-title">Last 12 weeks</h3>
-        <span className="dk-ws-readout tabular">{hovered ? dayReadout(hovered) : streakReadout(stats)}</span>
-      </div>
-      <div
-        className="dk-ws-bars"
-        role="img"
-        aria-label={`Daily watch time for the last 12 weeks. ${streakReadout(stats)}.`}
-        onPointerOver={(e) => {
-          const i = Number((e.target as HTMLElement).closest<HTMLElement>("[data-index]")?.dataset.index);
-          if (Number.isInteger(i)) setHover(i);
-        }}
-        onPointerLeave={() => setHover(null)}
-      >
-        {days.map((day, i) => (
-          <span key={day.dateKey} className="dk-ws-cell" data-index={i} data-active={day.count > 0 || undefined} data-hover={hover === i || undefined}>
-            <i style={{ height: barHeight(day, maxSeconds) }} />
-          </span>
-        ))}
-      </div>
-      <div className="dk-ws-axis" aria-hidden>
-        {marks.map((m) => (
-          <span key={m.index} style={{ left: `${(m.index / days.length) * 100}%` }}>{m.label}</span>
-        ))}
-        <span className="dk-ws-axis-today">Today</span>
+    <section className="dk-ws-hero" aria-label="Summary">
+      <strong className="dk-ws-total tabular">
+        {stats.totalSeconds > 0 ? formatWatchDuration(stats.totalSeconds) : plural(stats.trackedEntries, "title")}
+      </strong>
+      <p className="dk-ws-pace">
+        {stats.totalSeconds > 0 ? "watched" : "started"}
+        {stats.firstWatchedAt > 0 ? <> since {dateLabel(stats.firstWatchedAt)}</> : " on this device"}
+        {avg > 0 && <>, about <b>{formatWatchDuration(avg)}</b> a week</>}
+      </p>
+      <div className="dk-ws-trend">
+        <div className="dk-ws-label">
+          <h3>Last 12 weeks</h3>
+          <span className="dk-ws-readout tabular">{readout}</span>
+        </div>
+        <div className="dk-ws-weeks" role="img" aria-label={`Watch time per week for the last 12 weeks. ${readout}.`} {...bind}>
+          {weeks.map((w, i) => (
+            <span
+              key={w.startKey}
+              className="dk-ws-week"
+              data-index={i}
+              data-on={w.seconds > 0 || undefined}
+              data-current={i === last || undefined}
+              data-hover={hover === i || undefined}
+              style={{ "--h": w.seconds > 0 ? `${Math.max(4, (w.seconds / top) * 100)}%` : "0%" } as CSSProperties}
+            >
+              <i />
+            </span>
+          ))}
+          {avg > 0 && <span className="dk-ws-avg" style={{ bottom: `${(avg / top) * 100}%` }} aria-hidden />}
+        </div>
+        <div className="dk-ws-axis" aria-hidden>
+          <span>{weeks[0]?.label}</span>
+          <span>Last 7 days</span>
+        </div>
       </div>
     </section>
   );
 }
 
-function showSubtitle(show: TopShow): string {
-  const parts: string[] = [];
-  if (show.episodes > 0) parts.push(plural(show.episodes, "episode"));
-  else parts.push("In progress");
-  if (show.seconds > 0) parts.push(formatWatchDuration(show.seconds));
-  return parts.join(" · ");
+function RhythmChart({ rhythm, band, onHover }: { rhythm: WatchRhythm; band: Daypart; onHover: (text: string | null) => void }) {
+  const max = Math.max(...rhythm.grid.flat()) || 1;
+  const inBand = new Set(DAYPART[band].hours);
+  const [hover, bind] = useHoverIndex();
+  return (
+    <div
+      className="dk-ws-rhythm"
+      role="img"
+      aria-label="Time watched by weekday and hour"
+      onPointerOver={(e) => {
+        bind.onPointerOver(e);
+        const i = Number((e.target as HTMLElement).closest<HTMLElement>("[data-index]")?.dataset.index);
+        if (!Number.isInteger(i)) return onHover(null);
+        const d = Math.floor(i / 24), h = i % 24, v = rhythm.grid[d][h];
+        onHover(`${WEEKDAY[d]}s, ${hourLabel(h)}–${hourLabel(h + 1)} · ${v >= 60 ? formatWatchDuration(v) : "Nothing"}`);
+      }}
+      onPointerLeave={() => { bind.onPointerLeave(); onHover(null); }}
+    >
+      {ROWS.map((d) => (
+        <Fragment key={d}>
+          <span className="dk-ws-rhythm-day">{WEEKDAY[d].slice(0, 3)}</span>
+          {rhythm.grid[d].map((v, h) => {
+            const i = d * 24 + h;
+            return (
+              <span
+                key={h}
+                className="dk-ws-rc"
+                data-index={i}
+                data-band={inBand.has(h) || undefined}
+                data-on={v >= 60 || undefined}
+                data-hover={hover === i || undefined}
+                style={v >= 60 ? ({ "--s": Math.max(0.2, Math.sqrt(v / max)).toFixed(3) } as CSSProperties) : undefined}
+              >
+                <i />
+              </span>
+            );
+          })}
+        </Fragment>
+      ))}
+      <span />
+      {[0, 6, 12, 18].map((h) => (
+        <span key={h} className="dk-ws-rhythm-hour" style={{ gridColumn: `${h + 2} / span 6` }}>{hourLabel(h)}</span>
+      ))}
+    </div>
+  );
+}
+
+function showLine(show: TopShow): string {
+  const at = show.lastSeason != null && show.lastEpisode != null ? `S${show.lastSeason} E${show.lastEpisode}` : "";
+  const count = plural(Math.max(1, show.episodesWatched), "episode");
+  return at ? `${at} · ${count}` : count;
+}
+
+/** Each movie as a bead on its runtime: where it was left, so the habit shows at a glance. */
+function StopStrip({ movies, onHover }: { movies: readonly MovieRun[]; onHover: (text: string | null) => void }) {
+  const [hover, bind] = useHoverIndex();
+  const placed = useMemo(() => {
+    const rows: number[] = [];
+    return movies
+      .slice(0, 40)
+      .map((m) => ({ m, x: m.state === "finished" ? 1 : Math.min(1, Math.max(0, m.fraction)) }))
+      .sort((a, b) => a.x - b.x)
+      .map((p) => {
+        let row = rows.findIndex((lastX) => p.x - lastX >= 0.024);
+        if (row < 0) row = rows.length < 4 ? rows.length : rows.indexOf(Math.min(...rows));
+        rows[row] = p.x;
+        return { ...p, row };
+      });
+  }, [movies]);
+  const rowCount = Math.max(1, ...placed.map((p) => p.row + 1));
+  const states = new Set(placed.map((p) => p.m.state));
+  const text = (m: MovieRun) =>
+    m.state === "finished" ? `${m.name} · finished`
+    : `${m.name} · ${m.state === "watching" ? "at" : "stopped at"} ${formatWatchDuration(m.position)}${m.duration > 1 ? ` of ${formatWatchDuration(m.duration)}` : ""}`;
+  return (
+    <>
+      <div
+        className="dk-ws-stops"
+        role="img"
+        aria-label="Where each movie was left, from start to end"
+        style={{ "--rows": rowCount } as CSSProperties}
+        onPointerOver={(e) => {
+          bind.onPointerOver(e);
+          const i = Number((e.target as HTMLElement).closest<HTMLElement>("[data-index]")?.dataset.index);
+          onHover(Number.isInteger(i) ? text(placed[i].m) : null);
+        }}
+        onPointerLeave={() => { bind.onPointerLeave(); onHover(null); }}
+      >
+        {placed.map((p, i) => (
+          <span
+            key={p.m.metaId}
+            className="dk-ws-stop"
+            data-index={i}
+            data-state={p.m.state}
+            data-hover={hover === i || undefined}
+            style={{ "--x": p.x, "--row": p.row } as CSSProperties}
+          />
+        ))}
+      </div>
+      <div className="dk-ws-axis" aria-hidden>
+        <span>Start</span>
+        <span>Halfway</span>
+        <span>End</span>
+      </div>
+      <div className="dk-ws-legend" aria-hidden>
+        {(["finished", "stopped", "watching"] as const).filter((s) => states.has(s)).map((s) => (
+          <span key={s}><i data-state={s} />{s === "finished" ? "Finished" : s === "stopped" ? "Stopped" : "In progress"}</span>
+        ))}
+      </div>
+    </>
+  );
+}
+
+function timeShare(seconds: number, pct: number, both: boolean): string {
+  return both ? `${formatWatchDuration(seconds)} · ${pct}% of your time` : formatWatchDuration(seconds);
 }
 
 /**
- * Expanded local Watch Insights modal for My Polarity.
+ * Expanded local Watch Insights modal for My Polarity: the total and its pace, then what the history says
+ * (when you watch, how you watch shows and movies, what's waiting), each finding with the chart or titles behind it.
  * Dismisses on Escape and scrim click via `useLayer`.
  */
 export const WatchStatsSheet = memo(function WatchStatsSheet({
@@ -216,7 +383,7 @@ export const WatchStatsSheet = memo(function WatchStatsSheet({
   watchedThreshold,
   profileName,
   onClose,
-  onOpenShow,
+  onOpenTitle,
 }: {
   open: boolean;
   stats?: WatchStats;
@@ -227,10 +394,12 @@ export const WatchStatsSheet = memo(function WatchStatsSheet({
   watchedThreshold?: number;
   profileName?: string | null;
   onClose: () => void;
-  onOpenShow: (show: TopShow) => void;
+  onOpenTitle: (title: InsightsTitle) => void;
 }) {
   const layerRef = useRef<HTMLDivElement>(null);
   useLayer(layerRef, open, onClose, { modal: true });
+  const [rhythmHover, setRhythmHover] = useState<string | null>(null);
+  const [movieHover, setMovieHover] = useState<string | null>(null);
 
   const seriesIds = useMemo(() => {
     if (!open || (history === undefined && watching === undefined)) return [] as string[];
@@ -274,6 +443,14 @@ export const WatchStatsSheet = memo(function WatchStatsSheet({
 
   if (!open || typeof document === "undefined") return null;
 
+  const rhythm = rhythmFinding(stats.rhythm);
+  const { movieSeconds, seriesSeconds, moviePct, seriesPct } = stats.movieVsSeriesSplit;
+  const both = movieSeconds > 0 && seriesSeconds > 0;
+  const movies = moviesFinding(stats.movieHabits);
+  const list = listFinding(stats.waiting, stats.savedCount);
+  const topShows = stats.topShows.slice(0, 5);
+  const topSeconds = topShows[0]?.seconds || 1;
+
   return createPortal(
     <div
       ref={layerRef}
@@ -298,39 +475,77 @@ export const WatchStatsSheet = memo(function WatchStatsSheet({
         </header>
 
         <div className="dk-ws-scroll">
-          <section className="dk-ws-hero" aria-label="Summary">
-            <strong className="dk-ws-total tabular">
-              {stats.totalSeconds > 0 ? formatWatchDuration(stats.totalSeconds) : plural(stats.trackedEntries, "title")}
-            </strong>
-            <Lead stats={stats} />
-          </section>
+          <Hero stats={stats} />
 
-          <ActivityStrip stats={stats} />
+          {rhythm && (
+            <Section label="When you watch" meta={rhythmHover ?? "All time, by hour"} finding={rhythm}>
+              <RhythmChart rhythm={stats.rhythm} band={rhythm.band} onHover={setRhythmHover} />
+            </Section>
+          )}
 
-          {stats.topShows.length > 0 && (
-            <section className="dk-ws-section" aria-label="Most watched shows">
-              <div className="dk-ws-section-head">
-                <h3 className="dk-ws-section-title">Most watched</h3>
-                <span className="dk-ws-readout tabular">{plural(stats.showsStarted, "show")} started</span>
-              </div>
+          {topShows.length > 0 && (
+            <Section label="Shows" meta={timeShare(seriesSeconds, seriesPct, both)} finding={showsFinding(stats.showHabits)}>
               <ol className="dk-ws-shows">
-                {stats.topShows.map((show, rank) => {
+                {topShows.map((show) => {
                   const poster = show.poster ? cardArtUrl(show.poster, "poster") : undefined;
                   return (
                     <li key={show.metaId}>
-                      <button type="button" className="dk-ws-show" onClick={() => onOpenShow(show)}>
-                        <span className="dk-ws-show-rank tabular" aria-hidden>{rank + 1}</span>
+                      <button
+                        type="button"
+                        className="dk-ws-show"
+                        onClick={() => onOpenTitle({ id: show.metaId, type: "series", name: show.name, poster: show.poster, background: show.background })}
+                      >
                         <span className="dk-ws-show-poster" aria-hidden>
                           {poster ? <Img src={poster} alt="" loading="lazy" decoding="async" /> : show.name.trim().charAt(0).toUpperCase() || "?"}
                         </span>
-                        <span className="dk-ws-show-name">{show.name}</span>
-                        <span className="dk-ws-show-meta tabular">{showSubtitle(show)}</span>
+                        <span className="dk-ws-show-text">
+                          <span className="dk-ws-show-name">{show.name}</span>
+                          <span className="dk-ws-show-meta tabular">{showLine(show)}</span>
+                          <span className="dk-ws-show-share" aria-hidden><i style={{ width: `${Math.max(2, (show.seconds / topSeconds) * 100)}%` }} /></span>
+                        </span>
+                        <span className="dk-ws-show-time tabular">{show.seconds >= 60 ? formatWatchDuration(show.seconds) : "—"}</span>
                       </button>
                     </li>
                   );
                 })}
               </ol>
-            </section>
+            </Section>
+          )}
+
+          {movies && (
+            <Section label="Movies" meta={movieHover ?? timeShare(movieSeconds, moviePct, both)} finding={movies}>
+              <StopStrip movies={stats.movieHabits.movies} onHover={setMovieHover} />
+            </Section>
+          )}
+
+          {list && (
+            <Section label="My List" meta={plural(stats.savedCount, "title")} finding={list}>
+              {stats.waiting.length > 0 && (
+                <ul className="dk-ws-waiting">
+                  {stats.waiting.slice(0, 6).map((item) => {
+                    const poster = item.poster ? cardArtUrl(item.poster, "poster") : undefined;
+                    const waited = waitedLabel(item.addedAt);
+                    return (
+                      <li key={item.id}>
+                        <Tip content={item.name}>
+                          <button
+                            type="button"
+                            className="dk-ws-wait"
+                            aria-label={waited ? `${item.name}, on My List for ${waited}` : item.name}
+                            onClick={() => onOpenTitle({ id: item.id, type: item.type, name: item.name, poster: item.poster })}
+                          >
+                            <span className="dk-ws-wait-art" aria-hidden>
+                              {poster ? <Img src={poster} alt="" loading="lazy" decoding="async" /> : item.name.trim().charAt(0).toUpperCase() || "?"}
+                            </span>
+                            {waited && <span className="dk-ws-wait-age tabular" aria-hidden>{waited}</span>}
+                          </button>
+                        </Tip>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </Section>
           )}
 
           {stats.downloadedCount > 0 && (

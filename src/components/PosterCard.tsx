@@ -1,5 +1,7 @@
 import { memo, useCallback, useMemo } from "react";
 import { prefetchTitlePage, useEntryShown } from "../lib/anime";
+import { genreLabel } from "../lib/catalog/genres";
+import { useT } from "../lib/i18n";
 import { prefetchMeta, preloadImage } from "../lib/net";
 import { useNavigation } from "../lib/router";
 import type { MetaPreview, Progress } from "../lib/types";
@@ -97,13 +99,14 @@ export const PosterCard = memo(function PosterCard({ item, progress, entry, watc
 });
 
 export const LandscapeCard = memo(function LandscapeCard({ item }: { item: MetaPreview }) {
+  const t = useT();
   const open = useOpen(item);
   const intent = useIntent(item);
   const artFallbacks = useMemo(() => (item.background && item.poster ? [item.poster] : undefined), [item.background, item.poster]);
   const menu = useMemo(() => cardMenu(item), [item]);
   const detail = useMemo(
-    () => [item.type === "movie" ? "Movie" : "Series", item.genres?.[0], item.releaseInfo].filter(Boolean).join(" · "),
-    [item.type, item.genres, item.releaseInfo],
+    () => [item.type === "movie" ? t("media.movie") : t("media.series"), item.genres?.[0] ? genreLabel(item.genres[0], t) : undefined, item.releaseInfo].filter(Boolean).join(" · "),
+    [item.type, item.genres, item.releaseInfo, t],
   );
   return (
     <Card

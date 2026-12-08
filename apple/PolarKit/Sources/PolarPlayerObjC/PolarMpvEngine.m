@@ -4,6 +4,7 @@
 #import <OpenGLES/ES3/gl.h>
 #import <QuartzCore/QuartzCore.h>
 #include <dlfcn.h>
+#include <pthread.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -156,6 +157,7 @@ typedef struct {
 
 static PolarMpvSymbols g_mpv;
 static void *g_libmpv = NULL;
+static pthread_mutex_t g_libmpv_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static NSError *polar_mpv_error(NSString *message) {
     return [NSError errorWithDomain:@"app.getpolar.mpv"
@@ -164,11 +166,16 @@ static NSError *polar_mpv_error(NSString *message) {
 }
 
 static BOOL polar_load_libmpv(NSString *path, NSError **error) {
-    if (g_libmpv != NULL) return YES;
+    pthread_mutex_lock(&g_libmpv_lock);
+    if (g_libmpv != NULL) {
+        pthread_mutex_unlock(&g_libmpv_lock);
+        return YES;
+    }
     void *h = dlopen(path.fileSystemRepresentation, RTLD_NOW | RTLD_LOCAL);
     if (!h) {
         const char *e = dlerror();
         if (error) *error = polar_mpv_error([NSString stringWithFormat:@"dlopen failed: %s", e ? e : "unknown"]);
+        pthread_mutex_unlock(&g_libmpv_lock);
         return NO;
     }
 #define LOAD_SYM(field, sym)                                                                                         \
@@ -177,6 +184,7 @@ static BOOL polar_load_libmpv(NSString *path, NSError **error) {
         if (!p) {                                                                                                    \
             dlclose(h);                                                                                              \
             if (error) *error = polar_mpv_error([NSString stringWithFormat:@"Libmpv lacks symbol %s", sym]);         \
+            pthread_mutex_unlock(&g_libmpv_lock);                                                                    \
             return NO;                                                                                               \
         }                                                                                                            \
         *(void **)&g_mpv.field = p;                                                                                  \
@@ -207,15 +215,17 @@ static BOOL polar_load_libmpv(NSString *path, NSError **error) {
     *(void **)&g_mpv.free_mem = dlsym(h, "mpv_free");
 
     g_libmpv = h;
+    pthread_mutex_unlock(&g_libmpv_lock);
     return YES;
 }
 
 static void *polar_gl_proc_address(void *ctx, const char *name) {
     (void)ctx;
     static void *gl = NULL;
-    if (!gl) {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
         gl = dlopen("/System/Library/Frameworks/OpenGLES.framework/OpenGLES", RTLD_LAZY | RTLD_LOCAL);
-    }
+    });
     return gl ? dlsym(gl, name) : NULL;
 }
 
@@ -542,11 +552,17 @@ static void *polar_gl_proc_address(void *ctx, const char *name) {
     if (atomic_exchange(&_drawing, true)) return;
     // Allocate/resize CAEAGLLayer storage strictly on the main thread (iOS UIKit asserts
     // if `renderbufferStorage:fromDrawable:` mutates CALayer.contents on a background queue).
-    // `_glLock` serializes `EAGLContext` access against any off-main teardown.
-    if (atomic_exchange(&_resize, false) || _w <= 0 || _h <= 0) {
+    // `_glLock` serializes `EAGLContext` and `_w`/`_h` access against any teardown.
+    [_glLock lock];
+    BOOL needsResize = atomic_exchange(&_resize, false) || _w <= 0 || _h <= 0;
+    [_glLock unlock];
+    if (needsResize) {
         [self makeBuffersOnMain];
     }
-    if (_w <= 0 || _h <= 0) {
+    [_glLock lock];
+    BOOL hasValidSize = (_w > 0 && _h > 0);
+    [_glLock unlock];
+    if (!hasValidSize) {
         // Re-arm resize/redraw so transient drawable allocation failures recover on the next tick.
         atomic_store(&_resize, true);
         atomic_store(&_redraw, true);
@@ -562,8 +578,10 @@ static void *polar_gl_proc_address(void *ctx, const char *name) {
 - (void)makeBuffersOnMain {
     if (!self.window || self.bounds.size.width <= 0 || self.bounds.size.height <= 0 ||
         UIApplication.sharedApplication.applicationState == UIApplicationStateBackground) {
+        [_glLock lock];
         _w = 0;
         _h = 0;
+        [_glLock unlock];
         return;
     }
     [_glLock lock];
@@ -644,21 +662,20 @@ static void *polar_gl_proc_address(void *ctx, const char *name) {
 
 - (void)invalidateAndThen:(nullable dispatch_block_t)onRenderFreed {
     atomic_store(&_invalidated, true);
-    BOOL wasActive = atomic_exchange(&_active, false);
+    atomic_store(&_active, false);
+    if (!NSThread.isMainThread) {
+        // Check `applicationState`, invalidate `CADisplayLink`, and keep UIView alive until main.
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self invalidateAndThen:onRenderFreed];
+        });
+        return;
+    }
     CADisplayLink *link = _link;
     _link = nil;
     if (link) {
-        if (NSThread.isMainThread) {
-            [link invalidate];
-        } else {
-            dispatch_async(dispatch_get_main_queue(), ^{
-                [link invalidate];
-            });
-        }
+        [link invalidate];
     }
-    BOOL canUseGL = NSThread.isMainThread
-        ? (UIApplication.sharedApplication.applicationState != UIApplicationStateBackground)
-        : wasActive;
+    BOOL canUseGL = (UIApplication.sharedApplication.applicationState != UIApplicationStateBackground);
     __block PolarMpvDeferredGLCleanup *newDeferred = nil;
     __block PolarMpvDeferredGLCleanup *existingDeferred = nil;
     __block BOOL runCompletionNow = NO;
@@ -784,6 +801,8 @@ static void polar_mpv_render_update_cb(void *ctx) {
     mpv_handle *_mpv;
     PolarMpvSurfaceView *_surface;
     dispatch_queue_t _eventQueue;
+    dispatch_queue_t _statsQueue;
+    NSLock *_propLock;
     PolarMpvWakeupContext *_wakeupCtx;
     void *_retainedWakeupCtx;
     atomic_bool _stopped;
@@ -825,8 +844,10 @@ static void polar_mpv_wakeup_cb(void *ctx) {
     }
     if ((self = [super init])) {
         _delegate = delegate;
+        _propLock = [NSLock new];
         _configuredHwdec = [options[@"hwdec"] copy] ?: @"videotoolbox-copy";
         _eventQueue = dispatch_queue_create("polarity.mpv-events", DISPATCH_QUEUE_SERIAL);
+        _statsQueue = dispatch_queue_create("polarity.mpv-stats", DISPATCH_QUEUE_SERIAL);
         atomic_store(&_stopped, false);
         atomic_store(&_loadGen, 0);
         atomic_store(&_activeLoadGen, 0);
@@ -920,12 +941,15 @@ static void polar_mpv_wakeup_cb(void *ctx) {
 - (void)setBackgrounded:(BOOL)backgrounded {
     [_surface setActive:!backgrounded];
     if (!_mpv || atomic_load(&_stopped)) return;
+    // Use async commands so foreground/background transitions never block the main thread on mpv's core lock.
     if (backgrounded) {
-        g_mpv.set_property_string(_mpv, "vid", "no");
+        [self runCommand:@[@"set", @"vid", @"no"]];
     } else {
-        NSString *hw = _configuredHwdec.length > 0 ? _configuredHwdec : @"videotoolbox-copy";
-        g_mpv.set_property_string(_mpv, "hwdec", hw.UTF8String);
-        g_mpv.set_property_string(_mpv, "vid", "auto");
+        [_propLock lock];
+        NSString *hw = _configuredHwdec.length > 0 ? [_configuredHwdec copy] : @"videotoolbox-copy";
+        [_propLock unlock];
+        [self runCommand:@[@"set", @"hwdec", hw]];
+        [self runCommand:@[@"set", @"vid", @"auto"]];
     }
 }
 
@@ -995,6 +1019,9 @@ static void polar_mpv_wakeup_cb(void *ctx) {
     } else {
         g_mpv.set_property_string(_mpv, "start", "none");
     }
+    // Reset pause before `loadfile` so a prior pause (e.g. during source resolution) never opens the
+    // next stream stuck paused while `PolarPlayerController` believes playback started unpaused.
+    [self runCommand:@[@"set", @"pause", @"no"]];
     [self runCommand:@[@"loadfile", url, @"replace"] replyUserdata:gen];
 }
 
@@ -1062,7 +1089,9 @@ static void polar_mpv_wakeup_cb(void *ctx) {
 - (void)setProperty:(NSString *)name value:(NSString *)value {
     if (!_mpv || atomic_load(&_stopped)) return;
     if ([name isEqualToString:@"hwdec"]) {
+        [_propLock lock];
         _configuredHwdec = [value copy];
+        [_propLock unlock];
     }
     g_mpv.set_property_string(_mpv, name.UTF8String, value.UTF8String);
 }
@@ -1074,6 +1103,50 @@ static void polar_mpv_wakeup_cb(void *ctx) {
     NSString *result = [NSString stringWithUTF8String:raw];
     g_mpv.free_mem(raw);
     return result;
+}
+
+- (void)readStringProperties:(NSArray<NSString *> *)names
+                  completion:(void (^)(NSDictionary<NSString *, NSString *> *values))completion {
+    if (!completion) return;
+    if (!_mpv || atomic_load(&_stopped) || !g_mpv.get_property_string || !g_mpv.free_mem || names.count == 0) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            completion(@{});
+        });
+        return;
+    }
+    NSArray<NSString *> *copiedNames = [names copy];
+    __weak PolarMpvEngine *weakSelf = self;
+    dispatch_async(_statsQueue, ^{
+        PolarMpvEngine *strongSelf = weakSelf;
+        if (!strongSelf || atomic_load(&strongSelf->_stopped) || !strongSelf->_mpv) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                completion(@{});
+            });
+            return;
+        }
+        mpv_handle *h = strongSelf->_mpv;
+        NSMutableDictionary<NSString *, NSString *> *out = [NSMutableDictionary dictionaryWithCapacity:copiedNames.count];
+        for (NSString *key in copiedNames) {
+            if (atomic_load(&strongSelf->_stopped)) break;
+            char *raw = g_mpv.get_property_string(h, key.UTF8String);
+            if (!raw) continue;
+            NSString *val = [NSString stringWithUTF8String:raw];
+            g_mpv.free_mem(raw);
+            if (val.length > 0) {
+                out[key] = val;
+            }
+        }
+        NSDictionary<NSString *, NSString *> *snapshot = [out copy];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            completion(snapshot);
+        });
+    });
+}
+
+- (void)stepSubtitleLine:(NSInteger)delta {
+    if (delta == 0) return;
+    NSString *val = [NSString stringWithFormat:@"%ld", (long)delta];
+    [self runCommand:@[@"sub-step", val]];
 }
 
 - (void)drainEvents {
@@ -1129,12 +1202,21 @@ static void polar_mpv_wakeup_cb(void *ctx) {
         uint64_t eventGen = _startedGen;
 
         if (ev->event_id == MPV_EVENT_FILE_LOADED) {
+            BOOL isPausedOnLoad = NO;
+            if (g_mpv.get_property_string && g_mpv.free_mem) {
+                char *rawPause = g_mpv.get_property_string(h, "pause");
+                if (rawPause) {
+                    isPausedOnLoad = (strcmp(rawPause, "yes") == 0);
+                    g_mpv.free_mem(rawPause);
+                }
+            }
             dispatch_async(dispatch_get_main_queue(), ^{
                 PolarMpvEngine *strongSelf = weakSelf;
                 if (!strongSelf || atomic_load(&strongSelf->_stopped) ||
                     atomic_load(&strongSelf->_activeLoadGen) != eventGen) return;
                 strongSelf->_loaded = YES;
                 [strongSelf->_delegate mpvEngineDidLoadFile:strongSelf];
+                [strongSelf->_delegate mpvEngine:strongSelf didUpdatePaused:isPausedOnLoad];
                 [strongSelf->_delegate mpvEngine:strongSelf didUpdateBuffering:strongSelf->_waitingForCache];
             });
         } else if (ev->event_id == MPV_EVENT_END_FILE && ev->data) {
@@ -1265,6 +1347,7 @@ static void polar_mpv_wakeup_cb(void *ctx) {
 static void polar_mpv_teardown_resources(mpv_handle *h,
                                          PolarMpvSurfaceView *surface,
                                          dispatch_queue_t eq,
+                                         dispatch_queue_t sq,
                                          void *retainedWakeupCtx) {
     if (h) {
         g_mpv.set_wakeup_callback(h, NULL, NULL);
@@ -1291,6 +1374,9 @@ static void polar_mpv_teardown_resources(mpv_handle *h,
             if (eq) {
                 dispatch_sync(eq, ^{});
             }
+            if (sq) {
+                dispatch_sync(sq, ^{});
+            }
             g_mpv.terminate_destroy(h);
             if (retainedWakeupCtx) {
                 (void)CFBridgingRelease(retainedWakeupCtx);
@@ -1314,28 +1400,42 @@ static void polar_mpv_teardown_resources(mpv_handle *h,
     mpv_handle *h = _mpv;
     PolarMpvSurfaceView *surface = _surface;
     dispatch_queue_t eq = _eventQueue;
+    dispatch_queue_t sq = _statsQueue;
     void *retainedWakeupCtx = _retainedWakeupCtx;
     _retainedWakeupCtx = NULL;
 
-    polar_mpv_teardown_resources(h, surface, eq, retainedWakeupCtx);
+    polar_mpv_teardown_resources(h, surface, eq, sq, retainedWakeupCtx);
 }
 
 - (void)dealloc {
     [NSNotificationCenter.defaultCenter removeObserver:self];
-    if (atomic_exchange(&_stopped, true)) return;
+    PolarMpvSurfaceView *surface = _surface;
+    _surface = nil;
+    if (atomic_exchange(&_stopped, true)) {
+        if (surface && !NSThread.isMainThread) {
+            // Ensure the last strong reference to the UIView never deallocates off-main.
+            dispatch_async(dispatch_get_main_queue(), ^{
+                (void)surface;
+            });
+        }
+        return;
+    }
     atomic_store(&_activeLoadGen, 0);
     [_wakeupCtx markStopped];
 
     // Never call libmpv APIs synchronously from `dealloc`: if the final reference was released on
     // a libmpv or event thread, calling mpv APIs inline would deadlock (`client.h:1748`).
+    // Dispatch onto the main queue so `PolarMpvSurfaceView` (UIView) checks `applicationState`,
+    // tears down GL/CADisplayLink, and releases its final reference strictly on the main thread;
+    // `polar_mpv_teardown_resources` moves `mpv_terminate_destroy` onto a background utility queue.
     mpv_handle *h = _mpv;
-    PolarMpvSurfaceView *surface = _surface;
     dispatch_queue_t eq = _eventQueue;
+    dispatch_queue_t sq = _statsQueue;
     void *retainedWakeupCtx = _retainedWakeupCtx;
     _retainedWakeupCtx = NULL;
 
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-        polar_mpv_teardown_resources(h, surface, eq, retainedWakeupCtx);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        polar_mpv_teardown_resources(h, surface, eq, sq, retainedWakeupCtx);
     });
 }
 

@@ -1,4 +1,5 @@
 import { useState, type FormEvent, type ReactNode } from "react";
+import { useT } from "../../lib/i18n";
 import {
   addToPlaylist,
   createPlaylist,
@@ -41,6 +42,7 @@ export function usePlaylistChecklist(item: MetaPreview) {
  * above the playlists, for the title pages' one Add to List button.
  */
 export function PlaylistChecklist({ item, look, withLibrary }: { item: MetaPreview; look: "menu" | "popover"; withLibrary?: boolean }) {
+  const t = useT();
   const list = usePlaylistChecklist(item);
   if (look === "popover") return <PopoverChecklist list={list} library={withLibrary ? <LibraryRow item={item} /> : undefined} />;
   return (
@@ -53,7 +55,7 @@ export function PlaylistChecklist({ item, look, withLibrary }: { item: MetaPrevi
       {list.rows.length > 0 && !list.full && <MenuSeparator />}
       {!list.full && (
         <MenuItem icon={<Plus />} onClick={() => list.create()}>
-          New Playlist
+          {t("library.playlist.newTitle")}
         </MenuItem>
       )}
     </>
@@ -62,12 +64,13 @@ export function PlaylistChecklist({ item, look, withLibrary }: { item: MetaPrevi
 
 /** My List as the popover's first row, ticked while the title is in it. */
 function LibraryRow({ item }: { item: MetaPreview }) {
+  const t = useT();
   const { inLibrary, toggle } = useLibraryToggle(item);
   return (
     <div className="playlist-menu-list playlist-menu-library">
       <button className="playlist-menu-item" role="menuitemcheckbox" aria-checked={!!inLibrary} onClick={toggle}>
         <span className="playlist-menu-check">{inLibrary && <Check size={14} strokeWidth={2.5} />}</span>
-        <span className="playlist-menu-name">My List</span>
+        <span className="playlist-menu-name">{t("browse.myList")}</span>
       </button>
     </div>
   );
@@ -75,6 +78,7 @@ function LibraryRow({ item }: { item: MetaPreview }) {
 
 /** The popover's rows; it remounts each time the popover opens, so the name form starts closed and empty. */
 function PopoverChecklist({ list, library }: { list: ReturnType<typeof usePlaylistChecklist>; library?: ReactNode }) {
+  const t = useT();
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState("");
 
@@ -88,7 +92,7 @@ function PopoverChecklist({ list, library }: { list: ReturnType<typeof usePlayli
   return (
     <>
       {library}
-      {library && <p className="playlist-menu-title playlist-menu-subtitle">Playlists</p>}
+      {library && <p className="playlist-menu-title playlist-menu-subtitle">{t("library.playlists")}</p>}
       {list.rows.length > 0 && (
         <div className="playlist-menu-list">
           {list.rows.map((row) => (
@@ -105,13 +109,13 @@ function PopoverChecklist({ list, library }: { list: ReturnType<typeof usePlayli
           <TextField
             autoFocus
             maxLength={60}
-            placeholder="Playlist name"
+            placeholder={t("library.playlist.nameAria")}
             value={name}
             onChange={setName}
             onKeyDown={(e) => e.key === "Escape" && (e.stopPropagation(), setCreating(false))}
           />
           <Button variant="primary" disabled={!name.trim()}>
-            Create
+            {t("library.playlist.createButton")}
           </Button>
         </form>
       ) : (
@@ -119,7 +123,7 @@ function PopoverChecklist({ list, library }: { list: ReturnType<typeof usePlayli
           <span className="playlist-menu-check">
             <Plus size={15} strokeWidth={2.25} />
           </span>
-          New Playlist
+          {t("library.playlist.newTitle")}
         </button>
       )}
     </>

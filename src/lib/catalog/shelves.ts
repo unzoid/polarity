@@ -2,10 +2,12 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useReducer, useRef } from "react";
 import { catalogBound, getViewingLimit, keepWithinLimit, useViewingLimit } from "./viewingLimit";
 import { api } from "../api";
+import { t, type TranslateFn } from "../i18n";
 import { keys, useCatalog, useContinueWatching, useLibrary, useWatchHistory } from "../net/queries";
 import type { ContentType, MetaPreview, Progress } from "../types";
 import type { Route } from "../router";
 import { watchedFraction } from "../library/watched";
+import { genreLabel } from "./genres";
 import { tasteGenreRank, type TasteProfile } from "./taste";
 
 export type Shape = "poster" | "landscape";
@@ -27,6 +29,51 @@ const GENRE_SPECS: readonly (readonly [ContentType, string, string])[] = [
 ];
 export const GENRES: { type: ContentType; genre: string; title: string }[] = GENRE_SPECS.map(([type, genre, title]) => ({ type, genre, title }));
 
+/** Localized Discover/Home catalog short label for a built-in catalog ID. */
+export function catalogLabelFor(id: string, translate: TranslateFn = t): string {
+  switch (id) {
+    case "trending": return translate("browse.catalog.trending");
+    case "popular": return translate("browse.catalog.popular");
+    case "top_rated": return translate("browse.catalog.topRated");
+    case "new": return translate("browse.catalog.new");
+    case "gems": return translate("browse.catalog.gems");
+    case "classics": return translate("browse.catalog.classics");
+    default: return translate("browse.catalog.trending");
+  }
+}
+
+/** Localized shelf heading for a `(type, genre)` pair in `GENRES`, keeping the canonical English slug for API calls. */
+export function genreShelfTitle(type: ContentType, genre: string, translate: TranslateFn = t): string {
+  if (type === "movie") {
+    switch (genre) {
+      case "Action": return translate("browse.shelf.genre.movie.action");
+      case "Sci-Fi": return translate("browse.shelf.genre.movie.sciFi");
+      case "Animation": return translate("browse.shelf.genre.movie.animation");
+      case "Comedy": return translate("browse.shelf.genre.movie.comedy");
+      case "Horror": return translate("browse.shelf.genre.movie.horror");
+      case "Thriller": return translate("browse.shelf.genre.movie.thriller");
+      case "Romance": return translate("browse.shelf.genre.movie.romance");
+      case "Crime": return translate("browse.shelf.genre.movie.crime");
+      case "Fantasy": return translate("browse.shelf.genre.movie.fantasy");
+      case "Documentary": return translate("browse.shelf.genre.movie.documentary");
+    }
+  } else {
+    switch (genre) {
+      case "Comedy": return translate("browse.shelf.genre.series.comedy");
+      case "Crime": return translate("browse.shelf.genre.series.crime");
+      case "Drama": return translate("browse.shelf.genre.series.drama");
+      case "Sci-Fi": return translate("browse.shelf.genre.series.sciFi");
+      case "Animation": return translate("browse.shelf.genre.series.animation");
+      case "Mystery": return translate("browse.shelf.genre.series.mystery");
+      case "Documentary": return translate("browse.shelf.genre.series.documentary");
+    }
+  }
+  return translate("browse.discover.genreOfKind", {
+    genre: genreLabel(genre, translate),
+    kind: type === "movie" ? translate("nav.movies") : translate("nav.series"),
+  });
+}
+
 function dailyNoise(day: number, key: string) {
   let h = 2166136261 ^ day;
   for (let i = 0; i < key.length; i++) h = Math.imul(h ^ key.charCodeAt(i), 16777619);
@@ -35,26 +82,37 @@ function dailyNoise(day: number, key: string) {
 
 export interface Seed { type: ContentType; id: string; name: string; source?: "watched" | "saved" }
 
-export function todaysShelves(seeds: Seed[], taste?: TasteProfile): Shelf[] {
+export function todaysShelves(seeds: Seed[], taste?: TasteProfile, translate: TranslateFn = t): Shelf[] {
   const day = Math.floor(Date.now() / 86_400_000);
   const genres = [...GENRES].sort(
     (a, b) => tasteGenreRank(a.type, a.genre, taste, dailyNoise(day, a.type + a.genre)) - tasteGenreRank(b.type, b.genre, taste, dailyNoise(day, b.type + b.genre)),
   );
-  const genre = (i: number, shape: Shape): Shelf => ({ kind: "catalog", id: "popular", shape, ...genres[i] });
+  const genre = (i: number, shape: Shape): Shelf => {
+    const g = genres[i];
+    return { kind: "catalog", id: "popular", shape, type: g.type, genre: g.genre, title: genreShelfTitle(g.type, g.genre, translate) };
+  };
   const cat = (type: ContentType, id: string, title: string, shape: Shape): Shelf => ({ kind: "catalog", type, id, title, shape });
   const because = (i: number, shape: Shape): Shelf[] =>
     seeds[i]
-      ? [{ kind: "because", type: seeds[i].type, seed: seeds[i].id, title: `${seeds[i].source === "saved" ? "Because you saved" : "Because you watched"} ${seeds[i].name}`, shape }]
+      ? [{
+          kind: "because",
+          type: seeds[i].type,
+          seed: seeds[i].id,
+          title: seeds[i].source === "saved"
+            ? translate("browse.becauseYouSaved", { title: seeds[i].name })
+            : translate("browse.becauseYouWatched", { title: seeds[i].name }),
+          shape,
+        }]
       : [];
 
   return [
-    ...because(0, "landscape"), cat("series", "trending", "Trending Series", "landscape"), cat("movie", "new", "New Movies", "poster"),
-    genre(0, "landscape"), cat("series", "popular", "Popular Series", "poster"), ...because(1, "landscape"),
-    cat("movie", "popular", "Popular Movies", "poster"), genre(1, "landscape"), cat("movie", "gems", "Hidden Gems", "poster"),
-    genre(2, "landscape"), cat("series", "new", "New Series", "poster"), genre(3, "landscape"),
-    cat("movie", "classics", "Classic Movies", "poster"), cat("series", "top_rated", "Top Rated Series", "landscape"), genre(4, "poster"),
-    cat("series", "gems", "Hidden Gem Series", "landscape"), cat("movie", "top_rated", "Top Rated Movies", "poster"),
-    genre(5, "landscape"), cat("series", "classics", "Classic Series", "poster"),
+    ...because(0, "landscape"), cat("series", "trending", translate("browse.shelf.trendingSeries"), "landscape"), cat("movie", "new", translate("browse.shelf.newMovies"), "poster"),
+    genre(0, "landscape"), cat("series", "popular", translate("browse.shelf.popularSeries"), "poster"), ...because(1, "landscape"),
+    cat("movie", "popular", translate("browse.shelf.popularMovies"), "poster"), genre(1, "landscape"), cat("movie", "gems", translate("browse.shelf.hiddenGems"), "poster"),
+    genre(2, "landscape"), cat("series", "new", translate("browse.shelf.newSeries"), "poster"), genre(3, "landscape"),
+    cat("movie", "classics", translate("browse.shelf.classicMovies"), "poster"), cat("series", "top_rated", translate("browse.shelf.topRatedSeries"), "landscape"), genre(4, "poster"),
+    cat("series", "gems", translate("browse.shelf.hiddenGemSeries"), "landscape"), cat("movie", "top_rated", translate("browse.shelf.topRatedMovies"), "poster"),
+    genre(5, "landscape"), cat("series", "classics", translate("browse.shelf.classicSeries"), "poster"),
   ];
 }
 

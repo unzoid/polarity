@@ -1,5 +1,7 @@
 import { memo, useCallback, useState } from "react";
-import { KIND_OPTIONS, readLibraryView, saveLibraryView, SORT_LABELS, sortsOf, STATUS_LABELS, statusesOf, type LibraryView } from "../lib/library";
+import { libraryKindLabel, librarySortLabel, libraryStatusLabel } from "../components/library/CollectionFilters";
+import { useT } from "../lib/i18n";
+import { KIND_OPTIONS, readLibraryView, saveLibraryView, sortsOf, statusesOf, type LibraryView } from "../lib/library";
 import { TvRail } from "./TvRails";
 
 export function useTvLibraryView() {
@@ -31,21 +33,22 @@ export const TvArrangeRail = memo(function TvArrangeRail({
   /** The filters hide every saved and watched title. */
   nothing: boolean;
 }) {
+  const t = useT();
   const filtered = view.kind !== "all" || view.status !== "any";
   return (
-    <TvRail title="Arrange" note={nothing ? "Nothing saved or watched matches these filters" : undefined} shelfInfo={false}>
+    <TvRail title={t("library.arrange.title")} note={nothing ? t("library.arrange.emptyNote") : undefined} shelfInfo={false}>
       <button className="tv-pill tv-arrange-pill" onClick={() => onChange({ kind: next(KINDS, view.kind) })}>
-        Show: {KIND_OPTIONS.find((o) => o.value === view.kind)!.label}
+        {t("library.arrange.showLabel", { label: libraryKindLabel(t, view.kind) })}
       </button>
       <button className="tv-pill tv-arrange-pill" onClick={() => onChange({ status: next(STATUSES, view.status) })}>
-        Status: {STATUS_LABELS[view.status]}
+        {t("library.arrange.statusLabel", { label: libraryStatusLabel(t, view.status) })}
       </button>
       <button className="tv-pill tv-arrange-pill" onClick={() => onChange({ sort: next(SORTS, view.sort) })}>
-        Sort: {SORT_LABELS[view.sort]}
+        {t("library.arrange.sortLabel", { label: librarySortLabel(t, view.sort) })}
       </button>
       {filtered && (
         <button className="tv-pill tv-arrange-pill" onClick={() => onChange({ kind: "all", status: "any" })}>
-          Clear Filters
+          {t("library.filter.clearFilters")}
         </button>
       )}
     </TvRail>

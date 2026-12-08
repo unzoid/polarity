@@ -3,23 +3,27 @@ import { useEffect, useRef, useState } from "react";
 import { linkHasKey, useOptionalAccount } from "../../lib/account";
 import { api } from "../../lib/api";
 import { errorMessage } from "../../lib/errors";
+import { t, useT } from "../../lib/i18n";
 import { needsMeta, parseStremioExport, planImport, watchedCount, type ImportChoice, type Skipped, type StremioExport } from "../../lib/library";
 import { keys, useAddons } from "../../lib/net";
 import type { Meta } from "../../lib/types";
-import { count, HiddenFileInput, invalidateLibrary, runConcurrent } from "../shared/settingsImports";
+import { HiddenFileInput, invalidateLibrary, runConcurrent } from "../shared/settingsImports";
 import { useKeyGate } from "./KeyWarning";
 import { ActionRow, Card, RowText, ToggleRow } from "./rows";
 
 interface Preview { exp: StremioExport; library: number; libraryMovies: number; resume: number; movies: number; episodes: number; }
 interface Summary { library: number; progress: number; addons: number; addonsFailed: number; unmatched: number; skipped: Skipped; }
 
-const and = (parts: string[]) => (parts.length < 2 ? (parts[0] ?? "") : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`);
+const and = (parts: string[]) =>
+  parts.length < 2
+    ? (parts[0] ?? "")
+    : t("settings.import.joinAnd", { first: parts.slice(0, -1).join(", "), second: parts[parts.length - 1] });
 
 export function skippedText(s: Skipped): string | undefined {
   const parts = [
-    s.ids && `${count(s.ids, "title")} from other catalogs (not IMDb or Kitsu ids)`,
-    s.types && `${count(s.types, "item")} that aren't movies or shows`,
-    s.unreadable && `${count(s.unreadable, "entry", "entries")} without an id`,
+    s.ids && t("settings.import.stremio.skipIds", { titles: t("library.itemCount", { count: s.ids }) }),
+    s.types && t("settings.import.stremio.skipTypes", { items: t("settings.import.count.item", { count: s.types }) }),
+    s.unreadable && t("settings.import.stremio.skipUnreadable", { entries: t("settings.import.count.entry", { count: s.unreadable }) }),
   ].filter((p): p is string => !!p);
   return parts.length ? and(parts) : undefined;
 }
@@ -27,17 +31,18 @@ export function skippedText(s: Skipped): string | undefined {
 export function planText(p: Omit<Preview, "exp">, choice: ImportChoice, addons: number): string {
   const shows = p.library - p.libraryMovies;
   const parts = [
-    choice.library && p.libraryMovies && count(p.libraryMovies, "movie"),
-    choice.library && shows && count(shows, "show"),
-    choice.resume && p.resume && `${count(p.resume, "title")} in progress`,
-    choice.watched && p.movies && count(p.movies, "watched movie"),
-    choice.watched && p.episodes && count(p.episodes, "watched episode"),
-    addons && count(addons, "add-on"),
+    choice.library && p.libraryMovies && t("settings.import.count.movie", { count: p.libraryMovies }),
+    choice.library && shows && t("settings.import.count.show", { count: shows }),
+    choice.resume && p.resume && t("settings.import.stremio.inProgress", { titles: t("library.itemCount", { count: p.resume }) }),
+    choice.watched && p.movies && t("settings.import.count.watchedMovie", { count: p.movies }),
+    choice.watched && p.episodes && t("settings.import.count.watchedEpisode", { count: p.episodes }),
+    addons && t("settings.import.count.addon", { count: addons }),
   ].filter((x): x is string => !!x);
-  return parts.length ? `Import ${and(parts)}` : "Nothing chosen to import";
+  return parts.length ? t("settings.import.stremio.planImport", { items: and(parts) }) : t("settings.import.nothingChosen");
 }
 
 export function StremioImport() {
+  const tr = useT();
   const qc = useQueryClient();
   const account = useOptionalAccount();
   const currentSpace = account?.status === "ready" && account.profile ? account.profile.id : "local";
@@ -104,11 +109,11 @@ export function StremioImport() {
     setError(null);
     try {
       const metas = new Map<string, Meta | null>();
-      const finished = await runConcurrent(needsMeta(loaded.exp.items, choice), 4, "Reading shows…", updateStep, async (s) => {
+      const finished = await runConcurrent(needsMeta(loaded.exp.items, choice), 4, tr("settings.import.stremio.readingShows"), updateStep, async (s) => {
         metas.set(s.id, await api.meta(s.type, s.id).catch(() => null));
       }, () => !isActive());
       if (!finished || !isActive()) return;
-      updateStep("Importing…");
+      updateStep(tr("settings.import.importing"));
       const plan = await planImport(loaded.exp, metas, choice);
       if (!isActive()) return;
       const added = await api.importLibrary(plan.library, plan.progress, targetSpace);
@@ -116,7 +121,7 @@ export function StremioImport() {
       let installed = 0, failed = 0;
       for (const addon of loaded.exp.addons.filter((a) => picked.has(a.id))) {
         if (!isActive()) return;
-        updateStep(`Installing ${addon.name}…`);
+        updateStep(tr("settings.import.stremio.installingAddon", { name: addon.name }));
         await api.installAddon(addon.url).then(() => installed++, () => failed++);
       }
       if (!isActive()) return;
@@ -135,33 +140,33 @@ export function StremioImport() {
 
   return (
     <>
-      <Card title="Import from Stremio">
-        <ActionRow setting="stremioImport" title={loaded ? "Export file read" : "Export file"} caption={loaded ? `${count(loaded.exp.items.length, "title")} Polarity can show` : "A .json file exported from Stremio"} label="Choose File…" disabled={busy} onClick={() => file.current?.click()} />
-        <HiddenFileInput inputRef={file} accept=".json,application/json" ariaLabel="Stremio export file" onFiles={(f) => void read(f?.[0])} />
+      <Card title={tr("settings.import.stremio.title")}>
+        <ActionRow data-setting="stremioImport" title={loaded ? tr("settings.import.stremio.exportRead") : tr("settings.import.stremio.exportFile")} caption={loaded ? tr("settings.import.stremio.canShow", { titles: tr("library.itemCount", { count: loaded.exp.items.length }) }) : tr("settings.import.stremio.exportHint")} label={tr("settings.import.chooseFile")} disabled={busy} onClick={() => file.current?.click()} />
+        <HiddenFileInput inputRef={file} accept=".json,application/json" ariaLabel={tr("settings.import.stremio.fileAria")} onFiles={(f) => void read(f?.[0])} />
         {loaded && (
           <>
-            <ToggleRow title="Library" caption={count(loaded.library, "title")} checked={choice.library && !!loaded.library} disabled={busy || !loaded.library} onChange={(v) => setChoice((c) => ({ ...c, library: v }))} />
-            <ToggleRow title="Where you left off" caption={`${count(loaded.resume, "title")} in progress`} checked={choice.resume && !!loaded.resume} disabled={busy || !loaded.resume} onChange={(v) => setChoice((c) => ({ ...c, resume: v }))} />
-            <ToggleRow title="Watched" caption={`${count(loaded.movies, "movie")} · ${count(loaded.episodes, "episode")}`} checked={choice.watched && !!(loaded.movies || loaded.episodes)} disabled={busy || !(loaded.movies || loaded.episodes)} onChange={(v) => setChoice((c) => ({ ...c, watched: v }))} />
-            {skipped && <div className="settings-row"><RowText title="Not imported" caption={`${skipped}: Polarity can't show these.`} /></div>}
+            <ToggleRow title={tr("library.title")} caption={tr("library.itemCount", { count: loaded.library })} checked={choice.library && !!loaded.library} disabled={busy || !loaded.library} onChange={(v) => setChoice((c) => ({ ...c, library: v }))} />
+            <ToggleRow title={tr("settings.import.stremio.resumeTitle")} caption={tr("settings.import.stremio.inProgress", { titles: tr("library.itemCount", { count: loaded.resume }) })} checked={choice.resume && !!loaded.resume} disabled={busy || !loaded.resume} onChange={(v) => setChoice((c) => ({ ...c, resume: v }))} />
+            <ToggleRow title={tr("library.watched")} caption={`${tr("settings.import.count.movie", { count: loaded.movies })} · ${tr("settings.import.count.episode", { count: loaded.episodes })}`} checked={choice.watched && !!(loaded.movies || loaded.episodes)} disabled={busy || !(loaded.movies || loaded.episodes)} onChange={(v) => setChoice((c) => ({ ...c, watched: v }))} />
+            {skipped && <div className="settings-row"><RowText title={tr("settings.import.stremio.notImported")} caption={tr("settings.import.stremio.notImportedCaption", { skipped })} /></div>}
           </>
         )}
         {!loaded && error && <p className="settings-error">{error}</p>}
-        {summary && <div className="settings-row"><RowText title="Imported" caption={describe(summary)} /></div>}
+        {summary && <div className="settings-row"><RowText title={tr("settings.import.importedTitle")} caption={describe(summary)} /></div>}
       </Card>
 
       {loaded && !!offered.length && (
-        <Card title="Add-ons in the file" footer="Installed only if you turn them on. Their links can hold your own keys or settings: after installing, they sync like the add-ons you add yourself.">
-          <ToggleRow title="All add-ons" caption={count(offered.length, "add-on")} checked={all} disabled={busy} onChange={(v) => setPicked(new Set(v ? offered.map((a) => a.id) : []))} />
+        <Card title={tr("settings.import.stremio.addonsTitle")} footer={tr("settings.import.stremio.addonsFooter")}>
+          <ToggleRow title={tr("settings.import.stremio.allAddons")} caption={tr("settings.import.count.addon", { count: offered.length })} checked={all} disabled={busy} onChange={(v) => setPicked(new Set(v ? offered.map((a) => a.id) : []))} />
           {offered.map((a) => (
-            <ToggleRow key={a.id} title={a.name} caption={linkHasKey(a.url) ? `${a.description ? `${a.description} · ` : ""}This link contains a key` : a.description} checked={picked.has(a.id)} disabled={busy} onChange={(v) => toggle(a.id, v)} />
+            <ToggleRow key={a.id} title={a.name} caption={linkHasKey(a.url) ? `${a.description ? `${a.description} · ` : ""}${tr("settings.addons.keyedCaption")}` : a.description} checked={picked.has(a.id)} disabled={busy} onChange={(v) => toggle(a.id, v)} />
           ))}
         </Card>
       )}
 
       {loaded && (
-        <Card footer="Shows are looked up one by one to match their episodes.">
-          <ActionRow title={planText(loaded, choice, picked.size)} caption={step ?? undefined} label="Import" variant="primary" disabled={!!nothing} pending={busy} pendingLabel="Importing…" onClick={() => gate.guard(offered.some((a) => picked.has(a.id) && linkHasKey(a.url)) ? "link" : null, () => void run())} />
+        <Card footer={tr("settings.import.stremio.lookupFooter")}>
+          <ActionRow title={planText(loaded, choice, picked.size)} caption={step ?? undefined} label={tr("settings.import.actionBtn")} variant="primary" disabled={!!nothing} pending={busy} pendingLabel={tr("settings.import.importing")} onClick={() => gate.guard(offered.some((a) => picked.has(a.id) && linkHasKey(a.url)) ? "link" : null, () => void run())} />
           {gate.warning}
           {error && <p className="settings-error">{error}</p>}
         </Card>
@@ -171,8 +176,17 @@ export function StremioImport() {
 }
 
 function describe(s: Summary) {
-  const added = [`Added ${count(s.library, "title")} to your library and ${count(s.progress, "progress entry", "progress entries")}`];
-  if (s.addons) added.push(`installed ${count(s.addons, "add-on")}`);
-  const skipped = [skippedText(s.skipped), s.unmatched && `the watched episodes of ${count(s.unmatched, "show")} that couldn't be matched`, s.addonsFailed && `${count(s.addonsFailed, "add-on")} that didn't answer`].filter(Boolean);
-  return `${added.join(", ")}.${skipped.length ? ` Skipped ${skipped.join(", ")}.` : ""}`;
+  const added = [
+    t("settings.import.stremio.summaryAdded", {
+      library: t("library.itemCount", { count: s.library }),
+      progress: t("settings.import.count.progressEntry", { count: s.progress }),
+    }),
+  ];
+  if (s.addons) added.push(t("settings.import.stremio.summaryInstalled", { addons: t("settings.import.count.addon", { count: s.addons }) }));
+  const skipped = [
+    skippedText(s.skipped),
+    s.unmatched && t("settings.import.stremio.summaryUnmatched", { shows: t("settings.import.count.show", { count: s.unmatched }) }),
+    s.addonsFailed && t("settings.import.stremio.summaryAddonsFailed", { addons: t("settings.import.count.addon", { count: s.addonsFailed }) }),
+  ].filter((x): x is string => !!x);
+  return `${added.join(", ")}.${skipped.length ? ` ${t("settings.import.list.summarySkipped", { reasons: skipped.join(", ") })}` : ""}`;
 }

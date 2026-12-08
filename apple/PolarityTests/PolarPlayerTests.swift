@@ -490,4 +490,51 @@ struct PolarPlayerTests {
         #expect(SourceAutoPickPlanner.nextCrossAddonIndex(in: remaining, failedAddons: ["AddonA", "AddonB"]) == 0)
         #expect(SourceAutoPickPlanner.nextCrossAddonIndex(in: [], failedAddons: ["AddonA"]) == 0)
     }
+
+    @Test("PolarPlayerController resets paused state on start and toggles play/pause cleanly")
+    @MainActor
+    func controllerResetsPauseOnStartAndTogglesCleanly() {
+        let card = Card(
+            id: "tt0000099",
+            kind: "movie",
+            name: "Sample Feature",
+            poster: nil,
+            background: nil,
+            logo: nil,
+            releaseInfo: nil,
+            rating: nil
+        )
+        let source = Source(
+            addon: "Test",
+            label: "1080p",
+            text: "",
+            url: "https://media.example.com/film.mkv",
+            headers: [],
+            otherEpisode: false,
+            streamJson: ""
+        )
+        let req = PlaybackSessionRequest(
+            card: card,
+            videoId: "tt0000099",
+            source: source,
+            episodes: []
+        )
+
+        for preferLibmpv in [true, false] {
+            let controller = PolarPlayerController(preferLibmpv: preferLibmpv, bundle: .main)
+            controller.setPaused(true)
+            #expect(controller.paused == true)
+
+            controller.start(request: req, client: nil, fresh: true)
+            #expect(controller.paused == false)
+
+            controller.togglePause()
+            #expect(controller.paused == true)
+
+            controller.togglePause()
+            #expect(controller.paused == false)
+
+            controller.close()
+        }
+    }
 }

@@ -1,14 +1,11 @@
+import { useT } from "../../lib/i18n";
 import { linkTrakt, startDeviceSignIn, waitForDeviceSignIn, type DeviceCode } from "../../lib/trakt";
 import { DeviceCodeSignIn, type SignInEnd } from "./DeviceCodeSignIn";
 
 type Why = "denied" | "expired" | "refused";
-const WHY: Record<Why, string> = {
-  denied: "The code was declined on Trakt. Get a new code to try again.",
-  expired: "The code ran out before it was entered. Get a new code to try again.",
-  refused: "Trakt didn't accept the sign-in. If you already use other Trakt apps, Trakt may limit how many a free account can connect.",
-};
 
 export function TraktSignIn({ space }: { space: string | null }) {
+  const t = useT();
   const finish = async (code: DeviceCode, signal: AbortSignal, linking: () => void): Promise<SignInEnd<Why>> => {
     const result = await waitForDeviceSignIn(code, { signal });
     if (result.state !== "allowed") return { linked: false, why: result.state === "denied" ? "denied" : result.state === "expired" ? "expired" : "refused" };
@@ -18,11 +15,15 @@ export function TraktSignIn({ space }: { space: string | null }) {
   };
   return (
     <DeviceCodeSignIn
-      service="Trakt"
-      intro="Polarity shows a short code to enter on Trakt's site from any browser or phone. The sign-in stays on this device."
+      service={t("settings.services.trakt.title")}
+      intro={t("settings.services.trakt.intro")}
       start={() => startDeviceSignIn()}
       finish={finish}
-      why={WHY}
+      why={{
+        denied: t("settings.services.trakt.denied"),
+        expired: t("settings.services.trakt.expired"),
+        refused: t("settings.services.trakt.refused"),
+      }}
     />
   );
 }

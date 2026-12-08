@@ -1,11 +1,12 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { memo, useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { ChevronLeft, ChevronRight } from "../components/icons";
 import { limitLabel, SET_IN_PROFILE } from "../components/profileLock/LimitFromProfile";
-import { ANIME_SHELVES, setShelfVisible, useShelfVisible } from "../lib/anime";
+import { ANIME_SHELVES, setShelfVisible, useShelfVisible, type AnimeShelfId } from "../lib/anime";
 import { api } from "../lib/api";
 import { useLimitFromProfile, useViewingLimit } from "../lib/catalog";
 import { errorMessage } from "../lib/errors";
+import { useT } from "../lib/i18n";
 import { keys, useAddons } from "../lib/net";
 import { os, torrentsPlayHere } from "../lib/platform";
 import { usePref } from "../lib/settings";
@@ -17,34 +18,50 @@ import { focusWhenReady } from "./spatial";
 import { TvKeyboard } from "./TvKeyboard";
 
 type Choice<T> = { value: T; label: string };
-const onOff: Choice<boolean>[] = [{ value: false, label: "Off" }, { value: true, label: "On" }];
 type CategoryId = "playback" | "sources" | "addons" | "browsing" | "anime" | "tv";
 
-const CATEGORIES: { id: CategoryId; title: string; caption: string }[] = [
-  { id: "playback", title: "Playback", caption: "Autoplay, skip intro, languages, crop mode, and audio output." },
-  { id: "sources", title: "Sources", caption: "Automatic source selection, resolution caps, and sorting." },
-  { id: "addons", title: "Add-ons", caption: "Enable, disable, install, or remove third-party add-ons without leaving TV mode." },
-  { id: "browsing", title: "Browsing", caption: "Trailers, ratings, viewing limits, calendar, and Continue Watching." },
-  { id: "anime", title: "Anime", caption: "Title language, AniList scores, filler skipping, and shelves." },
-  { id: "tv", title: "Remote and Controller", caption: "Interface sounds, controller button glyphs, and stick navigation." },
-];
+const CATEGORY_KEYS = [
+  { id: "playback" as const, titleKey: "settings.section.playback" as const, captionKey: "settings.tv.cat.playbackCaption" as const },
+  { id: "sources" as const, titleKey: "settings.section.sources" as const, captionKey: "settings.tv.cat.sourcesCaption" as const },
+  { id: "addons" as const, titleKey: "settings.section.addons" as const, captionKey: "settings.tv.cat.addonsCaption" as const },
+  { id: "browsing" as const, titleKey: "settings.section.browsing" as const, captionKey: "settings.tv.cat.browsingCaption" as const },
+  { id: "anime" as const, titleKey: "settings.section.anime" as const, captionKey: "settings.tv.cat.animeCaption" as const },
+  { id: "tv" as const, titleKey: "settings.tv.cat.tvTitle" as const, captionKey: "settings.tv.cat.tvCaption" as const },
+] as const;
+
+const ANIME_SHELF_LABEL_KEYS = {
+  hero: "browse.featured",
+  today: "anime.airingToday",
+  season: "anime.thisSeason",
+  trending: "settings.anime.shelf.trendingNow",
+  upcoming: "settings.anime.shelf.nextSeason",
+  top: "settings.anime.shelf.highestRated",
+  popular: "settings.anime.shelf.mostPopular",
+  movies: "nav.movies",
+  genres: "browse.genres",
+} as const satisfies Record<AnimeShelfId, string>;
 
 const ROWS: Record<Exclude<CategoryId, "anime" | "addons">, string[]> = {
   playback: ["autoplayNext", "autoplayCountdown", "stillWatchingAfter", "autoSkip", "autoSkipDelay", "cropMode", "resumePlayback", "seekStep", "pauseShowsControls", "pauseDetails", "showPlayingFormat", "audioLanguage", "subtitleLanguage", "preferSdh", "maxVolume", ...(os === "ios" ? [] : ["passthrough"])],
   sources: ["autoPickSource", "maxResolution", "preferScreenResolution", "hideCam", "sourceSort", "sourceFiltersHide", ...(torrentsPlayHere ? ["torrentUploadMbps", "torrentCacheGb", "torrentKeepSharing"] : []), ...(os === "android" ? ["torrentMobileData"] : [])],
-  browsing: ["trailerAutoplay", "trailerSound", "showCardRatings", "cardRatingPosition", "viewingLimit", "viewingHideUnrated", "matureContent", "showCalendar", "showContinueWatching", "hideWatched"],
+  browsing: ["displayLanguage", "trailerAutoplay", "trailerSound", "showCardRatings", "cardRatingPosition", "viewingLimit", "viewingHideUnrated", "matureContent", "showCalendar", "showContinueWatching", "hideWatched"],
   tv: ["uiSounds", "uiSoundPack", "uiSoundVolume", "padLabels", "padHints", "padStick", "padStickSensitivity", "padRepeat", "controllerAlerts"],
 };
 const ANIME_ROWS = ["animeTitles", "animeAudioLanguage", "animeSubtitleLanguage", "animeCardScores", "animeScoreFormat", "animeCardCountdown", "animeSeparateEntries"];
 
 export function TvSettings({ page }: { page?: string }) {
+  const t = useT();
   const active = usePageActive();
-  const asked = CATEGORIES.find((c) => c.id === page)?.id ?? null;
+  const categories = useMemo(
+    () => CATEGORY_KEYS.map((c) => ({ id: c.id, title: t(c.titleKey), caption: t(c.captionKey) })),
+    [t],
+  );
+  const asked = categories.find((c) => c.id === page)?.id ?? null;
   const [open, setOpen] = useState<CategoryId | null>(asked);
   const focusedRef = useRef<CategoryId>(asked ?? "playback");
   const helpStore = useRef<Store<string | undefined>>(undefined);
   if (!helpStore.current) {
-    helpStore.current = createStore<string | undefined>(CATEGORIES.find((c) => c.id === (asked ?? "playback"))?.caption);
+    helpStore.current = createStore<string | undefined>(categories.find((c) => c.id === (asked ?? "playback"))?.caption);
   }
   const setHelp = useCallback((text: string | undefined) => helpStore.current!.set(text), []);
   const listRef = useRef<HTMLDivElement>(null);
@@ -55,7 +72,7 @@ export function TvSettings({ page }: { page?: string }) {
     (next: CategoryId | null) => {
       setOpen(next);
       const id = next ?? focusedRef.current;
-      helpStore.current!.set(CATEGORIES.find((c) => c.id === id)?.caption);
+      helpStore.current!.set(categories.find((c) => c.id === id)?.caption);
       // The row you pressed is gone: land in the new list once it's in.
       cancelFocus.current?.();
       const raf = requestAnimationFrame(() => {
@@ -63,20 +80,20 @@ export function TvSettings({ page }: { page?: string }) {
       });
       cancelFocus.current = () => cancelAnimationFrame(raf);
     },
-    [],
+    [categories],
   );
   useBack(active && !!open, () => go(null));
-  const category = open ? CATEGORIES.find((c) => c.id === open)! : null;
+  const category = open ? categories.find((c) => c.id === open)! : null;
 
   return (
     <div className="tv-settings">
       <div className="tv-settings-list" ref={listRef} key={open ?? "root"} data-nav-scroll>
         {category ? (
-          <><p className="tv-settings-eyebrow">Settings</p><h1 className="tv-heading">{category.title}</h1><CategoryRows id={category.id} active={active} onHelp={setHelp} /></>
+          <><p className="tv-settings-eyebrow">{t("settings.title")}</p><h1 className="tv-heading">{category.title}</h1><CategoryRows id={category.id} active={active} onHelp={setHelp} /></>
         ) : (
           <>
-            <h1 className="tv-heading">Settings</h1>
-            {CATEGORIES.map((c) => (
+            <h1 className="tv-heading">{t("settings.title")}</h1>
+            {categories.map((c) => (
               <button
                 key={c.id}
                 className="tv-settings-row"
@@ -111,8 +128,10 @@ function SettingsHelpBar({ store }: { store: Store<string | undefined> }) {
 }
 
 const CategoryRows = memo(function CategoryRows({ id, active, onHelp }: { id: CategoryId; active: boolean; onHelp: (text: string | undefined) => void }) {
+  const t = useT();
   const animeEnabled = usePref("animeEnabled");
   const shelfVisible = useShelfVisible();
+  const onOff = useMemo<Choice<boolean>[]>(() => [{ value: false, label: t("common.off") }, { value: true, label: t("common.on") }], [t]);
   if (id === "addons") return <TvAddonsRows active={active} onHelp={onHelp} />;
   if (id !== "anime") return ROWS[id].map((setting, i) => <SettingRow key={setting} id={setting} first={i === 0} onHelp={onHelp} />);
   return (
@@ -121,9 +140,12 @@ const CategoryRows = memo(function CategoryRows({ id, active, onHelp }: { id: Ca
       {animeEnabled && (
         <>
           {ANIME_ROWS.map((setting) => <SettingRow key={setting} id={setting} onHelp={onHelp} />)}
-          {ANIME_SHELVES.filter((s) => s.id !== "hero").map((s) => (
-            <Row key={s.id} label={s.label} choices={onOff} value={shelfVisible(s.id)} onChange={(v) => setShelfVisible(s.id, v)} onFocus={() => onHelp(`Show the ${s.label} shelf on the Anime tab.`)} />
-          ))}
+          {ANIME_SHELVES.filter((s) => s.id !== "hero").map((s) => {
+            const shelfLabel = t(ANIME_SHELF_LABEL_KEYS[s.id]);
+            return (
+              <Row key={s.id} label={shelfLabel} choices={onOff} isToggle value={shelfVisible(s.id)} onChange={(v) => setShelfVisible(s.id, v)} onFocus={() => onHelp(t("settings.tv.animeShelfHelp", { shelf: shelfLabel }))} />
+            );
+          })}
         </>
       )}
     </>
@@ -131,43 +153,45 @@ const CategoryRows = memo(function CategoryRows({ id, active, onHelp }: { id: Ca
 });
 
 function TvAddonsRows({ active, onHelp }: { active: boolean; onHelp: (text: string | undefined) => void }) {
+  const t = useT();
   const qc = useQueryClient();
   const { data: addons = [] } = useAddons();
   const [adding, setAdding] = useState(false);
   const [url, setUrl] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [armedRemove, setArmedRemove] = useState<string | null>(null);
+  const onOff = useMemo<Choice<boolean>[]>(() => [{ value: false, label: t("common.off") }, { value: true, label: t("common.on") }], [t]);
   const refresh = () => Promise.all([keys.addons, keys.streamsAll, ["subtitles"], keys.addonCatalogAll].map((queryKey) => qc.invalidateQueries({ queryKey })));
   const onError = (e: unknown) => setError(errorMessage(e));
   const install = useMutation({ mutationFn: api.installAddon, onSuccess: () => { setUrl(""); setAdding(false); setError(null); void refresh(); }, onError });
   const toggle = useMutation({ mutationFn: ({ id, on }: { id: string; on: boolean }) => api.setAddonEnabled(id, on), onSuccess: () => void refresh(), onError });
   const remove = useMutation({ mutationFn: api.removeAddon, onSuccess: () => { setArmedRemove(null); void refresh(); }, onError });
-  const submit = () => { const t = url.trim(); if (t && !install.isPending) { setError(null); install.mutate(t); } };
+  const submit = () => { const trimmed = url.trim(); if (trimmed && !install.isPending) { setError(null); install.mutate(trimmed); } };
 
   return (
     <>
-      <button className="tv-settings-row" data-nav-default={addons.length === 0 || undefined} onFocus={() => onHelp("Install a third-party add-on by entering its manifest URL.")} onClick={() => { setAdding((a) => !a); setError(null); }}>
-        <span className="tv-settings-label">{adding ? "Hide Add-on URL Keyboard" : "Install Add-on by URL"}</span><ChevronRight size={18} className="tv-settings-chevron" />
+      <button className="tv-settings-row" data-nav-default={addons.length === 0 || undefined} onFocus={() => onHelp(t("settings.tv.addons.urlHelp"))} onClick={() => { setAdding((a) => !a); setError(null); }}>
+        <span className="tv-settings-label">{adding ? t("settings.tv.addons.hideKeyboard") : t("settings.tv.addons.installByUrl")}</span><ChevronRight size={18} className="tv-settings-chevron" />
       </button>
       {adding && (
         <div className="tv-osk tv-addons-install">
           <TvKeyboard text={url} onChange={setUrl} onSubmit={submit} placeholder="https://addon.example.com/manifest.json" active={active} max={300} url />
-          <button className="tv-settings-row" disabled={!url.trim() || install.isPending} onClick={submit} onFocus={() => onHelp("Fetch the manifest and install this add-on.")}>
-            <span className="tv-settings-label">{install.isPending ? "Installing…" : "Install Add-on"}</span>
+          <button className="tv-settings-row" disabled={!url.trim() || install.isPending} onClick={submit} onFocus={() => onHelp(t("settings.tv.addons.installHelp"))}>
+            <span className="tv-settings-label">{install.isPending ? t("settings.addons.installing") : t("settings.tv.addons.installBtn")}</span>
           </button>
         </div>
       )}
       {error && <p className="tv-settings-error" role="alert">{error}</p>}
       {addons.length === 0 ? (
-        <p className="tv-settings-empty">No add-ons installed yet. Choose “Install Add-on by URL” above to add one.</p>
+        <p className="tv-settings-empty">{t("settings.tv.addons.empty")}</p>
       ) : (
         addons.map((a, i) => {
           const armed = armedRemove === a.manifest.id;
           return (
             <div key={a.manifest.id} className="tv-addon-group">
-              <Row label={a.manifest.name} choices={onOff} value={!a.disabled} first={i === 0} onChange={(on) => toggle.mutate({ id: a.manifest.id, on })} onFocus={() => onHelp(a.manifest.description ? `v${a.manifest.version} · ${a.manifest.description}` : `Version ${a.manifest.version}`)} />
-              <button className="tv-settings-row tv-settings-row-sub" onFocus={() => onHelp(`Remove ${a.manifest.name} from this device.`)} onBlur={() => armed && setArmedRemove(null)} onClick={() => (armed ? remove.mutate(a.manifest.id) : setArmedRemove(a.manifest.id))}>
-                <span className="tv-settings-label">{armed ? `Confirm remove ${a.manifest.name}?` : `Remove ${a.manifest.name}`}</span>
+              <Row label={a.manifest.name} choices={onOff} isToggle value={!a.disabled} first={i === 0} onChange={(on) => toggle.mutate({ id: a.manifest.id, on })} onFocus={() => onHelp(a.manifest.description ? t("settings.tv.addons.versionDesc", { version: a.manifest.version, description: a.manifest.description }) : t("settings.version", { version: a.manifest.version }))} />
+              <button className="tv-settings-row tv-settings-row-sub" onFocus={() => onHelp(t("settings.tv.addons.removeHelp", { name: a.manifest.name }))} onBlur={() => armed && setArmedRemove(null)} onClick={() => (armed ? remove.mutate(a.manifest.id) : setArmedRemove(a.manifest.id))}>
+                <span className="tv-settings-label">{armed ? t("settings.tv.addons.confirmRemove", { name: a.manifest.name }) : t("settings.tv.addons.removeBtn", { name: a.manifest.name })}</span>
               </button>
             </div>
           );
@@ -178,14 +202,16 @@ function TvAddonsRows({ active, onHelp }: { active: boolean; onHelp: (text: stri
 }
 
 const SettingRow = memo(function SettingRow({ id, first, onHelp }: { id: string; first?: boolean; onHelp: (text: string | undefined) => void }) {
+  const t = useT();
   const { def, value, set } = useSetting(id);
   const fromProfile = useLimitFromProfile();
   const viewing = useViewingLimit();
+  const onOff = useMemo<Choice<boolean>[]>(() => [{ value: false, label: t("common.off") }, { value: true, label: t("common.on") }], [t]);
   const control = def.control;
   if (value === undefined || !control) return null;
   const label = def.tv ?? def.title;
   if (fromProfile && (id === "viewingLimit" || id === "viewingHideUnrated")) {
-    const shown = id === "viewingLimit" ? limitLabel(viewing.limit) : viewing.hideUnrated ? "On" : "Off";
+    const shown = id === "viewingLimit" ? limitLabel(viewing.limit) : viewing.hideUnrated ? t("common.on") : t("common.off");
     return (
       <button className="tv-settings-row" data-nav-default={first || undefined} onFocus={() => onHelp(def.caption ?? SET_IN_PROFILE)} aria-label={`${label}: ${shown}. ${SET_IN_PROFILE}`}>
         <span className="tv-settings-label">{label}</span><span className="tv-settings-value"><span>{shown} · {SET_IN_PROFILE}</span></span>
@@ -193,17 +219,16 @@ const SettingRow = memo(function SettingRow({ id, first, onHelp }: { id: string;
     );
   }
   const focus = () => onHelp(def.caption);
-  if (control.kind === "toggle") return <Row label={label} choices={onOff} value={!!value} onChange={set} first={first} onFocus={focus} />;
+  if (control.kind === "toggle") return <Row label={label} choices={onOff} isToggle value={!!value} onChange={set} first={first} onFocus={focus} />;
   if (control.kind === "choice") return <Row label={label} choices={choicesOf(control, value)} value={value} onChange={set} first={first} onFocus={focus} />;
   const shown = shownNumber(control, Number(value));
   return <Row label={label} choices={tvNumberSteps(control, shown).map((n) => ({ value: n, label: numberLabel(control, n) }))} value={shown} onChange={(n) => set(storedNumber(control, n))} first={first} onFocus={focus} />;
 });
 
-function Row<T>({ label, choices, value, onChange, first, onFocus }: { label: string; choices: Choice<T>[]; value: T; onChange: (v: T) => void; first?: boolean; onFocus?: () => void }) {
+function Row<T>({ label, choices, isToggle = false, value, onChange, first, onFocus }: { label: string; choices: Choice<T>[]; isToggle?: boolean; value: T; onChange: (v: T) => void; first?: boolean; onFocus?: () => void }) {
   const found = choices.findIndex((c) => c.value === value);
   const i = found < 0 ? 0 : found;
   const current = found < 0 ? String(value) : choices[i].label;
-  const isToggle = choices === onOff;
   const step = (by: number, wrap: boolean) => {
     const j = wrap ? (i + by + choices.length) % choices.length : i + by;
     if (j < 0 || j >= choices.length) return playSound("edge");

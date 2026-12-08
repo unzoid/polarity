@@ -7,14 +7,14 @@ import { EmptyScene } from "../components/ui/EmptyScene";
 import { progressFraction, progressItem } from "../lib/catalog";
 import { createPlaylist, MAX_PLAYLISTS, useDownloads, watchedFraction } from "../lib/library";
 import { openPickForMe } from "../lib/library/picker";
-import { computeWatchStats, type TopShow } from "../lib/library/watchStats";
+import { computeWatchStats } from "../lib/library/watchStats";
 import { lazyNamed } from "../lib/ui";
 import { IconDownload, IconPlus } from "../phone/icons";
 import { TopBar } from "./Bar";
 import type { Chrome } from "./Nav";
 import { openProfiles } from "./Profiles";
 import { ContinueRow, Poster, Row } from "./Rows";
-import { closeWatchStats, openWatchStats, useWatchStatsOpen, WatchStatsSheet, WatchStatsStrip } from "./WatchStatsSheet";
+import { closeWatchStats, openWatchStats, useWatchStatsOpen, WatchStatsSheet, WatchStatsStrip, type InsightsTitle } from "./WatchStatsSheet";
 
 const ImportPlaylistDialog = lazyNamed(() => import("../components/library/ImportPlaylist"), "ImportPlaylistDialog");
 
@@ -41,14 +41,14 @@ export const DeskMy = memo(function DeskMy({ chrome, active = true }: { chrome: 
   );
   const openInsights = useCallback(() => openWatchStats(), []);
   const closeInsights = useCallback(() => closeWatchStats(), []);
-  const openShowFromInsights = useCallback(
-    (show: TopShow) => {
+  const openTitleFromInsights = useCallback(
+    (title: InsightsTitle) => {
       closeWatchStats();
       navigate({
         name: "detail",
-        type: "series",
-        id: show.metaId,
-        preview: { id: show.metaId, type: "series", name: show.name, poster: show.poster, background: show.background },
+        type: title.type,
+        id: title.id,
+        preview: { id: title.id, type: title.type, name: title.name, poster: title.poster, background: title.background },
       });
     },
     [navigate],
@@ -151,7 +151,7 @@ export const DeskMy = memo(function DeskMy({ chrome, active = true }: { chrome: 
           watchedThreshold={watchedFraction()}
           profileName={me?.name}
           onClose={closeInsights}
-          onOpenShow={openShowFromInsights}
+          onOpenTitle={openTitleFromInsights}
         />
       )}
       {everImported && (

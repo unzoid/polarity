@@ -125,7 +125,7 @@ test("desk player uses Netflix chrome and edge sheets (Episodes, Audio & Subtitl
   await wakeControls(app);
   for (const el of [
     player.locator(".dk-pl-top .dk-pl-close"), player.locator(".dk-pl-top .dk-pl-title"),
-    player.locator(".dk-pl-top").getByRole("button", { name: /^(Exit )?Full Screen$/ }),
+    player.locator(".dk-pl-top").getByRole("button", { name: /^(Exit )?Full ?screen$/i }),
     player.locator(".dk-pl-bottom .dk-pl-actions"), actions.getByRole("button", { name: /^Crop/ }),
   ]) await expect(el).toBeVisible();
 

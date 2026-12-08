@@ -16,11 +16,12 @@ import { useSourceRowPress } from "../components/SourceInfo";
 import { StillPlaceholder } from "../components/StillPlaceholder";
 import { Tip } from "../components/ui/Tooltip";
 import { airLabel, formatRemaining, shortRuntime } from "../lib/format";
+import { useT } from "../lib/i18n";
 import { episodeState, watchedFraction } from "../lib/library";
 import { os } from "../lib/platform";
 import type { useSourceFilters } from "../lib/playback";
 import { EMPTY_AB_LOOP, type AbLoopState, type VideoBookmark } from "../lib/playback/bookmarks";
-import { SLEEP_CHOICES, type SleepChoice } from "../lib/playback/sleepTimer";
+import { SLEEP_CHOICES, sleepChoiceLabel, type SleepChoice } from "../lib/playback/sleepTimer";
 import { buildChapterList, DEFAULT_VIDEO_ADJUST, type VideoAdjust } from "../lib/playback/videoFilters";
 import type { ContentType, Meta, Progress, SkipSegments, SubtitleStyle, Video } from "../lib/types";
 import { useLayer } from "../lib/ui";
@@ -46,8 +47,6 @@ const EP_ESTIMATE_GAP = 24;
 // Thumbnail-resolution canvas sizes: blurred once in 2D canvas and GPU-upscaled to cover the sheet
 // with zero full-res CSS blur or backdrop-filter overhead.
 const FROST_SIZE = { top: [144, 72] as const, right: [72, 144] as const, bottom: [144, 36] as const };
-const SLEEP_CHOICES_SERIES = SLEEP_CHOICES;
-const SLEEP_CHOICES_OTHER = SLEEP_CHOICES.map((c) => (c.id === "episode" ? { ...c, label: "When this video ends" } : c));
 const THUMB_W = 29, THUMB_H = 19;
 const THUMB_PATH = appleCornerPath({ width: THUMB_W, height: THUMB_H, radius: THUMB_H / 2, smoothing: 60 });
 
@@ -90,6 +89,7 @@ function DeskSheet({ open, side, kind, label, media, onClose, instant = false, e
   open: boolean; side: "top" | "bottom" | "right"; kind: DeskSheetKind; label: string;
   media: MediaLike | null; onClose: () => void; instant?: boolean; expanded?: boolean; children: ReactNode | (() => ReactNode);
 }) {
+  const tr = useT();
   const root = useRef<HTMLDivElement>(null);
   const [mounted, setMounted] = useState(open);
   useEffect(() => {
@@ -134,8 +134,8 @@ function DeskSheet({ open, side, kind, label, media, onClose, instant = false, e
     >
       <div className="dk-pl-sheet" data-side={side} data-kind={kind}>
         {media && !(os === "android" && isMpv(media)) && <VideoBackdrop media={media} className="dk-pl-frost" crop fade cropSize={FROST_SIZE[side]} cropFilter="blur(10px) saturate(92%)" />}
-        <Tip content="Close" shortcut="Esc" side="bottom">
-          <button type="button" className="dk-pl-sheet-close" onClick={onClose} aria-label="Close"><IconPlayerClose size={side === "bottom" ? 19 : 21} stroke={1.75} /></button>
+        <Tip content={tr("common.close")} shortcut="Esc" side="bottom">
+          <button type="button" className="dk-pl-sheet-close" onClick={onClose} aria-label={tr("common.close")}><IconPlayerClose size={side === "bottom" ? 19 : 21} stroke={1.75} /></button>
         </Tip>
         {typeof children === "function" ? children() : children}
       </div>
@@ -168,6 +168,7 @@ function TrackRadioList({ options, value, onSelect, listRef, className, label, t
 }
 
 function DeskSpeedSheet({ p, open }: { p: DeskPlayerSheetsProps; open: boolean }) {
+  const t = useT();
   const { ref, at, last, frac, sliderProps } = useStepSlider(p.speeds, p.rate, p.onRate, 0);
   const trackRectRef = useRef<DOMRect | null>(null);
   const pick = (clientX: number) => {
@@ -197,7 +198,7 @@ function DeskSpeedSheet({ p, open }: { p: DeskPlayerSheetsProps; open: boolean }
   }, [open, ref]);
 
   return (
-    <DeskSheet open={open} side="bottom" kind="speed" label="Playback Speed" media={p.media} instant={p.instant} onClose={p.onClose}>
+    <DeskSheet open={open} side="bottom" kind="speed" label={t("player.speed")} media={p.media} instant={p.instant} onClose={p.onClose}>
       {() => (
         <div className="dk-pl-speed">
           <div
@@ -216,10 +217,10 @@ function DeskSpeedSheet({ p, open }: { p: DeskPlayerSheetsProps; open: boolean }
               </svg>
             </span>
           </div>
-          <div className="dk-pl-speed-stops" role="radiogroup" aria-label="Playback speed choices">
+          <div className="dk-pl-speed-stops" role="radiogroup" aria-label={t("player.chrome.speedChoicesAria")}>
             {p.speeds.map((s, i) => (
               <button key={s} type="button" role="radio" aria-checked={i === at} className="dk-pl-speed-stop" style={{ left: `${last ? (i / last) * 100 : 0}%` }} onClick={() => p.onRate(s)}>
-                <span className="dk-pl-speed-val tabular">{s}x</span>{s === 1 && <span className="dk-pl-speed-norm">Normal</span>}
+                <span className="dk-pl-speed-val tabular">{s}x</span>{s === 1 && <span className="dk-pl-speed-norm">{t("player.chrome.speedNormal")}</span>}
               </button>
             ))}
           </div>
@@ -230,6 +231,7 @@ function DeskSpeedSheet({ p, open }: { p: DeskPlayerSheetsProps; open: boolean }
 }
 
 function DeskTracksSheet({ p, open }: { p: DeskPlayerSheetsProps; open: boolean }) {
+  const t = useT();
   const audioListRef = useRef<HTMLDivElement>(null), subListRef = useRef<HTMLDivElement>(null), secondListRef = useRef<HTMLDivElement>(null);
   const prev = useRef({ open, sub: p.subSettingsOpen, audio: p.audioSettingsOpen });
   const subTurn = useRef<"in" | "back" | undefined>(undefined), audioTurn = useRef<"in" | "back" | undefined>(undefined);
@@ -250,31 +252,31 @@ function DeskTracksSheet({ p, open }: { p: DeskPlayerSheetsProps; open: boolean 
 
   const showSecond = p.secondSubtitles && !!p.onSelectSecondSub && !p.subSettingsOpen;
   return (
-    <DeskSheet open={open} side="top" kind="tracks" label="Audio & Subtitles" media={p.media} instant={p.instant} expanded={p.subSettingsOpen} onClose={p.onClose}>
+    <DeskSheet open={open} side="top" kind="tracks" label={t("player.chrome.audioAndSubtitles")} media={p.media} instant={p.instant} expanded={p.subSettingsOpen} onClose={p.onClose}>
       {() => (
         <div key={p.subSettingsOpen ? "sub-style" : "tracks"} className="dk-pl-tracks" data-cols={p.subSettingsOpen ? 1 : showSecond ? 3 : 2} data-sub-settings={p.subSettingsOpen || undefined} data-turn={subTurn.current}>
           {!p.subSettingsOpen && (
             <section className="dk-pl-tracks-col">
               <div className="dk-pl-tracks-head">
-                <h2 className="dk-pl-tracks-title">Audio</h2>
+                <h2 className="dk-pl-tracks-title">{t("player.audio")}</h2>
                 {p.canAudioSettings && (
-                  <Tip content={p.audioSettingsOpen ? "Back to audio tracks" : "Audio settings"} side="top">
-                    <button type="button" className="dk-pl-tune-btn" aria-pressed={p.audioSettingsOpen} aria-label="Audio settings" onClick={p.onToggleAudioSettings}><IconTune size={16} /><span>{p.audioSettingsOpen ? "Tracks" : "Sound"}</span></button>
+                  <Tip content={p.audioSettingsOpen ? t("player.tracks.backToAudio") : t("player.tracks.audioSettings")} side="top">
+                    <button type="button" className="dk-pl-tune-btn" aria-pressed={p.audioSettingsOpen} aria-label={t("player.tracks.audioSettings")} onClick={p.onToggleAudioSettings}><IconTune size={16} /><span>{p.audioSettingsOpen ? t("player.tracks.tracks") : t("player.tracks.sound")}</span></button>
                   </Tip>
                 )}
               </div>
               {p.audioSettingsOpen ? (
                 <div key="audio-settings" className="dk-pl-tracks-scroll dk-pl-settings-body dk-pl-pane" data-turn={audioTurn.current}><DeskSoundSettings delay={p.audioDelay} onDelay={p.onAudioDelay} /></div>
               ) : (
-                <TrackRadioList key="audio-list" listRef={audioListRef} className="dk-pl-tracks-scroll dk-pl-pane" turn={audioTurn.current} label="Audio" options={p.audioOptions} value={p.audioValue} onSelect={p.onSelectAudio} />
+                <TrackRadioList key="audio-list" listRef={audioListRef} className="dk-pl-tracks-scroll dk-pl-pane" turn={audioTurn.current} label={t("player.audio")} options={p.audioOptions} value={p.audioValue} onSelect={p.onSelectAudio} />
               )}
             </section>
           )}
           <section className="dk-pl-tracks-col" data-wide={p.subSettingsOpen || undefined}>
             <div className="dk-pl-tracks-head">
-              <h2 className="dk-pl-tracks-title">{p.subSettingsOpen ? "Subtitle Style" : "Subtitles"}</h2>
-              <Tip content={p.subSettingsOpen ? "Back to subtitles" : "Subtitle style & delay"} side="top">
-                <button type="button" className="dk-pl-tune-btn" aria-pressed={p.subSettingsOpen} aria-label="Subtitle settings" onClick={p.onToggleSubSettings}><IconTune size={16} /><span>{p.subSettingsOpen ? "Tracks" : "Style"}</span></button>
+              <h2 className="dk-pl-tracks-title">{p.subSettingsOpen ? t("player.tracks.subtitleStyle") : t("player.subtitles")}</h2>
+              <Tip content={p.subSettingsOpen ? t("player.tracks.backToSubtitles") : t("player.tracks.subtitleStyleDelay")} side="top">
+                <button type="button" className="dk-pl-tune-btn" aria-pressed={p.subSettingsOpen} aria-label={t("player.tracks.subtitleSettings")} onClick={p.onToggleSubSettings}><IconTune size={16} /><span>{p.subSettingsOpen ? t("player.tracks.tracks") : t("player.tracks.style")}</span></button>
               </Tip>
             </div>
             {p.subSettingsOpen ? (
@@ -282,13 +284,13 @@ function DeskTracksSheet({ p, open }: { p: DeskPlayerSheetsProps; open: boolean 
                 <DeskSubtitleStyle style={p.subStyle} onChange={p.onSubStyleChange} delay={p.subDelay} onDelay={p.onSubDelay} onStepLine={p.onStepLine} second={p.onSecondSubtitlesChange ? { on: p.secondSubtitles, onChange: p.onSecondSubtitlesChange } : undefined} canPosition={p.canPosition} />
               </div>
             ) : (
-              <TrackRadioList listRef={subListRef} className="dk-pl-tracks-scroll" navScroll showHeadings label="Subtitles" options={p.subOptions} value={p.subValue} onSelect={p.onSelectSub} empty={p.subsLoading ? "Loading…" : undefined} />
+              <TrackRadioList listRef={subListRef} className="dk-pl-tracks-scroll" navScroll showHeadings label={t("player.subtitles")} options={p.subOptions} value={p.subValue} onSelect={p.onSelectSub} empty={p.subsLoading ? t("common.loading") : undefined} />
             )}
           </section>
           {showSecond && (
             <section className="dk-pl-tracks-col">
-              <div className="dk-pl-tracks-head"><h2 className="dk-pl-tracks-title">Second Subtitles</h2></div>
-              <TrackRadioList listRef={secondListRef} className="dk-pl-tracks-scroll" navScroll label="Second Subtitles" options={p.subOptions} value={p.secondSubValue} onSelect={(id) => p.onSelectSecondSub?.(id)} />
+              <div className="dk-pl-tracks-head"><h2 className="dk-pl-tracks-title">{t("player.tracks.secondSubtitles")}</h2></div>
+              <TrackRadioList listRef={secondListRef} className="dk-pl-tracks-scroll" navScroll label={t("player.tracks.secondSubtitles")} options={p.subOptions} value={p.secondSubValue} onSelect={(id) => p.onSelectSecondSub?.(id)} />
             </section>
           )}
         </div>
@@ -422,19 +424,20 @@ function useDrawerWindow(
 const DeskEpisodeRow = memo(function DeskEpisodeRow({ video: v, progress: p, watchedCut, current, num, thumb, meta, onPick }: {
   video: Video; progress: Progress | undefined; watchedCut: number; current: boolean; num: number; thumb: string | undefined; meta: Meta | undefined; onPick: (id: string) => void;
 }) {
+  const t = useT();
   const { released, openable, fraction, watched, inProgress } = episodeState(v, p, watchedCut);
   const runtime = inProgress && p ? formatRemaining(p.position, p.duration) : shortRuntime(meta?.runtime);
   return (
     <li className="dk-pl-ep-item" aria-current={current || undefined} data-unwatched={!watched || undefined}>
       <div className="dk-pl-ep-top">
-        <button type="button" className="dk-pl-ep-btn" disabled={!openable} aria-disabled={current || undefined} aria-label={`${num}. ${v.title}${current ? ", playing" : ""}`} onClick={() => { if (current || !openable) return; onPick(v.id); }}>
+        <button type="button" className="dk-pl-ep-btn" disabled={!openable} aria-disabled={current || undefined} aria-label={current ? t("player.episodes.itemAriaPlaying", { number: num, title: v.title }) : t("player.episodes.itemAria", { number: num, title: v.title })} onClick={() => { if (current || !openable) return; onPick(v.id); }}>
           <span className="dk-pl-ep-thumb" data-unwatched={!watched || undefined}>
             {thumb ? <Img src={thumb} alt="" loading="lazy" decoding="async" /> : <StillPlaceholder />}
             {!current && openable && <span className="dk-pl-ep-play" aria-hidden><IconPlayRing size={34} /></span>}
             {!watched && fraction > 0 && <span className="dk-pl-ep-bar" aria-hidden><span style={{ transform: `scaleX(${fraction})` }} /></span>}
           </span>
           <span className="dk-pl-ep-info">
-            <span className="dk-pl-ep-title">{num}. {v.title?.trim() || `Episode ${v.episode}`}</span>
+            <span className="dk-pl-ep-title">{num}. {v.title?.trim() || t("media.episodeNumber", { episode: v.episode })}</span>
             <span className="dk-pl-ep-meta tabular">{released ? runtime : airLabel(v)}</span>
           </span>
         </button>
@@ -446,6 +449,7 @@ const DeskEpisodeRow = memo(function DeskEpisodeRow({ video: v, progress: p, wat
 });
 
 function DeskEpisodesSheet({ p, open }: { p: DeskPlayerSheetsProps; open: boolean }) {
+  const t = useT();
   const listRef = useRef<HTMLDivElement>(null);
   const olRef = useRef<HTMLOListElement>(null);
   const { onClose, onPlayEpisode } = p;
@@ -471,27 +475,27 @@ function DeskEpisodesSheet({ p, open }: { p: DeskPlayerSheetsProps; open: boolea
     if (list) list.scrollTop = active ? Math.max(0, active.offsetTop - list.clientHeight / 3) : 0;
   }, [open, firstEp, p.playing, win.stride]);
 
-  const seasonLabel = p.seasonGroups.find((g) => g.id === p.shownSeason)?.label ?? (p.shownSeason != null ? `Season ${p.shownSeason}` : "Episodes");
+  const seasonLabel = p.seasonGroups.find((g) => g.id === p.shownSeason)?.label ?? (p.shownSeason != null ? t("media.seasonNumber", { season: p.shownSeason }) : t("player.episodes.title"));
   const watchedCut = watchedFraction();
   return (
-    <DeskSheet open={open} side="right" kind="episodes" label={p.local ? "In this folder" : "Episodes"} media={p.media} instant={p.instant} onClose={onClose}>
+    <DeskSheet open={open} side="right" kind="episodes" label={p.local ? t("player.episodes.inThisFolder") : t("player.episodes.title")} media={p.media} instant={p.instant} onClose={onClose}>
       {() => (
         <>
           <div className="dk-pl-drawer-head">
-            {p.local ? <h2 className="dk-pl-drawer-title">In this folder</h2> : p.seasonGroups.length > 1 ? (
+            {p.local ? <h2 className="dk-pl-drawer-title">{t("player.episodes.inThisFolder")}</h2> : p.seasonGroups.length > 1 ? (
               <SeasonChooser options={p.seasonGroups} value={p.shownSeason} currentLabel={seasonLabel} onPick={p.onSeason} triggerClassName="dk-pl-season-pill" popupClassName="dk-season-pop dk-season-pop-player" resetKey={open} />
             ) : <span className="dk-pl-season-pill dk-pl-season-static">{seasonLabel}</span>}
             {!p.local && (
-              <Tip content={p.shuffling ? "Shuffle is on" : "Shuffle episodes"} side="top">
-                <button type="button" className="dk-pl-head-icon" aria-pressed={p.shuffling} aria-label="Shuffle" onClick={p.onToggleShuffle}><IconShuffle size={18} /></button>
+              <Tip content={p.shuffling ? t("player.episodes.shuffleOn") : t("player.episodes.shuffleEpisodes")} side="top">
+                <button type="button" className="dk-pl-head-icon" aria-pressed={p.shuffling} aria-label={t("player.episodes.shuffle")} onClick={p.onToggleShuffle}><IconShuffle size={18} /></button>
               </Tip>
             )}
           </div>
           <div ref={listRef} className="dk-pl-ep-scroll" data-nav-scroll="center" data-nav-group>
             {p.local ? (
-              <TrackRadioList className="dk-pl-simple-list" label="In this folder" markCurrent options={p.folderItems} value={p.playing} onSelect={(id) => { if (id === p.playing) return; handlePickEpisode(id); }} />
+              <TrackRadioList className="dk-pl-simple-list" label={t("player.episodes.inThisFolder")} markCurrent options={p.folderItems} value={p.playing} onSelect={(id) => { if (id === p.playing) return; handlePickEpisode(id); }} />
             ) : !p.episodes.length ? (
-              <p className="dk-pl-empty">No episodes in this season yet.</p>
+              <p className="dk-pl-empty">{t("player.episodes.noneInSeason")}</p>
             ) : (
               <ol ref={olRef} className="dk-pl-ep-list">
                 {win.topPx > 0 && <li aria-hidden="true" data-spacer="" style={{ height: win.topPx, flex: "none" }} />}
@@ -519,20 +523,21 @@ function DeskEpisodesSheet({ p, open }: { p: DeskPlayerSheetsProps; open: boolea
 }
 
 function DeskSourcesSheet({ p, open }: { p: DeskPlayerSheetsProps; open: boolean }) {
+  const t = useT();
   const { shown, remaining, listRef, sentinelRef, loadMore } = usePagedOptions(p.sourceOptions, p.currentSource, open);
   const tv = useTvMode();
   return (
-    <DeskSheet open={open} side="right" kind="sources" label="Sources" media={p.media} instant={p.instant} onClose={p.onClose}>
+    <DeskSheet open={open} side="right" kind="sources" label={t("player.sources")} media={p.media} instant={p.instant} onClose={p.onClose}>
       {() => (
         <>
           <div className="dk-pl-drawer-head dk-pl-sources-head">
-            <h2 className="dk-pl-drawer-title">Sources</h2>
-            <div className="dk-pl-sources-filters"><SourceFilterBar f={p.sourceFilters} tv={tv} note={p.hiddenSources > 0 ? `${p.hiddenSources} more hidden by Settings → Sources` : undefined} /></div>
+            <h2 className="dk-pl-drawer-title">{t("player.sources")}</h2>
+            <div className="dk-pl-sources-filters"><SourceFilterBar f={p.sourceFilters} tv={tv} note={p.hiddenSources > 0 ? t("player.sources.moreHiddenBySettings", { count: p.hiddenSources }) : undefined} /></div>
           </div>
-          <div ref={listRef} className="dk-pl-ep-scroll dk-pl-sources-scroll" data-nav-scroll="center" data-nav-group role="radiogroup" aria-label="Sources">
+          <div ref={listRef} className="dk-pl-ep-scroll dk-pl-sources-scroll" data-nav-scroll="center" data-nav-group role="radiogroup" aria-label={t("player.sources")}>
             {p.sourceOptions.length === 0 && p.sourcesEmpty && <p className="dk-pl-empty">{p.sourcesEmpty}</p>}
             {shown.map((o) => <Fragment key={o.id}>{o.heading && <p className="dk-pl-group-heading">{o.heading}</p>}<DeskSourceRow item={o} selected={o.id === p.currentSource} onSelect={p.onSelectSource} /></Fragment>)}
-            {remaining > 0 && <div ref={sentinelRef} className="dk-pl-show-more"><button type="button" onClick={loadMore}>Show more ({remaining} left)</button></div>}
+            {remaining > 0 && <div ref={sentinelRef} className="dk-pl-show-more"><button type="button" onClick={loadMore}>{t("player.sources.showMoreLeft", { count: remaining })}</button></div>}
           </div>
         </>
       )}
@@ -541,6 +546,7 @@ function DeskSourcesSheet({ p, open }: { p: DeskPlayerSheetsProps; open: boolean
 }
 
 const DeskSourceRow = memo(function DeskSourceRow({ item: o, selected, onSelect }: { item: OptionItem; selected: boolean; onSelect: (id: string) => void }) {
+  const t = useT();
   const press = useSourceRowPress({ onPick: () => onSelect(o.id), onInfo: (a) => o.onInfo?.(a), onMenu: o.onMenu });
   return (
     <div className="dk-pl-src-wrap" data-selected={selected || undefined} data-ready={o.ready}>
@@ -550,8 +556,8 @@ const DeskSourceRow = memo(function DeskSourceRow({ item: o, selected, onSelect 
         {o.badge && <span className="dk-pl-src-badge" data-tone={o.badge.tone}>{o.badge.icon ?? o.badge.text}</span>}
       </button>
       {o.onInfo && (
-        <Tip content="Source info" side="left">
-          <button type="button" className="dk-pl-src-info" aria-label="Source info" onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); o.onInfo?.(e.currentTarget.previousElementSibling as HTMLElement); }}><Info size={18} /></button>
+        <Tip content={t("player.sources.infoAria")} side="left">
+          <button type="button" className="dk-pl-src-info" aria-label={t("player.sources.infoAria")} onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); o.onInfo?.(e.currentTarget.previousElementSibling as HTMLElement); }}><Info size={18} /></button>
         </Tip>
       )}
     </div>
@@ -559,12 +565,13 @@ const DeskSourceRow = memo(function DeskSourceRow({ item: o, selected, onSelect 
 });
 
 function DeskBookmarksSheet({ p, open }: { p: DeskPlayerSheetsProps; open: boolean }) {
+  const tr = useT();
   const currentTime = useMediaTime(p.media, (t) => Math.floor(t.current));
   const duration = useMediaTime(p.media, (t) => (Number.isFinite(t.duration) && t.duration > 0 ? Math.floor(t.duration) : 0));
   const getCurrentTime = useCallback(() => p.media?.currentTime ?? 0, [p.media]);
 
   return (
-    <DeskSheet open={open} side="right" kind="bookmarks" label="Loop & Bookmarks" media={p.media} instant={p.instant} onClose={p.onClose}>
+    <DeskSheet open={open} side="right" kind="bookmarks" label={tr("player.bookmarks.sheetTitle")} media={p.media} instant={p.instant} onClose={p.onClose}>
       {() => (
         <div className="dk-pl-sheet-bm-wrap">
           <BookmarksPopover
@@ -587,13 +594,14 @@ function DeskBookmarksSheet({ p, open }: { p: DeskPlayerSheetsProps; open: boole
 }
 
 function DeskChaptersSheet({ p, open }: { p: DeskPlayerSheetsProps; open: boolean }) {
+  const tr = useT();
   const scrollRef = useRef<HTMLDivElement>(null);
   const seekingOwnRef = useRef(false);
   const [picked, setPicked] = useState<{ id: string; time: number } | null>(null);
   const duration = useMediaTime(p.media, (t) => (Number.isFinite(t.duration) && t.duration > 0 ? Math.floor(t.duration) : 0));
   const items = useMemo(
     () => buildChapterList(p.chapters ?? EMPTY_CHAPTERS, duration, p.segments),
-    [p.chapters, duration, p.segments],
+    [p.chapters, duration, p.segments, tr],
   );
   const options = useMemo(
     () => items.map((ch) => ({ id: ch.id, label: ch.title, detail: formatChapterDetail(ch) })),
@@ -641,18 +649,18 @@ function DeskChaptersSheet({ p, open }: { p: DeskPlayerSheetsProps; open: boolea
   );
 
   return (
-    <DeskSheet open={open} side="right" kind="chapters" label="Chapters" media={p.media} instant={p.instant} onClose={p.onClose}>
+    <DeskSheet open={open} side="right" kind="chapters" label={tr("player.chapters.title")} media={p.media} instant={p.instant} onClose={p.onClose}>
       {() => (
         <>
-          <div className="dk-pl-drawer-head"><h2 className="dk-pl-drawer-title">Chapters</h2></div>
+          <div className="dk-pl-drawer-head"><h2 className="dk-pl-drawer-title">{tr("player.chapters.title")}</h2></div>
           <div ref={scrollRef} className="dk-pl-ep-scroll" data-nav-scroll="center" data-nav-group>
             <TrackRadioList
               className="dk-pl-simple-list"
-              label="Chapters"
+              label={tr("player.chapters.title")}
               options={options}
               value={activeId}
               onSelect={onSelect}
-              empty="No chapters available."
+              empty={tr("player.chapters.empty")}
             />
           </div>
         </>
@@ -662,11 +670,12 @@ function DeskChaptersSheet({ p, open }: { p: DeskPlayerSheetsProps; open: boolea
 }
 
 function DeskPictureSheet({ p, open }: { p: DeskPlayerSheetsProps; open: boolean }) {
+  const t = useT();
   return (
-    <DeskSheet open={open} side="right" kind="picture" label="Picture Adjustments" media={p.media} instant={p.instant} onClose={p.onClose}>
+    <DeskSheet open={open} side="right" kind="picture" label={t("player.menu.pictureAdjustments")} media={p.media} instant={p.instant} onClose={p.onClose}>
       {() => (
         <>
-          <div className="dk-pl-drawer-head"><h2 className="dk-pl-drawer-title">Picture Adjustments</h2></div>
+          <div className="dk-pl-drawer-head"><h2 className="dk-pl-drawer-title">{t("player.menu.pictureAdjustments")}</h2></div>
           <div className="dk-pl-ep-scroll dk-pl-picture-scroll" data-nav-scroll="center" data-nav-group>
             <VideoAdjustSettings
               value={p.videoAdjust ?? DEFAULT_VIDEO_ADJUST}
@@ -682,6 +691,7 @@ function DeskPictureSheet({ p, open }: { p: DeskPlayerSheetsProps; open: boolean
 }
 
 export const DeskPlayerSheets = memo(function DeskPlayerSheets(p: DeskPlayerSheetsProps) {
+  const tr = useT();
   const { media, options, instant, onClose } = p;
   // Mount ONLY the active (or briefly exiting) sheet so closed sheets allocate zero hooks, arrays, or JSX.
   const [kept, setKept] = useState<DeskSheetKind | null>(options);
@@ -694,6 +704,11 @@ export const DeskPlayerSheets = memo(function DeskPlayerSheets(p: DeskPlayerShee
     return () => window.clearTimeout(t);
   }, [options, kept, instant]);
 
+  const sleepOptions = useMemo(
+    () => SLEEP_CHOICES.map((c) => ({ id: c.id, label: sleepChoiceLabel(c.id, p.type === "series") })),
+    [p.type, tr],
+  );
+
   const active = options ?? kept;
   if (!active) return null;
 
@@ -702,15 +717,15 @@ export const DeskPlayerSheets = memo(function DeskPlayerSheets(p: DeskPlayerShee
       return <DeskSpeedSheet p={p} open={options === "speed"} />;
     case "sleep":
       return (
-        <DeskSheet open={options === "sleep"} side="right" kind="sleep" label="Sleep Timer" media={media} instant={instant} onClose={onClose}>
+        <DeskSheet open={options === "sleep"} side="right" kind="sleep" label={tr("player.menu.sleepTimer")} media={media} instant={instant} onClose={onClose}>
           {() => (
             <>
-              <div className="dk-pl-drawer-head"><h2 className="dk-pl-drawer-title">Sleep Timer</h2></div>
+              <div className="dk-pl-drawer-head"><h2 className="dk-pl-drawer-title">{tr("player.menu.sleepTimer")}</h2></div>
               <div className="dk-pl-ep-scroll" data-nav-scroll="center" data-nav-group>
                 <TrackRadioList
                   className="dk-pl-simple-list"
-                  label="Sleep Timer"
-                  options={p.type === "series" ? SLEEP_CHOICES_SERIES : SLEEP_CHOICES_OTHER}
+                  label={tr("player.menu.sleepTimer")}
+                  options={sleepOptions}
                   value={p.sleepChoice}
                   onSelect={(id) => { p.onSleepChoice(id as SleepChoice); onClose(); }}
                 />
@@ -727,10 +742,10 @@ export const DeskPlayerSheets = memo(function DeskPlayerSheets(p: DeskPlayerShee
       return <DeskSourcesSheet p={p} open={options === "sources"} />;
     case "party":
       return p.canParty ? (
-        <DeskSheet open={options === "party"} side="right" kind="party" label="Watch Party" media={media} instant={instant} onClose={onClose}>
+        <DeskSheet open={options === "party"} side="right" kind="party" label={tr("social.watchParty")} media={media} instant={instant} onClose={onClose}>
           {() => (
             <>
-              <div className="dk-pl-drawer-head"><h2 className="dk-pl-drawer-title">Watch Party</h2></div>
+              <div className="dk-pl-drawer-head"><h2 className="dk-pl-drawer-title">{tr("social.watchParty")}</h2></div>
               <div className="dk-pl-ep-scroll" data-nav-scroll="center" data-nav-group>{p.partyPanel}</div>
             </>
           )}

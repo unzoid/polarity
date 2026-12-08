@@ -1,6 +1,7 @@
 import { Dropdown } from "../Dropdown";
 import { Button } from "../ui/Button";
 import { useFolderAction } from "../shared/downloads";
+import { useT } from "../../lib/i18n";
 import {
   autoKey,
   folderChoice,
@@ -15,6 +16,7 @@ import {
 import { episodeCode } from "../../lib/format";
 
 export function DownloadFolder({ storage }: { storage: DownloadsStorage | undefined }) {
+  const t = useT();
   const choice = folderChoice();
   const { busy, error, run } = useFolderAction();
   const volumes = useDownloadVolumes(choice === "volumes").data ?? [];
@@ -24,11 +26,11 @@ export function DownloadFolder({ storage }: { storage: DownloadsStorage | undefi
     if (!volumes.length) return null;
     return (
       <div className="downloads-folder-row">
-        <span className="t-caption faint">Save new downloads to</span>
+        <span className="t-caption faint">{t("library.dl.folderSaveTo")}</span>
         <Dropdown
-          label="Download location"
+          label={t("library.dl.folderLocationAria")}
           value={storage.custom ? storage.dir : ""}
-          options={[{ value: "", label: "Internal storage" }, ...volumes.map((v) => ({ value: v.path, label: v.label }))]}
+          options={[{ value: "", label: t("library.dl.folderInternal") }, ...volumes.map((v) => ({ value: v.path, label: v.label }))]}
           onChange={(dir) => run(() => setDownloadFolder(dir || null))}
         />
         {error && <p className="t-caption download-row-error">{error}</p>}
@@ -39,14 +41,14 @@ export function DownloadFolder({ storage }: { storage: DownloadsStorage | undefi
   return (
     <div className="downloads-folder-row">
       <p className="t-caption faint downloads-folder" title={storage.dir}>
-        Saved in {storage.dir}
+        {t("library.dl.folderSavedIn", { dir: storage.dir })}
       </p>
       <Button size="sm" disabled={busy} onClick={() => run(pickDownloadFolder)}>
-        Change…
+        {t("library.dl.folderChange")}
       </Button>
       {storage.custom && (
         <Button size="sm" disabled={busy} onClick={() => run(() => setDownloadFolder(null))}>
-          Use Default
+          {t("library.dl.folderUseDefault")}
         </Button>
       )}
       {error && <p className="t-caption download-row-error">{error}</p>}
@@ -55,10 +57,11 @@ export function DownloadFolder({ storage }: { storage: DownloadsStorage | undefi
 }
 
 export function AutoDownloadsNote() {
+  const t = useT();
   const { runs } = useAutoDownloads();
   if (!runs.length) return null;
   return (
-    <ul className="downloads-auto" aria-label="Keeping the next episodes downloaded">
+    <ul className="downloads-auto" aria-label={t("library.dl.autoAria")}>
       {runs.map((r) => (
         <AutoRunLine key={r.showId} run={r} />
       ))}
@@ -67,11 +70,12 @@ export function AutoDownloadsNote() {
 }
 
 function AutoRunLine({ run }: { run: AutoRun }) {
+  const t = useT();
   const batch = useBatch(autoKey(run.showId));
   const codes = run.videos.map((v) => episodeCode(v.season, v.episode)).join(", ");
   return (
     <li className="t-caption faint">
-      {[`Keeping ${run.name} downloaded: ${codes}`, batch?.held?.reason].filter(Boolean).join(" · ")}
+      {[t("library.dl.autoLine", { name: run.name, codes }), batch?.held?.reason].filter(Boolean).join(" · ")}
     </li>
   );
 }

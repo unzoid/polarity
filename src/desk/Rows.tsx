@@ -8,8 +8,9 @@ import { ArtTitle } from "../components/title/Card";
 import { Tip } from "../components/ui/Tooltip";
 import { prefetchTitlePage, useEntryShown } from "../lib/anime";
 import { api } from "../lib/api";
-import { progressItem } from "../lib/catalog";
+import { genreLabel, progressItem } from "../lib/catalog";
 import { formatRemaining } from "../lib/format";
+import { useT } from "../lib/i18n";
 import { dismissUpNext, removeFromContinueWatching, useUpNextContinueWatching, type ContinueEntry } from "../lib/library";
 import {
   CONTINUE_SORT_THRESHOLD,
@@ -41,12 +42,13 @@ export function ProgressLine({ fraction }: { fraction: number }) {
 }
 
 export const LandscapeCard = memo(function LandscapeCard({ item: stored, entry, kicker }: { item: MetaPreview; entry?: Progress; kicker?: string }) {
+  const t = useT();
   const { item, opens } = useEntryShown(stored, entry?.videoId);
   const { navigate } = useNavigation();
   const intent = useIntent(opens === item.id ? item : { ...item, id: opens });
   const bg = cardArtUrl(item.background, "landscape");
   const poster = cardArtUrl(item.poster, "poster");
-  const sub = kicker ?? [item.releaseInfo?.match(/\d{4}/)?.[0], item.genres?.[0]].filter(Boolean).join(" · ");
+  const sub = kicker ?? [item.releaseInfo?.match(/\d{4}/)?.[0], item.genres?.[0] ? genreLabel(item.genres[0], t) : undefined].filter(Boolean).join(" · ");
   return (
     <DeskLandscapeCardView
       name={item.name}
@@ -104,6 +106,7 @@ function observeStrip(el: Element, cb: () => void) {
 
 /** The sideways strip, with its paging arrows shown only where there's more to go. */
 export function Strip({ children, className = "dk-strip", itemCount }: { children: ReactNode; className?: string; itemCount?: number }) {
+  const t = useT();
   const el = useRef<HTMLDivElement>(null);
   const [ends, setEnds] = useState({ start: true, end: true });
   const raf = useRef(0);
@@ -144,24 +147,18 @@ export function Strip({ children, className = "dk-strip", itemCount }: { childre
         {children}
       </div>
       {!ends.start && (
-        <button type="button" className="dk-pager dk-pager-back" aria-label="Scroll back" tabIndex={-1} onClick={(e) => { e.stopPropagation(); page(-1); }}>
+        <button type="button" className="dk-pager dk-pager-back" aria-label={t("browse.scrollBack")} tabIndex={-1} onClick={(e) => { e.stopPropagation(); page(-1); }}>
           <IconChevronRight size={22} stroke={2.4} />
         </button>
       )}
       {!ends.end && (
-        <button type="button" className="dk-pager" aria-label="Scroll on" tabIndex={-1} onClick={(e) => { e.stopPropagation(); page(1); }}>
+        <button type="button" className="dk-pager" aria-label={t("browse.scrollOn")} tabIndex={-1} onClick={(e) => { e.stopPropagation(); page(1); }}>
           <IconChevronRight size={22} stroke={2.4} />
         </button>
       )}
     </div>
   );
 }
-
-const CONTINUE_SORT_OPTIONS: readonly { id: ContinueSort; label: string }[] = [
-  { id: "recent", label: "Recent" },
-  { id: "almost-done", label: "Almost done" },
-  { id: "alpha", label: "A-Z" },
-];
 
 function PinBadgeGlyph() {
   return (
@@ -172,8 +169,17 @@ function PinBadgeGlyph() {
 }
 
 export const ContinueRow = memo(function ContinueRow() {
+  const t = useT();
   const entries = useUpNextContinueWatching();
   const prefs = useContinuePrefs();
+  const sortOptions = useMemo<{ id: ContinueSort; label: string }[]>(
+    () => [
+      { id: "recent", label: t("browse.continue.sortRecent") },
+      { id: "almost-done", label: t("browse.continue.sortAlmostDone") },
+      { id: "alpha", label: t("browse.continue.sortAlpha") },
+    ],
+    [t],
+  );
   const ordered = useMemo(
     () => orderContinueItems(entries, prefs.pinnedIds, prefs.sort),
     [entries, prefs.pinnedIds, prefs.sort],
@@ -185,10 +191,10 @@ export const ContinueRow = memo(function ContinueRow() {
       <ContinueUndoToast />
       <section className="dk-row dk-row-cw">
         <div className="dk-cw-head">
-          <h2 className="dk-row-title"><span className="dk-row-name">Continue Watching</span></h2>
+          <h2 className="dk-row-title"><span className="dk-row-name">{t("browse.continueWatching")}</span></h2>
           {entries.length >= CONTINUE_SORT_THRESHOLD && (
-            <div className="dk-cw-sort" role="group" aria-label="Sort Continue Watching">
-              {CONTINUE_SORT_OPTIONS.map((opt) => (
+            <div className="dk-cw-sort" role="group" aria-label={t("browse.continue.sortLabel")}>
+              {sortOptions.map((opt) => (
                 <button
                   key={opt.id}
                   type="button"
@@ -213,6 +219,7 @@ export const ContinueRow = memo(function ContinueRow() {
 });
 
 const ContinueCard = memo(function ContinueCard({ entry: cw, pinned }: { entry: ContinueEntry; pinned: boolean }) {
+  const t = useT();
   const { progress: p, upNext } = cw;
   const { navigate } = useNavigation();
   const [cardRef, near] = useNearViewport<HTMLDivElement>();
@@ -234,7 +241,7 @@ const ContinueCard = memo(function ContinueCard({ entry: cw, pinned }: { entry: 
   const resume = () => navigate({ name: "player", type: p.type, metaId: p.metaId, videoId: p.videoId });
   const fraction = p.duration ? Math.min(1, Math.max(0, p.position / p.duration)) : 0;
   const remaining = formatRemaining(p.position, p.duration);
-  const playLabel = upNext ? `Play next episode of ${item.name}` : `Resume ${item.name}`;
+  const playLabel = upNext ? t("browse.continue.playNextEpisodeOf", { title: item.name }) : t("browse.continue.resumeTitle", { title: item.name });
   const onRemoveContinue = useCallback(() => {
     if (upNext) {
       dismissUpNext([cw]);
@@ -246,11 +253,11 @@ const ContinueCard = memo(function ContinueCard({ entry: cw, pinned }: { entry: 
   const menu = cardMenu(stored, p, { onRemoveContinue });
   const [failed, setFailed] = useState(false);
   const left = (remaining ?? "").replace(/\s+left$/i, "");
-  const epLabel = entry ? `Episode ${entry.number}` : p.season != null && p.episode != null ? `S${p.season}, E${p.episode}` : undefined;
-  const footText = upNext ? (epLabel ? `Up Next · ${epLabel}` : "Up Next") : [epLabel, left].filter(Boolean).join(" · ");
+  const epLabel = entry ? t("media.episodeNumber", { episode: entry.number }) : p.season != null && p.episode != null ? t("media.seasonEpisode", { season: p.season, episode: p.episode }) : undefined;
+  const footText = upNext ? (epLabel ? t("browse.continue.upNextEpisode", { episode: epLabel }) : t("browse.continue.upNext")) : [epLabel, left].filter(Boolean).join(" · ");
   return (
     <div ref={cardRef} className="dk-cw scheme-dark" data-origin="12" data-pinned={pinned || undefined} {...menu}>
-      <button type="button" className="dk-cw-art" aria-label={`About ${item.name}`} onClick={open}>
+      <button type="button" className="dk-cw-art" aria-label={t("browse.continue.aboutTitle", { title: item.name })} onClick={open}>
         {!failed && artChain.length > 0 ? (
           <Img className="dk-cw-img" src={artChain[0]} fallbacks={artChain.slice(1)} alt="" loading="lazy" decoding="async" draggable={false} onFail={() => setFailed(true)} />
         ) : (
@@ -268,21 +275,21 @@ const ContinueCard = memo(function ContinueCard({ entry: cw, pinned }: { entry: 
         </div>
       </button>
       {pinned && (
-        <span className="dk-cw-pin-badge" title="Pinned" role="img" aria-label="Pinned">
+        <span className="dk-cw-pin-badge" title={t("browse.continue.pinned")} role="img" aria-label={t("browse.continue.pinned")}>
           <PinBadgeGlyph />
         </span>
       )}
       <span className="dk-cw-play">
-        <Tip content={upNext ? "Play next episode" : "Resume"} side="top">
+        <Tip content={upNext ? t("browse.continue.playNextEpisode") : t("detail.resume")} side="top">
           <button type="button" className="dk-cw-play-btn" aria-label={playLabel} onClick={resume}><IconPlay size={22} /></button>
         </Tip>
       </span>
       <div className="dk-cw-tools">
-        <Tip content="More" side="top">
+        <Tip content={t("detail.more")} side="top">
           <button
             type="button"
             className="dk-cw-tool"
-            aria-label={`More for ${item.name}`}
+            aria-label={t("browse.continue.moreForTitle", { title: item.name })}
             onClick={(e) => {
               e.stopPropagation();
               const r = e.currentTarget.getBoundingClientRect();

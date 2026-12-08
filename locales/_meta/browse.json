@@ -1,0 +1,843 @@
+{
+  "browse.all": {
+    "desc": "Filter option showing all items regardless of category or type"
+  },
+  "browse.allOfKind": {
+    "desc": "Accessible button label to return to all titles of a media type (e.g. All Movies)",
+    "params": {
+      "kind": "string"
+    }
+  },
+  "browse.backToEverything": {
+    "desc": "Accessible button label clearing home filters to return to the full home feed"
+  },
+  "browse.becauseYouSaved": {
+    "desc": "Recommendation shelf heading seeded by a saved library title",
+    "params": {
+      "title": "string"
+    }
+  },
+  "browse.browse": {
+    "desc": "Accessible label for home browse filter chip navigation"
+  },
+  "browse.browseByGenre": {
+    "desc": "TV search section heading listing genres to browse"
+  },
+  "browse.catalog": {
+    "desc": "Accessible label for the catalog selector on Discover"
+  },
+  "browse.catalog.classics": {
+    "desc": "Standard catalog label for classic titles"
+  },
+  "browse.catalog.gems": {
+    "desc": "Standard catalog label for hidden gems"
+  },
+  "browse.catalog.new": {
+    "desc": "Standard catalog label for newly released titles"
+  },
+  "browse.catalog.popular": {
+    "desc": "Standard catalog label for popular titles"
+  },
+  "browse.catalog.topRated": {
+    "desc": "Standard catalog label for top-rated titles"
+  },
+  "browse.catalog.trending": {
+    "desc": "Standard catalog label for trending titles"
+  },
+  "browse.catalogLoadFailed": {
+    "desc": "Error message when a Polarity catalog fails to load"
+  },
+  "browse.categories": {
+    "desc": "Chip and dialog label for picking browse genres/categories"
+  },
+  "browse.clearAll": {
+    "desc": "Button to clear all active refine filter chips"
+  },
+  "browse.continue.aboutTitle": {
+    "desc": "Accessible label on a Continue Watching card to open the title details",
+    "params": {
+      "title": "string"
+    }
+  },
+  "browse.continue.clickAgainToRemove": {
+    "desc": "Confirmation tooltip/label asking the user to click delete a second time"
+  },
+  "browse.continue.deselectAll": {
+    "desc": "Accessible label for button deselecting all Continue Watching cards"
+  },
+  "browse.continue.deselectAllTip": {
+    "desc": "Tooltip text for deselecting all Continue Watching cards"
+  },
+  "browse.continue.edit": {
+    "desc": "Accessible label for the Edit Continue Watching button and toolbar"
+  },
+  "browse.continue.episodeAria": {
+    "desc": "Accessible checkbox label for a series episode in Continue Watching edit mode",
+    "params": {
+      "episode": "int",
+      "season": "int",
+      "title": "string"
+    }
+  },
+  "browse.continue.holdShiftToSelect": {
+    "desc": "Keyboard hint next to Continue Watching telling desktop users to hold Shift to select cards",
+    "params": {
+      "key": "string"
+    }
+  },
+  "browse.continue.moreForTitle": {
+    "desc": "Accessible label for the overflow menu button on a Continue Watching card",
+    "params": {
+      "title": "string"
+    }
+  },
+  "browse.continue.nothingSelected": {
+    "desc": "Tooltip when Continue Watching remove button is disabled with no selection"
+  },
+  "browse.continue.pinToFront": {
+    "desc": "Context menu action pinning a Continue Watching card to the front of the row"
+  },
+  "browse.continue.pinned": {
+    "desc": "Badge tooltip and accessible label indicating a pinned Continue Watching card"
+  },
+  "browse.continue.playNextEpisode": {
+    "desc": "Tooltip for play button on an Up Next Continue Watching card"
+  },
+  "browse.continue.playNextEpisodeOf": {
+    "desc": "Accessible label for play button on an Up Next Continue Watching card",
+    "params": {
+      "title": "string"
+    }
+  },
+  "browse.continue.removeCount": {
+    "desc": "Pluralized tooltip and label for removing N items from Continue Watching",
+    "params": {
+      "count": "int"
+    }
+  },
+  "browse.continue.removeTitleCount": {
+    "desc": "Pluralized delete confirmation prompt for removing N titles from Continue Watching",
+    "params": {
+      "count": "int"
+    }
+  },
+  "browse.continue.removedToast": {
+    "desc": "Undo toast message after removing a title from Continue Watching",
+    "params": {
+      "title": "string"
+    }
+  },
+  "browse.continue.resumeTitle": {
+    "desc": "Accessible label for resume button on a Continue Watching card",
+    "params": {
+      "title": "string"
+    }
+  },
+  "browse.continue.selectAll": {
+    "desc": "Accessible label for button selecting all Continue Watching cards"
+  },
+  "browse.continue.selectAllTip": {
+    "desc": "Tooltip text for selecting all Continue Watching cards"
+  },
+  "browse.continue.selectTitlesToRemove": {
+    "desc": "Prompt in Continue Watching edit toolbar when no items are selected yet"
+  },
+  "browse.continue.selectedCount": {
+    "desc": "Pluralized count of selected items in Continue Watching or Episode Grid",
+    "params": {
+      "count": "int"
+    }
+  },
+  "browse.continue.sortAlmostDone": {
+    "desc": "Continue Watching sort pill ordering by highest completion percentage"
+  },
+  "browse.continue.sortAlpha": {
+    "desc": "Continue Watching sort pill ordering alphabetically A to Z"
+  },
+  "browse.continue.sortLabel": {
+    "desc": "Accessible group label for Continue Watching sort controls"
+  },
+  "browse.continue.sortRecent": {
+    "desc": "Continue Watching sort pill ordering by most recently watched"
+  },
+  "browse.continue.undo": {
+    "desc": "Action button on undo toasts"
+  },
+  "browse.continue.unpin": {
+    "desc": "Context menu action unpinning a Continue Watching card"
+  },
+  "browse.continue.upNext": {
+    "desc": "Badge or kicker indicating the next unwatched episode is queued up"
+  },
+  "browse.continue.upNextEpisode": {
+    "desc": "Continue Watching card footer showing Up Next with the episode code",
+    "params": {
+      "episode": "string"
+    }
+  },
+  "browse.discover.addonLoadFailed": {
+    "desc": "Error message when a third-party add-on catalog fails to respond",
+    "params": {
+      "addon": "string"
+    }
+  },
+  "browse.discover.anyEra": {
+    "desc": "Era filter pill showing titles from all decades"
+  },
+  "browse.discover.anyRating": {
+    "desc": "Minimum rating filter pill showing titles of any score"
+  },
+  "browse.discover.era": {
+    "desc": "Filter group label for release decade/era"
+  },
+  "browse.discover.era2000s": {
+    "desc": "Era filter pill for 2000-2009 releases"
+  },
+  "browse.discover.era2010s": {
+    "desc": "Era filter pill for 2010-2019 releases"
+  },
+  "browse.discover.era2020s": {
+    "desc": "Era filter pill for 2020 and newer releases"
+  },
+  "browse.discover.eraClassic": {
+    "desc": "Era filter pill for pre-2000 releases"
+  },
+  "browse.discover.featuredItem": {
+    "desc": "Accessible label for the Discover spotlight hero banner",
+    "params": {
+      "title": "string"
+    }
+  },
+  "browse.discover.filterByGenre": {
+    "desc": "Accessible label for Discover genre pill group"
+  },
+  "browse.discover.filters": {
+    "desc": "Button toggling Discover refine filters tray"
+  },
+  "browse.discover.genreOfKind": {
+    "desc": "Section heading combining genre and media noun (e.g. Action Movies)",
+    "params": {
+      "genre": "string",
+      "kind": "string"
+    }
+  },
+  "browse.discover.list": {
+    "desc": "Dropdown or dialog label for selecting a catalog list"
+  },
+  "browse.discover.listLoadFailed": {
+    "desc": "Error note when a section list fails to load"
+  },
+  "browse.discover.listOfKind": {
+    "desc": "Section heading combining catalog name and media noun (e.g. Trending Movies)",
+    "params": {
+      "kind": "string",
+      "list": "string"
+    }
+  },
+  "browse.discover.minRating": {
+    "desc": "Accessible label for minimum rating filter group"
+  },
+  "browse.discover.noMovies": {
+    "desc": "Empty state when a movie catalog returns no items"
+  },
+  "browse.discover.noSeries": {
+    "desc": "Empty state when a series catalog returns no items"
+  },
+  "browse.discover.noTitlesMatch": {
+    "desc": "Empty state when active Discover filters match no titles"
+  },
+  "browse.discover.nothingHere": {
+    "desc": "Empty state note in Desk and Phone section views"
+  },
+  "browse.discover.rankIn": {
+    "desc": "Spotlight kicker showing rank within a catalog or genre",
+    "params": {
+      "category": "string",
+      "rank": "int"
+    }
+  },
+  "browse.discover.rankInGenreCatalog": {
+    "desc": "Discover spotlight kicker showing rank within a genre and catalog",
+    "params": {
+      "catalog": "string",
+      "genre": "string",
+      "rank": "int"
+    }
+  },
+  "browse.discover.ratedMin": {
+    "desc": "Active filter chip showing the minimum rating filter",
+    "params": {
+      "rating": "string"
+    }
+  },
+  "browse.discover.rating": {
+    "desc": "Filter group label for minimum rating"
+  },
+  "browse.discover.refineResults": {
+    "desc": "Accessible region label for the Discover refine filters tray"
+  },
+  "browse.discover.resetAll": {
+    "desc": "Button resetting all filters inside the Discover filter tray"
+  },
+  "browse.discover.resetFilters": {
+    "desc": "Action button resetting active filters in empty states"
+  },
+  "browse.discover.surpriseMe": {
+    "desc": "Button picking a random unwatched title from the current Discover view"
+  },
+  "browse.discover.surpriseMeHint": {
+    "desc": "Tooltip explaining the Surprise Me button"
+  },
+  "browse.discover.watchNow": {
+    "desc": "Primary CTA button on classic hero and Discover spotlight"
+  },
+  "browse.genre.action": {
+    "desc": "Localized display name for the Action genre"
+  },
+  "browse.genre.adventure": {
+    "desc": "Localized display name for the Adventure genre"
+  },
+  "browse.genre.animation": {
+    "desc": "Localized display name for the Animation genre"
+  },
+  "browse.genre.comedy": {
+    "desc": "Localized display name for the Comedy genre"
+  },
+  "browse.genre.crime": {
+    "desc": "Localized display name for the Crime genre"
+  },
+  "browse.genre.documentary": {
+    "desc": "Localized display name for the Documentary genre"
+  },
+  "browse.genre.drama": {
+    "desc": "Localized display name for the Drama genre"
+  },
+  "browse.genre.family": {
+    "desc": "Localized display name for the Family genre"
+  },
+  "browse.genre.fantasy": {
+    "desc": "Localized display name for the Fantasy genre"
+  },
+  "browse.genre.history": {
+    "desc": "Localized display name for the History genre"
+  },
+  "browse.genre.horror": {
+    "desc": "Localized display name for the Horror genre"
+  },
+  "browse.genre.isekai": {
+    "desc": "Localized display name for the Isekai anime genre"
+  },
+  "browse.genre.iyashikei": {
+    "desc": "Localized display name for the Iyashikei anime genre"
+  },
+  "browse.genre.mecha": {
+    "desc": "Localized display name for the Mecha anime genre"
+  },
+  "browse.genre.music": {
+    "desc": "Localized display name for the Music genre"
+  },
+  "browse.genre.mystery": {
+    "desc": "Localized display name for the Mystery genre"
+  },
+  "browse.genre.psychological": {
+    "desc": "Localized display name for the Psychological genre"
+  },
+  "browse.genre.romance": {
+    "desc": "Localized display name for the Romance genre"
+  },
+  "browse.genre.sciFi": {
+    "desc": "Localized display name for the Sci-Fi genre"
+  },
+  "browse.genre.shounen": {
+    "desc": "Localized display name for the Shounen anime genre"
+  },
+  "browse.genre.sliceOfLife": {
+    "desc": "Localized display name for the Slice of Life genre"
+  },
+  "browse.genre.thriller": {
+    "desc": "Localized display name for the Thriller genre"
+  },
+  "browse.genre.war": {
+    "desc": "Localized display name for the War genre"
+  },
+  "browse.genre.western": {
+    "desc": "Localized display name for the Western genre"
+  },
+  "browse.genreLabel": {
+    "desc": "Singular Genre picker label"
+  },
+  "browse.hidden.titleIsHidden": {
+    "desc": "Toast confirmation after hiding a title from browse feeds",
+    "params": {
+      "title": "string"
+    }
+  },
+  "browse.hidden.tvHint": {
+    "desc": "Secondary TV toast hint explaining how to unhide a hidden title"
+  },
+  "browse.loading": {
+    "desc": "Accessible label for loading skeleton cards"
+  },
+  "browse.menu.addToPlaylist": {
+    "desc": "Card context menu action to add a title to a playlist"
+  },
+  "browse.menu.addToQueue": {
+    "desc": "Card context menu action to append a title to the Up Next queue"
+  },
+  "browse.menu.editPlaylists": {
+    "desc": "Card context menu action to edit playlists containing this title"
+  },
+  "browse.menu.findSimilar": {
+    "desc": "Card context menu action launching similarity search for a title"
+  },
+  "browse.menu.goToMovie": {
+    "desc": "Card context menu action navigating to a movie detail view"
+  },
+  "browse.menu.goToShow": {
+    "desc": "Card context menu action navigating to a series detail view"
+  },
+  "browse.menu.hideTitle": {
+    "desc": "Action hiding a title from browse recommendations and catalogs"
+  },
+  "browse.menu.markEpisodeUnwatched": {
+    "desc": "Context menu action marking a specific episode as unwatched",
+    "params": {
+      "episode": "string"
+    }
+  },
+  "browse.menu.markEpisodeWatched": {
+    "desc": "Context menu action marking a specific episode as watched",
+    "params": {
+      "episode": "string"
+    }
+  },
+  "browse.menu.markMovieUnwatched": {
+    "desc": "Context menu action marking a movie as unwatched"
+  },
+  "browse.menu.markMovieWatched": {
+    "desc": "Context menu action marking a movie as watched"
+  },
+  "browse.menu.markShowUnwatched": {
+    "desc": "Context menu action marking an entire series as unwatched"
+  },
+  "browse.menu.markShowWatched": {
+    "desc": "Context menu action marking an entire series as watched"
+  },
+  "browse.menu.markUpToHereWatched": {
+    "desc": "Context menu action marking episodes up to the selected episode as watched"
+  },
+  "browse.menu.openOnImdb": {
+    "desc": "External link action opening a title's IMDb page"
+  },
+  "browse.menu.openOnLetterboxd": {
+    "desc": "External link action opening a movie's Letterboxd page"
+  },
+  "browse.menu.optionsForTitle": {
+    "desc": "Accessible label for a title's context options menu",
+    "params": {
+      "title": "string"
+    }
+  },
+  "browse.menu.playNext": {
+    "desc": "Card context menu action inserting a title next in the play queue"
+  },
+  "browse.menu.playTrailer": {
+    "desc": "Card context menu action opening the title's trailer"
+  },
+  "browse.menu.removeFromContinue": {
+    "desc": "Card context menu action removing a title from Continue Watching"
+  },
+  "browse.menu.removeFromQueue": {
+    "desc": "Card context menu action removing a title from the play queue"
+  },
+  "browse.menu.resetEpisodeProgress": {
+    "desc": "Context menu action resetting playback progress for a specific episode",
+    "params": {
+      "episode": "string"
+    }
+  },
+  "browse.menu.resetProgress": {
+    "desc": "Context menu action resetting playback progress for a movie"
+  },
+  "browse.menu.resetShowProgress": {
+    "desc": "Context menu action resetting playback progress for a series"
+  },
+  "browse.menu.unhideTitle": {
+    "desc": "Action restoring a hidden title to browse feeds"
+  },
+  "browse.myList": {
+    "desc": "Button and filter label for the user's saved library list"
+  },
+  "browse.scrollBack": {
+    "desc": "Accessible label for horizontal strip previous-page button"
+  },
+  "browse.scrollLeft": {
+    "desc": "Accessible label for classic row left scroll paddle"
+  },
+  "browse.scrollOn": {
+    "desc": "Accessible label for horizontal strip next-page button"
+  },
+  "browse.scrollRight": {
+    "desc": "Accessible label for classic row right scroll paddle"
+  },
+  "browse.search.animeFailed": {
+    "desc": "Error message when anime search results fail to load"
+  },
+  "browse.search.broaden": {
+    "desc": "Accessible label for search constraint relaxation bar"
+  },
+  "browse.search.broadenLabel": {
+    "desc": "Prefix label before relaxation pills to broaden a narrow search"
+  },
+  "browse.search.chip90s": {
+    "desc": "TV quick search modifier chip for 1990s titles"
+  },
+  "browse.search.chipCozy": {
+    "desc": "TV quick search modifier chip for cozy titles"
+  },
+  "browse.search.chipNotScary": {
+    "desc": "TV quick search modifier chip excluding scary titles"
+  },
+  "browse.search.chipTopRated": {
+    "desc": "TV quick search modifier chip for top-rated titles"
+  },
+  "browse.search.chipUnder100m": {
+    "desc": "TV quick search modifier chip for titles under 100 minutes"
+  },
+  "browse.search.detectedFilters": {
+    "desc": "Accessible group label for detected smart search filter chips"
+  },
+  "browse.search.detectedIntent": {
+    "desc": "Accessible group label for detected smart search intent chips on Phone"
+  },
+  "browse.search.detectedIntentAndFilters": {
+    "desc": "Accessible group label for detected smart search intent and filter chips on Desktop"
+  },
+  "browse.search.emptyMoviesAndSeries": {
+    "desc": "Classic empty search screen hint when anime is disabled"
+  },
+  "browse.search.emptyMoviesSeriesAnime": {
+    "desc": "Classic empty search screen hint when anime is enabled"
+  },
+  "browse.search.filterResults": {
+    "desc": "Accessible label for search result media-type filter tabs"
+  },
+  "browse.search.likePivot": {
+    "desc": "Smart search similarity pivot pill label",
+    "params": {
+      "title": "string"
+    }
+  },
+  "browse.search.loadFailed": {
+    "desc": "Classic search error state body"
+  },
+  "browse.search.loadFailedShort": {
+    "desc": "TV search error state body"
+  },
+  "browse.search.moreLike": {
+    "desc": "Search shelf heading showing titles similar to the exact/fuzzy match",
+    "params": {
+      "title": "string"
+    }
+  },
+  "browse.search.moviesNamedLike": {
+    "desc": "Search row heading for movies matching a query that also names a genre"
+  },
+  "browse.search.noMatches": {
+    "desc": "Empty search state heading when a query returns zero matches",
+    "params": {
+      "query": "string"
+    }
+  },
+  "browse.search.noMatchesClickPill": {
+    "desc": "Desktop empty search hint telling user to dismiss a filter pill"
+  },
+  "browse.search.noMatchesRelaxDesk": {
+    "desc": "Desktop empty search hint above constraint relaxation pills"
+  },
+  "browse.search.noMatchesRelaxPhone": {
+    "desc": "Phone empty search hint above constraint relaxation pills"
+  },
+  "browse.search.noMatchesTryDifferent": {
+    "desc": "Desktop empty search suggestion when no results are found"
+  },
+  "browse.search.noMatchesTryPhone": {
+    "desc": "Phone empty search suggestion when no results are found"
+  },
+  "browse.search.notWorking": {
+    "desc": "Search error message on Desktop and Phone when search request fails"
+  },
+  "browse.search.nothingFoundFor": {
+    "desc": "Classic and TV empty search result sentence",
+    "params": {
+      "query": "string"
+    }
+  },
+  "browse.search.people": {
+    "desc": "Search section and filter label for actors, directors, and creators"
+  },
+  "browse.search.placeholderMoviesSeries": {
+    "desc": "Classic phone search field placeholder when anime is disabled"
+  },
+  "browse.search.placeholderMoviesSeriesAnime": {
+    "desc": "Classic phone search field placeholder when anime is enabled"
+  },
+  "browse.search.placeholderRefineDesk": {
+    "desc": "Desktop search input placeholder while refining a Similar To pivot",
+    "params": {
+      "title": "string"
+    }
+  },
+  "browse.search.placeholderRefineShort": {
+    "desc": "Phone and TV search input placeholder while refining a Similar To pivot",
+    "params": {
+      "title": "string"
+    }
+  },
+  "browse.search.placeholderVibe": {
+    "desc": "Desktop and Phone smart search input placeholder"
+  },
+  "browse.search.placeholderVibeTv": {
+    "desc": "TV on-screen keyboard search placeholder"
+  },
+  "browse.search.popularSearches": {
+    "desc": "TV idle search shelf heading for popular titles"
+  },
+  "browse.search.quickModifiers": {
+    "desc": "Accessible label for TV quick search modifier chips"
+  },
+  "browse.search.recentHeading": {
+    "desc": "Short heading for recent searches section on classic Phone search"
+  },
+  "browse.search.recentSearchesHeading": {
+    "desc": "Heading for recent searches section on Desktop and TV search"
+  },
+  "browse.search.refineAnime": {
+    "desc": "Smart search quick refiner pill narrowing results to anime"
+  },
+  "browse.search.refineMoviesOnly": {
+    "desc": "Smart search quick refiner pill narrowing results to movies"
+  },
+  "browse.search.refineNotScary": {
+    "desc": "Smart search quick refiner pill excluding scary titles"
+  },
+  "browse.search.refineSimilar": {
+    "desc": "Action link on More Like search shelf to pivot into refining similar titles"
+  },
+  "browse.search.refineTopRated": {
+    "desc": "Smart search quick refiner pill narrowing results to top-rated titles"
+  },
+  "browse.search.refineUnder100m": {
+    "desc": "Smart search quick refiner pill narrowing results to under 100 minutes"
+  },
+  "browse.search.removeFilter": {
+    "desc": "Tooltip on removable filter chip in classic Search",
+    "params": {
+      "label": "string"
+    }
+  },
+  "browse.search.removeSignal": {
+    "desc": "Tooltip on removable smart search signal pill in Desktop Search",
+    "params": {
+      "label": "string"
+    }
+  },
+  "browse.search.seriesNamedLike": {
+    "desc": "Search row heading for series matching a query that also names a genre"
+  },
+  "browse.search.showingResultsFor": {
+    "desc": "Prefix before a typo-corrected title button in Search"
+  },
+  "browse.search.similarTo": {
+    "desc": "Search results heading when a similarity pivot is active",
+    "params": {
+      "title": "string"
+    }
+  },
+  "browse.search.topResults": {
+    "desc": "Primary unified search results shelf heading"
+  },
+  "browse.search.tryAgain": {
+    "desc": "Retry button label in Search error states"
+  },
+  "browse.search.tryByVibe": {
+    "desc": "Idle search heading above example natural-language vibe queries"
+  },
+  "browse.search.typeAnotherLetter": {
+    "desc": "Prompt shown when a single-character search query is too short"
+  },
+  "browse.seeAllTitle": {
+    "desc": "Tooltip on clickable shelf title links",
+    "params": {
+      "title": "string"
+    }
+  },
+  "browse.shelf.classicMovies": {
+    "desc": "Home shelf heading for classic movies"
+  },
+  "browse.shelf.classicSeries": {
+    "desc": "Home shelf heading for classic series"
+  },
+  "browse.shelf.criticallyAcclaimedGenreMovies": {
+    "desc": "Genre home shelf heading for top-rated movies of a genre",
+    "params": {
+      "genre": "string"
+    }
+  },
+  "browse.shelf.criticallyAcclaimedGenreShows": {
+    "desc": "Genre home shelf heading for top-rated shows of a genre",
+    "params": {
+      "genre": "string"
+    }
+  },
+  "browse.shelf.genre.movie.action": {
+    "desc": "Home genre shelf heading for Action movies"
+  },
+  "browse.shelf.genre.movie.animation": {
+    "desc": "Home genre shelf heading for Animated movies"
+  },
+  "browse.shelf.genre.movie.comedy": {
+    "desc": "Home genre shelf heading for Comedy movies"
+  },
+  "browse.shelf.genre.movie.crime": {
+    "desc": "Home genre shelf heading for Crime movies"
+  },
+  "browse.shelf.genre.movie.documentary": {
+    "desc": "Home genre shelf heading for Documentary movies"
+  },
+  "browse.shelf.genre.movie.fantasy": {
+    "desc": "Home genre shelf heading for Fantasy movies"
+  },
+  "browse.shelf.genre.movie.horror": {
+    "desc": "Home genre shelf heading for Horror movies"
+  },
+  "browse.shelf.genre.movie.romance": {
+    "desc": "Home genre shelf heading for Romance movies"
+  },
+  "browse.shelf.genre.movie.sciFi": {
+    "desc": "Home genre shelf heading for Sci-Fi movies"
+  },
+  "browse.shelf.genre.movie.thriller": {
+    "desc": "Home genre shelf heading for Thriller movies"
+  },
+  "browse.shelf.genre.series.animation": {
+    "desc": "Home genre shelf heading for Animated series"
+  },
+  "browse.shelf.genre.series.comedy": {
+    "desc": "Home genre shelf heading for Comedy series"
+  },
+  "browse.shelf.genre.series.crime": {
+    "desc": "Home genre shelf heading for Crime series"
+  },
+  "browse.shelf.genre.series.documentary": {
+    "desc": "Home genre shelf heading for Documentary series"
+  },
+  "browse.shelf.genre.series.drama": {
+    "desc": "Home genre shelf heading for Drama series"
+  },
+  "browse.shelf.genre.series.mystery": {
+    "desc": "Home genre shelf heading for Mystery series"
+  },
+  "browse.shelf.genre.series.sciFi": {
+    "desc": "Home genre shelf heading for Sci-Fi and Fantasy series"
+  },
+  "browse.shelf.hiddenGemSeries": {
+    "desc": "Home shelf heading for hidden gem series"
+  },
+  "browse.shelf.hiddenGems": {
+    "desc": "Home shelf heading for hidden gem movies"
+  },
+  "browse.shelf.newGenreMovies": {
+    "desc": "Genre home shelf heading for new movies of a genre",
+    "params": {
+      "genre": "string"
+    }
+  },
+  "browse.shelf.newGenreShows": {
+    "desc": "Genre home shelf heading for new shows of a genre",
+    "params": {
+      "genre": "string"
+    }
+  },
+  "browse.shelf.newMovies": {
+    "desc": "Home shelf heading for new movies"
+  },
+  "browse.shelf.newSeries": {
+    "desc": "Home shelf heading for new series"
+  },
+  "browse.shelf.popularGenreMovies": {
+    "desc": "Shelf heading for popular movies of a genre",
+    "params": {
+      "genre": "string"
+    }
+  },
+  "browse.shelf.popularGenreSeries": {
+    "desc": "Shelf heading for popular series of a genre",
+    "params": {
+      "genre": "string"
+    }
+  },
+  "browse.shelf.popularGenreShows": {
+    "desc": "Shelf heading for popular shows of a genre",
+    "params": {
+      "genre": "string"
+    }
+  },
+  "browse.shelf.popularMovies": {
+    "desc": "Home shelf heading for popular movies"
+  },
+  "browse.shelf.popularSeries": {
+    "desc": "Home shelf heading for popular series"
+  },
+  "browse.shelf.topRatedGenreMovies": {
+    "desc": "TV genre search shelf heading for top-rated movies of a genre",
+    "params": {
+      "genre": "string"
+    }
+  },
+  "browse.shelf.topRatedGenreSeries": {
+    "desc": "TV genre search shelf heading for top-rated series of a genre",
+    "params": {
+      "genre": "string"
+    }
+  },
+  "browse.shelf.topRatedMovies": {
+    "desc": "Home shelf heading for top-rated movies"
+  },
+  "browse.shelf.topRatedSeries": {
+    "desc": "Home shelf heading for top-rated series"
+  },
+  "browse.shelf.trendingNow": {
+    "desc": "TV home shelf heading for trending titles"
+  },
+  "browse.shelf.trendingRightNow": {
+    "desc": "Search zero-results recovery shelf heading for trending titles"
+  },
+  "browse.shelf.trendingSeries": {
+    "desc": "Home shelf heading for trending series"
+  },
+  "browse.show": {
+    "desc": "Singular media badge label for a TV show"
+  },
+  "browse.shows": {
+    "desc": "Plural browse filter and heading label for TV shows"
+  },
+  "browse.titleFallback": {
+    "desc": "Fallback accessible dialog title before a title's name loads"
+  },
+  "browse.tv.allDownloads": {
+    "desc": "TV Library card label opening the full Downloads screen"
+  },
+  "browse.tv.emptyLibrary": {
+    "desc": "TV Library empty state message"
+  },
+  "browse.tv.saved": {
+    "desc": "TV Library rail heading for saved titles"
+  },
+  "browse.viewingLimitNotice": {
+    "desc": "Notice shown when a title is blocked by the active profile's age viewing limit"
+  },
+  "browse.viewingLimitSearchHint": {
+    "desc": "Search empty-state hint explaining some titles may be hidden by the profile's viewing limit"
+  }
+}

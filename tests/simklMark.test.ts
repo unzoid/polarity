@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { t } from "../src/lib/i18n";
 import { CREDITS, SIMKL_MARK_CREDIT } from "../src/lib/settings/credits";
 
 // #319: Simkl's monochrome mark in the title page's "View on Simkl" link, its file unchanged and credited.
@@ -20,7 +21,8 @@ test("the mark sits inside the View on Simkl link, in the link's colour", () => 
   const panel = read("src/components/title/SimklPanel.tsx");
   expect(panel).toContain('import simklMark from "../../assets/simkl-mark.svg";');
   const link = panel.slice(panel.indexOf('className="simkl-page'), panel.indexOf("</button>", panel.indexOf('className="simkl-page')));
-  expect(link).toMatch(/<span className="simkl-mark" aria-hidden[^\n]*\/>\s*View on Simkl\s*$/);
+  expect(link).toMatch(/<span className="simkl-mark" aria-hidden[^\n]*\/>\s*\{(?:t|tr)\("detail\.simkl\.view"\)\}\s*$/);
+  expect(t("detail.simkl.view")).toBe("View on Simkl");
   const css = read("src/styles/detail.css").replace(/\s+/g, " ");
   expect(css).toMatch(/\.simkl-mark \{[^}]*background-color: currentColor;[^}]*mask: var\(--simkl-mark\)/);
 });

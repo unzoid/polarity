@@ -2,6 +2,37 @@ import Foundation
 import Observation
 import PolarFFI
 
+private final class WatchPartyTeardownBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var socket: URLSessionWebSocketTask?
+    private var tasks: [Task<Void, Never>] = []
+
+    func setSocket(_ task: URLSessionWebSocketTask?) {
+        lock.lock()
+        socket = task
+        lock.unlock()
+    }
+
+    func setTasks(_ active: [Task<Void, Never>?]) {
+        lock.lock()
+        tasks = active.compactMap { $0 }
+        lock.unlock()
+    }
+
+    func cancelAll() {
+        lock.lock()
+        let currentSocket = socket
+        let currentTasks = tasks
+        socket = nil
+        tasks = []
+        lock.unlock()
+        for task in currentTasks {
+            task.cancel()
+        }
+        currentSocket?.cancel(with: .normalClosure, reason: nil)
+    }
+}
+
 /// Native iOS/iPadOS Watch Party transport & state controller bridging Rust [`PolarClient`]
 /// (`polar-party`) to Apple's built-in `URLSessionWebSocketTask` (zero third-party WebSocket deps).
 @Observable
@@ -11,25 +42,58 @@ public final class WatchPartySession {
     public private(set) var exitNotice: PartyExitInfo?
     public var errorMessage: String?
 
+    /// Active room playback media tracked independently of ticking `expectedPosition`
+    /// so screens can observe host episode/movie switches without 2Hz redraw churn.
+    public private(set) var roomPlaybackMedia: PartyMediaInfo?
+    public private(set) var roomPlaybackBy: String?
+    public private(set) var roomMediaChangeToken: UInt64 = 0
+    public private(set) var latestMediaChangePlayback: PartyPlaybackInfo?
+    public private(set) var stateRefreshedAt: Date = .distantPast
+
     private weak var client: PolarClient?
-    private var socket: URLSessionWebSocketTask?
+    private let teardown = WatchPartyTeardownBox()
+    private var socket: URLSessionWebSocketTask? {
+        didSet { teardown.setSocket(socket) }
+    }
     private var socketGeneration: UInt64 = 0
-    private var receiveTask: Task<Void, Never>?
-    private var tickTask: Task<Void, Never>?
-    private var reconnectTask: Task<Void, Never>?
-    private var followerTask: Task<Void, Never>?
+    private var receiveTask: Task<Void, Never>? {
+        didSet { syncTeardownTasks() }
+    }
+    private var tickTask: Task<Void, Never>? {
+        didSet { syncTeardownTasks() }
+    }
+    private var reconnectTask: Task<Void, Never>? {
+        didSet { syncTeardownTasks() }
+    }
+    private var followerTask: Task<Void, Never>? {
+        didSet { syncTeardownTasks() }
+    }
     private weak var attachedController: PolarPlayerController?
     private var attachedVideoId: String?
     private var lastReportedPaused: Bool?
     private var lastObservedPosition: Double = 0
     private var lastPositionReportAt: Date = .distantPast
-    private var lastRemoteActionAt: Date = .distantPast
+    private var lastRemotePauseAt: Date = .distantPast
+    private var lastRemoteSeekAt: Date = .distantPast
+    private var lastPlayOrSeekAt: Date = .distantPast
+    private var bufferingBeganAt: Date?
+    private var reportedBuffering: Bool = false
+    private var reportedAway: Bool?
+    private var reportedWaiting: Bool?
     private var lastResyncCount: UInt64 = 0
     private var reconnecting = false
     private var reconnectAttempts = 0
 
     public init(client: PolarClient? = nil) {
         self.client = client
+    }
+
+    deinit {
+        teardown.cancelAll()
+    }
+
+    private func syncTeardownTasks() {
+        teardown.setTasks([receiveTask, tickTask, reconnectTask, followerTask])
     }
 
     public func bind(client: PolarClient?) {
@@ -39,22 +103,138 @@ public final class WatchPartySession {
 
     public func refreshState() {
         guard let client else {
-            state = nil
-            exitNotice = nil
+            if state != nil { state = nil }
+            if exitNotice != nil { exitNotice = nil }
+            updateRoomMediaTracking(from: nil)
             return
         }
-        state = client.partyState()
-        exitNotice = client.partyExit()
+        let nextState = client.partyState()
+        let nextExit = client.partyExit()
+        if nextState != state {
+            state = nextState
+        }
+        if nextState != nil {
+            stateRefreshedAt = Date()
+        }
+        if nextExit != exitNotice {
+            exitNotice = nextExit
+        }
+        updateRoomMediaTracking(from: nextState)
+    }
+
+    private func updateRoomMediaTracking(from snapshot: PartySnapshot?) {
+        guard let snapshot, !snapshot.knocking, let playback = snapshot.playback else {
+            if roomPlaybackMedia != nil { roomPlaybackMedia = nil }
+            if roomPlaybackBy != nil { roomPlaybackBy = nil }
+            if latestMediaChangePlayback != nil { latestMediaChangePlayback = nil }
+            return
+        }
+        let media = playback.media
+        if roomPlaybackMedia?.videoId != media.videoId || roomPlaybackMedia?.url != media.url {
+            roomPlaybackMedia = media
+            roomPlaybackBy = playback.by
+            latestMediaChangePlayback = playback
+            roomMediaChangeToken &+= 1
+        } else if roomPlaybackBy != playback.by {
+            roomPlaybackBy = playback.by
+        }
     }
 
     public var isInParty: Bool { state != nil }
 
+    /// `true` while a live `PolarPlayerController` is attached to this Watch Party session.
+    public var isPlayerAttached: Bool {
+        attachedController != nil && attachedVideoId != nil
+    }
+
+    /// `true` only when a live `PolarPlayerController` is actively playing `videoId`.
+    public func isPlayerAttached(to videoId: String) -> Bool {
+        attachedController != nil && attachedVideoId == videoId
+    }
+
+    /// Computes smoothly advancing room playback position for UI labels (`TimelineView`)
+    /// without forcing 2Hz `@Observable` invalidations on `state`.
+    public func estimatedRoomPosition(at now: Date = Date()) -> Double? {
+        guard let pb = state?.playback else { return nil }
+        if pb.paused || pb.held {
+            return pb.expectedPosition
+        }
+        let elapsed = max(0, now.timeIntervalSince(stateRefreshedAt))
+        return pb.expectedPosition + elapsed
+    }
+
+    /// Lifecycle hook for `.background`: marks member away when not playing background audio
+    /// so a suspended device never holds the room on buffering/loading gates.
+    public func handleBackground(isPlayingAudio: Bool = false) {
+        guard let client, state != nil, !isPlayingAudio else { return }
+        if reportedAway != true {
+            reportedAway = true
+            applyOutbound(client.partySetAway(away: true))
+        }
+    }
+
+    /// Lifecycle hook for `.active`: clears away state if watching the room video and
+    /// proactively reconnects any WebSocket suspended by iOS in the background.
+    public func handleForeground() {
+        guard let client, state != nil else { return }
+        if let videoId = attachedVideoId, isOnRoomVideo(videoId) {
+            if reportedAway != false {
+                reportedAway = false
+                applyOutbound(client.partySetAway(away: false))
+            }
+        }
+        let socketAlive = socket?.state == .running
+        if !socketAlive || state?.status != .live {
+            Task { @MainActor [weak self] in
+                await self?.connectSocket()
+            }
+        }
+    }
+
+    private func isOnRoomVideo(_ videoId: String) -> Bool {
+        guard let roomVideo = state?.playback?.media.videoId else { return true }
+        return roomVideo == videoId
+    }
+
     public func inviteShareURL(code: String) -> URL {
-        URL(string: "https://getpolar.app/party/?t=\(normalizePartyCode(input: code))")!
+        let normalized = normalizePartyCode(input: code)
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = "getpolar.app"
+        components.path = "/party/"
+        components.queryItems = [URLQueryItem(name: "t", value: normalized)]
+        return components.url ?? URL(fileURLWithPath: "/")
     }
 
     public func deepLinkURL(code: String) -> URL {
-        URL(string: "polarity://party/\(normalizePartyCode(input: code))")!
+        let normalized = normalizePartyCode(input: code)
+        var components = URLComponents()
+        components.scheme = "polarity"
+        components.host = "party"
+        components.path = "/\(normalized)"
+        return components.url ?? URL(fileURLWithPath: "/")
+    }
+
+    /// Maps canonical Rust `polar-party` member status strings to localized user-facing labels.
+    public nonisolated static func localizedMemberStatus(_ raw: String) -> String {
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "disconnected":
+            return PolarL10n.string("apple_player.memberStatusDisconnected", defaultValue: "Disconnected")
+        case "reconnecting":
+            return PolarL10n.string("apple_player.memberStatusReconnecting", defaultValue: "Reconnecting")
+        case "away":
+            return PolarL10n.string("apple_player.memberStatusAway", defaultValue: "Away")
+        case "loading":
+            return PolarL10n.string("apple_player.memberStatusLoading", defaultValue: "Loading")
+        case "buffering":
+            return PolarL10n.string("apple_player.memberStatusBuffering", defaultValue: "Buffering")
+        case "paused":
+            return PolarL10n.string("apple_player.memberStatusPaused", defaultValue: "Paused")
+        case "watching":
+            return PolarL10n.string("apple_player.memberStatusWatching", defaultValue: "Watching")
+        default:
+            return raw
+        }
     }
 
     // MARK: - Room Lifecycle
@@ -62,7 +242,7 @@ public final class WatchPartySession {
     @discardableResult
     public func startParty(media: PartyMediaInfo, position: Double, paused: Bool) async -> String? {
         guard let client else {
-            errorMessage = "Core is unavailable."
+            errorMessage = PolarL10n.string("apple_player.coreUnavailable", defaultValue: "Core is unavailable.")
             return nil
         }
         errorMessage = nil
@@ -71,12 +251,12 @@ public final class WatchPartySession {
         applyOutbound(started.outbound)
         refreshState()
         await connectSocket()
-        return started.code
+        return state != nil ? started.code : nil
     }
 
     public func joinParty(code: String) async {
         guard let client else {
-            errorMessage = "Core is unavailable."
+            errorMessage = PolarL10n.string("apple_player.coreUnavailable", defaultValue: "Core is unavailable.")
             return
         }
         errorMessage = nil
@@ -87,7 +267,7 @@ public final class WatchPartySession {
             refreshState()
             await connectSocket()
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = CoreDiagnostics.redact(error.localizedDescription)
         }
     }
 
@@ -199,10 +379,14 @@ public final class WatchPartySession {
 
     public func partyLog() -> String {
         #if os(tvOS)
-        client?.partyLog(about: ["Platform: tvOS/SwiftUI"]) ?? "Not in a watch party."
+        let platform = "Platform: tvOS/SwiftUI"
         #else
-        client?.partyLog(about: ["Platform: iOS/SwiftUI"]) ?? "Not in a watch party."
+        let platform = "Platform: iOS/SwiftUI"
         #endif
+        guard let raw = client?.partyLog(about: [platform]) else {
+            return "Not in a watch party."
+        }
+        return CoreDiagnostics.redact(raw)
     }
 
     // MARK: - Player Follower Attachment
@@ -214,10 +398,22 @@ public final class WatchPartySession {
         attachedVideoId = videoId
         lastReportedPaused = controller.paused
         lastObservedPosition = controller.position
+        lastPlayOrSeekAt = Date()
+        bufferingBeganAt = nil
+        reportedBuffering = false
+        reportedAway = nil
+        reportedWaiting = nil
         lastResyncCount = state?.resync ?? 0
         client.partyFollowerAttach(videoId: videoId)
-        applyOutbound(client.partySetAway(away: false))
-        applyOutbound(client.partySetWaiting(waiting: controller.duration <= 0 && controller.buffering))
+
+        let onRoom = isOnRoomVideo(videoId)
+        reportedAway = !onRoom
+        applyOutbound(client.partySetAway(away: !onRoom))
+        if onRoom {
+            let waiting = controller.duration <= 0 && controller.position <= 0.05
+            reportedWaiting = waiting
+            applyOutbound(client.partySetWaiting(waiting: waiting))
+        }
 
         followerTask = Task { [weak self] in
             while !Task.isCancelled {
@@ -235,33 +431,106 @@ public final class WatchPartySession {
             let actions = client.partyFollowerDetach()
             applyFollowerActions(actions, to: controller)
             controller.setTemporarySpeed(nil)
-            applyOutbound(client.partySetAway(away: true))
+            if reportedBuffering {
+                reportedBuffering = false
+                applyOutbound(client.partySetBuffering(buffering: false))
+            }
+            if reportedAway != true {
+                reportedAway = true
+                applyOutbound(client.partySetAway(away: true))
+            }
         }
         attachedController = nil
         attachedVideoId = nil
         lastReportedPaused = nil
+        bufferingBeganAt = nil
+        reportedBuffering = false
+        reportedAway = nil
+        reportedWaiting = nil
+    }
+
+    /// Optional immediate play/pause notification from player controls to avoid 250ms polling lag.
+    public func notifyLocalPlayPause() {
+        guard let client, let controller = attachedController, let videoId = attachedVideoId, state != nil else {
+            return
+        }
+        guard isOnRoomVideo(videoId) else { return }
+        let snap = snapshot(for: controller)
+        lastReportedPaused = snap.paused
+        if !snap.paused {
+            lastPlayOrSeekAt = Date()
+        }
+        if Date().timeIntervalSince(lastRemotePauseAt) >= 0.75 {
+            applyOutbound(client.partyFollowerOnPlayPause(engine: snap))
+        }
+    }
+
+    /// Optional immediate seek notification from player controls to avoid 250ms polling lag.
+    public func notifyLocalSeek(to position: Double) {
+        guard let client, let controller = attachedController, let videoId = attachedVideoId, state != nil else {
+            return
+        }
+        guard isOnRoomVideo(videoId) else { return }
+        lastObservedPosition = position
+        lastPlayOrSeekAt = Date()
+        bufferingBeganAt = nil
+        if Date().timeIntervalSince(lastRemoteSeekAt) >= 1.2 {
+            var snap = snapshot(for: controller)
+            snap.currentTime = position
+            client.partyFollowerOnSeeking(engine: snap)
+        }
     }
 
     private func stepFollower() {
         guard let client, let controller = attachedController, let videoId = attachedVideoId, state != nil else {
             return
         }
+        let now = Date()
+        let onRoom = isOnRoomVideo(videoId)
+        if !onRoom {
+            if reportedAway != true {
+                reportedAway = true
+                applyOutbound(client.partySetAway(away: true))
+            }
+            if reportedBuffering {
+                reportedBuffering = false
+                bufferingBeganAt = nil
+                applyOutbound(client.partySetBuffering(buffering: false))
+            }
+            return
+        }
+        if reportedAway != false {
+            reportedAway = false
+            applyOutbound(client.partySetAway(away: false))
+        }
+
         let snap = snapshot(for: controller)
 
-        // Report local play/pause toggle or significant manual seek to the follower first,
-        // suppressing echo briefly right after applying remote follower actions.
-        let suppressEcho = Date().timeIntervalSince(lastRemoteActionAt) < 0.65
+        // Separate play/pause vs seek echo suppression (never triggered by routine `.setRate` nudges).
+        let suppressPauseEcho = now.timeIntervalSince(lastRemotePauseAt) < 0.75
+        let suppressSeekEcho = now.timeIntervalSince(lastRemoteSeekAt) < 1.2
+
         if let prevPaused = lastReportedPaused, prevPaused != snap.paused {
             lastReportedPaused = snap.paused
-            if !suppressEcho {
+            if !snap.paused {
+                lastPlayOrSeekAt = now
+            }
+            if !suppressPauseEcho {
                 applyOutbound(client.partyFollowerOnPlayPause(engine: snap))
             }
         } else {
             lastReportedPaused = snap.paused
         }
 
-        if abs(snap.currentTime - lastObservedPosition) > 2.2 {
-            if !suppressEcho {
+        // Detect both paused seeks (>= 0.30s, matching Rust `PAUSED_MOVE = 0.25s`) and playing seeks (> 2.0s).
+        let roomHeld = state?.playback.map { $0.paused || $0.held } ?? snap.paused
+        let seekThreshold = roomHeld ? 0.30 : 2.0
+        let expectedDelta = snap.paused ? 0.0 : (0.25 * max(snap.playbackRate, 0.25))
+        let positionJump = abs((snap.currentTime - lastObservedPosition) - expectedDelta)
+        if positionJump > seekThreshold {
+            lastPlayOrSeekAt = now
+            bufferingBeganAt = nil
+            if !suppressSeekEcho {
                 client.partyFollowerOnSeeking(engine: snap)
             }
         }
@@ -273,26 +542,44 @@ public final class WatchPartySession {
             applyFollowerActions(jumpActions, to: controller)
         }
 
-        // Clear initial loading wait once frames begin playing.
-        if snap.started && !snap.buffering {
-            applyOutbound(client.partySetWaiting(waiting: false))
+        // Update initial loading wait only on transitions.
+        let waiting = !snap.started
+        if reportedWaiting != waiting {
+            reportedWaiting = waiting
+            applyOutbound(client.partySetWaiting(waiting: waiting))
         }
-        applyOutbound(client.partySetBuffering(buffering: snap.started && snap.buffering))
+
+        // Debounce buffering stalls (3s right after play/seek, 1s normally — matches `follower.rs::stall_shown_after`).
+        if snap.started && snap.buffering && !snap.paused {
+            if bufferingBeganAt == nil {
+                bufferingBeganAt = now
+            }
+            let graceDelay = now.timeIntervalSince(lastPlayOrSeekAt) < 2.0 ? 3.0 : 1.0
+            if let began = bufferingBeganAt, now.timeIntervalSince(began) >= graceDelay, !reportedBuffering {
+                reportedBuffering = true
+                applyOutbound(client.partySetBuffering(buffering: true))
+            }
+        } else {
+            bufferingBeganAt = nil
+            if reportedBuffering {
+                reportedBuffering = false
+                applyOutbound(client.partySetBuffering(buffering: false))
+            }
+        }
 
         let step = client.partyFollowerTick(engine: snap)
         applyFollowerActions(step.actions, to: controller)
         applyOutbound(step.outbound)
 
-        // Periodically report playback position for "X s behind" indicators.
-        let now = Date()
-        if now.timeIntervalSince(lastPositionReportAt) >= 4.0 {
+        // Periodically report playback position for "X s behind" indicators once playback has started.
+        if snap.started && now.timeIntervalSince(lastPositionReportAt) >= 4.0 {
             lastPositionReportAt = now
             applyOutbound(
                 client.partyReportPosition(
                     videoId: videoId,
                     position: snap.currentTime,
-                    paused: snap.paused,
-                    stalled: snap.started && snap.buffering
+                    paused: snap.paused || reportedBuffering,
+                    stalled: reportedBuffering
                 )
             )
         }
@@ -313,20 +600,26 @@ public final class WatchPartySession {
 
     private func applyFollowerActions(_ actions: [PartyFollowerAction], to controller: PolarPlayerController) {
         guard !actions.isEmpty else { return }
-        lastRemoteActionAt = Date()
+        let now = Date()
         for action in actions {
             switch action {
             case .play:
+                lastRemotePauseAt = now
+                lastPlayOrSeekAt = now
                 if controller.paused {
                     controller.setPaused(false)
                 }
                 lastReportedPaused = false
             case .pause:
+                lastRemotePauseAt = now
                 if !controller.paused {
                     controller.setPaused(true)
                 }
                 lastReportedPaused = true
             case let .seek(position):
+                lastRemoteSeekAt = now
+                lastPlayOrSeekAt = now
+                bufferingBeganAt = nil
                 controller.seek(to: position)
                 lastObservedPosition = position
             case let .setRate(rate):
@@ -351,6 +644,7 @@ public final class WatchPartySession {
                 handleSocketPlanFailure(
                     client: client,
                     generation: generation,
+                    error: nil,
                     reason: "Invalid Realtime WebSocket URL."
                 )
                 return
@@ -385,7 +679,8 @@ public final class WatchPartySession {
                         }
                     } catch {
                         guard let self, !Task.isCancelled, self.socketGeneration == generation else { break }
-                        let out = client.partyTransportClosed(reason: error.localizedDescription)
+                        let safeReason = CoreDiagnostics.redact(error.localizedDescription)
+                        let out = client.partyTransportClosed(reason: safeReason)
                         self.applyOutbound(out)
                         self.refreshState()
                         break
@@ -399,16 +694,47 @@ public final class WatchPartySession {
             handleSocketPlanFailure(
                 client: client,
                 generation: generation,
+                error: error,
                 reason: error.localizedDescription
             )
         }
     }
 
-    private func handleSocketPlanFailure(client: PolarClient, generation: UInt64, reason: String) {
-        errorMessage = reason
+    private static func isPermanentAuthOrConfigError(_ error: (any Error)?, reason: String) -> Bool {
+        let lower = reason.lowercased()
+        if lower.contains("sign in") || lower.contains("signed in")
+            || lower.contains("not configured") || lower.contains("unconfigured")
+            || lower.contains("select a profile") || lower.contains("active profile")
+            || lower.contains("unauthorized") || lower.contains("invalid realtime websocket url")
+            || lower.contains("not set up") || lower.contains("authentication")
+            || lower.contains("session expired") {
+            return true
+        }
+        if let coreErr = error as? CoreError, case .Unsupported = coreErr {
+            return true
+        }
+        return false
+    }
+
+    private func handleSocketPlanFailure(
+        client: PolarClient,
+        generation: UInt64,
+        error: (any Error)?,
+        reason: String
+    ) {
+        let safeReason = CoreDiagnostics.redact(reason)
+        let displayReason = reason == "Invalid Realtime WebSocket URL."
+            ? PolarL10n.string("apple_player.invalidRealtimeUrl", defaultValue: "Invalid Realtime WebSocket URL.")
+            : safeReason
+        if Self.isPermanentAuthOrConfigError(error, reason: reason) {
+            leaveParty()
+            errorMessage = displayReason
+            return
+        }
+        errorMessage = displayReason
         refreshState()
         guard state != nil else { return }
-        let out = client.partyTransportClosed(reason: reason)
+        let out = client.partyTransportClosed(reason: safeReason)
         applyOutbound(out)
         refreshState()
         if state != nil {
@@ -425,9 +751,12 @@ public final class WatchPartySession {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(500))
                 guard let self, !Task.isCancelled, self.socketGeneration == generation else { break }
+                let hadTransientUI = self.state.map { !$0.notes.isEmpty || !$0.reactions.isEmpty } ?? false
                 let out = client.partyTick()
                 self.applyOutbound(out)
-                self.refreshState()
+                if !out.frames.isEmpty || out.close || out.reconnect || hadTransientUI {
+                    self.refreshState()
+                }
             }
         }
     }

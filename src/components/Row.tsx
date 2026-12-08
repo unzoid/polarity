@@ -1,4 +1,5 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useT } from "../lib/i18n";
 import { prefersReducedMotion, useOffscreenMark, useTogether } from "../lib/ui";
 import { EdgeBlur } from "./EdgeBlur";
 import { ChevronLeft, ChevronRight } from "./icons";
@@ -10,6 +11,7 @@ export const Row = memo(function Row({ title, onOpen, action, shape = "poster", 
   title?: string; onOpen?: () => void; action?: ReactNode; shape?: "poster" | "landscape" | "episode";
   order?: string; loading?: boolean; placed?: boolean; children: ReactNode;
 }) {
+  const t = useT();
   const scroller = useRef<HTMLDivElement>(null);
   const section = useRef<HTMLElement>(null);
   useOffscreenMark(section, loading);
@@ -74,7 +76,7 @@ export const Row = memo(function Row({ title, onOpen, action, shape = "poster", 
           {title && (
             <h2 className="t-title2 row-title" title={onOpen ? undefined : title}>
               {onOpen ? (
-                <button className="row-title-link" onClick={onOpen} title={`See all: ${title}`}>
+                <button className="row-title-link" onClick={onOpen} title={t("browse.seeAllTitle", { title })}>
                   <span className="row-title-text">{title}</span>
                   <ChevronRight className="row-title-chevron" size={20} strokeWidth={2.5} aria-hidden />
                 </button>
@@ -113,6 +115,7 @@ export const RowPaddle = memo(function RowPaddle({
   engaged?: boolean;
   onPage: (dir: 1 | -1) => void;
 }) {
+  const t = useT();
   const prev = dir === "prev";
   const handlePointerDown = useCallback((e: React.PointerEvent<HTMLButtonElement>) => e.preventDefault(), []);
   const handleClick = useCallback(() => onPage(prev ? -1 : 1), [onPage, prev]);
@@ -123,7 +126,7 @@ export const RowPaddle = memo(function RowPaddle({
       data-visible={visible}
       onPointerDown={handlePointerDown}
       onClick={handleClick}
-      aria-label={prev ? "Scroll left" : "Scroll right"}
+      aria-label={prev ? t("browse.scrollLeft") : t("browse.scrollRight")}
       tabIndex={-1}
     >
       {visible !== false && engaged && <EdgeBlur edge={prev ? "left" : "right"} layers={4} step={1.4} curve={1.6} strength={0.85} />}

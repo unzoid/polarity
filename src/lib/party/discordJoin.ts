@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 import { createListeners } from "../store";
 
 export const JOIN_TOKEN_MS = 10 * 60_000, PENDING_MAX = 3, ASK_MS = 2 * 60_000, SEEN_MS = 10_000;
@@ -14,11 +15,11 @@ export interface JoinDeps {
   randomBytes(n: number): Uint8Array; newId(): string; after(fn: () => void, ms: number): () => void; subtle: SubtleCrypto;
 }
 export const REFUSALS: Record<JoinRefusal, string> = {
-  declined: "The host declined your request to join.",
-  locked: "This watch party is locked. Ask the host to unlock it.",
-  busy: "The host has too many join requests right now. Try again in a moment.",
-  closed: "This watch party can't be joined from Discord any more.",
-  expired: "This join link has expired, or the watch party has ended.",
+  get declined() { return t("social.party.discord.declined"); },
+  get locked() { return t("social.party.discord.locked"); },
+  get busy() { return t("social.party.discord.busy"); },
+  get closed() { return t("social.party.discord.closed"); },
+  get expired() { return t("social.party.discord.expired"); },
 };
 
 interface PublicKey { x: string; y: string; }
@@ -51,7 +52,7 @@ const keyOf = (v: unknown): PublicKey | null => {
   const k = v as Partial<PublicKey> | null;
   return k && typeof k === "object" && KEY_PART.test(String(k.x)) && KEY_PART.test(String(k.y)) ? { x: k.x!, y: k.y! } : null;
 };
-const cleanName = (v: unknown) => (typeof v === "string" ? v : "").replace(/[\p{Cc}\p{Cf}]/gu, "").trim().slice(0, NAME_MAX) || "Someone";
+const cleanName = (v: unknown) => (typeof v === "string" ? v : "").replace(/[\p{Cc}\p{Cf}]/gu, "").trim().slice(0, NAME_MAX) || t("social.party.someone");
 
 export function parseJoinMessage(raw: Record<string, unknown>): JoinMessage | null {
   const key = raw && typeof raw === "object" ? keyOf(raw.key) : null;

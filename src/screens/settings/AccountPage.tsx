@@ -1,5 +1,5 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import { Avatar } from "../../components/Avatar";
 import { FriendsSettings } from "../../components/friends/FriendsSettings";
 import { Edit, Lock, Trash, Tv } from "../../components/icons";
@@ -21,11 +21,13 @@ import {
 } from "../../lib/account";
 import { api } from "../../lib/api";
 import { errorMessage } from "../../lib/errors";
+import { useT } from "../../lib/i18n";
 import { keys, useAddons, useSettings } from "../../lib/net";
 import { os } from "../../lib/platform";
 import { useSettingsOverlay } from "../../lib/settings";
 
 export function AccountPage() {
+  const t = useT();
   const account = useAccount();
   const overlay = useSettingsOverlay();
   const [openRow, setOpenRow] = useState<string | null>(() => (takeWhereStored() || (overlay.open && overlay.settingId === "secrets") ? "secrets" : null));
@@ -38,7 +40,7 @@ export function AccountPage() {
   if (account.status === "guest") {
     return (
       <Card>
-        <ActionRow title="Not signed in" caption="Sign in to sync profiles, library, history and settings." label="Sign In" variant="primary" onClick={account.showSignIn} />
+        <ActionRow title={t("settings.account.notSignedInTitle")} caption={t("settings.account.notSignedInCaption")} label={t("nav.tv.signIn")} variant="primary" onClick={account.showSignIn} />
       </Card>
     );
   }
@@ -55,35 +57,36 @@ export function AccountPage() {
           }}
         />
       )}
-      <Card><ActionRow title="Email" caption={account.user?.email} label="Sign Out" onClick={() => void account.signOut()} /></Card>
+      <Card><ActionRow data-setting="email" title={t("account.email")} caption={account.user?.email} label={t("settings.account.signOutBtn")} onClick={() => void account.signOut()} /></Card>
       <AccountSecurityCard expand={expand} />
       <Card><TvSignInRow {...expand("tv")} /></Card>
-      <Card title="Profiles">
+      <Card data-setting="profiles" title={t("nav.profiles")}>
         {account.profiles.map((p) => (
           <div className="settings-row" key={p.id}>
             <Avatar id={p.avatar} style={{ width: 32, borderRadius: 7 }} />
-            <RowText title={p.name} caption={p.id === account.profile?.id ? "Current profile" : undefined} />
+            <RowText title={p.name} caption={p.id === account.profile?.id ? t("settings.account.currentProfile") : undefined} />
           </div>
         ))}
-        <LinkRow icon={Edit} title="Manage profiles" onClick={() => account.switchProfile("manage")} />
+        <LinkRow data-setting="manageProfiles" icon={Edit} title={t("profile.manageProfiles")} onClick={() => account.switchProfile("manage")} />
       </Card>
-      <Card title="Sync">
+      <Card title={t("settings.account.sync.heading")}>
         {account.profile && <SecretsRow profileId={account.profile.id} {...expand("secrets")} />}
         <SettingRow id="shareSetup" />
-        {settingsProblem === "too_large" && <p className="settings-error">This profile's settings are too large to sync. Add-on links take the most room: remove some to sync again.</p>}
-        {settingsProblem === "not_set_up" && <p className="settings-error">Settings and addons can't sync: the account server isn't set up for them yet. They stay on this device; your library and history still sync.</p>}
+        {settingsProblem === "too_large" && <p className="settings-error">{t("settings.account.sync.tooLarge")}</p>}
+        {settingsProblem === "not_set_up" && <p className="settings-error">{t("settings.account.sync.notSetUp")}</p>}
       </Card>
       <FriendsSettings />
       <CopySetup />
       <StremioImport />
       <LetterboxdImport />
       <PolarityExport />
-      <Card title="Danger Zone"><DeleteAccountRow {...expand("delete")} /></Card>
+      <Card title={t("settings.account.dangerZone")}><DeleteAccountRow {...expand("delete")} /></Card>
     </>
   );
 }
 
 function ExposedNotice({ profileId, onPassphrase }: { profileId: string; onPassphrase: () => void }) {
+  const t = useT();
   const plain = useSecretsPlain();
   const { data: settings } = useSettings();
   const { data: addons } = useAddons();
@@ -98,18 +101,20 @@ function ExposedNotice({ profileId, onPassphrase }: { profileId: string; onPassp
   if (!exposed || !noticeDue(profileId, exposed)) return null;
   const k = exposed.filter((n) => n.startsWith("key:")).length;
   const l = exposed.length - k;
-  const what = [k && (k === 1 ? "an API key" : `${k} API keys`), l && `${l === 1 ? "an add-on link" : `${l} add-on links`} with a key in it`].filter(Boolean).join(" and ");
+  const apiPart = k ? (k === 1 ? t("settings.account.exposed.apiKeyOne") : t("settings.account.exposed.apiKeys", { count: k })) : "";
+  const linkPart = l ? (l === 1 ? t("settings.account.exposed.addonLinkOne") : t("settings.account.exposed.addonLinks", { count: l })) : "";
+  const what = apiPart && linkPart ? t("settings.account.exposed.bothJoin", { first: apiPart, second: linkPart }) : (apiPart || linkPart);
   const one = exposed.length === 1;
   return (
     <section className="settings-group">
-      <h2 className="settings-group-title">Keys Stored Unencrypted</h2>
+      <h2 className="settings-group-title">{t("settings.account.exposed.title")}</h2>
       <div className="settings-key-warning" role="status" data-kind="notice">
         <p className="settings-expand-text">
-          This profile has {what}. {one ? "It syncs" : "They sync"} to your account unencrypted: anyone with access to the account server could read {one ? "it" : "them"}, and use what {one ? "it opens" : "they open"}. Set a passphrase to encrypt {one ? "it" : "them"}.
+          {one ? t("settings.account.exposed.bodyOne", { what }) : t("settings.account.exposed.bodyMany", { what })}
         </p>
         <div className="settings-expand-form">
-          <Button variant="primary" onClick={onPassphrase}>Set a Passphrase</Button>
-          <Button variant="plain" onClick={() => (dismissNotice(profileId, exposed), setDismissed((n) => n + 1))}>Dismiss</Button>
+          <Button variant="primary" onClick={onPassphrase}>{t("settings.account.exposed.setPassphrase")}</Button>
+          <Button variant="plain" onClick={() => (dismissNotice(profileId, exposed), setDismissed((n) => n + 1))}>{t("settings.account.exposed.dismiss")}</Button>
         </div>
       </div>
     </section>
@@ -117,6 +122,7 @@ function ExposedNotice({ profileId, onPassphrase }: { profileId: string; onPassp
 }
 
 function SecretsRow({ profileId, ...props }: Expandable & { profileId: string }) {
+  const t = useT();
   const account = useAccount();
   const note = useSecretsNote();
   const { data: place } = useQuery({ queryKey: keys.secretsPlace, queryFn: api.secretsPlace, staleTime: Infinity });
@@ -143,27 +149,27 @@ function SecretsRow({ profileId, ...props }: Expandable & { profileId: string })
     }
   };
   return (
-    <ExpandRow setting="secrets" icon={Lock} title="API keys and addons" caption={state === "locked" ? "Encrypted with a passphrase this device doesn't have" : "Synced to your account"} value={state === "plain" ? "Not encrypted" : state === "sealed" ? "Encrypted" : "Locked"} {...props}>
+    <ExpandRow data-setting="secrets" icon={Lock} title={t("settings.account.secrets.title")} caption={state === "locked" ? t("settings.account.secrets.lockedCaption") : t("settings.account.secrets.syncedCaption")} value={state === "plain" ? t("settings.account.secrets.notEncrypted") : state === "sealed" ? t("settings.account.secrets.encrypted") : t("settings.account.secrets.locked")} {...props}>
       <p className="settings-expand-text">{note}</p>
       <dl className="settings-where">
-        <dt>On the account server</dt>
-        <dd>{state === "plain" ? "Your API keys and add-on links as you typed them: protected by your sign-in, but readable by anyone with access to the server." : "Your API keys and add-on links, encrypted with your passphrase. The server can't read them."}</dd>
-        <dt>On this device</dt>
+        <dt>{t("settings.account.secrets.serverHeading")}</dt>
+        <dd>{state === "plain" ? t("settings.account.secrets.serverPlain") : t("settings.account.secrets.serverSealed")}</dd>
+        <dt>{t("settings.account.secrets.deviceHeading")}</dt>
         <dd>{place && deviceStoreText(place, os)}</dd>
       </dl>
       {state === "locked" ? (
         <>
-          <FormRow look="expand" type="password" placeholder="Passphrase" autoComplete="current-password" value={phrase} onChange={(v) => (setPhrase(v), setTried(false), setSyncError(null))} tidy={(v) => v} submit="Unlock" pending={busy} pendingLabel="Unlocking…" error={!busy && (syncError || (tried && "That passphrase doesn't open them."))} onSubmit={(v) => void change(() => (unlockSecrets(profileId, v), setTried(true)))} />
+          <FormRow look="expand" type="password" placeholder={t("settings.account.secrets.passphrase")} autoComplete="current-password" value={phrase} onChange={(v) => (setPhrase(v), setTried(false), setSyncError(null))} tidy={(v) => v} submit={t("settings.account.secrets.unlock")} pending={busy} pendingLabel={t("settings.account.secrets.unlocking")} error={!busy && (syncError || (tried && t("settings.account.secrets.wrongPassphrase")))} onSubmit={(v) => void change(() => (unlockSecrets(profileId, v), setTried(true)))} />
           {!confirming ? (
             <div className="settings-expand-form">
-              <Button variant="danger" onClick={() => setConfirming(true)} disabled={busy}>Reset Encrypted Keys &amp; Add-ons</Button>
+              <Button variant="danger" onClick={() => setConfirming(true)} disabled={busy}>{t("settings.account.secrets.resetBtn")}</Button>
             </div>
           ) : (
             <>
-              <p className="settings-expand-text">Forgot your passphrase? This replaces the locked keys and add-ons on your account with what&apos;s on this device. Any keys or add-ons that were only stored encrypted will need to be entered again.</p>
+              <p className="settings-expand-text">{t("settings.account.secrets.resetConfirm")}</p>
               <div className="settings-expand-form">
-                <Button variant="danger" onClick={() => void change(() => (resetSecrets(profileId), setTried(false)))} disabled={busy}>Reset</Button>
-                <Button onClick={() => setConfirming(false)} disabled={busy}>Cancel</Button>
+                <Button variant="danger" onClick={() => void change(() => (resetSecrets(profileId), setTried(false)))} disabled={busy}>{t("common.reset")}</Button>
+                <Button onClick={() => setConfirming(false)} disabled={busy}>{t("common.cancel")}</Button>
               </div>
             </>
           )}
@@ -171,20 +177,18 @@ function SecretsRow({ profileId, ...props }: Expandable & { profileId: string })
       ) : (
         <>
           <p className="settings-expand-text">
-            {state === "plain"
-              ? "With a passphrase, the server holds them encrypted. Each of your devices asks for it once; nobody can get it back if it's forgotten, and then you'd enter your keys and addons again."
-              : "Type a new passphrase to change it; your other devices then ask for the new one."}
+            {state === "plain" ? t("settings.account.secrets.plainExplain") : t("settings.account.secrets.changeExplain")}
           </p>
-          <FormRow look="expand" type="password" placeholder={state === "plain" ? "Passphrase" : "New passphrase"} autoComplete="new-password" value={phrase} onChange={(v) => (setPhrase(v), setSyncError(null))} tidy={(v) => v} submit={state === "plain" ? "Set" : "Change"} pending={busy} pendingLabel="Encrypting…" error={!busy && syncError} onSubmit={(v) => void change(() => setSecretsPassphrase(profileId, v))} />
+          <FormRow look="expand" type="password" placeholder={state === "plain" ? t("settings.account.secrets.passphrase") : t("settings.account.secrets.newPassphrase")} autoComplete="new-password" value={phrase} onChange={(v) => (setPhrase(v), setSyncError(null))} tidy={(v) => v} submit={state === "plain" ? t("settings.account.secrets.set") : t("settings.account.secrets.change")} pending={busy} pendingLabel={t("settings.account.secrets.encrypting")} error={!busy && syncError} onSubmit={(v) => void change(() => setSecretsPassphrase(profileId, v))} />
         </>
       )}
-      {state === "sealed" && !confirming && <div className="settings-expand-form"><Button variant="danger" onClick={() => setConfirming(true)} disabled={busy}>Remove Passphrase</Button></div>}
+      {state === "sealed" && !confirming && <div className="settings-expand-form"><Button variant="danger" onClick={() => setConfirming(true)} disabled={busy}>{t("settings.account.secrets.removeBtn")}</Button></div>}
       {state === "sealed" && confirming && (
         <>
-          <p className="settings-expand-text">Your API keys and addons will be stored readable on the server again, for every device on this account.</p>
+          <p className="settings-expand-text">{t("settings.account.secrets.removeConfirm")}</p>
           <div className="settings-expand-form">
-            <Button variant="danger" onClick={() => void change(() => removeSecretsPassphrase(profileId))} disabled={busy}>Remove</Button>
-            <Button onClick={() => setConfirming(false)} disabled={busy}>Cancel</Button>
+            <Button variant="danger" onClick={() => void change(() => removeSecretsPassphrase(profileId))} disabled={busy}>{t("common.remove")}</Button>
+            <Button onClick={() => setConfirming(false)} disabled={busy}>{t("common.cancel")}</Button>
           </div>
         </>
       )}
@@ -193,6 +197,7 @@ function SecretsRow({ profileId, ...props }: Expandable & { profileId: string })
 }
 
 function TvSignInRow(props: Expandable) {
+  const t = useT();
   const account = useAccount();
   const [code, setCode] = useState("");
   const [asking, setAsking] = useState<{ code: string; device: string } | null>(null);
@@ -206,7 +211,7 @@ function TvSignInRow(props: Expandable) {
     },
     onSuccess: (approve) => {
       if (approve === null) return;
-      setDone(approve ? `${asking?.device} is signing in. Pick a profile there.` : "Denied. That device stays signed out.");
+      setDone(approve ? t("settings.account.tvSignIn.approved", { device: asking?.device ?? "" }) : t("settings.account.tvSignIn.denied"));
       setAsking(null);
       setCode("");
     },
@@ -214,18 +219,18 @@ function TvSignInRow(props: Expandable) {
   useLinkedTvCode((linked) => { if (!props.open) props.onToggle(); setAsking(null); setDone(null); setCode(formatTvCode(linked)); look.mutate(linked); });
   const typedWrong = code.replace(/[^A-Za-z0-9]/g, "").length >= 8 && !isTvCode(code);
   return (
-    <ExpandRow setting="tv-sign-in" icon={Tv} title="Sign in a TV" {...props}>
+    <ExpandRow data-setting="tv-sign-in" icon={Tv} title={t("settings.account.tvSignIn.title")} {...props}>
       {!asking ? (
         <>
-          <p className="settings-expand-text">On the TV, choose “Sign in with your phone” (on a computer or phone, “Sign in with another device”), then enter the code it shows.</p>
-          <FormRow look="expand" aria-label="Code from the TV" placeholder="ABCD-EFGH" autoComplete="off" autoCapitalize="characters" maxLength={12} value={code} onChange={(v) => (setCode(formatTvCode(v)), look.reset(), setDone(null))} tidy={(v) => (isTvCode(v) ? v : "")} submit="Continue" pending={look.isPending} pendingLabel="Checking…" error={(typedWrong && "That isn't a code from the TV. Check it and try again.") || (look.isError && errorMessage(look.error))} onSubmit={(v) => look.mutate(v)} />
+          <p className="settings-expand-text">{t("settings.account.tvSignIn.instructions")}</p>
+          <FormRow look="expand" aria-label={t("settings.account.tvSignIn.codeAria")} placeholder="ABCD-EFGH" autoComplete="off" autoCapitalize="characters" maxLength={12} value={code} onChange={(v) => (setCode(formatTvCode(v)), look.reset(), setDone(null))} tidy={(v) => (isTvCode(v) ? v : "")} submit={t("common.continue")} pending={look.isPending} pendingLabel={t("settings.account.security.checking")} error={(typedWrong && t("settings.account.tvSignIn.invalidCode")) || (look.isError && errorMessage(look.error))} onSubmit={(v) => look.mutate(v)} />
         </>
       ) : (
         <>
-          <p className="settings-expand-text"><strong>Sign in on {asking.device}?</strong> It will be signed in to this account, with all its profiles. Only approve a device that's in front of you.</p>
+          <p className="settings-expand-text"><strong>{t("settings.account.tvSignIn.confirmTitle", { device: asking.device })}</strong> {t("settings.account.tvSignIn.confirmBody")}</p>
           <div className="settings-expand-form">
-            <Button variant="primary" onClick={() => answer.mutate(true)} disabled={answer.isPending}>Approve</Button>
-            <Button onClick={() => answer.mutate(false)} disabled={answer.isPending}>Deny</Button>
+            <Button variant="primary" onClick={() => answer.mutate(true)} disabled={answer.isPending}>{t("settings.account.tvSignIn.approve")}</Button>
+            <Button onClick={() => answer.mutate(false)} disabled={answer.isPending}>{t("settings.account.tvSignIn.deny")}</Button>
           </div>
           {answer.isError && <p className="settings-error">{errorMessage(answer.error)}</p>}
         </>
@@ -236,6 +241,7 @@ function TvSignInRow(props: Expandable) {
 }
 
 function DeleteAccountRow(props: Expandable) {
+  const t = useT();
   const account = useAccount();
   const [typed, setTyped] = useState("");
   const remove = useMutation({
@@ -244,12 +250,23 @@ function DeleteAccountRow(props: Expandable) {
       await account.deleteAccount();
     },
   });
+  const confirmWord = t("settings.account.delete.confirmWord");
+  const promptParts = t("settings.account.delete.confirmPrompt", { word: "\0" }).split("\0");
+  const normalized = typed.trim().toLowerCase();
+  const matched = normalized === confirmWord.toLowerCase() || normalized === "delete";
   return (
-    <ExpandRow icon={Trash} title="Delete account" caption="Removes all profiles and synced data" {...props}>
-      <p className="settings-expand-text">This can't be undone. Type <strong>delete</strong> to confirm.</p>
+    <ExpandRow data-setting="deleteAccount" icon={Trash} title={t("account.deleteAccount")} caption={t("settings.account.delete.caption")} {...props}>
+      <p className="settings-expand-text">
+        {promptParts.map((part, i) => (
+          <Fragment key={i}>
+            {part}
+            {i < promptParts.length - 1 && <strong>{confirmWord}</strong>}
+          </Fragment>
+        ))}
+      </p>
       <div className="settings-expand-form">
-        <TextField value={typed} onChange={setTyped} placeholder="delete" />
-        <Button variant="danger" disabled={typed.trim().toLowerCase() !== "delete" || remove.isPending} onClick={() => remove.mutate()}>Delete Account</Button>
+        <TextField value={typed} onChange={setTyped} placeholder={confirmWord} />
+        <Button variant="danger" disabled={!matched || remove.isPending} onClick={() => remove.mutate()}>{t("settings.account.delete.button")}</Button>
       </div>
       {remove.isError && <p className="settings-error">{errorMessage(remove.error)}</p>}
     </ExpandRow>

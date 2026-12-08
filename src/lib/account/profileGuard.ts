@@ -1,4 +1,5 @@
 /** Prompts and enforces profile PIN / account reauth guards before entering, managing, or editing locks. */
+import { t } from "../i18n";
 import type { Profile } from "./backend";
 import type { ProfileLock } from "./profileLock";
 import { hashPin, needsRehash } from "./pin";
@@ -10,7 +11,7 @@ export interface GuardContext {
   setLock(id: string, patch: Partial<ProfileLock>): Promise<unknown>;
 }
 
-const named = (p: Profile) => p.name || "this profile";
+const named = (p: Profile) => p.name || t("profile.pin.thisProfile");
 
 async function rehash(ctx: GuardContext, profileId: string, pin: string) {
   const p = ctx.profiles.find((x) => x.id === profileId);
@@ -32,7 +33,7 @@ async function askFor(unlock: Unlock, ctx: GuardContext, words: { title: string;
 
 export async function guardEnter(target: Profile, ctx: GuardContext): Promise<boolean> {
   if (!hasPin(target) || takeEnterGrant(target.id)) return true;
-  const got = await askFor(unlockToEnter(target), ctx, { title: `Enter ${named(target)}'s PIN` }, true);
+  const got = await askFor(unlockToEnter(target), ctx, { title: t("profile.pin.enterNamed", { name: named(target) }) }, true);
   if (got === "account") await ctx.setLock(target.id, { pin: null });
   if (!got) return false;
   grantEnter(target.id);
@@ -44,8 +45,8 @@ export async function guardManage(ctx: GuardContext): Promise<boolean> {
   const actor = ctx.actor?.id ?? null;
   if (unlock.by === "none" || manageGranted(actor)) return true;
   const words = unlock.by === "pin"
-    ? { title: unlock.profiles.length > 1 ? "Enter a parent's PIN" : `Enter ${named(unlock.profiles[0])}'s PIN`, text: "This profile has a viewing limit." }
-    : { title: "Confirm it's your account", text: "This profile has a viewing limit. No other profile has a PIN, so the account's email confirms it's you." };
+    ? { title: unlock.profiles.length > 1 ? t("profile.pin.enterParent") : t("profile.pin.enterNamed", { name: named(unlock.profiles[0]) }), text: t("profile.pin.viewingLimitNote") }
+    : { title: t("profile.pin.confirmAccountTitle"), text: t("profile.pin.confirmAccountText") };
   if (!(await askFor(unlock, ctx, words, false))) return false;
   grantManage(actor);
   return true;
@@ -53,13 +54,13 @@ export async function guardManage(ctx: GuardContext): Promise<boolean> {
 
 export async function guardLockChange(target: Profile, ctx: GuardContext): Promise<boolean> {
   if (!(await guardManage(ctx))) return false;
-  const got = await askFor(unlockToChangeLock(target), ctx, { title: `Enter ${named(target)}'s current PIN` }, true);
+  const got = await askFor(unlockToChangeLock(target), ctx, { title: t("profile.pin.enterCurrentNamed", { name: named(target) }) }, true);
   if (got === "account") await ctx.setLock(target.id, { pin: null });
   return !!got;
 }
 
 export async function setNewPin(target: Profile, ctx: GuardContext): Promise<boolean> {
-  const answer = await askPin({ kind: "new", title: `A PIN for ${named(target)}`, text: "Four digits, asked before this profile opens on any of your devices." });
+  const answer = await askPin({ kind: "new", title: t("profile.pin.newTitle", { name: named(target) }), text: t("profile.pin.newText") });
   if (!answer || typeof answer !== "object" || !("pin" in answer)) return false;
   await ctx.setLock(target.id, { pin: await hashPin(answer.pin) });
   return true;

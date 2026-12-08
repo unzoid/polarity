@@ -348,7 +348,7 @@
   gap: 4px;
   height: 24px;
   padding: 0 9px;
-  margin-right: -4px;
+  margin-inline-end: -4px;
   border: 0;
   border-radius: var(--r-pill);
   background: rgb(255 255 255 / 0.14);
@@ -394,4 +394,8 @@
       transform: none;
     }
   }
+}
+
+:root[dir="rtl"] :is(.shud-title, .shud-group-title, .shud-customize, .pl-osd-pill) {
+  letter-spacing: 0;
 }

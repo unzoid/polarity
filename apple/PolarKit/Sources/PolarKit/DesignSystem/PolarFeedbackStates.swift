@@ -1,8 +1,35 @@
 import SwiftUI
 
+/// Native loading indicator tinted in Polarity's adaptive monochrome ink (`PolarColors.ink`).
+public struct PolarSpinner: View {
+    private let controlSize: ControlSize
+    private let label: String?
+
+    public init(controlSize: ControlSize = .regular, label: String? = nil) {
+        self.controlSize = controlSize
+        self.label = label
+    }
+
+    public var body: some View {
+        VStack(spacing: 10) {
+            ProgressView()
+                .controlSize(controlSize)
+                .tint(PolarColors.ink)
+            if let label, !label.isEmpty {
+                Text(label)
+                    .font(.polar(.footnote, weight: .medium))
+                    .foregroundStyle(PolarColors.inkSecondary)
+                    .multilineTextAlignment(.center)
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(label ?? L10n.Common.loading)
+    }
+}
+
 /// Rich empty-state scene mirroring Polarity's desktop `EmptyScene` (`src/components/ui/EmptyScene.tsx`
-/// + `src/styles/ui/empty-scene.css`): official isometric line-art SVG illustration, balanced title,
-/// muted description, optional primary pill CTA, and optional secondary action.
+/// + `src/styles/ui/empty-scene.css`): official isometric line-art SVG illustration, 20pt Bold heading,
+/// 15pt muted description, monochrome white/black primary pill CTA, and optional secondary action.
 public struct PolarEmptyState: View {
     private let art: PolarEmptyArtKind
     private let title: String
@@ -65,12 +92,16 @@ public struct PolarEmptyState: View {
 
             VStack(spacing: 6) {
                 Text(title)
-                    .font(.polar(compact ? .headline : .title3, weight: .bold))
+                    .font(.polar(compact ? 17 : 20, weight: .bold, relativeTo: compact ? .headline : .title3))
+                    .tracking(PolarL10n.isArabicScriptActive ? 0 : (compact ? -0.1 : -0.3))
                     .foregroundStyle(PolarColors.ink)
                     .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
 
                 Text(message)
-                    .font(.polar(compact ? .footnote : .subheadline))
+                    .font(.polar(compact ? 14 : 15, weight: .regular, relativeTo: compact ? .footnote : .subheadline))
+                    .lineSpacing(3)
                     .foregroundStyle(PolarColors.inkSecondary)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
@@ -116,26 +147,31 @@ public struct PolarEmptyState: View {
     }
 }
 
-/// Actionable error-state card/scene with clear recovery action, haptic feedback, and optional retry spinner.
+/// Actionable error-state view with a 28pt glyph, 17pt SemiBold title, `CoreDiagnostics.redact`-sanitized
+/// message, and a monochrome grey "Try Again" pill button.
 public struct PolarErrorState: View {
-    private let title: String
+    private let title: String?
     private let message: String
     private let icon: String
-    private let retryTitle: String
+    private let retryTitle: String?
     private let isRetrying: Bool
     private let onRetry: (() -> Void)?
     private let secondaryTitle: String?
     private let secondaryAction: (() -> Void)?
+    private let compact: Bool
+
+    @ScaledMetric(relativeTo: .title2) private var glyphSize: CGFloat = 28
 
     public init(
-        title: String = "Something Went Wrong",
+        title: String? = nil,
         message: String,
         icon: String = "exclamationmark.triangle.fill",
-        retryTitle: String = "Try Again",
+        retryTitle: String? = nil,
         isRetrying: Bool = false,
         onRetry: (() -> Void)? = nil,
         secondaryTitle: String? = nil,
-        secondaryAction: (() -> Void)? = nil
+        secondaryAction: (() -> Void)? = nil,
+        compact: Bool = false
     ) {
         self.title = title
         self.message = message
@@ -145,32 +181,34 @@ public struct PolarErrorState: View {
         self.onRetry = onRetry
         self.secondaryTitle = secondaryTitle
         self.secondaryAction = secondaryAction
+        self.compact = compact
+    }
+
+    private var sanitizedMessage: String {
+        CoreDiagnostics.redact(message)
     }
 
     public var body: some View {
-        VStack(spacing: 16) {
-            ZStack {
-                Circle()
-                    .fill(PolarColors.danger.opacity(0.14))
-                    .frame(width: 64, height: 64)
-                    .overlay(
-                        Circle()
-                            .strokeBorder(PolarColors.danger.opacity(0.32), lineWidth: 1)
-                    )
-                Image(systemName: icon)
-                    .font(.system(size: 26, weight: .semibold))
-                    .foregroundStyle(PolarColors.danger)
-            }
-            .accessibilityHidden(true)
+        let resolvedTitle = title ?? L10n.Errors.generic
+        let resolvedRetryTitle = retryTitle ?? PolarL10n.string("apple_browse.tryAgain", defaultValue: "Try Again")
+
+        VStack(spacing: compact ? 12 : 16) {
+            Image(systemName: icon)
+                .font(.system(size: compact ? min(glyphSize, 26) : min(glyphSize, 40), weight: .semibold))
+                .foregroundStyle(PolarColors.inkSecondary)
+                .accessibilityHidden(true)
 
             VStack(spacing: 6) {
-                Text(title)
-                    .font(.polar(.title3, weight: .bold))
+                Text(resolvedTitle)
+                    .font(.polar(17, weight: .semibold, relativeTo: .headline))
                     .foregroundStyle(PolarColors.ink)
                     .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
 
-                Text(message)
-                    .font(.polar(.subheadline))
+                Text(sanitizedMessage)
+                    .font(.polar(compact ? 14 : 15, weight: .regular, relativeTo: .subheadline))
+                    .lineSpacing(3)
                     .foregroundStyle(PolarColors.inkSecondary)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
@@ -186,15 +224,19 @@ public struct PolarErrorState: View {
                         if isRetrying {
                             ProgressView()
                                 .controlSize(.small)
-                                .tint(PolarColors.pillInk)
+                                .tint(PolarColors.ink)
                         } else {
                             Image(systemName: "arrow.clockwise")
                                 .font(.polar(.subheadline, weight: .semibold))
                         }
-                        Text(isRetrying ? "Retrying…" : retryTitle)
+                        Text(
+                            isRetrying
+                                ? PolarL10n.string("apple_browse.retrying", defaultValue: "Retrying…")
+                                : resolvedRetryTitle
+                        )
                     }
                 }
-                .buttonStyle(PolarPrimaryPillButtonStyle())
+                .buttonStyle(PolarSecondaryRetryPillStyle())
                 .disabled(isRetrying)
                 .padding(.top, 2)
             }
@@ -216,10 +258,84 @@ public struct PolarErrorState: View {
         }
         .frame(maxWidth: 420)
         .padding(.horizontal, PolarSpacing.lg)
-        .padding(.vertical, PolarSpacing.xl)
+        .padding(.vertical, compact ? PolarSpacing.md : PolarSpacing.xl)
         .frame(maxWidth: .infinity)
+    }
+}
+
+/// Monochrome grey retry pill (`PolarColors.fill3` + hairline) matching Polarity's error state spec.
+private struct PolarSecondaryRetryPillStyle: ButtonStyle {
+    @Environment(\.motionReduced) private var reduced
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.polar(.subheadline, weight: .semibold))
+            .foregroundStyle(PolarColors.ink)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 11)
+            .frame(minHeight: 44)
+            .background(PolarColors.fill3, in: Capsule())
+            .overlay(Capsule().strokeBorder(PolarColors.hairline, lineWidth: 0.75))
+            .scaleEffect(!reduced && configuration.isPressed ? 0.97 : 1.0)
+            .opacity(configuration.isPressed ? 0.84 : 1.0)
+            .animation(reduced ? PolarMotion.reduced : PolarMotion.press, value: configuration.isPressed)
     }
 }
 
 public typealias PolarEmptyScene = PolarEmptyState
 public typealias PolarErrorView = PolarErrorState
+
+/// Clean, well-proportioned inline Paste pill button that avoids SwiftUI `List`/`Form` `Label`
+/// icon inflation (keeping the clipboard icon crisp and centered with comfortable pill breathing room).
+public struct PolarPasteButton: View {
+    public let title: String
+    public let compact: Bool
+    public let accessibilityLabelText: String
+    public let action: () -> Void
+
+    public init(
+        title: String = PolarL10n.string("apple_browse.paste", defaultValue: "Paste"),
+        compact: Bool = false,
+        accessibilityLabel: String? = nil,
+        action: @escaping () -> Void
+    ) {
+        self.title = title
+        self.compact = compact
+        self.accessibilityLabelText = accessibilityLabel ?? title
+        self.action = action
+    }
+
+    public var body: some View {
+        Button {
+            PolarHaptics.selection()
+            action()
+        } label: {
+            Group {
+                if compact {
+                    Image(systemName: "doc.on.clipboard")
+                        .font(.polar(13, weight: .semibold, relativeTo: .footnote))
+                        .foregroundStyle(PolarColors.ink)
+                        .frame(width: 34, height: 34)
+                        .background(PolarColors.fill3, in: Circle())
+                } else {
+                    HStack(spacing: 5) {
+                        Image(systemName: "doc.on.clipboard")
+                            .font(.polar(12, weight: .semibold, relativeTo: .caption))
+                        Text(title)
+                            .font(.polar(13, weight: .semibold, relativeTo: .footnote))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(PolarColors.ink)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(PolarColors.fill3, in: Capsule())
+                    .fixedSize()
+                }
+            }
+            .frame(minWidth: 44, minHeight: 36)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PolarPressStyle())
+        .accessibilityLabel(accessibilityLabelText)
+    }
+}

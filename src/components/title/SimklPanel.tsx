@@ -1,19 +1,20 @@
 import type { CSSProperties } from "react";
 import simklMark from "../../assets/simkl-mark.svg";
 import { api } from "../../lib/api";
+import { useT } from "../../lib/i18n";
 import { SIMKL_STATUSES, useSimklTitle, type SimklKind, type SimklStatus } from "../../lib/simkl";
 import type { ContentType } from "../../lib/types";
 import { Check, ChevronDown, Star, Trash } from "../icons";
 import { buttonClass } from "../ui/Button";
 import { MenuHeader, MenuItem, MenuPopup, MenuRoot, MenuSeparator, MenuTrigger } from "../ui/Menu";
 
-const NAMES: Record<SimklStatus, string> = {
-  watching: "Watching",
-  plantowatch: "Plan to Watch",
-  hold: "On Hold",
-  completed: "Completed",
-  dropped: "Dropped",
-};
+const STATUS_KEYS = {
+  watching: "detail.simkl.statusWatching",
+  plantowatch: "detail.simkl.statusPlanToWatch",
+  hold: "detail.simkl.statusHold",
+  completed: "detail.simkl.statusCompleted",
+  dropped: "detail.simkl.statusDropped",
+} as const satisfies Record<SimklStatus, string>;
 
 const SCALE = [10, 9, 8, 7, 6, 5, 4, 3, 2, 1];
 
@@ -28,9 +29,10 @@ const statusesFor = (kind: SimklKind) => SIMKL_STATUSES.filter((s) => kind !== "
  * mask in the link's colour, as the rules suggest (credited in credits.ts and docs/licensing.md).
  */
 export function SimklPanel({ item }: { item: { id: string; type: ContentType } }) {
+  const tr = useT();
   const t = useSimklTitle(item);
   if (!t) return null;
-  const ratingLabel = t.rating ? `Your Simkl rating: ${t.rating} of 10` : "Rate on Simkl";
+  const ratingLabel = t.rating ? tr("detail.simkl.yourRating", { rating: t.rating }) : tr("detail.simkl.rateTitle");
   const open = async () => {
     const url = await t.pageUrl();
     if (url) void api.openExternal(url);
@@ -39,21 +41,21 @@ export function SimklPanel({ item }: { item: { id: string; type: ContentType } }
     <div className="simkl-panel" role="group" aria-label="Simkl">
       <MenuRoot modal={false}>
         <MenuTrigger className={buttonClass("glass", false, "simkl-status", "sm")}>
-          {t.status ? `Simkl: ${NAMES[t.status]}` : "Add on Simkl"}
+          {t.status ? tr("detail.simkl.statusPrefix", { status: tr(STATUS_KEYS[t.status]) }) : tr("detail.simkl.add")}
           <ChevronDown size={16} />
         </MenuTrigger>
-        <MenuPopup side="bottom" align="start" sideOffset={8} collisionPadding={12} aria-label="List on Simkl">
-          <MenuHeader title="List on Simkl" />
+        <MenuPopup side="bottom" align="start" sideOffset={8} collisionPadding={12} aria-label={tr("detail.simkl.listTitle")}>
+          <MenuHeader title={tr("detail.simkl.listTitle")} />
           {statusesFor(t.kind).map((s) => (
             <MenuItem key={s} icon={<span className="menu-check">{t.status === s && <Check />}</span>} onClick={() => t.setStatus(s)}>
-              {NAMES[s]}
+              {tr(STATUS_KEYS[s])}
             </MenuItem>
           ))}
           {t.status ? (
             <>
               <MenuSeparator />
               <MenuItem icon={<Trash />} onClick={() => t.setStatus(null)}>
-                Remove from Simkl
+                {tr("detail.simkl.remove")}
               </MenuItem>
             </>
           ) : null}
@@ -62,10 +64,10 @@ export function SimklPanel({ item }: { item: { id: string; type: ContentType } }
       <MenuRoot modal={false}>
         <MenuTrigger className={buttonClass("glass", false, "simkl-rating", "sm")} aria-label={ratingLabel} title={ratingLabel}>
           <Star size={16} />
-          {t.rating ? <span className="tabular">{t.rating}</span> : "Rate"}
+          {t.rating ? <span className="tabular">{t.rating}</span> : tr("detail.simkl.rate")}
         </MenuTrigger>
-        <MenuPopup side="bottom" align="start" sideOffset={8} collisionPadding={12} aria-label="Rate on Simkl">
-          <MenuHeader title="Rate on Simkl" detail="1 to 10" />
+        <MenuPopup side="bottom" align="start" sideOffset={8} collisionPadding={12} aria-label={tr("detail.simkl.rateTitle")}>
+          <MenuHeader title={tr("detail.simkl.rateTitle")} detail={tr("detail.simkl.rateScale")} />
           {SCALE.map((n) => (
             <MenuItem key={n} icon={<span className="menu-check">{t.rating === n && <Check />}</span>} onClick={() => t.rate(n)}>
               {String(n)}
@@ -75,7 +77,7 @@ export function SimklPanel({ item }: { item: { id: string; type: ContentType } }
             <>
               <MenuSeparator />
               <MenuItem icon={<Trash />} onClick={() => t.rate(null)}>
-                Remove Rating
+                {tr("detail.simkl.removeRating")}
               </MenuItem>
             </>
           ) : null}
@@ -83,7 +85,7 @@ export function SimklPanel({ item }: { item: { id: string; type: ContentType } }
       </MenuRoot>
       <button type="button" className="simkl-page t-caption" onClick={() => void open()}>
         <span className="simkl-mark" aria-hidden style={{ "--simkl-mark": `url("${simklMark}")` } as CSSProperties} />
-        View on Simkl
+        {tr("detail.simkl.view")}
       </button>
     </div>
   );

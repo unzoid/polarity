@@ -1,6 +1,19 @@
+import AVFoundation
 import AVKit
+import MediaPlayer
 import SwiftUI
 import UIKit
+
+/// Container view that keeps its hosted video surface (`PolarMpvSurfaceView` or `AVFallbackSurfaceView`)
+/// sized synchronously to `bounds` across rotations and PiP / AirPlay surface handoffs.
+private final class PolarSurfaceContainerView: UIView {
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        for child in subviews where child.frame != bounds {
+            child.frame = bounds
+        }
+    }
+}
 
 /// Embeds `PolarPlayerController.videoSurfaceView` (`PolarMpvSurfaceView` or `AVFallbackSurfaceView`)
 /// directly inside a SwiftUI `ZStack` with zero transparent-WebView layering workarounds.
@@ -12,7 +25,7 @@ public struct PolarVideoSurface: UIViewRepresentable {
     }
 
     public func makeUIView(context: Context) -> UIView {
-        let container = UIView(frame: .zero)
+        let container = PolarSurfaceContainerView(frame: .zero)
         container.backgroundColor = .black
         attach(surfaceView, to: container)
         return container
@@ -22,6 +35,8 @@ public struct PolarVideoSurface: UIViewRepresentable {
         if surfaceView.superview !== uiView {
             uiView.subviews.forEach { $0.removeFromSuperview() }
             attach(surfaceView, to: uiView)
+        } else if surfaceView.frame != uiView.bounds {
+            surfaceView.frame = uiView.bounds
         }
     }
 
@@ -33,31 +48,36 @@ public struct PolarVideoSurface: UIViewRepresentable {
     }
 }
 
-/// Native AirPlay route picker button (`AVRoutePickerView`).
+/// Native AirPlay route picker button (`AVRoutePickerView`), reactive to `@Environment(\.polarAccent)`.
 public struct AirPlayRoutePicker: UIViewRepresentable {
-    public var activeColor: Color
+    public var activeColor: Color?
+    @Environment(\.polarAccent) private var polarAccent
 
-    public init(activeColor: Color = PolarColors.accent) {
+    public init(activeColor: Color? = nil) {
         self.activeColor = activeColor
     }
 
     public func makeUIView(context: Context) -> AVRoutePickerView {
         let picker = AVRoutePickerView(frame: .zero)
         picker.tintColor = .white
-        picker.activeTintColor = UIColor(activeColor)
+        picker.activeTintColor = UIColor(activeColor ?? polarAccent)
         picker.prioritizesVideoDevices = true
         picker.accessibilityLabel = "AirPlay"
         return picker
     }
 
     public func updateUIView(_ uiView: AVRoutePickerView, context: Context) {
-        uiView.activeTintColor = UIColor(activeColor)
+        uiView.activeTintColor = UIColor(activeColor ?? polarAccent)
     }
 }
 
-/// Native iOS scene-based orientation & screen brightness utilities for full-screen video playback.
+/// Native iOS scene-based orientation, screen brightness, and hardware volume utilities for full-screen video playback.
 @MainActor
 public enum PlayerSceneUtilities {
+    #if os(iOS)
+    private static var hiddenVolumeView: MPVolumeView?
+    #endif
+
     public static var activeWindowScene: UIWindowScene? {
         UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
@@ -101,6 +121,43 @@ public enum PlayerSceneUtilities {
         #if os(iOS)
         let clamped = CGFloat(min(max(value, 0.0), 1.0))
         (activeWindowScene?.screen ?? UIScreen.main).brightness = clamped
+        #else
+        _ = value
+        #endif
+    }
+
+    /// Current iOS hardware output volume (`0.0...1.0`) from `AVAudioSession`.
+    public static var systemVolume: Double {
+        #if os(iOS)
+        Double(min(max(AVAudioSession.sharedInstance().outputVolume, 0.0), 1.0))
+        #else
+        1.0
+        #endif
+    }
+
+    /// Drives the iOS hardware volume slider via an off-screen `MPVolumeView` so right-edge volume swipes
+    /// adjust real device output volume instead of trapping software gain below hardware volume.
+    public static func setSystemVolume(_ value: Double) {
+        #if os(iOS)
+        let clamped = Float(min(max(value, 0.0), 1.0))
+        let volumeView: MPVolumeView
+        if let existing = hiddenVolumeView {
+            volumeView = existing
+        } else {
+            let created = MPVolumeView(frame: CGRect(x: -1000, y: -1000, width: 1, height: 1))
+            created.alpha = 0.0001
+            created.isUserInteractionEnabled = false
+            hiddenVolumeView = created
+            volumeView = created
+        }
+        if volumeView.superview == nil,
+           let window = activeWindowScene?.windows.first(where: \.isKeyWindow) ?? activeWindowScene?.windows.first {
+            window.addSubview(volumeView)
+        }
+        if let slider = volumeView.subviews.compactMap({ $0 as? UISlider }).first {
+            slider.value = clamped
+            slider.sendActions(for: .touchUpInside)
+        }
         #else
         _ = value
         #endif

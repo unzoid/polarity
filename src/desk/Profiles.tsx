@@ -9,6 +9,7 @@ import { FitHeight, useViewSlide } from "../components/ViewStack";
 import { useAccount } from "../lib/account";
 import { hasPin } from "../lib/account/profileRules";
 import { friendsAvailable, setFriendsOpen } from "../lib/friends";
+import { useT } from "../lib/i18n";
 import { canOpenFiles, setOpenFilesOpen } from "../lib/localFiles";
 import { useSettings } from "../lib/net";
 import { closePartySurface, getParty, leaveParty, partyAvailable, setJoinPartyOpen, usePartySurface } from "../lib/party";
@@ -28,7 +29,6 @@ const JoinPartyBody = lazyNamed(
 );
 
 type ProfileView = "list" | "friends" | "join";
-const VIEW_TITLES = { friends: "Friends", join: "Join a Watch Party" } as const;
 
 let listed = false;
 let closedAt = 0;
@@ -92,15 +92,17 @@ function arrowKeys(e: KeyboardEvent<HTMLElement>) {
 
 /** The profile picture in the bar. */
 export const ProfileButton = memo(function ProfileButton() {
+  const t = useT();
   const { me, open } = useDeskProfileState();
   const { total: waiting } = usePendingFriendCount();
+  const label = me?.name ?? t("profile.profiles");
   return (
     <span className="dk-profile">
-      <Tip content={waiting ? `${me?.name ?? "Profiles"} · ${waiting} waiting` : (me?.name ?? "Profiles")} side="bottom" align="end" disabled={open}>
+      <Tip content={waiting ? t("profile.deskTipWaiting", { count: waiting, name: label }) : label} side="bottom" align="end" disabled={open}>
         <button
           type="button"
           className="dk-profile-btn"
-          aria-label={waiting ? `Profiles (${waiting} waiting)` : "Profiles"}
+          aria-label={waiting ? t("profile.deskAriaWaiting", { count: waiting }) : t("profile.profiles")}
           aria-haspopup="dialog"
           aria-expanded={open}
           // A click that closed it (outside press) mustn't open it again at once.
@@ -120,6 +122,7 @@ export const ProfileButton = memo(function ProfileButton() {
  * as in-place sub-views anchored to the active profile button, and deferring body hooks/rows until opened.
  */
 export const Profiles = memo(function Profiles() {
+  const t = useT();
   const { me, view, open } = useDeskProfileState();
   const { current } = useRouter();
   useEffect(() => { if (current.name === "player") setListed(false); }, [current.name]);
@@ -157,7 +160,7 @@ export const Profiles = memo(function Profiles() {
       }}
     >
       <PopoverContent className="dk-profiles" anchor={anchor} side="bottom" align="end" sideOffset={10} collisionPadding={12}>
-        <PopoverTitle className="dk-sr">{shownView === "list" ? "Profiles" : VIEW_TITLES[shownView]}</PopoverTitle>
+        <PopoverTitle className="dk-sr">{shownView === "list" ? t("profile.profiles") : shownView === "friends" ? t("social.friends") : t("social.party.joinTitle")}</PopoverTitle>
         <FitHeight>
           <div key={shownView} ref={viewRef} className="dk-profiles-view" data-view={shownView} data-slide={slide} onKeyDown={shownView === "list" ? arrowKeys : undefined}>
             {shownView === "list" ? (
@@ -165,10 +168,10 @@ export const Profiles = memo(function Profiles() {
             ) : (
               <>
                 <div className="dk-profiles-subhead">
-                  <button type="button" className="dk-profiles-back" aria-label="Back" onClick={backToList}>
+                  <button type="button" className="dk-profiles-back" aria-label={t("common.back")} onClick={backToList}>
                     <ChevronLeft size={18} strokeWidth={2.25} />
                   </button>
-                  <strong className="dk-profiles-subtitle">{VIEW_TITLES[shownView]}</strong>
+                  <strong className="dk-profiles-subtitle">{shownView === "friends" ? t("social.friends") : t("social.party.joinTitle")}</strong>
                 </div>
                 <Suspense fallback={<div className="dk-profiles-loading"><Spinner size={20} /></div>}>
                   {shownView === "friends"
@@ -185,6 +188,7 @@ export const Profiles = memo(function Profiles() {
 });
 
 function ProfilesBody() {
+  const t = useT();
   const account = useAccount();
   const me = account.status !== "guest" ? account.profile : null;
   const others = me ? account.profiles.filter((p) => p.id !== me.id) : [];
@@ -198,38 +202,38 @@ function ProfilesBody() {
     <>
       <div className="dk-profiles-me">
         <Avatar id={me?.avatar ?? "guest"} className="dk-profiles-avatar" />
-        <div className="dk-profiles-who"><strong>{me?.name ?? "Guest"}</strong>{!me && <span>Not signed in</span>}</div>
+        <div className="dk-profiles-who"><strong>{me?.name ?? t("account.guestMode")}</strong>{!me && <span>{t("account.notSignedIn")}</span>}</div>
         {me && (
-          <Tip content="Edit profile" side="top">
-            <button type="button" className="dk-profiles-edit" aria-label="Edit profile" onClick={run(() => account.switchProfile("manage"))}><IconPencil size={18} /></button>
+          <Tip content={t("profile.editProfileAction")} side="top">
+            <button type="button" className="dk-profiles-edit" aria-label={t("profile.editProfileAction")} onClick={run(() => account.switchProfile("manage"))}><IconPencil size={18} /></button>
           </Tip>
         )}
       </div>
       {me && (
-        <div className="dk-profiles-group" role="group" aria-label="Switch profile">
+        <div className="dk-profiles-group" role="group" aria-label={t("profile.switchProfile")}>
           {others.map((p) => (
             <button key={p.id} type="button" className="dk-profiles-row" onClick={run(() => runAnimatedProfileSwitch(p, account.chooseProfile))}>
               <Avatar id={p.avatar} className="dk-profiles-pic" /><span>{p.name}</span>
-              {hasPin(p) && <Lock className="dk-profiles-lock" size={14} aria-label="Locked" />}
+              {hasPin(p) && <Lock className="dk-profiles-lock" size={14} aria-label={t("profile.locked")} />}
             </button>
           ))}
-          <button type="button" className="dk-profiles-row" onClick={run(() => account.switchProfile("manage"))}><span className="dk-profiles-pic dk-profiles-add"><IconPlus size={18} stroke={1.8} /></span><span>Add Profile</span></button>
-          <button type="button" className="dk-profiles-row dk-profiles-manage" onClick={run(() => account.switchProfile("manage"))}><span className="dk-profiles-pic" aria-hidden /><span>Manage Profiles</span></button>
+          <button type="button" className="dk-profiles-row" onClick={run(() => account.switchProfile("manage"))}><span className="dk-profiles-pic dk-profiles-add"><IconPlus size={18} stroke={1.8} /></span><span>{t("profile.addProfile")}</span></button>
+          <button type="button" className="dk-profiles-row dk-profiles-manage" onClick={run(() => account.switchProfile("manage"))}><span className="dk-profiles-pic" aria-hidden /><span>{t("profile.manageProfiles")}</span></button>
         </div>
       )}
       <div className="dk-profiles-group">
-        {me && partyAvailable() && <Row choice="party" icon={<WatchParty size={20} />} label="Join Watch Party" view onClick={openView(() => setJoinPartyOpen(true))} />}
-        {me && friendsAvailable() && <Row choice="friends" icon={<Users size={20} />} label="Friends" count={requests} view onClick={openView(() => setFriendsOpen(true))} />}
-        {canOpenFiles && <Row icon={<OpenFile size={20} />} label="Open File…" onClick={run(() => setOpenFilesOpen(true))} />}
-        {!settings?.showCalendar && <Row icon={<Calendar size={20} />} label="Calendar" onClick={run(() => tab({ name: "calendar" }))} />}
+        {me && partyAvailable() && <Row choice="party" icon={<WatchParty size={20} />} label={t("social.joinWatchParty")} view onClick={openView(() => setJoinPartyOpen(true))} />}
+        {me && friendsAvailable() && <Row choice="friends" icon={<Users size={20} />} label={t("social.friends")} count={requests} view onClick={openView(() => setFriendsOpen(true))} />}
+        {canOpenFiles && <Row icon={<OpenFile size={20} />} label={t("common.openFileEllipsis")} onClick={run(() => setOpenFilesOpen(true))} />}
+        {!settings?.showCalendar && <Row icon={<Calendar size={20} />} label={t("nav.calendar")} onClick={run(() => tab({ name: "calendar" }))} />}
       </div>
       <div className="dk-profiles-group">
-        <Row icon={<IconSettings size={20} />} label="App Settings" onClick={run(() => openSettings())} />
-        {me && <Row icon={<IconAccount size={20} />} label="Account" onClick={run(() => openSettings("account"))} />}
-        <Row icon={<IconHelp size={20} />} label="Help" onClick={run(reportProblem)} />
-        {me ? <Row icon={<IconSignOut size={20} />} label="Sign Out" onClick={run(() => void account.signOut())} /> : account.enabled && <Row icon={<IconAccount size={20} />} label="Sign In" onClick={run(account.showSignIn)} />}
+        <Row icon={<IconSettings size={20} />} label={t("profile.appSettings")} onClick={run(() => openSettings())} />
+        {me && <Row icon={<IconAccount size={20} />} label={t("account.title")} onClick={run(() => openSettings("account"))} />}
+        <Row icon={<IconHelp size={20} />} label={t("common.help")} onClick={run(reportProblem)} />
+        {me ? <Row icon={<IconSignOut size={20} />} label={t("account.signOut")} onClick={run(() => void account.signOut())} /> : account.enabled && <Row icon={<IconAccount size={20} />} label={t("account.signIn")} onClick={run(account.showSignIn)} />}
       </div>
-      {version && <p className="dk-profiles-version">Version {version}</p>}
+      {version && <p className="dk-profiles-version">{t("common.version", { version })}</p>}
     </>
   );
 }

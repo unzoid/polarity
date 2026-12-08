@@ -308,6 +308,8 @@
   font-size: var(--fs-xs);
   font-weight: 650;
   opacity: 0.72;
+  direction: ltr;
+  unicode-bidi: isolate;
 }
 
 .bm-add-btn:active {
@@ -367,7 +369,7 @@
   height: 2.25rem;
   padding: 0 0.5rem;
   border-radius: var(--r-sm);
-  text-align: left;
+  text-align: start;
   transition: transform var(--dur-press) var(--ease-out);
 }
 
@@ -390,6 +392,8 @@
   font-size: var(--fs-xs);
   font-weight: 600;
   color: var(--text);
+  direction: ltr;
+  unicode-bidi: isolate;
 }
 
 .bm-row-label {
@@ -410,7 +414,7 @@
   display: flex;
   align-items: center;
   gap: 0.125rem;
-  padding-right: 0.25rem;
+  padding-inline-end: 0.25rem;
   flex: none;
 }
 
@@ -449,7 +453,8 @@
   align-items: center;
   gap: 0.375rem;
   width: 100%;
-  padding: 0.1875rem 0.25rem 0.1875rem 0.5rem;
+  padding-block: 0.1875rem;
+  padding-inline: 0.5rem 0.25rem;
 }
 
 .bm-rename-input {
@@ -486,4 +491,8 @@
       animation: none;
     }
   }
+}
+
+:root[dir="rtl"] :is(.bm-title, .bm-section-label) {
+  letter-spacing: 0;
 }

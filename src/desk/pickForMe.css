@@ -185,7 +185,8 @@
 .dk-pick-select {
   width: 100%;
   height: calc(34 * var(--pt, 1px));
-  padding: 0 calc(28 * var(--pt, 1px)) 0 calc(12 * var(--pt, 1px));
+  padding-block: 0;
+  padding-inline: calc(12 * var(--pt, 1px)) calc(28 * var(--pt, 1px));
   border: 1px solid var(--pick-line-strong);
   border-radius: 999px;
   background: var(--pick-card);
@@ -201,7 +202,7 @@
 
 .dk-pick-select-caret {
   position: absolute;
-  right: calc(11 * var(--pt, 1px));
+  inset-inline-end: calc(11 * var(--pt, 1px));
   top: 50%;
   transform: translateY(-50%);
   pointer-events: none;
@@ -598,4 +599,17 @@
 :root[data-reduce-motion="on"] .dk-pick-btn:active:not(:disabled),
 :root[data-reduce-motion="on"] .dk-pick-skip-btn:active:not(:disabled) {
   scale: none;
+}
+
+:root[dir="rtl"] :is(
+  .dk-pick-title,
+  .dk-pick-pill,
+  .dk-pick-counter,
+  .dk-pick-name,
+  .dk-pick-badge,
+  .dk-pick-btn,
+  .dk-pick-kbd,
+  .dk-pick-empty-title
+) {
+  letter-spacing: 0;
 }

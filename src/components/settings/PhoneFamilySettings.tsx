@@ -1,6 +1,7 @@
 import { AnimatePresence, animate, motion } from "motion/react";
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent, type RefObject } from "react";
 import { createPortal } from "react-dom";
+import { useT } from "../../lib/i18n";
 import { useSettings } from "../../lib/net";
 import { buildChannel } from "../../lib/platform";
 import { closeSettings, PAGE_SECTIONS, prefsCustomized, resetPrefs, sectionOf, usePrefs, useSettingsOverlay, type PageId } from "../../lib/settings";
@@ -15,10 +16,10 @@ import { revealSetting, useSettingsShell } from "../shared/settingsShared";
 import { SearchField } from "../ui/SearchField";
 import { FamilyHeaderGlyph, FamilyResetTray, sampleVelocity } from "./FamilyTray";
 
-const GROUPS: { heading?: string; pages: PageId[] }[] = [
-  { heading: "Settings", pages: ["playback", "subtitles", "appearance", "browsing", "anime", "notifications"] },
-  { heading: "Sources", pages: ["sources", "marketplace", "addons", "services"] },
-  { heading: "System", pages: ["advanced", "about"] },
+const GROUPS: { headingKey?: "settings.title" | "settings.section.sources" | "settings.group.system"; pages: PageId[] }[] = [
+  { headingKey: "settings.title", pages: ["playback", "subtitles", "appearance", "browsing", "anime", "notifications"] },
+  { headingKey: "settings.section.sources", pages: ["sources", "marketplace", "addons", "services"] },
+  { headingKey: "settings.group.system", pages: ["advanced", "about"] },
 ];
 const PHONE_HIDDEN_PAGES = new Set<PageId>(["controls", "controller"]);
 const PHONE_MOVED: Record<string, { page: PageId; section: string }> = { swipeGestures: { page: "playback", section: "controls" } };
@@ -27,6 +28,7 @@ const FAMILY_PUSH = { type: "spring" as const, stiffness: 560, damping: 44, mass
 const FAMILY_ENTER = { duration: 0.26, ease: [0.22, 1, 0.36, 1] as const };
 
 export function PhoneFamilySettings({ embedded = false, onExit, onHead }: { embedded?: boolean; onExit?: () => void; onHead?: (head: SettingsHead) => void }) {
+  const t = useT();
   const { open, page: requested, embedded: openedEmbedded, settingId } = useSettingsOverlay();
   const visible = embedded ? true : open && !openedEmbedded;
   const prefs = usePrefs();
@@ -81,9 +83,9 @@ export function PhoneFamilySettings({ embedded = false, onExit, onHead }: { embe
   };
 
   useEffect(() => {
-    if (onHead) onHead(view === "page" ? { label: s.section?.label ?? s.current.label, back: popOne } : { label: "Settings", back: () => (onExit ?? closeSettings)() });
+    if (onHead) onHead(view === "page" ? { label: s.section?.label ?? s.current.label, back: popOne } : { label: t("settings.title"), back: () => (onExit ?? closeSettings)() });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [onHead, onExit, view, s.current.label, s.section]);
+  }, [onHead, onExit, view, s.current.label, s.section, t]);
 
   useEffect(() => {
     if (!visible) return;
@@ -128,9 +130,9 @@ export function PhoneFamilySettings({ embedded = false, onExit, onHead }: { embe
     }
   };
 
-  const activeLabel = view === "page" ? (s.section?.label ?? s.current.label) : "Settings";
+  const activeLabel = view === "page" ? (s.section?.label ?? s.current.label) : t("settings.title");
   const schemeRaw = settingsData?.colorScheme ?? "dark";
-  const schemeLabel = schemeRaw === "system" ? "System" : schemeRaw === "light" ? "Light" : "Dark";
+  const schemeLabel = schemeRaw === "system" ? t("common.system") : schemeRaw === "light" ? t("settings.appearance.colorScheme.light") : t("settings.appearance.colorScheme.dark");
   const titleShift = reduced ? 0 : navDir * 24;
 
   const content = (
@@ -139,12 +141,12 @@ export function PhoneFamilySettings({ embedded = false, onExit, onHead }: { embe
         <header className={`fms-header${searchOpen && depth === 0 ? " is-searching" : ""}`}>
           {searchOpen && depth === 0 ? (
             <motion.div key="search-bar" className="fms-head-search" initial={reduced ? { opacity: 0 } : { opacity: 0, x: 14 }} animate={{ opacity: 1, x: 0 }} transition={{ duration: reduced ? 0.08 : 0.18, ease: [0.22, 1, 0.36, 1] }}>
-              <SearchField ref={searchInputRef} look="plain" className="t3s-search fms-search" value={s.query} onChange={s.setQuery} label="Search settings" placeholder="Search settings" />
-              <button type="button" className="fms-search-cancel" onClick={() => { setSearchOpen(false); s.setQuery(""); }}>Cancel</button>
+              <SearchField ref={searchInputRef} look="plain" className="t3s-search fms-search" value={s.query} onChange={s.setQuery} label={t("settings.searchPlaceholder")} placeholder={t("settings.searchPlaceholder")} />
+              <button type="button" className="fms-search-cancel" onClick={() => { setSearchOpen(false); s.setQuery(""); }}>{t("common.cancel")}</button>
             </motion.div>
           ) : (
             <>
-              <button type="button" className="fms-head-btn" aria-label={depth > 0 ? "Back" : "Close settings"} onClick={popOne}>
+              <button type="button" className="fms-head-btn" aria-label={depth > 0 ? t("common.back") : t("settings.shell.closeSettings")} onClick={popOne}>
                 <FamilyHeaderGlyph kind={depth > 0 ? "back" : "close"} />
               </button>
               <div className="fms-head-title-wrap">
@@ -155,7 +157,7 @@ export function PhoneFamilySettings({ embedded = false, onExit, onHead }: { embe
                 </AnimatePresence>
               </div>
               {depth === 0 ? (
-                <button type="button" className="fms-head-btn" aria-label="Search settings" onClick={() => { setSearchOpen(true); requestAnimationFrame(() => searchInputRef.current?.focus()); }}><Search size={20} /></button>
+                <button type="button" className="fms-head-btn" aria-label={t("settings.searchPlaceholder")} onClick={() => { setSearchOpen(true); requestAnimationFrame(() => searchInputRef.current?.focus()); }}><Search size={20} /></button>
               ) : (
                 <span className="fms-head-spacer" aria-hidden />
               )}
@@ -169,12 +171,12 @@ export function PhoneFamilySettings({ embedded = false, onExit, onHead }: { embe
           <div className="fms-scroll">
             {embedded && (
               <div className="fms-search-holder">
-                <SearchField ref={searchInputRef} look="plain" className="t3s-search fms-search" value={s.query} onChange={s.setQuery} label="Search settings" placeholder="Search" />
+                <SearchField ref={searchInputRef} look="plain" className="t3s-search fms-search" value={s.query} onChange={s.setQuery} label={t("settings.searchPlaceholder")} placeholder={t("common.search")} />
               </div>
             )}
             {s.searching ? (
               s.results.length ? (
-                <div className="fms-results" role="listbox" aria-label="Matching settings">
+                <div className="fms-results" role="listbox" aria-label={t("settings.shell.matchingSettings")}>
                   {s.results.map((entry) => {
                     const p = s.pageOf(entry.page);
                     const sec = sectionFor(entry);
@@ -191,7 +193,7 @@ export function PhoneFamilySettings({ embedded = false, onExit, onHead }: { embe
                   })}
                 </div>
               ) : (
-                <p className="t3s-empty">No settings match “{s.query.trim()}”.</p>
+                <p className="t3s-empty">{t("settings.shell.noMatch", { query: s.query.trim() })}</p>
               )
             ) : (
               <>
@@ -200,7 +202,7 @@ export function PhoneFamilySettings({ embedded = false, onExit, onHead }: { embe
                     {s.account.status === "guest" ? (
                       <button type="button" className="ft-account-hero" onClick={s.account.showSignIn}>
                         <span className="ft-account-hero-icon" aria-hidden><SignOut size={22} style={{ transform: "scaleX(-1)" }} /></span>
-                        <span className="ft-account-hero-text"><span className="ft-account-hero-title">Sign in</span><span className="ft-account-hero-sub">Sync profiles, library &amp; settings</span></span>
+                        <span className="ft-account-hero-text"><span className="ft-account-hero-title">{t("account.signIn")}</span><span className="ft-account-hero-sub">{t("settings.shell.signInSyncSub")}</span></span>
                         <ChevronRight size={16} className="fms-row-chev" aria-hidden />
                       </button>
                     ) : s.account.profile ? (
@@ -216,9 +218,10 @@ export function PhoneFamilySettings({ embedded = false, onExit, onHead }: { embe
                 {GROUPS.map((g, gi) => {
                   const items = s.pages.filter((p) => g.pages.includes(p.id));
                   if (!items.length) return null;
+                  const heading = g.headingKey ? t(g.headingKey) : undefined;
                   return (
-                    <div className="fms-group" role="group" aria-label={g.heading} key={g.heading ?? gi}>
-                      {g.heading && <h3 className="fms-eyebrow">{g.heading}</h3>}
+                    <div className="fms-group" role="group" aria-label={heading} key={g.headingKey ?? gi}>
+                      {heading && <h3 className="fms-eyebrow">{heading}</h3>}
                       <div className="fms-list">
                         {items.map((p) => (
                           <button key={p.id} type="button" className="fms-row" data-page={p.id} aria-label={p.label} onClick={() => openPage(p.id)}>
@@ -246,7 +249,7 @@ export function PhoneFamilySettings({ embedded = false, onExit, onHead }: { embe
                 {prefsCustomized(prefs) && (
                   <div className="fms-group"><div className="fms-list">
                     <button type="button" className="fms-row fms-row-danger" onClick={() => setResetTrayOpen(true)}>
-                      <Reset size={26} className="fms-row-ico" /><span className="fms-row-label">Restore device defaults</span>
+                      <Reset size={26} className="fms-row-ico" /><span className="fms-row-label">{t("settings.shell.restoreTitle")}</span>
                     </button>
                   </div></div>
                 )}

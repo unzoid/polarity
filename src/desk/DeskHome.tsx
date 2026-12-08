@@ -5,7 +5,8 @@ import {
 } from "../components/shared/browseHome";
 import { ChipCaret } from "../components/shared/browseSection";
 import { ScoreRow } from "../components/title/TitleDetails";
-import { ALL_GENRES, BROWSE_GENRES, catalogKey, shelfKey, type AddonCatalog, type Shelf } from "../lib/catalog";
+import { ALL_GENRES, BROWSE_GENRES, catalogKey, genreLabel, shelfKey, type AddonCatalog, type Shelf } from "../lib/catalog";
+import { useT } from "../lib/i18n";
 import { useRatings, useSettings } from "../lib/net";
 import { useNavigation } from "../lib/router";
 import type { ContentType, MetaPreview } from "../lib/types";
@@ -27,6 +28,7 @@ const viewId = (v: HomeView) => (v.kind === "all" ? "all" : v.kind === "type" ? 
 const viewRank = (v: HomeView) => (v.kind === "all" ? 0 : v.kind === "type" ? (v.type === "series" ? 1 : 2) : 3);
 
 export const DeskHome = memo(function DeskHome({ view, onView, chrome }: { view: HomeView; onView: (v: HomeView) => void; chrome: Chrome }) {
+  const t = useT();
   const scroller = useRef<HTMLDivElement>(null);
   const { items, featured, setShown, rows, tintStyle, settings, addonRows } = useHomeController(view, { requireBackdrop: true, alternatingShapes: true });
   const [choosing, setChoosing] = useState<"all" | ContentType | null>(null);
@@ -35,7 +37,7 @@ export const DeskHome = memo(function DeskHome({ view, onView, chrome }: { view:
 
   const shelvesTyped = view.kind === "all" ? undefined : view.type;
 
-  const pageName = view.kind === "all" ? undefined : view.kind === "type" ? (view.type === "movie" ? "Movies" : "Shows") : view.genre;
+  const pageName = view.kind === "all" ? undefined : view.kind === "type" ? (view.type === "movie" ? t("nav.movies") : t("browse.shows")) : genreLabel(view.genre, t);
   const genres = choosing === "movie" || choosing === "series" ? BROWSE_GENRES[choosing] : ALL_GENRES;
 
   const content = useRef<HTMLDivElement>(null);
@@ -73,8 +75,8 @@ export const DeskHome = memo(function DeskHome({ view, onView, chrome }: { view:
         <Suspense fallback={null}>
           <ListDialog
             open={choosing !== null}
-            label="Categories"
-            options={genres.map((g) => ({ id: g, label: g }))}
+            label={t("browse.categories")}
+            options={genres.map((g) => ({ id: g, label: genreLabel(g, t) }))}
             value={view.kind === "genre" ? view.genre : undefined}
             onPick={(genre) => {
               const type = choosing === "movie" || choosing === "series" ? choosing : undefined;
@@ -90,18 +92,19 @@ export const DeskHome = memo(function DeskHome({ view, onView, chrome }: { view:
 });
 
 function PageHead({ view, onView, onGenres }: { view: Exclude<HomeView, { kind: "all" }>; onView: (v: HomeView) => void; onGenres: (scope: "all" | ContentType) => void }) {
+  const t = useT();
   const type = view.type;
-  const name = type === "movie" ? "Movies" : type === "series" ? "Shows" : view.kind === "genre" ? view.genre : "";
+  const name = type === "movie" ? t("nav.movies") : type === "series" ? t("browse.shows") : view.kind === "genre" ? genreLabel(view.genre, t) : "";
   return (
     <div className="dk-head">
       <h1 className="dk-head-name">
         {view.kind === "genre" && type ? <button type="button" className="dk-head-crumb" onClick={() => onView({ kind: "type", type })}>{name}</button> : name}
       </h1>
       <button type="button" className="dk-chip dk-head-genres" aria-pressed={view.kind === "genre" || undefined} onClick={() => onGenres(type ?? "all")}>
-        {view.kind === "genre" ? view.genre : "Genres"}<ChipCaret />
+        {view.kind === "genre" ? genreLabel(view.genre, t) : t("browse.genres")}<ChipCaret />
       </button>
       {view.kind === "genre" && (
-        <button type="button" className="dk-chip dk-chip-x" aria-label={type ? `All ${name}` : "Back to everything"} onClick={() => onView(type ? { kind: "type", type } : { kind: "all" })}>
+        <button type="button" className="dk-chip dk-chip-x" aria-label={type ? t("browse.allOfKind", { kind: name }) : t("browse.backToEverything")} onClick={() => onView(type ? { kind: "type", type } : { kind: "all" })}>
           <IconClose size={20} stroke={2} />
         </button>
       )}
@@ -216,6 +219,7 @@ export const Billboard = memo(function Billboard({ items, onShown, kicker }: { i
 });
 
 function BillboardBody({ item, kicker }: { item: MetaPreview; kicker?: string }) {
+  const t = useT();
   const { data: settings } = useSettings();
   const { data: ratings } = useRatings(item.type, item.id, !!settings?.ratingsOnHero);
   const year = item.releaseInfo?.match(/\d{4}/)?.[0];
@@ -225,10 +229,10 @@ function BillboardBody({ item, kicker }: { item: MetaPreview; kicker?: string })
       <p className="dk-bb-line">
         {kicker ?? (
           <>
-            {item.type === "series" ? "Show" : "Movie"}
+            {item.type === "series" ? t("browse.show") : t("media.movie")}
             {year && <i aria-hidden>✦</i>}
             {year}
-            {(item.genres ?? []).slice(0, 2).map((g) => <span key={g}><i aria-hidden>✦</i>{g}</span>)}
+            {(item.genres ?? []).slice(0, 2).map((g) => <span key={g}><i aria-hidden>✦</i>{genreLabel(g, t)}</span>)}
           </>
         )}
       </p>

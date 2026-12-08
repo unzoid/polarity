@@ -1,5 +1,6 @@
 import { AnimatePresence, animate, motion, useReducedMotion } from "motion/react";
 import { useEffect, useRef, useState, type ReactNode, type Ref } from "react";
+import { useT } from "../../lib/i18n";
 import { Volume, VolumeMuted } from "../icons";
 import type { MediaLike } from "./mpvMedia";
 import { VideoBackdrop } from "./VideoBackdrop";
@@ -57,6 +58,7 @@ export function VolumeHud({
 }: {
   volume: number; max?: number; muted: boolean; ping: VolumePing; media: MediaLike | null; side?: "left" | "right"; held?: boolean;
 }) {
+  const t = useT();
   const reduce = useReducedMotion();
   const [visible, setVisible] = useHoldLinger(held);
   const pill = useRef<HTMLDivElement | null>(null);
@@ -89,7 +91,7 @@ export function VolumeHud({
   const level = muted ? 0 : volume, fill = level / max, Icon = level === 0 ? VolumeMuted : Volume;
   return (
     <LevelHud
-      visible={visible} side={side} label={muted ? "Muted" : `Volume ${Math.round(volume * 100)}%`}
+      visible={visible} side={side} label={muted ? t("player.hud.muted") : t("player.hud.volumePercent", { percent: Math.round(volume * 100) })}
       fill={fill} media={media} pillRef={pill}
       icon={<Icon className="volume-hud-icon" data-covered={fill > 0.2} size="1.5rem" />}
     />

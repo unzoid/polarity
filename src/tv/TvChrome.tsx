@@ -6,6 +6,8 @@ import { Button, IconButton } from "../components/ui/Button";
 import { TOAST_OUT_MS, Toast } from "../components/ui/Toast";
 import { useAccount } from "../lib/account";
 import { friendsAvailable, setFriendsOpen, useFriends } from "../lib/friends";
+import { t, useLocale, useT, type PlainKey } from "../lib/i18n";
+import { formatDate } from "../lib/i18n/format";
 import { useSettings } from "../lib/net";
 import { partyAvailable, setJoinPartyOpen, setPartyMenuOpen, useParty } from "../lib/party";
 import { appWindow } from "../lib/platform";
@@ -17,14 +19,22 @@ import { buttonFor, usePadBindings, type NavAction, type PadButton, type PlayerP
 import { useBack, useFocusTrap } from "./shell";
 import { setTvMode } from "./tvMode";
 
-export const TV_TABS: { route: TabRoute; label: string }[] = [
-  { route: { name: "search" }, label: "Search" },
-  { route: { name: "home" }, label: "Home" },
-  { route: { name: "discover", type: "series" }, label: "Series" },
-  { route: { name: "discover", type: "movie" }, label: "Movies" },
-  { route: { name: "anime" }, label: "Anime" },
-  { route: { name: "library" }, label: "Library" },
+const tvTab = (route: TabRoute, labelKey: PlainKey): { route: TabRoute; readonly label: string } => {
+  const entry = { route } as { route: TabRoute; label: string };
+  Object.defineProperty(entry, "label", { enumerable: true, get: () => t(labelKey) });
+  return entry;
+};
+
+export const TV_TABS: { route: TabRoute; readonly label: string }[] = [
+  tvTab({ name: "search" }, "nav.search"),
+  tvTab({ name: "home" }, "nav.home"),
+  tvTab({ name: "discover", type: "series" }, "nav.series"),
+  tvTab({ name: "discover", type: "movie" }, "nav.movies"),
+  tvTab({ name: "anime" }, "nav.anime"),
+  tvTab({ name: "library" }, "nav.library"),
 ];
+
+const CALENDAR_TAB = tvTab({ name: "calendar" }, "nav.calendar");
 
 export function sameTab(a: TabRoute, b: TabRoute) {
   if (a.name !== b.name) return false;
@@ -39,16 +49,18 @@ function tabKey(r: TabRoute) {
 }
 
 export function useTvTabs() {
+  const tr = useT();
   const { data: settings } = useSettings();
   const animeEnabled = usePref("animeEnabled");
   const showCalendar = !!settings?.showCalendar;
   return useMemo(() => {
-    const tabs = animeEnabled ? TV_TABS : TV_TABS.filter((t) => t.route.name !== "anime");
-    return showCalendar ? [...tabs, { route: { name: "calendar" } as TabRoute, label: "Calendar" }] : tabs;
-  }, [animeEnabled, showCalendar]);
+    const tabs = animeEnabled ? TV_TABS : TV_TABS.filter((tab) => tab.route.name !== "anime");
+    return showCalendar ? [...tabs, CALENDAR_TAB] : tabs;
+  }, [animeEnabled, showCalendar, tr]);
 }
 
 export const TvNav = memo(function TvNav({ onMenu }: { onMenu: () => void }) {
+  const tr = useT();
   const { stack, tab } = useRouter();
   const active = rootTab(stack);
   const { profile } = useAccount();
@@ -62,14 +74,14 @@ export const TvNav = memo(function TvNav({ onMenu }: { onMenu: () => void }) {
 
   return (
     <header className="tv-nav" data-nav-memory data-nav-prefer-entry data-nav-lock-x>
-      <button className="tv-nav-me" onClick={onMenu} aria-label="Menu">{profile ? <Avatar id={profile.avatar} /> : <Tv size={28} />}</button>
+      <button className="tv-nav-me" onClick={onMenu} aria-label={tr("nav.tv.menu")}>{profile ? <Avatar id={profile.avatar} /> : <Tv size={28} />}</button>
       <img className="tv-nav-brand wordmark" src={logo} alt="Polarity" draggable={false} />
-      <nav ref={tabsRef} className="tv-nav-tabs" aria-label="Sections" data-nav-keep>
-        {tabs.map((t) => {
-          const current = sameTab(t.route, active);
+      <nav ref={tabsRef} className="tv-nav-tabs" aria-label={tr("nav.sections")} data-nav-keep>
+        {tabs.map((item) => {
+          const current = sameTab(item.route, active);
           return (
-            <button key={t.label} className="tv-nav-tab" data-icon={t.route.name === "search" || undefined} aria-current={current ? "page" : undefined} aria-label={t.label} data-nav-entry={current || undefined} onClick={() => tab(t.route)}>
-              {t.route.name === "search" ? <Search size={26} /> : t.label}
+            <button key={tabKey(item.route)} className="tv-nav-tab" data-icon={item.route.name === "search" || undefined} aria-current={current ? "page" : undefined} aria-label={item.label} data-nav-entry={current || undefined} onClick={() => tab(item.route)}>
+              {item.route.name === "search" ? <Search size={26} /> : item.label}
             </button>
           );
         })}
@@ -79,18 +91,19 @@ export const TvNav = memo(function TvNav({ onMenu }: { onMenu: () => void }) {
   );
 });
 
-const timeFmt = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+const CLOCK_OPTIONS: Intl.DateTimeFormatOptions = { hour: "numeric", minute: "2-digit" };
 
 const Clock = memo(function Clock() {
+  const { locale } = useLocale();
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
-    let t = window.setTimeout(function tick() {
+    let timer = window.setTimeout(function tick() {
       setNow(new Date());
-      t = window.setTimeout(tick, 60_000 - (Date.now() % 60_000));
+      timer = window.setTimeout(tick, 60_000 - (Date.now() % 60_000));
     }, 60_000 - (Date.now() % 60_000));
-    return () => window.clearTimeout(t);
+    return () => window.clearTimeout(timer);
   }, []);
-  return <time className="tv-clock tabular">{timeFmt.format(now)}</time>;
+  return <time className="tv-clock tabular">{formatDate(now, CLOCK_OPTIONS, locale)}</time>;
 });
 
 const MENU_OUT_MS = 160;
@@ -103,6 +116,7 @@ export const TvMenu = memo(function TvMenu({ open = true, onClose }: { open?: bo
 });
 
 function TvMenuContent({ open, leaving, onClose }: { open: boolean; leaving: boolean; onClose: () => void }) {
+  const tr = useT();
   const active = open && !leaving;
   const account = useAccount();
   const { tab } = useNavigation();
@@ -121,7 +135,7 @@ function TvMenuContent({ open, leaving, onClose }: { open: boolean; leaving: boo
 
   return (
     <div className="tv-menu-layer" data-leaving={leaving || undefined} inert={leaving || undefined} onClick={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="tv-menu" ref={ref} data-nav-scope role="dialog" aria-label="Menu">
+      <div className="tv-menu" ref={ref} data-nav-scope role="dialog" aria-label={tr("nav.tv.menu")}>
         {me && (
           <div className="tv-menu-me">
             <Avatar id={me.avatar} />
@@ -133,45 +147,46 @@ function TvMenuContent({ open, leaving, onClose }: { open: boolean; leaving: boo
         )}
         <div className="tv-menu-list">
           {others.map((p) => <button key={p.id} className="tv-menu-item" onClick={() => void account.chooseProfile(p)}><Avatar id={p.avatar} />{p.name}</button>)}
-          {ready && <button className="tv-menu-item" onClick={() => account.switchProfile("pick")}><Profile size={28} /> Switch Profile</button>}
+          {ready && <button className="tv-menu-item" onClick={() => account.switchProfile("pick")}><Profile size={28} /> {tr("nav.tv.switchProfile")}</button>}
           {ready && partyAvailable() && (
             <button className="tv-menu-item" onClick={go(() => (party && !party.knocking ? setPartyMenuOpen(true) : setJoinPartyOpen(true)))}>
               <WatchParty size={28} />
-              {party && !party.knocking ? `Watch Party (${party.members.length})` : "Join Watch Party"}
+              {party && !party.knocking ? tr("nav.tv.watchPartyCount", { count: party.members.length }) : tr("social.joinWatchParty")}
             </button>
           )}
           {ready && friendsAvailable() && (
             <button className="tv-menu-item" onClick={go(() => setFriendsOpen(true))}>
-              <Users size={28} /> Friends
+              <Users size={28} /> {tr("nav.friends")}
               {waiting > 0 && <span className="tv-menu-count">{waiting}</span>}
             </button>
           )}
-          {account.enabled && account.status === "guest" && <button className="tv-menu-item" onClick={account.showSignIn}><Profile size={28} /> Sign In</button>}
+          {account.enabled && account.status === "guest" && <button className="tv-menu-item" onClick={account.showSignIn}><Profile size={28} /> {tr("nav.tv.signIn")}</button>}
           {hasAccountItems && <div className="tv-menu-sep" />}
-          {!settings?.showCalendar && <button className="tv-menu-item" onClick={go(() => tab({ name: "calendar" }))}><Calendar size={28} /> Calendar</button>}
-          <button className="tv-menu-item" onClick={go(() => tab({ name: "settings" }))}><Settings size={28} /> Settings</button>
+          {!settings?.showCalendar && <button className="tv-menu-item" onClick={go(() => tab({ name: "calendar" }))}><Calendar size={28} /> {tr("nav.calendar")}</button>}
+          <button className="tv-menu-item" onClick={go(() => tab({ name: "settings" }))}><Settings size={28} /> {tr("nav.settings")}</button>
           <button className="tv-menu-item" onClick={() => setTvMode(false)}>
-            <Desktop size={28} /> Desktop Mode
+            <Desktop size={28} /> {tr("nav.tv.desktopMode")}
             {shortcutText("toggleTv") && <kbd className="tv-menu-kbd">{shortcutText("toggleTv")}</kbd>}
           </button>
-          <button className="tv-menu-item" onClick={() => void appWindow.close()}><Power size={28} /> Quit Polarity</button>
+          <button className="tv-menu-item" onClick={() => void appWindow.close()}><Power size={28} /> {tr("nav.tv.quit")}</button>
         </div>
-        <button className="tv-menu-close" onClick={onClose} aria-label="Close menu" tabIndex={-1}><Close size={24} /></button>
+        <button className="tv-menu-close" onClick={onClose} aria-label={tr("nav.tv.closeMenu")} tabIndex={-1}><Close size={24} /></button>
       </div>
     </div>
   );
 }
 
-const HINTS: { actions: NavAction[]; label: string }[] = [
-  { actions: ["select"], label: "Select" },
-  { actions: ["back"], label: "Back" },
-  { actions: ["options"], label: "Options" },
-  { actions: ["search"], label: "Search" },
-  { actions: ["prevTab", "nextTab"], label: "Sections" },
-  { actions: ["menu"], label: "Menu" },
+const HINTS: { actions: NavAction[]; labelKey: PlainKey }[] = [
+  { actions: ["select"], labelKey: "nav.tv.hintSelect" },
+  { actions: ["back"], labelKey: "nav.back" },
+  { actions: ["options"], labelKey: "nav.tv.hintOptions" },
+  { actions: ["search"], labelKey: "nav.search" },
+  { actions: ["prevTab", "nextTab"], labelKey: "nav.sections" },
+  { actions: ["menu"], labelKey: "nav.tv.menu" },
 ];
 
 export const TvHints = memo(function TvHints() {
+  const tr = useT();
   const connected = useGamepadConnected();
   const padHints = usePref("padHints");
   const bindings = usePadBindings();
@@ -181,9 +196,9 @@ export const TvHints = memo(function TvHints() {
       {HINTS.map((h) => {
         const glyphs = h.actions.map((a) => buttonFor(bindings, "nav", a)).filter((b): b is PadButton => !!b);
         return glyphs.length === h.actions.length && (
-          <span key={h.label} className="tv-hint">
+          <span key={h.actions.join("+")} className="tv-hint">
             {glyphs.map((g) => <PadGlyph key={g} button={g} />)}
-            {h.label}
+            {tr(h.labelKey)}
           </span>
         );
       })}
@@ -221,6 +236,7 @@ export function usePadGlyph(tv: boolean) {
 }
 
 export const ControllerToast = memo(function ControllerToast({ tv }: { tv: boolean }) {
+  const tr = useT();
   const live = useControllerNotice();
   const suggestTvMode = usePref("suggestTvMode");
   const controllerAlerts = usePref("controllerAlerts");
@@ -256,14 +272,17 @@ export const ControllerToast = memo(function ControllerToast({ tv }: { tv: boole
       }
       actions={
         <>
-          {offerTv && <Button variant="primary" className="toast-action" onClick={() => { dismissNotice(); setTvMode(true); }}>Open TV Mode</Button>}
-          {!tv && <IconButton label="Dismiss" onClick={dismissNotice}><Close size={18} /></IconButton>}
+          {offerTv && <Button variant="primary" className="toast-action" onClick={() => { dismissNotice(); setTvMode(true); }}>{tr("nav.controller.openTvMode")}</Button>}
+          {!tv && <IconButton label={tr("nav.controller.dismiss")} onClick={dismissNotice}><Close size={18} /></IconButton>}
         </>
       }
     >
-      <strong>{notice.name} {connected ? "connected" : "disconnected"}</strong>
-      {connected && awaiting && <span>Press any button to start using it.</span>}
-      {offerTv && !awaiting && menuButton && <span>Press <PadGlyph button={menuButton} /> for TV mode.</span>}
+      <strong>{connected ? tr("nav.controller.connected", { name: notice.name }) : tr("nav.controller.disconnected", { name: notice.name })}</strong>
+      {connected && awaiting && <span>{tr("nav.controller.pressAnyButton")}</span>}
+      {offerTv && !awaiting && menuButton && (() => {
+        const [before, after = ""] = tr("nav.controller.pressForTv", { button: "\0" }).split("\0");
+        return <span>{before}<PadGlyph button={menuButton} />{after}</span>;
+      })()}
     </Toast>
   );
 });

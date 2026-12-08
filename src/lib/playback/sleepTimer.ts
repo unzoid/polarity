@@ -1,3 +1,5 @@
+import { t } from "../i18n";
+
 export type SleepChoice = "off" | "15" | "30" | "45" | "60" | "90" | "episode";
 
 export const SLEEP_CHOICES: { id: SleepChoice; label: string }[] = [
@@ -5,6 +7,18 @@ export const SLEEP_CHOICES: { id: SleepChoice; label: string }[] = [
   { id: "45", label: "45 minutes" }, { id: "60", label: "1 hour" }, { id: "90", label: "1 hour 30 minutes" },
   { id: "episode", label: "End of this episode" },
 ];
+
+export function sleepChoiceLabel(id: SleepChoice, isSeries = true): string {
+  switch (id) {
+    case "off": return t("common.off");
+    case "15": return t("player.sleep.minutes", { count: 15 });
+    case "30": return t("player.sleep.minutes", { count: 30 });
+    case "45": return t("player.sleep.minutes", { count: 45 });
+    case "60": return t("player.sleep.oneHour");
+    case "90": return t("player.sleep.oneHourThirty");
+    case "episode": return isSeries ? t("player.sleep.endOfEpisode") : t("player.sleep.endOfVideo");
+  }
+}
 
 export const FADE_MS = 30_000;
 export const WARN_MS = 60_000;

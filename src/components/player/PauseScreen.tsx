@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import { formatRemaining } from "../../lib/format";
+import { useT } from "../../lib/i18n";
 import {
   PAUSE_SCREEN_AFTER_MS, PAUSE_SCREEN_EXIT_MS, pauseDetails, pauseScreenAllowed,
   type PauseDetails, type PauseScreenState,
@@ -43,6 +44,7 @@ export function PauseScreen({
   after?: number;
   onSelectPerson?: (person: Person) => void;
 }) {
+  const t = useT();
   const [shown, setShown] = useState(false);
   useEffect(() => {
     if (!allowed) return setShown(false);
@@ -60,7 +62,7 @@ export function PauseScreen({
     <div
       className="pause-screen"
       role={leaving ? undefined : "region"}
-      aria-label={leaving ? undefined : "Paused"}
+      aria-label={leaving ? undefined : t("social.party.statusPaused")}
       aria-hidden={leaving || undefined}
       data-leaving={leaving || undefined}
       data-unwatched={(!!d.episode && hideSpoiler) || undefined}
@@ -71,7 +73,7 @@ export function PauseScreen({
         {kicker && <p className="pause-screen-kicker t-caption tabular">{kicker}</p>}
         {d.overview && <p className="pause-screen-overview t-body">{d.overview}</p>}
         {d.cast.length > 0 && (
-          <ul className="pause-screen-cast" aria-label="Cast">
+          <ul className="pause-screen-cast" aria-label={t("player.pause.castAria")}>
             {d.cast.map((p, i) => {
               const content = (
                 <>
@@ -86,7 +88,7 @@ export function PauseScreen({
               return (
                 <li key={`${p.name}-${i}`} className="pause-screen-person" data-clickable={clickable || undefined} style={{ "--i": i } as CSSProperties}>
                   {clickable ? (
-                    <button type="button" className="pause-screen-person-btn" aria-label={`View ${p.name}`} onClick={(e) => { e.stopPropagation(); onSelectPerson(p); }}>
+                    <button type="button" className="pause-screen-person-btn" aria-label={t("player.pause.viewPersonAria", { name: p.name })} onClick={(e) => { e.stopPropagation(); onSelectPerson(p); }}>
                       {content}
                     </button>
                   ) : content}

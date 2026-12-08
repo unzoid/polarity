@@ -1,12 +1,17 @@
+import PolarFFI
 import PolarKit
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-/// Settings → Account: sync status, active profile management, passphrase sealing/unlock,
-/// TV/device code approval, Copy Setup from local profiles, Library Export, and Sign Out.
+/// Settings → Account: sync status, active profile management, Guardian PIN ManageGate,
+/// passphrase encryption/unlock, TV/device code approval, Copy Setup from local profiles,
+/// lazy JSON Library Backup export/import, and Sign Out.
 struct AccountSettingsView: View {
     @Bindable var model: AppModel
+    @Environment(\.polarL10n) private var polarL10n
+
+    @AppStorage("polarity.account.dismissedPlainNotice.v1") private var dismissedPlainNoticeFingerprint = ""
 
     @State private var showingPassphraseSet = false
     @State private var showingPassphraseUnlock = false
@@ -16,15 +21,145 @@ struct AccountSettingsView: View {
     @State private var showingLocalSignIn = false
     @State private var showingLocalProfileSwitcher = false
     @State private var showingImportPicker = false
-    @State private var dismissedPlainNotice = false
+    @State private var pendingGuardRequest: AccountGuardRequest?
+    @State private var deferredVerifiedGuardAction: AccountGuardAction?
     @State private var copyFeedback: String?
     @State private var syncFeedback: String?
     @State private var importFeedback: String?
+    @State private var importError: String?
     @State private var actionError: String?
 
-    private var hasAnySavedKeys: Bool {
+    private enum AccountGuardAction {
+        case signOut
+        case setPassphrase
+        case unlockPassphrase
+        case removePassphrase
+        case approveTv
+        case importBackup
+        case copySetup(SetupSourceInfo)
+
+        var title: String {
+            switch self {
+            case .signOut: PolarL10n.string("apple_settings.verifyPinSignOutTitle", defaultValue: "Verify PIN to Sign Out")
+            case .setPassphrase: PolarL10n.string("apple_settings.verifyPinSetPassphraseTitle", defaultValue: "Verify PIN for Passphrase")
+            case .unlockPassphrase: PolarL10n.string("apple_settings.verifyPinUnlockKeysTitle", defaultValue: "Verify PIN to Unlock Keys")
+            case .removePassphrase: PolarL10n.string("apple_settings.verifyPinRemovePassphraseTitle", defaultValue: "Verify PIN to Remove Passphrase")
+            case .approveTv: PolarL10n.string("apple_settings.verifyPinApproveDeviceTitle", defaultValue: "Verify PIN to Approve Device")
+            case .importBackup: PolarL10n.string("apple_settings.verifyPinImportBackupTitle", defaultValue: "Verify PIN to Import Backup")
+            case .copySetup: PolarL10n.string("apple_settings.verifyPinCopySetupTitle", defaultValue: "Verify PIN to Copy Setup")
+            }
+        }
+
+        func subtitle(guardianName: String) -> String {
+            switch self {
+            case .signOut:
+                return PolarL10n.format("apple_settings.verifyPinSignOutSubtitle", defaultValue: "Enter %1$@'s PIN to sign out of this account.", guardianName)
+            case .setPassphrase:
+                return PolarL10n.format("apple_settings.verifyPinSetPassphraseSubtitle", defaultValue: "Enter %1$@'s PIN to change sync encryption.", guardianName)
+            case .unlockPassphrase:
+                return PolarL10n.format("apple_settings.verifyPinUnlockKeysSubtitle", defaultValue: "Enter %1$@'s PIN to unlock encrypted keys.", guardianName)
+            case .removePassphrase:
+                return PolarL10n.format("apple_settings.verifyPinRemovePassphraseSubtitle", defaultValue: "Enter %1$@'s PIN to remove the sync passphrase.", guardianName)
+            case .approveTv:
+                return PolarL10n.format("apple_settings.verifyPinApproveDeviceSubtitle", defaultValue: "Enter %1$@'s PIN to approve another device.", guardianName)
+            case .importBackup:
+                return PolarL10n.format("apple_settings.verifyPinImportBackupSubtitle", defaultValue: "Enter %1$@'s PIN to import a backup file.", guardianName)
+            case let .copySetup(source):
+                return PolarL10n.format("apple_settings.verifyPinCopySetupSubtitle", defaultValue: "Enter %1$@'s PIN to copy setup from %2$@.", guardianName, source.label)
+            }
+        }
+    }
+
+    private struct AccountGuardRequest: Identifiable {
+        let id = UUID()
+        let action: AccountGuardAction
+        let guardProfile: AccountProfile
+    }
+
+    private struct ExposedSecretsSummary {
+        let apiKeyCount: Int
+        let keyedAddonCount: Int
+        let fingerprint: String
+
+        var totalCount: Int { apiKeyCount + keyedAddonCount }
+
+        var descriptionText: String {
+            if apiKeyCount > 0 && keyedAddonCount == 0 {
+                return PolarL10n.format(
+                    "apple_settings.exposedApiKeysNotice",
+                    defaultValue: apiKeyCount == 1
+                        ? "This profile has %1$lld API key that currently syncs under standard account storage. Add a passphrase to encrypt it end-to-end before upload."
+                        : "This profile has %1$lld API keys that currently sync under standard account storage. Add a passphrase to encrypt them end-to-end before upload.",
+                    Int64(apiKeyCount)
+                )
+            }
+            if apiKeyCount == 0 && keyedAddonCount > 0 {
+                return PolarL10n.format(
+                    "apple_settings.exposedKeyedAddonsNotice",
+                    defaultValue: keyedAddonCount == 1
+                        ? "This profile has %1$lld keyed add-on link that currently syncs under standard account storage. Add a passphrase to encrypt it end-to-end before upload."
+                        : "This profile has %1$lld keyed add-on links that currently sync under standard account storage. Add a passphrase to encrypt them end-to-end before upload.",
+                    Int64(keyedAddonCount)
+                )
+            }
+            return PolarL10n.format(
+                "apple_settings.exposedSecretsBothNotice",
+                defaultValue: totalCount == 1
+                    ? "This profile has %1$lld API key or keyed add-on link that currently syncs under standard account storage. Add a passphrase to encrypt it end-to-end before upload."
+                    : "This profile has API keys and keyed add-on links (%1$lld total) that currently sync under standard account storage. Add a passphrase to encrypt them end-to-end before upload.",
+                Int64(totalCount)
+            )
+        }
+    }
+
+    private var isRestrictedProfile: Bool {
+        model.activeProfile?.viewingLimit != nil
+    }
+
+    private var guardianProfile: AccountProfile? {
+        ProfileGuardPolicy.guardProfileForAccountManage(
+            profiles: model.accountStatus.profiles,
+            activeProfile: model.activeProfile
+        )
+    }
+
+    private var exposedSecrets: ExposedSecretsSummary {
         let s = model.secretsStatus
-        return s.hasTmdbKey || s.hasMdblistKey || s.hasOmdbKey || s.hasSeekrKey
+        var apiKeyFlags: [String] = []
+        if s.hasTmdbKey { apiKeyFlags.append("tmdb") }
+        if s.hasMdblistKey { apiKeyFlags.append("mdblist") }
+        if s.hasOmdbKey { apiKeyFlags.append("omdb") }
+        if s.hasSeekrKey { apiKeyFlags.append("seekr") }
+
+        let keyedAddonIDs = model.addons
+            .filter { Self.addonLinkLooksKeyed($0.manifestUrl) }
+            .map(\.id)
+            .sorted()
+
+        let profileId = model.accountStatus.activeProfileId ?? "local"
+        let fp = "\(profileId)|k:\(apiKeyFlags.joined(separator: ","))|a:\(keyedAddonIDs.joined(separator: ","))"
+        return ExposedSecretsSummary(
+            apiKeyCount: apiKeyFlags.count,
+            keyedAddonCount: keyedAddonIDs.count,
+            fingerprint: fp
+        )
+    }
+
+    private var shouldShowPlainSyncNotice: Bool {
+        guard model.accountStatus.signedIn,
+              model.accountStatus.secretsMode == .plain else {
+            return false
+        }
+        let exposed = exposedSecrets
+        return exposed.totalCount > 0 && dismissedPlainNoticeFingerprint != exposed.fingerprint
+    }
+
+    private var backupExportFile: PolarityBackupExportFile {
+        let appModel = model
+        return PolarityBackupExportFile(filename: Self.makeBackupFilename()) {
+            let json = try appModel.exportLibraryJSON()
+            return Data(json.utf8)
+        }
     }
 
     var body: some View {
@@ -33,7 +168,10 @@ struct AccountSettingsView: View {
                 signedOutSection
                 backupExportSection
             } else {
-                if model.accountStatus.secretsMode == .plain && hasAnySavedKeys && !dismissedPlainNotice {
+                if isRestrictedProfile {
+                    restrictedProfileNoticeSection
+                }
+                if shouldShowPlainSyncNotice {
                     unencryptedKeysNoticeSection
                 }
                 signedInHeaderSection
@@ -47,75 +185,100 @@ struct AccountSettingsView: View {
         }
         .listStyle(.insetGrouped)
         .polarGroupedList()
+        .id(polarL10n.layoutDirection)
         .scrollDismissesKeyboard(.interactively)
-        .navigationTitle("Account")
+        .navigationTitle(L10n.Settings.Section.account)
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showingPassphraseSet) {
             PassphraseSheet(mode: .set, model: model)
+                .polarityPreferences(model.settings)
                 .preferredColorScheme(model.settings.resolvedColorScheme)
                 .tint(PolarColors.ink)
         }
         .sheet(isPresented: $showingPassphraseUnlock) {
             PassphraseSheet(mode: .unlock, model: model)
+                .polarityPreferences(model.settings)
                 .preferredColorScheme(model.settings.resolvedColorScheme)
                 .tint(PolarColors.ink)
         }
         .sheet(isPresented: $showingApproveTv) {
             ApproveTvCodeSheet(model: model, initialCode: model.pendingTvCode)
+                .polarityPreferences(model.settings)
                 .preferredColorScheme(model.settings.resolvedColorScheme)
                 .tint(PolarColors.ink)
         }
         .sheet(isPresented: $showingLocalProfileSwitcher) {
             ProfileSwitcherSheet(model: model)
+                .polarityPreferences(model.settings)
                 .preferredColorScheme(model.settings.resolvedColorScheme)
                 .tint(PolarColors.ink)
         }
         .fullScreenCover(isPresented: $showingLocalSignIn) {
             SignInSheetView(model: model)
+                .polarityPreferences(model.settings)
                 .preferredColorScheme(model.settings.resolvedColorScheme)
                 .tint(PolarColors.ink)
         }
+        .sheet(item: $pendingGuardRequest, onDismiss: {
+            guard let verifiedAction = deferredVerifiedGuardAction else { return }
+            deferredVerifiedGuardAction = nil
+            executeAction(verifiedAction)
+        }) { request in
+            ProfilePinEntrySheet(
+                profile: request.guardProfile,
+                model: model,
+                title: request.action.title,
+                subtitle: request.action.subtitle(guardianName: request.guardProfile.name),
+                onVerified: { _ in
+                    deferredVerifiedGuardAction = request.action
+                    pendingGuardRequest = nil
+                }
+            )
+            .polarityPreferences(model.settings)
+            .preferredColorScheme(model.settings.resolvedColorScheme)
+            .tint(PolarColors.ink)
+        }
         .confirmationDialog(
-            "Remove Sync Passphrase?",
+            PolarL10n.string("apple_settings.removePassphraseConfirmTitle", defaultValue: "Remove Sync Passphrase?"),
             isPresented: $confirmingRemovePassphrase,
             titleVisibility: .visible
         ) {
-            Button("Send Keys Without Passphrase", role: .destructive) {
+            Button(PolarL10n.string("apple_settings.syncKeysWithoutPassphraseAction", defaultValue: "Sync Keys Without Passphrase"), role: .destructive) {
                 Task {
                     do {
                         try await model.removePassphrase()
                     } catch {
-                        actionError = error.localizedDescription
+                        actionError = CoreDiagnostics.redact(error.localizedDescription)
                     }
                 }
             }
-            Button("Cancel", role: .cancel) {}
+            Button(L10n.Common.cancel, role: .cancel) {}
         } message: {
-            Text("Your API keys and add-on links will sync in plain account storage protected by row-level security, and your other devices will drop the passphrase.")
+            Text(PolarL10n.string("apple_settings.removePassphraseConfirmMessage", defaultValue: "Your API keys and add-on links will sync in standard account storage protected by row-level security, and your other devices will drop the passphrase."))
         }
         .confirmationDialog(
-            "Sign Out of Polarity?",
+            PolarL10n.string("apple_settings.signOutConfirmTitle", defaultValue: "Sign Out of Polarity?"),
             isPresented: $showingSignOutDialog,
             titleVisibility: .visible
         ) {
-            Button("Sync & Sign Out", role: .destructive) {
+            Button(PolarL10n.string("apple_settings.syncAndSignOutAction", defaultValue: "Sync & Sign Out"), role: .destructive) {
                 Task { await model.signOut(flushFirst: true) }
             }
-            Button("Sign Out Without Syncing", role: .destructive) {
+            Button(PolarL10n.string("apple_settings.signOutWithoutSyncingAction", defaultValue: "Sign Out Without Syncing"), role: .destructive) {
                 Task { await model.signOut(flushFirst: false) }
             }
-            Button("Cancel", role: .cancel) {}
+            Button(L10n.Common.cancel, role: .cancel) {}
         } message: {
-            Text("This device's signed-out library, add-ons, and settings will be restored. Other signed-in devices stay signed in.")
+            Text(PolarL10n.string("apple_settings.signOutAccountConfirmMessage", defaultValue: "This device's signed-out library, add-ons, and settings will be restored. Other signed-in devices stay signed in."))
         }
         .onAppear {
             if model.pendingTvCode != nil, model.accountStatus.signedIn {
-                showingApproveTv = true
+                performGuarded(.approveTv)
             }
         }
         .onChange(of: model.pendingTvCode) { _, code in
             if code != nil, model.accountStatus.signedIn {
-                showingApproveTv = true
+                performGuarded(.approveTv)
             }
         }
         .fileImporter(
@@ -127,59 +290,121 @@ struct AccountSettingsView: View {
         }
     }
 
+    // MARK: - ManageGate Helper
+
+    private func performGuarded(_ action: AccountGuardAction) {
+        if let guardian = guardianProfile {
+            pendingGuardRequest = AccountGuardRequest(action: action, guardProfile: guardian)
+        } else {
+            executeAction(action)
+        }
+    }
+
+    private func executeAction(_ action: AccountGuardAction) {
+        switch action {
+        case .signOut:
+            showingSignOutDialog = true
+        case .setPassphrase:
+            showingPassphraseSet = true
+        case .unlockPassphrase:
+            showingPassphraseUnlock = true
+        case .removePassphrase:
+            confirmingRemovePassphrase = true
+        case .approveTv:
+            showingApproveTv = true
+        case .importBackup:
+            importFeedback = nil
+            importError = nil
+            showingImportPicker = true
+        case let .copySetup(source):
+            Task { await runCopySetup(from: source) }
+        }
+    }
+
     // MARK: - Signed Out
 
     private var signedOutSection: some View {
         Section {
-            VStack(alignment: .leading, spacing: 10) {
-                Label("Sync Across Your Devices", systemImage: "icloud.and.arrow.up")
-                    .font(.polar(.headline))
-                Text("Sign in to sync your Watchlist, Continue Watching, profiles, settings, and encrypted API keys across iPhone, iPad, Apple TV, and Desktop.")
-                    .font(.polar(.subheadline))
-                    .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 12) {
+                PolarNoticeCard(
+                    icon: "icloud.and.arrow.up",
+                    title: PolarL10n.string("apple_settings.syncAcrossDevicesTitle", defaultValue: "Sync Across Your Devices"),
+                    message: PolarL10n.string("apple_settings.syncAcrossDevicesMessage", defaultValue: "Sync My List, progress and profiles across iPhone, iPad, Apple TV, and Desktop."),
+                    tint: PolarColors.ink
+                )
+
                 Button {
                     showingLocalSignIn = true
                 } label: {
-                    Text("Sign In or Create Account")
+                    Text(PolarL10n.string("apple_settings.signInOrCreateAccount", defaultValue: "Sign In or Create Account"))
                         .frame(maxWidth: .infinity)
                         .fontWeight(.semibold)
                 }
                 .buttonStyle(PolarPrimaryPillButtonStyle())
-                .padding(.top, 4)
             }
             .padding(.vertical, 6)
+        } header: {
+            PolarGroupedSectionHeader(PolarL10n.string("apple_settings.polarityAccount", defaultValue: "Polarity Account"))
         } footer: {
-            Text("Polarity stores only your library IDs, playback positions, profiles, and settings — never show artwork or titles.")
+            Text(PolarL10n.string("apple_settings.signedOutPrivacyFooter", defaultValue: "Polarity stores only your library IDs, playback positions, profiles, and settings — never show artwork or titles."))
         }
+        .polarGroupedRow()
     }
 
-    // MARK: - Unencrypted Keys Notice
+    // MARK: - Restricted Profile ManageGate Notice
+
+    private var restrictedProfileNoticeSection: some View {
+        Section {
+            PolarNoticeCard(
+                icon: "lock.shield.fill",
+                title: PolarL10n.string("apple_settings.viewingLimitActive", defaultValue: "Viewing Limit Active"),
+                message: guardianProfile.map {
+                    PolarL10n.format(
+                        "apple_settings.accountGuardianNoticeMessage",
+                        defaultValue: "Enter %1$@'s PIN to sign out, change sync encryption, approve another device, or import backups.",
+                        $0.name
+                    )
+                } ?? PolarL10n.string("apple_settings.accountRestrictedNoGuardianMessage", defaultValue: "This profile has a viewing limit. Set a 4-digit PIN on an unrestricted profile to lock account changes."),
+                tint: PolarColors.ink
+            )
+            .padding(.vertical, 4)
+        }
+        .polarGroupedRow()
+    }
+
+    // MARK: - Unencrypted Keys & Keyed Add-ons Notice
 
     private var unencryptedKeysNoticeSection: some View {
-        Section {
-            VStack(alignment: .leading, spacing: 8) {
-                Label("Keys Sync Without a Passphrase", systemImage: "exclamationmark.shield.fill")
-                    .font(.polar(.subheadline, weight: .semibold))
-                    .foregroundStyle(.orange)
-                Text("This profile has API keys that currently sync under standard account storage. Add a passphrase to encrypt them end-to-end before upload.")
-                    .font(.polar(.caption))
-                    .foregroundStyle(.secondary)
+        let exposed = exposedSecrets
+        return Section {
+            VStack(alignment: .leading, spacing: 10) {
+                PolarNoticeCard(
+                    icon: "exclamationmark.shield.fill",
+                    title: PolarL10n.string("apple_settings.keysSyncWithoutPassphraseTitle", defaultValue: "Keys Sync Without a Passphrase"),
+                    message: exposed.descriptionText,
+                    tint: PolarColors.warning
+                )
+
                 HStack(spacing: 10) {
-                    Button("Set a Passphrase") {
-                        showingPassphraseSet = true
+                    Button(PolarL10n.string("apple_settings.setPassphraseAction", defaultValue: "Set a Passphrase")) {
+                        performGuarded(.setPassphrase)
                     }
                     .buttonStyle(PolarPrimaryPillButtonStyle())
 
-                    Button("Dismiss") {
-                        dismissedPlainNotice = true
+                    Button(PolarL10n.string("apple_settings.dismissAction", defaultValue: "Dismiss")) {
+                        dismissedPlainNoticeFingerprint = exposed.fingerprint
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .font(.polar(.subheadline, weight: .medium))
+                    .foregroundStyle(PolarColors.inkSecondary)
+                    .padding(.horizontal, 14)
+                    .frame(minHeight: 44)
+                    .background(PolarColors.fill2, in: Capsule())
+                    .buttonStyle(.plain)
                 }
-                .padding(.top, 2)
             }
             .padding(.vertical, 4)
         }
+        .polarGroupedRow()
     }
 
     // MARK: - Signed In Sections
@@ -188,19 +413,20 @@ struct AccountSettingsView: View {
         Section {
             HStack(spacing: 14) {
                 if let profile = model.activeProfile {
-                    ProfileAvatarView(avatarID: profile.avatar, name: profile.name, size: 50, showBorder: true)
+                    ProfileAvatarView(avatarID: profile.avatar, name: profile.name, size: 50, showBorder: false)
                 } else {
                     Image(systemName: "person.crop.circle.fill")
                         .font(.polar(46))
                         .foregroundStyle(PolarColors.ink)
                 }
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(model.activeProfile?.name ?? "No Profile Selected")
+                    Text(model.activeProfile?.name ?? PolarL10n.string("apple_settings.noProfileSelected", defaultValue: "No Profile Selected"))
                         .font(.polar(.headline))
+                        .foregroundStyle(PolarColors.ink)
                     if let email = model.accountStatus.email, !email.isEmpty {
                         Text(email)
                             .font(.polar(.subheadline))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(PolarColors.inkSecondary)
                     }
                     syncStatusLine
                 }
@@ -210,11 +436,14 @@ struct AccountSettingsView: View {
             Button {
                 Task { await runManualSync() }
             } label: {
-                HStack {
-                    Label("Sync Now", systemImage: "arrow.triangle.2.circlepath")
+                HStack(spacing: 12) {
+                    PolarMonochromeIconTile("arrow.triangle.2.circlepath")
+                    Text(L10n.Account.syncNow)
+                        .foregroundStyle(PolarColors.ink)
                     Spacer()
                     if model.isSyncing {
                         ProgressView()
+                            .tint(PolarColors.ink)
                     }
                 }
             }
@@ -223,142 +452,165 @@ struct AccountSettingsView: View {
             if let syncFeedback {
                 Label(syncFeedback, systemImage: "checkmark.circle.fill")
                     .font(.polar(.caption))
-                    .foregroundStyle(.green)
+                    .foregroundStyle(PolarColors.good)
             }
 
             if let err = model.accountError ?? actionError {
-                Label(err, systemImage: "exclamationmark.triangle.fill")
+                Label(CoreDiagnostics.redact(err), systemImage: "exclamationmark.triangle.fill")
                     .font(.polar(.caption))
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(PolarColors.warning)
             }
 
             if let problem = model.accountStatus.settingsProblem {
-                Label(
-                    problem == "too_large"
-                        ? "This profile's settings document is too large to sync. Remove unused add-ons to resume settings sync."
-                        : "The account server has not enabled profile settings sync yet.",
-                    systemImage: "info.circle"
+                PolarNoticeCard(
+                    icon: "info.circle",
+                    message: problem == "too_large"
+                        ? PolarL10n.string("apple_settings.settingsDocTooLargeMessage", defaultValue: "This profile's settings document is too large to sync. Remove unused add-ons to resume settings sync.")
+                        : PolarL10n.string("apple_settings.settingsSyncServerDisabledMessage", defaultValue: "The account server has not enabled profile settings sync yet.")
                 )
-                .font(.polar(.caption))
-                .foregroundStyle(.secondary)
+                .padding(.vertical, 2)
             }
 
             if let summary = model.lastSyncSummary, !summary.warnings.isEmpty {
                 ForEach(summary.warnings, id: \.self) { warning in
-                    Label(warning, systemImage: "exclamationmark.circle")
+                    Label(CoreDiagnostics.redact(warning), systemImage: "exclamationmark.circle")
                         .font(.polar(.caption))
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(PolarColors.warning)
                 }
             }
         } header: {
-            Text("Account & Sync")
+            PolarGroupedSectionHeader(PolarL10n.string("apple_settings.accountAndSyncHeader", defaultValue: "Account & Sync"))
         }
+        .polarGroupedRow()
     }
 
     @ViewBuilder
     private var syncStatusLine: some View {
         if model.isSyncing {
-            Text("Syncing…")
+            Text(PolarL10n.string("apple_settings.syncingStatus", defaultValue: "Syncing…"))
                 .font(.polar(.caption))
                 .foregroundStyle(PolarColors.inkSecondary)
         } else if let ms = model.accountStatus.lastSyncedAtMs {
-            let date = Date(timeIntervalSince1970: Double(ms) / 1000.0)
-            Text("Synced \(date, style: .relative) ago")
-                .font(.polar(.caption))
-                .foregroundStyle(.secondary)
+            TimelineView(.periodic(from: .now, by: 30)) { context in
+                Text(Self.formatSyncTimestamp(ms: ms, now: context.date))
+                    .font(.polar(.caption))
+                    .foregroundStyle(PolarColors.inkSecondary)
+            }
         } else {
-            Text("Ready to sync")
+            Text(PolarL10n.string("apple_settings.syncMyListProgressProfiles", defaultValue: "Sync My List, progress and profiles"))
                 .font(.polar(.caption))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(PolarColors.inkSecondary)
         }
     }
 
     private var profilesSection: some View {
-        Section("Profiles (\(model.accountStatus.profiles.count))") {
+        Section {
             Button {
                 showingLocalProfileSwitcher = true
             } label: {
-                LabeledContent {
-                    Text(model.activeProfile?.name ?? "Choose")
-                        .foregroundStyle(.secondary)
-                } label: {
-                    Label("Switch or Manage Profiles", systemImage: "person.2")
+                HStack(spacing: 12) {
+                    PolarMonochromeIconTile("person.2")
+                    Text(PolarL10n.string("apple_settings.switchOrManageProfiles", defaultValue: "Switch or Manage Profiles"))
+                        .foregroundStyle(PolarColors.ink)
+                    Spacer()
+                    Text(model.activeProfile?.name ?? PolarL10n.string("apple_settings.chooseProfileAction", defaultValue: "Choose"))
+                        .foregroundStyle(PolarColors.inkSecondary)
                 }
             }
+        } header: {
+            PolarGroupedSectionHeader(
+                PolarL10n.format("apple_settings.profilesCountHeader", defaultValue: "Profiles (%1$lld)", Int64(model.accountStatus.profiles.count))
+            )
         }
+        .polarGroupedRow()
     }
 
     private var securitySection: some View {
         Section {
-            LabeledContent {
+            HStack(spacing: 12) {
+                PolarMonochromeIconTile(secretsModeIcon)
+                Text(PolarL10n.string("apple_settings.syncEncryptionLabel", defaultValue: "Sync Encryption"))
+                    .foregroundStyle(PolarColors.ink)
+                Spacer()
                 Text(secretsModeLabel)
                     .foregroundStyle(secretsModeColor)
                     .fontWeight(.medium)
-            } label: {
-                Label("Sync Encryption", systemImage: secretsModeIcon)
             }
 
-            LabeledContent {
+            HStack(spacing: 12) {
+                PolarMonochromeIconTile("iphone.gen3")
+                Text(PolarL10n.string("apple_settings.onThisDeviceLabel", defaultValue: "On This Device"))
+                    .foregroundStyle(PolarColors.ink)
+                Spacer()
                 Text(deviceVaultLabel)
-                    .foregroundStyle(.secondary)
-            } label: {
-                Label("On This Device", systemImage: "iphone.gen3")
+                    .foregroundStyle(PolarColors.inkSecondary)
             }
 
             if model.accountStatus.secretsMode == .locked {
                 Button {
-                    showingPassphraseUnlock = true
+                    performGuarded(.unlockPassphrase)
                 } label: {
-                    Label("Enter Passphrase to Unlock", systemImage: "key.fill")
-                        .fontWeight(.semibold)
+                    HStack(spacing: 12) {
+                        PolarMonochromeIconTile("key.fill")
+                        Text(PolarL10n.string("apple_settings.enterPassphraseToUnlock", defaultValue: "Enter Passphrase to Unlock"))
+                            .fontWeight(.semibold)
+                            .foregroundStyle(PolarColors.ink)
+                    }
                 }
             } else {
                 Button {
-                    showingPassphraseSet = true
+                    performGuarded(.setPassphrase)
                 } label: {
-                    Label(
-                        model.accountStatus.secretsMode == .sealed
-                            ? "Change Sync Passphrase"
-                            : "Protect With a Passphrase",
-                        systemImage: "lock.shield"
-                    )
+                    HStack(spacing: 12) {
+                        PolarMonochromeIconTile("lock.shield")
+                        Text(
+                            model.accountStatus.secretsMode == .sealed
+                                ? PolarL10n.string("apple_settings.changeSyncPassphraseAction", defaultValue: "Change Sync Passphrase")
+                                : PolarL10n.string("apple_settings.protectWithPassphraseAction", defaultValue: "Protect With a Passphrase")
+                        )
+                        .foregroundStyle(PolarColors.ink)
+                    }
                 }
 
                 if model.accountStatus.secretsMode == .sealed {
                     Button(role: .destructive) {
-                        confirmingRemovePassphrase = true
+                        performGuarded(.removePassphrase)
                     } label: {
-                        Label("Remove Sync Passphrase", systemImage: "lock.open")
+                        HStack(spacing: 12) {
+                            PolarMonochromeIconTile("lock.open", tint: PolarColors.danger)
+                            Text(PolarL10n.string("apple_settings.removeSyncPassphraseAction", defaultValue: "Remove Sync Passphrase"))
+                        }
                     }
                 }
             }
         } header: {
-            Text("Keys & Add-on Encryption")
+            PolarGroupedSectionHeader(PolarL10n.string("apple_settings.keysAddonEncryptionHeader", defaultValue: "Keys & Add-on Encryption"))
         } footer: {
             switch model.accountStatus.secretsMode {
             case .plain:
-                Text("By default your API keys and add-on links sync under account row-level security. Add a passphrase to seal them end-to-end with PBKDF2-SHA-256 and AES-256-GCM before upload.")
+                Text(PolarL10n.string("apple_settings.encryptionPlainFooter", defaultValue: "By default your API keys and add-on links sync under account row-level security. Add a passphrase to encrypt them end-to-end with PBKDF2-SHA-256 and AES-256-GCM before upload."))
             case .sealed:
-                Text("Sealed end-to-end with your passphrase (stored only in this device's Keychain). The server cannot read your API keys or add-on links.")
+                Text(PolarL10n.string("apple_settings.encryptionSealedFooter", defaultValue: "Encrypted end-to-end with your passphrase (stored only in this device's Keychain). The server cannot read your API keys or add-on links."))
             case .locked:
-                Text("This profile's API keys and add-on links are sealed with a passphrase this device does not have yet. Enter it above to decrypt them.")
+                Text(PolarL10n.string("apple_settings.encryptionLockedFooter", defaultValue: "This profile's API keys and add-on links are encrypted with a passphrase this device does not have yet. Enter it above to decrypt them."))
             }
         }
+        .polarGroupedRow()
     }
 
     private var deviceVaultLabel: String {
         switch model.secretsPlace {
-        case .keychain: "iOS Keychain"
-        case .file: "App Storage"
-        case .unreadable: "Unavailable"
+        case .keychain: PolarL10n.string("apple_settings.vaultIosKeychain", defaultValue: "iOS Keychain")
+        case .file: PolarL10n.string("apple_settings.vaultAppStorage", defaultValue: "App Storage")
+        case .unreadable: PolarL10n.string("apple_settings.vaultUnavailable", defaultValue: "Unavailable")
         }
     }
 
     private var secretsModeLabel: String {
         switch model.accountStatus.secretsMode {
-        case .plain: "Standard"
-        case .sealed: "Sealed"
-        case .locked: "Locked"
+        case .plain: PolarL10n.string("apple_settings.cardSizeStandard", defaultValue: "Standard")
+        case .sealed: PolarL10n.string("apple_settings.encryptionStatusEncrypted", defaultValue: "Encrypted")
+        case .locked: PolarL10n.string("apple_settings.encryptionStatusLocked", defaultValue: "Locked")
         }
     }
 
@@ -372,9 +624,9 @@ struct AccountSettingsView: View {
 
     private var secretsModeColor: Color {
         switch model.accountStatus.secretsMode {
-        case .plain: .secondary
-        case .sealed: .green
-        case .locked: .orange
+        case .plain: PolarColors.inkSecondary
+        case .sealed: PolarColors.good
+        case .locked: PolarColors.warning
         }
     }
 
@@ -385,106 +637,151 @@ struct AccountSettingsView: View {
             Section {
                 ForEach(sources, id: \.spaceId) { src in
                     Button {
-                        Task { await runCopySetup(from: src) }
+                        performGuarded(.copySetup(src))
                     } label: {
-                        HStack {
+                        HStack(spacing: 12) {
+                            PolarMonochromeIconTile("doc.on.doc")
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("Copy from \(src.label)")
-                                    .foregroundStyle(.primary)
-                                Text("\(src.addonCount) add-ons · \(src.keyCount) API keys")
-                                    .font(.polar(.caption))
-                                    .foregroundStyle(.secondary)
+                                Text(PolarL10n.format("apple_settings.copyFromSourceAction", defaultValue: "Copy from %1$@", src.label))
+                                    .foregroundStyle(PolarColors.ink)
+                                let addonsLabel = PolarL10n.format(
+                                    "apple_settings.addonCountLabel",
+                                    defaultValue: src.addonCount == 1 ? "%1$lld add-on" : "%1$lld add-ons",
+                                    Int64(src.addonCount)
+                                )
+                                let keysLabel = PolarL10n.format(
+                                    "apple_settings.apiKeyCountLabel",
+                                    defaultValue: src.keyCount == 1 ? "%1$lld API key" : "%1$lld API keys",
+                                    Int64(src.keyCount)
+                                )
+                                Text(PolarL10n.format("apple_settings.middleDotPair", defaultValue: "%1$@ · %2$@", addonsLabel, keysLabel))
+                                    .font(.polar(.caption).monospacedDigit())
+                                    .foregroundStyle(PolarColors.inkSecondary)
                             }
                             Spacer()
-                            Image(systemName: "doc.on.doc")
-                                .foregroundStyle(PolarColors.inkSecondary)
                         }
                     }
                 }
                 if let copyFeedback {
-                    Text(copyFeedback)
+                    Label(copyFeedback, systemImage: "checkmark.circle.fill")
                         .font(.polar(.caption))
-                        .foregroundStyle(.green)
+                        .foregroundStyle(PolarColors.good)
                 }
             } header: {
-                Text("Copy Setup")
+                PolarGroupedSectionHeader(PolarL10n.string("apple_settings.copySetupHeader", defaultValue: "Copy Setup"))
             } footer: {
-                Text("Adds keys and add-ons saved on this device to the active profile and syncs them.")
+                Text(PolarL10n.string("apple_settings.copySetupFooter", defaultValue: "Adds keys and add-ons saved on this device to the active profile and syncs them."))
             }
+            .polarGroupedRow()
         }
     }
 
     private var devicesSection: some View {
-        Section("Other Devices") {
+        Section {
             Button {
-                showingApproveTv = true
+                performGuarded(.approveTv)
             } label: {
-                Label("Sign In a TV or Device", systemImage: "appletv")
+                HStack(spacing: 12) {
+                    PolarMonochromeIconTile("appletv")
+                    Text(PolarL10n.string("apple_settings.signInTvOrDevice", defaultValue: "Sign In a TV or Device"))
+                        .foregroundStyle(PolarColors.ink)
+                }
             }
+        } header: {
+            PolarGroupedSectionHeader(PolarL10n.string("apple_settings.otherDevicesHeader", defaultValue: "Other Devices"))
         }
+        .polarGroupedRow()
     }
 
     private var backupExportSection: some View {
-        Section {
-            LabeledContent(
-                "Saved Data",
-                value: "\(model.library.count) library · \(model.watchHistory.count) history · \(model.playlists.count) playlists"
-            )
+        let exportFile = backupExportFile
+        return Section {
+            HStack(spacing: 12) {
+                PolarMonochromeIconTile("externaldrive")
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(PolarL10n.string("apple_settings.savedDataLabel", defaultValue: "Saved Data"))
+                        .foregroundStyle(PolarColors.ink)
+                    Text(
+                        PolarL10n.format(
+                            "apple_settings.savedDataSummary",
+                            defaultValue: "%1$lld My List · %2$lld history · %3$lld playlists",
+                            Int64(model.library.count),
+                            Int64(model.watchHistory.count),
+                            Int64(model.playlists.count)
+                        )
+                    )
+                        .font(.polar(.caption).monospacedDigit())
+                        .foregroundStyle(PolarColors.inkSecondary)
+                }
+            }
+
             ShareLink(
-                item: exportLibraryJSON(),
-                subject: Text("Polarity Library Export"),
-                message: Text("Exported Polarity library, watch history, and playlists (no API keys or credentials included).")
+                item: exportFile,
+                subject: Text(PolarL10n.string("apple_settings.backupShareSubject", defaultValue: "Polarity Library Backup")),
+                message: Text(PolarL10n.string("apple_settings.backupShareMessage", defaultValue: "Exported Polarity My List, watch history, and playlists (no API keys or credentials included).")),
+                preview: SharePreview(exportFile.filename, image: Image(systemName: "doc.text"))
             ) {
-                Label("Export Library & History (JSON)", systemImage: "square.and.arrow.up")
+                HStack(spacing: 12) {
+                    PolarMonochromeIconTile("square.and.arrow.up")
+                    Text(PolarL10n.string("apple_settings.exportLibraryJsonAction", defaultValue: "Export Library & History (JSON)"))
+                        .foregroundStyle(PolarColors.ink)
+                }
             }
 
             Button {
-                importFeedback = nil
-                actionError = nil
-                showingImportPicker = true
+                performGuarded(.importBackup)
             } label: {
-                Label("Import Polarity Backup (JSON)", systemImage: "square.and.arrow.down")
+                HStack(spacing: 12) {
+                    PolarMonochromeIconTile("square.and.arrow.down")
+                    Text(PolarL10n.string("apple_settings.importBackupJsonAction", defaultValue: "Import Polarity Backup (JSON)"))
+                        .foregroundStyle(PolarColors.ink)
+                }
             }
 
             if let importFeedback {
                 Label(importFeedback, systemImage: "checkmark.circle.fill")
                     .font(.polar(.caption))
-                    .foregroundStyle(.green)
+                    .foregroundStyle(PolarColors.good)
             }
 
-            if !model.accountStatus.signedIn, let actionError {
-                Label(actionError, systemImage: "exclamationmark.triangle.fill")
+            if let importError {
+                Label(importError, systemImage: "exclamationmark.triangle.fill")
                     .font(.polar(.caption))
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(PolarColors.danger)
             }
         } header: {
-            Text("Data & Backup")
+            PolarGroupedSectionHeader(PolarL10n.string("apple_settings.dataBackupHeader", defaultValue: "Data & Backup"))
         } footer: {
-            Text("Exports and restores your saved titles, watch history, and playlists as JSON. API keys, tokens, add-on links, and account emails are never included.")
+            Text(PolarL10n.string("apple_settings.dataBackupFooter", defaultValue: "Exports and restores your My List, watch history, and playlists as a .json file. API keys, tokens, add-on links, and account emails are never included."))
         }
+        .polarGroupedRow()
     }
 
     private var signOutSection: some View {
         Section {
             Button(role: .destructive) {
-                showingSignOutDialog = true
+                performGuarded(.signOut)
             } label: {
                 HStack {
                     Spacer()
-                    Text("Sign Out")
+                    Text(L10n.Account.signOut)
                         .fontWeight(.semibold)
                     Spacer()
                 }
             }
         }
+        .polarGroupedRow()
     }
+
+    // MARK: - Actions & Formatters
 
     private func runManualSync() async {
         syncFeedback = nil
         actionError = nil
         await model.syncNow()
         if model.accountError == nil {
-            syncFeedback = "Synced with your Polarity account."
+            PolarHaptics.success()
+            syncFeedback = PolarL10n.string("apple_settings.syncedWithAccountNotice", defaultValue: "Synced with your Polarity account.")
         }
     }
 
@@ -493,26 +790,25 @@ struct AccountSettingsView: View {
         actionError = nil
         do {
             let missing = try await model.copySetup(fromSpaceId: source.spaceId)
+            PolarHaptics.success()
             if missing.isEmpty {
-                copyFeedback = "Copied setup from \(source.label)."
+                copyFeedback = PolarL10n.format("apple_settings.copiedSetupFromNotice", defaultValue: "Copied setup from %1$@.", source.label)
             } else {
-                copyFeedback = "Copied setup (\(missing.count) add-on link(s) could not be reached)."
+                copyFeedback = PolarL10n.format(
+                    "apple_settings.copiedSetupMissingAddons",
+                    defaultValue: missing.count == 1
+                        ? "Copied setup (%1$lld add-on link could not be reached)."
+                        : "Copied setup (%1$lld add-on links could not be reached).",
+                    Int64(missing.count)
+                )
             }
         } catch {
-            actionError = error.localizedDescription
+            actionError = CoreDiagnostics.redact(error.localizedDescription)
         }
-    }
-
-    /// Generates a clean, strictly non-secret JSON export of the user's library, watch history, and playlists.
-    private func exportLibraryJSON() -> String {
-        if let exported = try? model.exportLibraryJSON() {
-            return exported
-        }
-        return "{}"
     }
 
     private func handleLibraryImport(_ result: Result<[URL], Error>) {
-        actionError = nil
+        importError = nil
         importFeedback = nil
         switch result {
         case let .success(urls):
@@ -524,12 +820,75 @@ struct AccountSettingsView: View {
             do {
                 let raw = try String(contentsOf: url, encoding: .utf8)
                 let summary = try model.importLibraryJSON(raw)
-                importFeedback = "Imported \(summary.library) library, \(summary.progress) history, and \(summary.playlists) playlist\(summary.playlists == 1 ? "" : "s")."
+                PolarHaptics.success()
+                let playlistsText = PolarL10n.format(
+                    "apple_settings.playlistCountLabel",
+                    defaultValue: summary.playlists == 1 ? "%1$lld playlist" : "%1$lld playlists",
+                    Int64(summary.playlists)
+                )
+                importFeedback = PolarL10n.format(
+                    "apple_settings.importedBackupSummary",
+                    defaultValue: "Imported %1$lld My List, %2$lld history, and %3$@.",
+                    Int64(summary.library),
+                    Int64(summary.progress),
+                    playlistsText
+                )
             } catch {
-                actionError = error.localizedDescription
+                PolarHaptics.error()
+                importError = CoreDiagnostics.redact(error.localizedDescription)
             }
         case let .failure(error):
-            actionError = error.localizedDescription
+            PolarHaptics.error()
+            importError = CoreDiagnostics.redact(error.localizedDescription)
+        }
+    }
+
+    /// Heuristic matching `linkHasKey` on desktop: path segments before `/manifest.json` or query items
+    /// often encode per-user config or API keys.
+    private static func addonLinkLooksKeyed(_ manifestUrl: String) -> Bool {
+        guard let comps = URLComponents(string: manifestUrl) else { return false }
+        if let items = comps.queryItems, !items.isEmpty { return true }
+        let segments = comps.path.split(separator: "/").map(String.init)
+        if segments.count >= 2 && segments.last == "manifest.json" {
+            return segments.dropLast().contains { $0.count >= 16 || $0.contains("=") || $0.contains("|") }
+        }
+        return false
+    }
+
+    @MainActor
+    private static func makeBackupFilename(now: Date = Date()) -> String {
+        let comps = Calendar(identifier: .gregorian).dateComponents([.year, .month, .day], from: now)
+        let stamp = String(format: "%04d-%02d-%02d", comps.year ?? 1970, comps.month ?? 1, comps.day ?? 1)
+        return "polarity-backup-\(stamp).json"
+    }
+
+    @MainActor
+    private static func formatSyncTimestamp(ms: UInt64, now: Date) -> String {
+        let syncedDate = Date(timeIntervalSince1970: Double(ms) / 1000.0)
+        let elapsed = max(0, now.timeIntervalSince(syncedDate))
+        if elapsed < 30 {
+            return PolarL10n.string("apple_settings.syncedJustNow", defaultValue: "Synced · Just now")
+        }
+        let relative = PolarL10n.shared.formatRelativeDate(syncedDate, relativeTo: now)
+        return PolarL10n.format("apple_settings.syncedRelative", defaultValue: "Synced · %1$@", relative)
+    }
+}
+
+// MARK: - Lazy `.json` Transferable Backup File
+
+private struct PolarityBackupExportFile: Transferable, Sendable {
+    let filename: String
+    let generateData: @MainActor @Sendable () throws -> Data
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(exportedContentType: .json) { item in
+            let data = try await item.generateData()
+            let dir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("PolarityExports", isDirectory: true)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let url = dir.appendingPathComponent(item.filename)
+            try data.write(to: url, options: .atomic)
+            return SentTransferredFile(url)
         }
     }
 }
@@ -550,6 +909,7 @@ private struct PassphraseSheet: View {
     let mode: Mode
     @Bindable var model: AppModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.polarL10n) private var polarL10n
 
     @State private var passphrase = ""
     @State private var confirm = ""
@@ -570,12 +930,16 @@ private struct PassphraseSheet: View {
                         Group {
                             if reveal {
                                 TextField(
-                                    mode == .unlock ? "Enter your passphrase" : "Choose a passphrase",
+                                    mode == .unlock
+                                        ? PolarL10n.string("apple_settings.enterPassphrasePlaceholder", defaultValue: "Enter your passphrase")
+                                        : PolarL10n.string("apple_settings.choosePassphrasePlaceholder", defaultValue: "Choose a passphrase"),
                                     text: $passphrase
                                 )
                             } else {
                                 SecureField(
-                                    mode == .unlock ? "Enter your passphrase" : "Choose a passphrase",
+                                    mode == .unlock
+                                        ? PolarL10n.string("apple_settings.enterPassphrasePlaceholder", defaultValue: "Enter your passphrase")
+                                        : PolarL10n.string("apple_settings.choosePassphrasePlaceholder", defaultValue: "Choose a passphrase"),
                                     text: $passphrase
                                 )
                             }
@@ -596,18 +960,23 @@ private struct PassphraseSheet: View {
                             reveal.toggle()
                         } label: {
                             Image(systemName: reveal ? "eye.slash" : "eye")
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(PolarColors.inkSecondary)
+                                .frame(width: 44, height: 32)
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel(reveal ? "Hide passphrase" : "Show passphrase")
+                        .accessibilityLabel(
+                            reveal
+                                ? PolarL10n.string("apple_settings.hidePassphraseAccessibility", defaultValue: "Hide passphrase")
+                                : PolarL10n.string("apple_settings.showPassphraseAccessibility", defaultValue: "Show passphrase")
+                        )
                     }
 
                     if mode == .set {
                         Group {
                             if reveal {
-                                TextField("Confirm passphrase", text: $confirm)
+                                TextField(PolarL10n.string("apple_settings.confirmPassphrasePlaceholder", defaultValue: "Confirm passphrase"), text: $confirm)
                             } else {
-                                SecureField("Confirm passphrase", text: $confirm)
+                                SecureField(PolarL10n.string("apple_settings.confirmPassphrasePlaceholder", defaultValue: "Confirm passphrase"), text: $confirm)
                             }
                         }
                         .textInputAutocapitalization(.never)
@@ -622,26 +991,32 @@ private struct PassphraseSheet: View {
                     }
 
                     if mismatch {
-                        Text("Passphrases do not match.")
+                        Text(PolarL10n.string("apple_settings.passphrasesDoNotMatch", defaultValue: "Passphrases do not match."))
                             .font(.polar(.caption))
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(PolarColors.warning)
                     }
                 } header: {
-                    Text(mode == .unlock ? "Unlock Sealed Keys" : "End-to-End Passphrase")
+                    PolarGroupedSectionHeader(
+                        mode == .unlock
+                            ? PolarL10n.string("apple_settings.unlockEncryptedKeysHeader", defaultValue: "Unlock Encrypted Keys")
+                            : PolarL10n.string("apple_settings.endToEndPassphraseHeader", defaultValue: "End-to-End Passphrase")
+                    )
                 } footer: {
                     Text(
                         mode == .unlock
-                            ? "Your passphrase stays on this device in the iOS Keychain and is never sent to Polarity's server."
-                            : "Remember this passphrase — Polarity cannot recover it if lost. Keys and add-ons are sealed with 600,000-round PBKDF2-SHA-256 and AES-256-GCM."
+                            ? PolarL10n.string("apple_settings.unlockPassphraseFooter", defaultValue: "Your passphrase stays on this device in the iOS Keychain and is never sent to Polarity's server.")
+                            : PolarL10n.string("apple_settings.setPassphraseFooter", defaultValue: "Remember this passphrase — Polarity cannot recover it if lost. Keys and add-ons are encrypted with 600,000-round PBKDF2-SHA-256 and AES-256-GCM.")
                     )
                 }
+                .polarGroupedRow()
 
                 if let errorMessage {
                     Section {
                         Text(errorMessage)
                             .font(.polar(.caption))
-                            .foregroundStyle(.red)
+                            .foregroundStyle(PolarColors.danger)
                     }
+                    .polarGroupedRow()
                 }
 
                 Section {
@@ -652,8 +1027,13 @@ private struct PassphraseSheet: View {
                             Spacer()
                             if busy {
                                 ProgressView()
+                                    .tint(PolarColors.ink)
                             } else {
-                                Text(mode == .unlock ? "Unlock & Sync" : "Save Passphrase & Seal")
+                                Text(
+                                    mode == .unlock
+                                        ? PolarL10n.string("apple_settings.unlockAndSyncAction", defaultValue: "Unlock & Sync")
+                                        : PolarL10n.string("apple_settings.savePassphraseEncryptAction", defaultValue: "Save Passphrase & Encrypt")
+                                )
                                     .fontWeight(.semibold)
                             }
                             Spacer()
@@ -661,14 +1041,20 @@ private struct PassphraseSheet: View {
                     }
                     .disabled(busy || !canSubmit)
                 }
+                .polarGroupedRow()
             }
             .polarGroupedList()
-            .navigationTitle(mode == .unlock ? "Unlock Keys" : "Sync Passphrase")
+            .id(polarL10n.layoutDirection)
+            .navigationTitle(
+                mode == .unlock
+                    ? PolarL10n.string("apple_settings.unlockKeysTitle", defaultValue: "Unlock Keys")
+                    : PolarL10n.string("apple_settings.syncPassphraseTitle", defaultValue: "Sync Passphrase")
+            )
             .scrollDismissesKeyboard(.interactively)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    Button(L10n.Common.cancel) { dismiss() }
                         .foregroundStyle(PolarColors.ink)
                 }
             }
@@ -676,6 +1062,9 @@ private struct PassphraseSheet: View {
                 focused = .passphrase
             }
         }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        .presentationBackground(PolarColors.sheet)
     }
 
     private var canSubmit: Bool {
@@ -697,9 +1086,11 @@ private struct PassphraseSheet: View {
             case .unlock:
                 _ = try await model.unlockPassphrase(passphrase)
             }
+            PolarHaptics.success()
             dismiss()
         } catch {
-            errorMessage = error.localizedDescription
+            PolarHaptics.error()
+            errorMessage = CoreDiagnostics.redact(error.localizedDescription)
         }
         busy = false
     }
@@ -711,6 +1102,7 @@ private struct ApproveTvCodeSheet: View {
     @Bindable var model: AppModel
     let initialCode: String?
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.polarL10n) private var polarL10n
 
     @State private var codeInput = ""
     @State private var deviceName: String?
@@ -730,19 +1122,21 @@ private struct ApproveTvCodeSheet: View {
                 if let doneMessage {
                     Section {
                         Label(doneMessage, systemImage: "checkmark.circle.fill")
-                            .foregroundStyle(.green)
+                            .foregroundStyle(PolarColors.good)
                     }
+                    .polarGroupedRow()
                 } else if let deviceName {
                     Section {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("Sign in on \(deviceName)?")
+                            Text(PolarL10n.format("apple_settings.signInOnDevicePrompt", defaultValue: "Sign in on %1$@?", deviceName))
                                 .font(.polar(.headline))
-                            Text("Code: \(formatTvSignInCode(typed: codeInput))")
+                                .foregroundStyle(PolarColors.ink)
+                            Text(PolarL10n.format("apple_settings.deviceCodeLabel", defaultValue: "Code: %1$@", formatTvSignInCode(typed: codeInput)))
                                 .font(.system(.subheadline, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                            Text("The device receives its own session; signing out there won't sign out this device. Only approve a device in front of you.")
+                                .foregroundStyle(PolarColors.inkSecondary)
+                            Text(PolarL10n.string("apple_settings.approveDeviceDisclaimer", defaultValue: "The device receives its own session; signing out there won't sign out this device. Only approve a device in front of you."))
                                 .font(.polar(.caption))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(PolarColors.inkSecondary)
                         }
                         .padding(.vertical, 4)
 
@@ -751,10 +1145,15 @@ private struct ApproveTvCodeSheet: View {
                         } label: {
                             HStack {
                                 Spacer()
-                                if busy { ProgressView() } else { Text("Approve Sign-In").fontWeight(.semibold) }
+                                if busy {
+                                    ProgressView().tint(PolarColors.pillInk)
+                                } else {
+                                    Text(PolarL10n.string("apple_settings.approveSignInAction", defaultValue: "Approve Sign-In")).fontWeight(.semibold)
+                                }
                                 Spacer()
                             }
                         }
+                        .buttonStyle(PolarPrimaryPillButtonStyle())
                         .disabled(busy)
 
                         Button(role: .destructive) {
@@ -762,17 +1161,19 @@ private struct ApproveTvCodeSheet: View {
                         } label: {
                             HStack {
                                 Spacer()
-                                Text("Decline")
+                                Text(PolarL10n.string("apple_settings.declineAction", defaultValue: "Decline"))
                                 Spacer()
                             }
                         }
                         .disabled(busy)
                     }
+                    .polarGroupedRow()
                 } else {
                     Section {
                         HStack {
                             TextField("ABCD-EFGH", text: $codeInput)
                                 .font(.system(.title3, design: .monospaced).weight(.semibold))
+                                .environment(\.layoutDirection, .leftToRight)
                                 .textInputAutocapitalization(.characters)
                                 .autocorrectionDisabled()
                                 .focused($codeFocused)
@@ -791,21 +1192,18 @@ private struct ApproveTvCodeSheet: View {
                                 }
 
                             if codeInput.isEmpty {
-                                Button("Paste") {
+                                PolarPasteButton(title: PolarL10n.string("apple_settings.paste", defaultValue: "Paste")) {
                                     if let pasted = UIPasteboard.general.string {
                                         codeInput = formatTvSignInCode(typed: pasted)
                                     }
                                 }
-                                .font(.polar(.caption, weight: .semibold))
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
                             }
                         }
 
                         if typedInvalidCode {
-                            Text("That doesn't look like a valid device code. Check it and try again.")
+                            Text(PolarL10n.string("apple_settings.invalidDeviceCodeHint", defaultValue: "That doesn't look like a valid device code. Check it and try again."))
                                 .font(.polar(.caption))
-                                .foregroundStyle(.orange)
+                                .foregroundStyle(PolarColors.warning)
                         }
 
                         Button {
@@ -813,31 +1211,38 @@ private struct ApproveTvCodeSheet: View {
                         } label: {
                             HStack {
                                 Spacer()
-                                if busy { ProgressView() } else { Text("Continue").fontWeight(.semibold) }
+                                if busy {
+                                    ProgressView().tint(PolarColors.ink)
+                                } else {
+                                    Text(L10n.Common.continue).fontWeight(.semibold)
+                                }
                                 Spacer()
                             }
                         }
                         .disabled(busy || !isValidTvSignInCode(typed: codeInput))
                     } header: {
-                        Text("Enter the 8-Character Code Shown on Your TV")
+                        PolarGroupedSectionHeader(PolarL10n.string("apple_settings.enterTvCodeHeader", defaultValue: "Enter the 8-Character Code Shown on Your TV"))
                     }
+                    .polarGroupedRow()
                 }
 
                 if let errorMessage {
                     Section {
                         Text(errorMessage)
                             .font(.polar(.caption))
-                            .foregroundStyle(.red)
+                            .foregroundStyle(PolarColors.danger)
                     }
+                    .polarGroupedRow()
                 }
             }
             .polarGroupedList()
-            .navigationTitle("Sign In a TV")
+            .id(polarL10n.layoutDirection)
+            .navigationTitle(PolarL10n.string("apple_settings.signInTvTitle", defaultValue: "Sign In a TV"))
             .scrollDismissesKeyboard(.interactively)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(doneMessage == nil ? "Cancel" : "Done") {
+                    Button(doneMessage == nil ? L10n.Common.cancel : L10n.Common.done) {
                         model.pendingTvCode = nil
                         dismiss()
                     }
@@ -855,6 +1260,9 @@ private struct ApproveTvCodeSheet: View {
                 codeFocused = true
             }
         }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        .presentationBackground(PolarColors.sheet)
     }
 
     private func lookup() async {
@@ -863,7 +1271,7 @@ private struct ApproveTvCodeSheet: View {
         do {
             deviceName = try await model.lookUpTvCode(codeInput)
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = CoreDiagnostics.redact(error.localizedDescription)
         }
         busy = false
     }
@@ -874,9 +1282,13 @@ private struct ApproveTvCodeSheet: View {
         do {
             try await model.answerTvCode(codeInput, approve: approve)
             model.pendingTvCode = nil
-            doneMessage = approve ? "Approved — the device will sign in within a few seconds." : "Sign-in request declined."
+            PolarHaptics.success()
+            doneMessage = approve
+                ? PolarL10n.string("apple_settings.tvSignInApprovedNotice", defaultValue: "Approved — the device will sign in within a few seconds.")
+                : PolarL10n.string("apple_settings.tvSignInDeclinedNotice", defaultValue: "Sign-in request declined.")
         } catch {
-            errorMessage = error.localizedDescription
+            PolarHaptics.error()
+            errorMessage = CoreDiagnostics.redact(error.localizedDescription)
         }
         busy = false
     }

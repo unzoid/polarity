@@ -3,6 +3,7 @@
  * TMDB's id is looked up for its IMDb id (with the user's TMDB key), AniList's opens the anime's page,
  * and MyAnimeList's is looked up on AniList first. What can't be opened comes back as words to show.
  */
+import { t } from "../i18n";
 import type { Route } from "../router";
 import type { DeepLink } from "./deepLink";
 
@@ -22,9 +23,9 @@ export async function titleRoute(link: TitleLink, lookups: TitleLookups): Promis
       try {
         imdb = await lookups.imdbForTmdb(link.type, link.id);
       } catch {
-        return "Polarity couldn't reach TMDB to find that title. Try again in a moment.";
+        return t("errors.tmdbUnreachable");
       }
-      return imdb ? { name: "detail", type: link.type, id: imdb } : "Polarity couldn't find that TMDB title. TMDB pages open in Polarity when a TMDB key is set (Settings → Services) and TMDB lists the title's IMDb page.";
+      return imdb ? { name: "detail", type: link.type, id: imdb } : t("errors.tmdbNotFound");
     }
     case "anime": {
       if (link.source === "anilist") return { name: "anime-detail", id: link.id };
@@ -32,9 +33,9 @@ export async function titleRoute(link: TitleLink, lookups: TitleLookups): Promis
       try {
         id = await lookups.anilistForMal(link.id);
       } catch {
-        return "Polarity couldn't reach AniList to find that anime. Try again in a moment.";
+        return t("errors.anilistUnreachable");
       }
-      return id ? { name: "anime-detail", id } : "AniList doesn't know that MyAnimeList anime, so Polarity can't open it.";
+      return id ? { name: "anime-detail", id } : t("errors.anilistMalUnknown");
     }
   }
 }

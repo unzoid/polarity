@@ -21,7 +21,7 @@
   border-radius: calc(var(--outer-r) - var(--outer-p));
   font-size: var(--fs-md);
   color: var(--text-2);
-  text-align: left;
+  text-align: start;
   outline: none;
   &:focus-visible { background: var(--fill-3); color: var(--text); }
 }

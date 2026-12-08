@@ -32,7 +32,7 @@ typedef struct mpv_node {
 } mpv_node;
 typedef struct mpv_node_list { int num; mpv_node *values; char **keys; } mpv_node_list;
 typedef struct mpv_byte_array { void *data; size_t size; } mpv_byte_array;
-enum { MPV_FORMAT_INT64 = 4, MPV_FORMAT_NODE_MAP = 8, MPV_FORMAT_BYTE_ARRAY = 9 };
+enum { MPV_FORMAT_FLAG = 3, MPV_FORMAT_INT64 = 4, MPV_FORMAT_NODE_MAP = 8, MPV_FORMAT_BYTE_ARRAY = 9 };
 
 static struct {
     mpv_handle *(*create)(void);
@@ -46,6 +46,9 @@ static struct {
     int (*render_render)(mpv_render_context *, mpv_render_param *);
     void (*render_report_swap)(mpv_render_context *);
     void (*render_free)(mpv_render_context *);
+    // Async stop/mute before async teardown; optional for compatibility.
+    int (*set_property_async)(mpv_handle *, uint64_t, const char *, int, void *);
+    int (*command_async)(mpv_handle *, uint64_t, const char **);
     // Autocrop's frames; optional, so an older libmpv still plays.
     mpv_handle *(*create_weak_client)(mpv_handle *, const char *);
     void (*destroy)(mpv_handle *);
@@ -72,12 +75,29 @@ static int load_libmpv(const char *path, char *err, size_t errlen) {
     SYM(render_report_swap, "mpv_render_context_report_swap")
     SYM(render_free, "mpv_render_context_free")
 #undef SYM
+    *(void **)&mpv.set_property_async = dlsym(h, "mpv_set_property_async");
+    *(void **)&mpv.command_async = dlsym(h, "mpv_command_async");
     *(void **)&mpv.create_weak_client = dlsym(h, "mpv_create_weak_client");
     *(void **)&mpv.destroy = dlsym(h, "mpv_destroy");
     *(void **)&mpv.command_ret = dlsym(h, "mpv_command_ret");
     *(void **)&mpv.free_node_contents = dlsym(h, "mpv_free_node_contents");
     libmpv = h;
     return 1;
+}
+
+/// Queue immediate mute, pause, and stop on `h` without blocking so an old libmpv
+/// undergoing async `terminate_destroy` never leaks audio over a replacement source.
+static void silence_and_stop(mpv_handle *h) {
+    if (!h) return;
+    if (mpv.set_property_async) {
+        int yes = 1;
+        mpv.set_property_async(h, 0, "mute", MPV_FORMAT_FLAG, &yes);
+        mpv.set_property_async(h, 0, "pause", MPV_FORMAT_FLAG, &yes);
+    }
+    if (mpv.command_async) {
+        const char *stop_args[] = { "stop", NULL };
+        mpv.command_async(h, 0, stop_args);
+    }
 }
 
 static void on_main(dispatch_block_t block) {

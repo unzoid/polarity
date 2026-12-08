@@ -1,4 +1,5 @@
 import "../../styles/player.css";
+import { t, useT } from "../../lib/i18n";
 import { isMac } from "../../lib/platform";
 import { OPEN_DYSLEXIC } from "../../lib/settings";
 import { ChevronLeft, ChevronRight, Minus, Plus, Reset } from "../icons";
@@ -14,7 +15,6 @@ import { dialogueOverrides, dialogueStyles, parseAssHeader, type DialogueLook } 
 export const DEFAULT_FONT = isMac ? "Helvetica Neue" : "Segoe UI Semibold";
 const EARLIER_DEFAULT_FONTS = ["Segoe UI Semibold", "Helvetica Neue"];
 export const FROM_SUBTITLES = "from-subtitles";
-const ON_OFF = [{ value: 0, label: "Off" }, { value: 1, label: "On" }];
 
 export const DEFAULT_SUBTITLE_STYLE: SubtitleStyle = {
   size: 100, raise: 0, color: "#FFFFFF", opacity: 100, outline: "thin", outlineColor: "#000000", background: 0, font: DEFAULT_FONT, fontFromSubtitles: true,
@@ -32,7 +32,7 @@ const OS_FONTS = isMac
   : ["Arial", "Calibri", "Verdana", "Tahoma", "Trebuchet MS", "Bahnschrift", "Georgia", "Cambria", "Times New Roman", "Consolas", "Comic Sans MS", "Impact"];
 
 export const FONTS = [
-  { value: FROM_SUBTITLES, label: "From the subtitles" },
+  { value: FROM_SUBTITLES, get label() { return t("player.subtitles.fromSubtitles"); } },
   { value: DEFAULT_FONT, label: isMac ? "Helvetica Neue" : "Segoe UI" },
   { value: OPEN_DYSLEXIC, label: "OpenDyslexic" },
   ...OS_FONTS.map((f) => ({ value: f, label: f })),
@@ -40,14 +40,28 @@ export const FONTS = [
 
 const fontVars = (font: string) => ({ "--sub-font": `"${font.replace(/["\\]/g, "")}"`, "--sub-weight": font === DEFAULT_FONT ? 600 : 400 });
 export const TEXT_COLORS = [
-  { value: "#FFFFFF", label: "White" }, { value: "#FFE45C", label: "Yellow" }, { value: "#6BE3FF", label: "Cyan" },
-  { value: "#7CF29A", label: "Green" }, { value: "#FF8AD8", label: "Pink" },
+  { value: "#FFFFFF", get label() { return t("player.subtitles.colorWhite"); } },
+  { value: "#FFE45C", get label() { return t("player.subtitles.colorYellow"); } },
+  { value: "#6BE3FF", get label() { return t("player.subtitles.colorCyan"); } },
+  { value: "#7CF29A", get label() { return t("player.subtitles.colorGreen"); } },
+  { value: "#FF8AD8", get label() { return t("player.subtitles.colorPink"); } },
 ];
-export const OUTLINE_COLORS = [{ value: "#000000", label: "Black" }, { value: "#4A4A4A", label: "Grey" }, { value: "#FFFFFF", label: "White" }];
+export const OUTLINE_COLORS = [
+  { value: "#000000", get label() { return t("player.subtitles.colorBlack"); } },
+  { value: "#4A4A4A", get label() { return t("player.subtitles.colorGrey"); } },
+  { value: "#FFFFFF", get label() { return t("player.subtitles.colorWhite"); } },
+];
 export const OUTLINES: { value: SubtitleStyle["outline"]; label: string }[] = [
-  { value: "none", label: "None" }, { value: "thin", label: "Thin" }, { value: "medium", label: "Medium" }, { value: "thick", label: "Thick" },
+  { value: "none", get label() { return t("common.none"); } },
+  { value: "thin", get label() { return t("player.subtitles.outlineThin"); } },
+  { value: "medium", get label() { return t("player.subtitles.outlineMedium"); } },
+  { value: "thick", get label() { return t("player.subtitles.outlineThick"); } },
 ];
-export const BACKGROUNDS = [{ value: 0, label: "None" }, { value: 40, label: "Light" }, { value: 75, label: "Dark" }];
+export const BACKGROUNDS = [
+  { value: 0, get label() { return t("common.none"); } },
+  { value: 40, get label() { return t("player.subtitles.backgroundLight"); } },
+  { value: 75, get label() { return t("player.subtitles.backgroundDark"); } },
+];
 const OUTLINE_PX: Record<SubtitleStyle["outline"], number> = { none: 0, thin: 1.6, medium: 2.6, thick: 3.8 };
 
 const alphaHex = (percent: number) => Math.round((Math.max(0, Math.min(100, percent)) / 100) * 255).toString(16).padStart(2, "0").toUpperCase();
@@ -131,52 +145,60 @@ export interface SubtitleControlsProps {
 export const fmtDelay = (v: number) => `${v > 0 ? "+" : ""}${v.toFixed(1)}s`;
 export const fmtPct = (v: number) => `${v}%`;
 
-export const SubtitleFontPicker = ({ style, onChange }: { style: SubtitleStyle; onChange: (p: Partial<SubtitleStyle>) => void }) => (
-  <Dropdown
-    label="Subtitle font"
-    value={keepsReleaseFont(style) ? FROM_SUBTITLES : style.font || DEFAULT_FONT}
-    options={FONTS}
-    onChange={(font) => onChange(font === FROM_SUBTITLES ? { font: DEFAULT_FONT, fontFromSubtitles: true } : { font, fontFromSubtitles: false })}
-  />
-);
+export function SubtitleFontPicker({ style, onChange }: { style: SubtitleStyle; onChange: (p: Partial<SubtitleStyle>) => void }) {
+  const tr = useT();
+  return (
+    <Dropdown
+      label={tr("player.subtitles.fontAria")}
+      value={keepsReleaseFont(style) ? FROM_SUBTITLES : style.font || DEFAULT_FONT}
+      options={FONTS}
+      onChange={(font) => onChange(font === FROM_SUBTITLES ? { font: DEFAULT_FONT, fontFromSubtitles: true } : { font, fontFromSubtitles: false })}
+    />
+  );
+}
 
-export const SubtitleResetButton = ({ className, disabled, onChange, onDelay }: { className: string; disabled: boolean; onChange: (p: Partial<SubtitleStyle>) => void; onDelay?: (s: number) => void }) => (
-  <button type="button" className={className} disabled={disabled} onClick={() => { onChange(DEFAULT_SUBTITLE_STYLE); onDelay?.(0); }}>
-    <Reset size={15} strokeWidth={2.25} /> Reset to default
-  </button>
-);
+export function SubtitleResetButton({ className, disabled, onChange, onDelay }: { className: string; disabled: boolean; onChange: (p: Partial<SubtitleStyle>) => void; onDelay?: (s: number) => void }) {
+  const tr = useT();
+  return (
+    <button type="button" className={className} disabled={disabled} onClick={() => { onChange(DEFAULT_SUBTITLE_STYLE); onDelay?.(0); }}>
+      <Reset size={15} strokeWidth={2.25} /> {tr("player.subtitles.resetDefault")}
+    </button>
+  );
+}
 
 export function SubtitleSettings(props: SubtitleControlsProps & { look?: "rows" | "studio" }) {
+  const tr = useT();
   const { style, onChange, delay, onDelay, onStepLine, second, canPosition, look = "rows" } = props;
   const isDefault = isDefaultStyle(style) && !delay;
   if (look === "studio") return <SubtitleStudio {...props} isDefault={isDefault} />;
+  const onOff = [{ value: 0, label: tr("common.off") }, { value: 1, label: tr("common.on") }];
   return (
     <div className="sub-settings">
       {canPosition && onDelay && delay !== undefined && (
-        <Setting label="Delay" caption={delay === 0 ? undefined : delay > 0 ? "Later" : "Earlier"}>
+        <Setting data-setting="subtitleDelay" label={tr("player.audio.delay")} caption={delay === 0 ? undefined : delay > 0 ? tr("player.timing.later") : tr("player.timing.earlier")}>
           <div className="sub-delay-row">
-            <Stepper value={delay} step={0.1} min={-30} max={30} format={fmtDelay} onChange={onDelay} label="Delay" />
-            {delay !== 0 && <button type="button" className="sub-delay-zero" onClick={() => onDelay(0)} aria-label="Reset subtitle delay">0s</button>}
+            <Stepper value={delay} step={0.1} min={-30} max={30} format={fmtDelay} onChange={onDelay} label={tr("player.audio.delay")} />
+            {delay !== 0 && <button type="button" className="sub-delay-zero" onClick={() => onDelay(0)} aria-label={tr("player.subtitles.resetDelayAria")}>0s</button>}
           </div>
         </Setting>
       )}
       {onStepLine && (
-        <Setting label="Match a line">
+        <Setting label={tr("player.subtitles.matchLine")}>
           <div className="source-chips">
-            <Chip variant="choice" onClick={() => onStepLine(-1)}>Previous Line</Chip>
-            <Chip variant="choice" onClick={() => onStepLine(1)}>Next Line</Chip>
+            <Chip variant="choice" onClick={() => onStepLine(-1)}>{tr("player.subtitles.previousLineTitle")}</Chip>
+            <Chip variant="choice" onClick={() => onStepLine(1)}>{tr("player.subtitles.nextLineTitle")}</Chip>
           </div>
         </Setting>
       )}
-      {second && <Setting label="Second subtitle"><Chips value={second.on ? 1 : 0} options={ON_OFF} onChange={(v) => second.onChange(v === 1)} /></Setting>}
-      <Setting label="Font"><SubtitleFontPicker style={style} onChange={onChange} /></Setting>
-      <Setting label="Size"><Stepper value={style.size} step={10} min={50} max={200} format={fmtPct} onChange={(size) => onChange({ size })} label="Size" /></Setting>
-      {canPosition && <Setting label="Position"><Stepper value={style.raise} step={2} min={0} max={40} format={(v) => (v === 0 ? "Default" : `+${v}%`)} onChange={(raise) => onChange({ raise })} label="Position" /></Setting>}
-      <Setting label="Color"><Swatches value={style.color} options={TEXT_COLORS} onChange={(color) => onChange({ color })} /></Setting>
-      <Setting label="Opacity"><Stepper value={style.opacity} step={10} min={20} max={100} format={fmtPct} onChange={(opacity) => onChange({ opacity })} label="Opacity" /></Setting>
-      <Setting label="Outline"><Chips value={style.outline} options={OUTLINES} onChange={(outline) => onChange({ outline })} /></Setting>
-      {style.outline !== "none" && <Setting label="Outline color"><Swatches value={style.outlineColor} options={OUTLINE_COLORS} onChange={(outlineColor) => onChange({ outlineColor })} /></Setting>}
-      <Setting label="Background"><Chips value={style.background} options={BACKGROUNDS} onChange={(background) => onChange({ background })} /></Setting>
+      {second && <Setting label={tr("player.subtitles.secondSubtitle")}><Chips value={second.on ? 1 : 0} options={onOff} onChange={(v) => second.onChange(v === 1)} /></Setting>}
+      <Setting data-setting="subtitleFont" label={tr("player.subtitles.font")}><SubtitleFontPicker style={style} onChange={onChange} /></Setting>
+      <Setting data-setting="subtitleSize" label={tr("player.subtitles.size")}><Stepper value={style.size} step={10} min={50} max={200} format={fmtPct} onChange={(size) => onChange({ size })} label={tr("player.subtitles.size")} /></Setting>
+      {canPosition && <Setting data-setting="subtitlePosition" label={tr("player.subtitles.position")}><Stepper value={style.raise} step={2} min={0} max={40} format={(v) => (v === 0 ? tr("common.default") : `+${v}%`)} onChange={(raise) => onChange({ raise })} label={tr("player.subtitles.position")} /></Setting>}
+      <Setting data-setting="subtitleColor" label={tr("player.subtitles.color")}><Swatches value={style.color} options={TEXT_COLORS} onChange={(color) => onChange({ color })} /></Setting>
+      <Setting data-setting="subtitleOpacity" label={tr("player.subtitles.opacity")}><Stepper value={style.opacity} step={10} min={20} max={100} format={fmtPct} onChange={(opacity) => onChange({ opacity })} label={tr("player.subtitles.opacity")} /></Setting>
+      <Setting data-setting="subtitleOutline" label={tr("player.subtitles.outline")}><Chips value={style.outline} options={OUTLINES} onChange={(outline) => onChange({ outline })} /></Setting>
+      {style.outline !== "none" && <Setting label={tr("player.subtitles.outlineColor")}><Swatches value={style.outlineColor} options={OUTLINE_COLORS} onChange={(outlineColor) => onChange({ outlineColor })} /></Setting>}
+      <Setting data-setting="subtitleBackground" label={tr("player.subtitles.background")}><Chips value={style.background} options={BACKGROUNDS} onChange={(background) => onChange({ background })} /></Setting>
       <SubtitleResetButton className="sub-reset" disabled={isDefault} onChange={onChange} onDelay={onDelay} />
     </div>
   );
@@ -198,61 +220,63 @@ function StudioTiles<T extends string | number>({ label, value, options, onSelec
 }
 
 function SubtitleStudio({ style: saved, onChange, delay, onDelay, onStepLine, second, canPosition, isDefault }: SubtitleControlsProps & { isDefault: boolean }) {
+  const tr = useT();
   const style = complete(saved);
   const sample = { ...fontVars(style.font), "--sample-color": hexToRgb(style.color, style.opacity), "--sample-edge": hexToRgb(style.outlineColor, style.opacity) } as CSSProperties;
   const timing = canPosition && onDelay && delay !== undefined;
   return (
     <div className="sub-settings sub-studio" style={sample}>
       {(timing || onStepLine || second) && (
-        <section className="sub-group" aria-label="Timing">
-          <h3 className="sub-group-title">Timing</h3>
+        <section className="sub-group" aria-label={tr("player.subtitles.timing")}>
+          <h3 className="sub-group-title">{tr("player.subtitles.timing")}</h3>
           {timing && (
             <div className="sub-line">
-              <span className="sub-line-label">Delay<span className="sub-line-hint">{delay === 0 ? "In sync" : delay > 0 ? "Later" : "Earlier"}</span></span>
-              <Stepper value={delay} step={0.1} min={-30} max={30} format={fmtDelay} onChange={onDelay} label="Delay" />
+              <span className="sub-line-label">{tr("player.audio.delay")}<span className="sub-line-hint">{delay === 0 ? tr("player.timing.inSync") : delay > 0 ? tr("player.timing.later") : tr("player.timing.earlier")}</span></span>
+              <Stepper value={delay} step={0.1} min={-30} max={30} format={fmtDelay} onChange={onDelay} label={tr("player.audio.delay")} />
             </div>
           )}
           {onStepLine && (
-            <div className="sub-split" role="group" aria-label="Match a line" title="Show the line you just heard now">
-              <button type="button" onClick={() => onStepLine(-1)}><ChevronLeft size={16} strokeWidth={2.4} /> Previous line</button>
-              <button type="button" onClick={() => onStepLine(1)}>Next line <ChevronRight size={16} strokeWidth={2.4} /></button>
+            <div className="sub-split" role="group" aria-label={tr("player.subtitles.matchLine")} title={tr("player.subtitles.matchLineTitle")}>
+              <button type="button" onClick={() => onStepLine(-1)}><ChevronLeft size={16} strokeWidth={2.4} /> {tr("player.subtitles.previousLine")}</button>
+              <button type="button" onClick={() => onStepLine(1)}>{tr("player.subtitles.nextLine")} <ChevronRight size={16} strokeWidth={2.4} /></button>
             </div>
           )}
-          {second && <label className="sub-line sub-toggle"><span className="sub-line-label">Second subtitle</span><Switch checked={second.on} onChange={second.onChange} /></label>}
+          {second && <label className="sub-line sub-toggle"><span className="sub-line-label">{tr("player.subtitles.secondSubtitle")}</span><Switch checked={second.on} onChange={second.onChange} /></label>}
         </section>
       )}
-      <section className="sub-group" aria-label="Text">
-        <h3 className="sub-group-title">Text</h3>
-        <div className="sub-line"><span className="sub-line-label">Font</span><SubtitleFontPicker style={saved} onChange={onChange} /></div>
+      <section className="sub-group" aria-label={tr("player.subtitles.text")}>
+        <h3 className="sub-group-title">{tr("player.subtitles.text")}</h3>
+        <div className="sub-line"><span className="sub-line-label">{tr("player.subtitles.font")}</span><SubtitleFontPicker style={saved} onChange={onChange} /></div>
         <div className="sub-dials" data-count={canPosition ? 3 : 2}>
-          <div className="sub-dial"><span className="sub-dial-label">Size</span><Stepper value={style.size} step={10} min={50} max={200} format={fmtPct} onChange={(size) => onChange({ size })} label="Size" /></div>
-          {canPosition && <div className="sub-dial"><span className="sub-dial-label">Lift</span><Stepper value={style.raise} step={2} min={0} max={40} format={(v) => (v === 0 ? "0" : `+${v}%`)} onChange={(raise) => onChange({ raise })} label="Position" /></div>}
-          <div className="sub-dial"><span className="sub-dial-label">Opacity</span><Stepper value={style.opacity} step={10} min={20} max={100} format={fmtPct} onChange={(opacity) => onChange({ opacity })} label="Opacity" /></div>
+          <div className="sub-dial"><span className="sub-dial-label">{tr("player.subtitles.size")}</span><Stepper value={style.size} step={10} min={50} max={200} format={fmtPct} onChange={(size) => onChange({ size })} label={tr("player.subtitles.size")} /></div>
+          {canPosition && <div className="sub-dial"><span className="sub-dial-label">{tr("player.subtitles.lift")}</span><Stepper value={style.raise} step={2} min={0} max={40} format={(v) => (v === 0 ? "0" : `+${v}%`)} onChange={(raise) => onChange({ raise })} label={tr("player.subtitles.position")} /></div>}
+          <div className="sub-dial"><span className="sub-dial-label">{tr("player.subtitles.opacity")}</span><Stepper value={style.opacity} step={10} min={20} max={100} format={fmtPct} onChange={(opacity) => onChange({ opacity })} label={tr("player.subtitles.opacity")} /></div>
         </div>
-        <div className="sub-line"><span className="sub-line-label">Color</span><Swatches value={style.color} options={TEXT_COLORS} onChange={(color) => onChange({ color })} /></div>
+        <div className="sub-line"><span className="sub-line-label">{tr("player.subtitles.color")}</span><Swatches value={style.color} options={TEXT_COLORS} onChange={(color) => onChange({ color })} /></div>
       </section>
-      <section className="sub-group" aria-label="Edge">
+      <section className="sub-group" aria-label={tr("player.subtitles.edge")}>
         <div className="sub-group-head">
-          <h3 className="sub-group-title">Outline</h3>
+          <h3 className="sub-group-title">{tr("player.subtitles.outline")}</h3>
           {style.outline !== "none" && <Swatches value={style.outlineColor} options={OUTLINE_COLORS} onChange={(outlineColor) => onChange({ outlineColor })} />}
         </div>
-        <StudioTiles label="Outline" value={style.outline} options={OUTLINES} onSelect={(outline) => onChange({ outline })} sampleStyle={(v) => ({ "--sample-stroke": `${OUTLINE_PX[v] * 1.4}px` } as CSSProperties)} />
-        <h3 className="sub-group-title">Background</h3>
-        <StudioTiles label="Background" value={style.background} options={BACKGROUNDS} onSelect={(background) => onChange({ background })} box={(v) => v > 0} sampleStyle={(v) => ({ "--sample-stroke": `${OUTLINE_PX[style.outline] * 1.4}px`, "--sample-box": `rgb(0 0 0 / ${v / 100})` } as CSSProperties)} />
+        <StudioTiles label={tr("player.subtitles.outline")} value={style.outline} options={OUTLINES} onSelect={(outline) => onChange({ outline })} sampleStyle={(v) => ({ "--sample-stroke": `${OUTLINE_PX[v] * 1.4}px` } as CSSProperties)} />
+        <h3 className="sub-group-title">{tr("player.subtitles.background")}</h3>
+        <StudioTiles label={tr("player.subtitles.background")} value={style.background} options={BACKGROUNDS} onSelect={(background) => onChange({ background })} box={(v) => v > 0} sampleStyle={(v) => ({ "--sample-stroke": `${OUTLINE_PX[style.outline] * 1.4}px`, "--sample-box": `rgb(0 0 0 / ${v / 100})` } as CSSProperties)} />
       </section>
       <SubtitleResetButton className="sub-reset" disabled={isDefault} onChange={onChange} onDelay={onDelay} />
     </div>
   );
 }
 
-export const Setting = ({ label, caption, children }: { label: string; caption?: string; children: ReactNode }) => (
-  <div className="sub-setting">
+export const Setting = ({ label, caption, "data-setting": dataSetting, children }: { label: string; caption?: string; "data-setting"?: string; children: ReactNode }) => (
+  <div className="sub-setting" data-setting={dataSetting}>
     <span className="sub-setting-text"><span className="sub-setting-label">{label}</span>{caption && <span className="sub-setting-caption">{caption}</span>}</span>
     {children}
   </div>
 );
 
 export function Stepper({ value, step, min, max, format, onChange, label }: { value: number; step: number; min: number; max: number; format: (v: number) => string; onChange: (v: number) => void; label: string }) {
+  const tr = useT();
   const clamp = (v: number) => Math.round(Math.max(min, Math.min(max, v)) * 100) / 100;
   const latest = useRef({ value, onChange });
   latest.current = { value, onChange };
@@ -292,10 +316,10 @@ export function Stepper({ value, step, min, max, format, onChange, label }: { va
       }, 75);
     }, 350);
   };
-  const btn = (dir: -1 | 1, disabled: boolean, prefix: string, icon: ReactNode) => (
+  const btn = (dir: -1 | 1, disabled: boolean, ariaLabel: string, icon: ReactNode) => (
     <button
       type="button"
-      aria-label={`${prefix} ${label.toLowerCase()}`}
+      aria-label={ariaLabel}
       disabled={disabled}
       onPointerDown={(e) => e.button === 0 && !disabled && startHold(dir)}
       onPointerUp={() => stopHold(false)}
@@ -314,14 +338,15 @@ export function Stepper({ value, step, min, max, format, onChange, label }: { va
   );
   return (
     <div className="sub-stepper" role="group" aria-label={label}>
-      {btn(-1, value <= min, "Less", <Minus size={16} strokeWidth={2.5} />)}
+      {btn(-1, value <= min, tr("player.stepper.lessAria", { label: label.toLowerCase() }), <Minus size={16} strokeWidth={2.5} />)}
       <span className="sub-stepper-value tabular" aria-live="polite">{format(value)}</span>
-      {btn(1, value >= max, "More", <Plus size={16} strokeWidth={2.5} />)}
+      {btn(1, value >= max, tr("player.stepper.moreAria", { label: label.toLowerCase() }), <Plus size={16} strokeWidth={2.5} />)}
     </div>
   );
 }
 
 export function Swatches({ value, options, onChange, label }: { value: string; options: { value: string; label: string }[]; onChange: (v: string) => void; label?: string }) {
+  const tr = useT();
   const isCustom = !options.some((o) => o.value.toUpperCase() === value.toUpperCase());
   const [draft, setDraft] = useState<string | null>(null);
   const timer = useRef<number>(undefined);
@@ -351,10 +376,10 @@ export function Swatches({ value, options, onChange, label }: { value: string; o
           }}
         />
       ))}
-      <label className="sub-swatch sub-swatch-custom" data-custom={shownCustom} title="Custom color" style={shownCustom ? ({ "--swatch": shown } as CSSProperties) : undefined}>
+      <label className="sub-swatch sub-swatch-custom" data-custom={shownCustom} title={tr("player.subtitles.customColor")} style={shownCustom ? ({ "--swatch": shown } as CSSProperties) : undefined}>
         <input
           type="color"
-          aria-label="Custom color"
+          aria-label={tr("player.subtitles.customColor")}
           value={draft ? draft.toLowerCase() : isCustom ? value.toLowerCase() : "#ff7a59"}
           onChange={(e) => {
             const next = e.target.value.toUpperCase();
@@ -374,7 +399,6 @@ export const Chips = <T extends string | number>({ value, options, onChange }: {
   </div>
 );
 
-const SAMPLE = "This is how your subtitles will look.";
 const MPV_READ: [keyof MpvSubOptions, string][] = [
   ["fontSize", "sub-font-size"], ["marginX", "sub-margin-x"], ["marginY", "sub-margin-y"],
   ["scaleByWindow", "sub-scale-by-window"], ["scaleWithWindow", "sub-scale-with-window"], ["useMargins", "sub-use-margins"],
@@ -397,6 +421,7 @@ function measureExtent(spec: string): number {
 }
 
 export function SubtitlePreview({ style: saved, media }: { style: SubtitleStyle; media: MediaLike | null }) {
+  const tr = useT();
   const style = complete(saved);
   const mpv = isMpv(media) ? media : null;
   const [line, setLine] = useState("");
@@ -458,5 +483,5 @@ export function SubtitlePreview({ style: saved, media }: { style: SubtitleStyle;
     "--sub-stroke": `${box.stroke}px`, "--sub-text-shadow": box.shadow, "--sub-bottom": `${box.bottom}px`, "--sub-side": `${box.side}px`, "--sub-pad": `${box.pad}px`,
     ...fontVars(font),
   } as CSSProperties;
-  return <div className="sub-preview" style={vars} data-engine={mpv ? "mpv" : "built-in"} aria-hidden><p className="sub-preview-line"><span className="sub-preview-text">{line || SAMPLE}</span></p></div>;
+  return <div className="sub-preview" style={vars} data-engine={mpv ? "mpv" : "built-in"} aria-hidden><p className="sub-preview-line"><span className="sub-preview-text">{line || tr("player.subtitles.sampleText")}</span></p></div>;
 }

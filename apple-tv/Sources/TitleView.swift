@@ -97,7 +97,7 @@ struct TitleView: View {
                         library.toggleSaved(card: title.card)
                     } label: {
                         Label(
-                            saved ? "In Library" : "Add to Library",
+                            saved ? L10n.Detail.inLibrary : L10n.Detail.addToLibrary,
                             systemImage: saved ? "bookmark.fill" : "bookmark"
                         )
                     }
@@ -138,11 +138,26 @@ struct TitleView: View {
         if !title.director.isEmpty || !title.cast.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 if !title.director.isEmpty {
-                    let role = kind == "series" ? "Created by" : "Director"
-                    Text("\(role): \(title.director.prefix(2).joined(separator: ", "))")
+                    let role = kind == "series"
+                        ? PolarL10n.string("apple_player.tvCreatedBy", defaultValue: "Created by")
+                        : PolarL10n.string("apple_player.tvDirector", defaultValue: "Director")
+                    Text(
+                        PolarL10n.format(
+                            "apple_player.tvCreditsLine",
+                            defaultValue: "%1$@: %2$@",
+                            role,
+                            title.director.prefix(2).joined(separator: ", ")
+                        )
+                    )
                 }
                 if !title.cast.isEmpty {
-                    Text("Starring: \(title.cast.prefix(4).joined(separator: ", "))")
+                    Text(
+                        PolarL10n.format(
+                            "apple_player.tvStarringLine",
+                            defaultValue: "Starring: %1$@",
+                            title.cast.prefix(4).joined(separator: ", ")
+                        )
+                    )
                 }
             }
             .font(.callout)
@@ -190,7 +205,11 @@ struct TitleView: View {
         do {
             title = try await client.meta(kind: card.kind, id: card.id)
         } catch {
-            problem = "This title's details couldn't be loaded: \(error.localizedDescription)"
+            problem = PolarL10n.format(
+                "apple_player.tvTitleLoadFailed",
+                defaultValue: "This title's details couldn't be loaded: %1$@",
+                error.localizedDescription
+            )
         }
         reloadProgress()
     }
@@ -233,7 +252,12 @@ func upNextTarget(in title: Title, progress: [String: Resume]) -> SeriesTarget? 
     if let latestAny, !isWatched(latestAny), latestAny.position > 0,
        let current = title.episodes.first(where: { $0.id == latestAny.videoId }) {
         let playing = Playing(card: title.card, videoId: current.id, episode: current, resumeAt: latestAny.position)
-        return SeriesTarget(episode: current, playing: playing, label: "Resume S\(current.season) E\(current.episode)")
+        let epCode = L10n.Media.seasonEpisode(season: Int(current.season), episode: Int(current.episode))
+        return SeriesTarget(
+            episode: current,
+            playing: playing,
+            label: PolarL10n.format("apple_player.tvResumeEpisode", defaultValue: "Resume %1$@", epCode)
+        )
     }
 
     if let latest = latestRegular ?? latestAny,
@@ -241,21 +265,25 @@ func upNextTarget(in title: Title, progress: [String: Resume]) -> SeriesTarget? 
         let after = candidates[(idx + 1)...].first { !isWatched(progress[$0.id]) && isEpisodeReleased($0) }
         if let next = after ?? candidates.first(where: { !isWatched(progress[$0.id]) && isEpisodeReleased($0) }) {
             let start = resumeAt(progress[next.id])
-            let verb = start > 0 ? "Resume" : "Play"
             let playing = Playing(card: title.card, videoId: next.id, episode: next, resumeAt: start)
-            return SeriesTarget(episode: next, playing: playing, label: "\(verb) S\(next.season) E\(next.episode)")
+            let epCode = L10n.Media.seasonEpisode(season: Int(next.season), episode: Int(next.episode))
+            let label = start > 0
+                ? PolarL10n.format("apple_player.tvResumeEpisode", defaultValue: "Resume %1$@", epCode)
+                : PolarL10n.format("apple_player.tvPlayEpisode", defaultValue: "Play %1$@", epCode)
+            return SeriesTarget(episode: next, playing: playing, label: label)
         }
     }
 
     guard let first = candidates.first(where: isEpisodeReleased) ?? candidates.first else { return nil }
     let start = resumeAt(progress[first.id])
+    let epCode = L10n.Media.seasonEpisode(season: Int(first.season), episode: Int(first.episode))
     let label: String
     if start > 0 {
-        label = "Resume S\(first.season) E\(first.episode)"
+        label = PolarL10n.format("apple_player.tvResumeEpisode", defaultValue: "Resume %1$@", epCode)
     } else if first.season == 1, first.episode == 1, latestAny == nil {
-        label = "Play First Episode"
+        label = PolarL10n.string("apple_player.tvPlayFirstEpisode", defaultValue: "Play First Episode")
     } else {
-        label = "Play S\(first.season) E\(first.episode)"
+        label = PolarL10n.format("apple_player.tvPlayEpisode", defaultValue: "Play %1$@", epCode)
     }
     return SeriesTarget(
         episode: first,
@@ -288,7 +316,7 @@ func resumeAt(_ resume: Resume?) -> Double {
 }
 
 func resumeLabel(for resume: Resume?) -> String {
-    resumeAt(resume) > 0 ? "Resume" : "Play"
+    resumeAt(resume) > 0 ? L10n.Detail.resume : L10n.Detail.play
 }
 
 @MainActor
@@ -331,7 +359,7 @@ private func isEpisodeReleased(_ episode: Episode) -> Bool {
 private func formattedRelease(_ raw: String?) -> String? {
     guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
     if let date = ReleaseDateParser.parse(raw) {
-        return date.formatted(date: .abbreviated, time: .omitted)
+        return PolarL10n.shared.formatShortDate(date)
     }
     return raw
 }
@@ -346,7 +374,7 @@ struct SeasonPicker: View {
         ScrollView(.horizontal) {
             HStack(spacing: 20) {
                 ForEach(seasons, id: \.self) { (s: UInt32) in
-                    Button(s == 0 ? "Specials" : "Season \(s)") { choose(s) }
+                    Button(s == 0 ? L10n.Media.specials : L10n.Media.seasonNumber(season: Int(s))) { choose(s) }
                         .buttonStyle(.bordered)
                         .tint(s == shown ? Color.accentColor : nil)
                 }
@@ -370,7 +398,9 @@ struct EpisodeRow: View {
                 .frame(width: 320, height: 180)
                 .overlay(alignment: .bottom) {
                     if let resume, resume.duration > 0, resume.position > 0, !watched {
-                        ProgressView(value: min(resume.position / resume.duration, 1)).padding(12)
+                        ProgressView(value: min(resume.position / resume.duration, 1))
+                            .environment(\.layoutDirection, .leftToRight)
+                            .padding(12)
                     }
                 }
                 .overlay(alignment: .topTrailing) {
@@ -381,7 +411,7 @@ struct EpisodeRow: View {
                             .padding(6)
                             .background(Circle().fill(.black.opacity(0.6)))
                             .padding(10)
-                            .accessibilityLabel("Watched")
+                            .accessibilityLabel(PolarL10n.string("apple_player.watched", defaultValue: "Watched"))
                     }
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))

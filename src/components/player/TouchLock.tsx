@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useT } from "../../lib/i18n";
 import { useDismiss } from "../../lib/ui/dismiss";
 import { Unlock } from "../icons";
 import { Button } from "../ui/Button";
@@ -19,6 +20,7 @@ export function useTouchLock(available: boolean) {
 const swallow = (e: React.SyntheticEvent) => e.stopPropagation();
 
 export function TouchLockLayer({ onUnlock }: { onUnlock: () => void }) {
+  const t = useT();
   const [chip, setChip] = useState(false);
   const timer = useRef<number>(undefined);
   const show = useCallback(() => {
@@ -32,7 +34,7 @@ export function TouchLockLayer({ onUnlock }: { onUnlock: () => void }) {
   return (
     <div
       className="player-lock"
-      aria-label="Screen locked"
+      aria-label={t("player.touchLock.screenLockedAria")}
       role="group"
       onPointerDown={swallow} onPointerMove={swallow} onPointerUp={swallow} onDoubleClick={swallow} onWheel={swallow}
       onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); }}
@@ -40,7 +42,7 @@ export function TouchLockLayer({ onUnlock }: { onUnlock: () => void }) {
     >
       {chip && (
         <Button variant="glass" size="sm" className="player-lock-chip" onClick={(e: React.MouseEvent) => { e.stopPropagation(); onUnlock(); }}>
-          <Unlock size={18} aria-hidden /> Unlock
+          <Unlock size={18} aria-hidden /> {t("profile.lock.unlock")}
         </Button>
       )}
     </div>

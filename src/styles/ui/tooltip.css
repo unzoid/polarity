@@ -50,3 +50,4 @@
   :root:not([data-reduce-motion="off"]) .ui-tip { transform: none !important; }
 }
 :root[data-tv="true"] .ui-tip { display: none !important; }
+:root[dir="rtl"] :is(.ui-tip, .ui-tip-key) { letter-spacing: 0; }

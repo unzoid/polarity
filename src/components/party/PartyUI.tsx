@@ -1,5 +1,6 @@
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { t, useT, type TranslateFn } from "../../lib/i18n";
 import {
   admit,
   behind,
@@ -15,6 +16,7 @@ import {
   useParty,
   watchLink,
   type Member,
+  type MemberStatus,
   type PartyState,
 } from "../../lib/party";
 import { ease, usePresence } from "../../lib/ui";
@@ -30,23 +32,22 @@ import { Tip } from "../ui/Tooltip";
 type Me = Pick<Member, "name" | "avatar">;
 
 export function PartyStart({ onStart, me, link }: { onStart?: () => void; me: Me; link?: ReactNode }) {
+  const tr = useT();
   return (
     <div className="party-pane party-start-pane">
       <div className="party-start-head">
         <span className="party-start-mark" aria-hidden><WatchParty size={24} /></span>
-        <h3 className="party-start-title">Watch Party</h3>
+        <h3 className="party-start-title">{tr("social.watchParty")}</h3>
         <p className="party-lede">
-          {onStart
-            ? "Everyone plays from their own sources. Pausing, seeking and changing episodes happen for the whole room."
-            : "This file is on your device, so a party can't follow it: everyone would need the same file on theirs."}
+          {onStart ? tr("social.party.startLede") : tr("social.party.localFileLede")}
         </p>
       </div>
-      {onStart && <Button variant="primary" className="party-start" onClick={onStart}>Start a Watch Party</Button>}
-      <div className="party-or" aria-hidden><span>or join with a code</span></div>
+      {onStart && <Button variant="primary" className="party-start" onClick={onStart}>{tr("social.party.startButton")}</Button>}
+      <div className="party-or" aria-hidden><span>{tr("social.party.orJoinWithCode")}</span></div>
       <JoinForm me={me} slots />
       {link && (
         <>
-          <div className="party-or" aria-hidden><span>or watch a link</span></div>
+          <div className="party-or" aria-hidden><span>{tr("social.party.orWatchLink")}</span></div>
           {link}
         </>
       )}
@@ -82,33 +83,35 @@ export function LinkForm({ me, onDone }: { me: Me; onDone?: () => void }) {
 }
 
 export function PartyInvite({ party, leave = true, autoFocus }: { party: PartyState; leave?: boolean; autoFocus?: boolean }) {
+  const tr = useT();
   const { copied, copy } = useInviteCopy(party);
   return (
     <div className="party-pane party-swap">
-      <span className="party-kicker">Party code</span>
+      <span className="party-kicker">{tr("social.party.codeLabel")}</span>
       <PartyCode party={party} />
-      {(roomTrouble(party) ?? leave) && <p className="party-lede">{roomTrouble(party) ?? "Friends join from their profile menu with this code."}</p>}
+      {(roomTrouble(party) ?? leave) && <p className="party-lede">{roomTrouble(party) ?? tr("social.party.codeHint")}</p>}
       <div className="party-buttons">
         <Button variant={leave ? "primary" : "glass"} className="party-copy" onClick={copy} data-copied={copied} autoFocus={autoFocus}>
-          <span className="party-copy-label" data-shown={!copied}>Copy Invite</span>
-          <span className="party-copy-label" data-shown={copied} aria-hidden={!copied}><Check size={16} /> Copied</span>
+          <span className="party-copy-label" data-shown={!copied}>{tr("social.party.copyInvite")}</span>
+          <span className="party-copy-label" data-shown={copied} aria-hidden={!copied}><Check size={16} /> {tr("common.copied")}</span>
         </Button>
-        {leave && <Button variant="glass" onClick={leaveParty}>Leave Party</Button>}
+        {leave && <Button variant="glass" onClick={leaveParty}>{tr("social.party.leaveParty")}</Button>}
       </div>
     </div>
   );
 }
 
 export function PartyCodeChip({ party }: { party: PartyState }) {
+  const tr = useT();
   const { copied, copy } = useInviteCopy(party);
   const trouble = roomTrouble(party);
   return (
     <div className="party-pane">
-      <span className="party-kicker">Party code</span>
+      <span className="party-kicker">{tr("social.party.codeLabel")}</span>
       <div className="party-code-chip">
         <PartyCode party={party} />
-        <Tip content={copied ? "Copied" : "Copy invite"} closeOnPress={false} side="top">
-          <button type="button" className="party-code-copy" aria-label={copied ? "Copied" : "Copy invite"} onClick={copy}>
+        <Tip content={copied ? tr("common.copied") : tr("social.party.copyInviteLower")} closeOnPress={false} side="top">
+          <button type="button" className="party-code-copy" aria-label={copied ? tr("common.copied") : tr("social.party.copyInviteLower")} onClick={copy}>
             <SwapIcon state={copied ? "copied" : "copy"}>{copied ? <Check size={16} /> : <Copy size={16} />}</SwapIcon>
           </button>
         </Tip>
@@ -118,22 +121,28 @@ export function PartyCodeChip({ party }: { party: PartyState }) {
   );
 }
 
-const PartyCode = ({ party }: { party: PartyState }) => (
-  <div className="party-code tabular" aria-label={`Party code ${party.code.split("").join(" ")}`}>
-    {party.code.split("").map((c, i) => <span key={i}>{c}</span>)}
-  </div>
-);
+function PartyCode({ party }: { party: PartyState }) {
+  const tr = useT();
+  return (
+    <div className="party-code tabular" aria-label={tr("social.party.codeAria", { code: party.code.split("").join(" ") })}>
+      {party.code.split("").map((c, i) => <span key={i}>{c}</span>)}
+    </div>
+  );
+}
 
 export const roomTrouble = (party: PartyState) =>
-  party.error ?? (party.status === "error" ? "Connection lost. Reconnecting…" : party.status === "connecting" ? "Opening the room…" : null);
+  party.error ?? (party.status === "error" ? t("social.party.connectionLost") : party.status === "connecting" ? t("social.party.openingRoom") : null);
 
 export function useInviteCopy(party: PartyState) {
+  const tr = useT();
   const [copied, setCopied] = useState(false);
   const timer = useRef<number>(undefined);
   useEffect(() => () => window.clearTimeout(timer.current), []);
   const label = party.playback?.media.label?.trim();
   const deepLink = `polarity://party/${party.code}`;
-  const invite = label ? `Watch ${label} with me on Polarity · ${deepLink} (Party code: ${party.code})` : `Watch with me on Polarity · ${deepLink} (Party code: ${party.code})`;
+  const invite = label
+    ? tr("social.party.inviteMessageWithTitle", { code: party.code, link: deepLink, title: label })
+    : tr("social.party.inviteMessage", { code: party.code, link: deepLink });
   const copy = () =>
     void navigator.clipboard.writeText(invite).then(() => {
       setCopied(true);
@@ -143,29 +152,43 @@ export function useInviteCopy(party: PartyState) {
   return { invite, copied, copy };
 }
 
-function memberDetail(party: PartyState, m: Member) {
+function memberStatusLabel(status: MemberStatus, tr: TranslateFn): string {
+  switch (status) {
+    case "Disconnected": return tr("social.party.statusDisconnected");
+    case "Reconnecting": return tr("social.party.statusReconnecting");
+    case "Away": return tr("social.party.statusAway");
+    case "Loading": return tr("social.party.statusLoading");
+    case "Buffering": return tr("social.party.statusBuffering");
+    case "Paused": return tr("social.party.statusPaused");
+    case "Watching": return tr("social.party.statusWatching");
+  }
+}
+
+function memberDetail(party: PartyState, m: Member, tr: TranslateFn) {
   const status = memberStatus(m, party.playback);
+  const statusText = memberStatusLabel(status, tr);
   const late = m.id !== party.me && (status === "Watching" || status === "Buffering") ? behind(m.id) : undefined;
-  const text = late ? `${status} · ${Math.round(late)} s behind` : status;
-  return m.id === party.hostId ? `Host · ${text}` : text;
+  const text = late ? tr("social.party.statusBehind", { seconds: Math.round(late), status: statusText }) : statusText;
+  return m.id === party.hostId ? tr("social.party.hostStatus", { status: text }) : text;
 }
 
 export function PartyMembers({ party }: { party: PartyState }) {
+  const tr = useT();
   const host = party.hostId === party.me;
   return (
     <>
       {host && party.knockers.length > 0 && (
-        <ul className="party-members party-knockers" aria-label="Waiting to join">
+        <ul className="party-members party-knockers" aria-label={tr("social.party.waitingToJoinAria")}>
           {party.knockers.map((m) => (
             <li key={m.id} className="party-member">
               <Avatar id={m.avatar} />
               <span className="party-member-text">
                 <span className="party-member-name">{m.name}</span>
-                <span className="party-member-detail">Wants to join</span>
+                <span className="party-member-detail">{tr("social.party.wantsToJoin")}</span>
               </span>
               <span className="party-member-actions">
-                <Button variant="primary" className="party-mini" onClick={() => admit(m.id)}>Let In</Button>
-                <Button variant="glass" className="party-mini" onClick={() => deny(m.id)} aria-label={`Don't let ${m.name} in`}>Decline</Button>
+                <Button variant="primary" className="party-mini" onClick={() => admit(m.id)}>{tr("social.party.letIn")}</Button>
+                <Button variant="glass" className="party-mini" onClick={() => deny(m.id)} aria-label={tr("social.party.denyAria", { name: m.name })}>{tr("social.friends.decline")}</Button>
               </span>
             </li>
           ))}
@@ -187,17 +210,17 @@ export function PartyMembers({ party }: { party: PartyState }) {
               <span className="party-member-text">
                 <span className="party-member-name">
                   {m.name}
-                  {m.id === party.me && <span className="muted"> (You)</span>}
+                  {m.id === party.me && <span className="muted"> {tr("social.party.youTag")}</span>}
                 </span>
-                <span className="party-member-detail" data-lost={m.lost || undefined}>{memberDetail(party, m)}</span>
+                <span className="party-member-detail" data-lost={m.lost || undefined}>{memberDetail(party, m, tr)}</span>
               </span>
-              {(m.waiting || m.buffering) && !m.away && !m.lost && <Spinner size={16} label={memberStatus(m, party.playback)} />}
+              {(m.waiting || m.buffering) && !m.away && !m.lost && <Spinner size={16} label={memberStatusLabel(memberStatus(m, party.playback), tr)} />}
               {host && m.id !== party.me && (
                 <MenuRoot>
-                  <MenuTrigger className={iconButtonClass("plain", "party-member-more")} aria-label={`${m.name}: host actions`}><More size={20} /></MenuTrigger>
+                  <MenuTrigger className={iconButtonClass("plain", "party-member-more")} aria-label={tr("social.party.hostActionsAria", { name: m.name })}><More size={20} /></MenuTrigger>
                   <MenuPopup align="end" aria-label={m.name}>
-                    {!m.lost && <MenuItem icon={<Star size={16} />} onClick={() => makeHost(m.id)}>Make Host</MenuItem>}
-                    <MenuItem icon={<Minus size={16} />} onClick={() => kick(m.id)}>Remove from Party</MenuItem>
+                    {!m.lost && <MenuItem icon={<Star size={16} />} onClick={() => makeHost(m.id)}>{tr("social.party.makeHost")}</MenuItem>}
+                    <MenuItem icon={<Minus size={16} />} onClick={() => kick(m.id)}>{tr("social.party.removeFromParty")}</MenuItem>
                   </MenuPopup>
                 </MenuRoot>
               )}
@@ -215,7 +238,7 @@ export function useJoinParty(me: Me, onJoined?: () => void) {
   const [error, setError] = useState<string | null>(null);
   const submit = (value = code) => {
     if (busy) return;
-    if (value.length < CODE_LENGTH) return setError("Party codes are 6 letters and numbers.");
+    if (value.length < CODE_LENGTH) return setError(t("social.party.invalidCode"));
     setBusy(true);
     setError(null);
     joinParty(value, me).then(
@@ -233,9 +256,10 @@ export function useJoinParty(me: Me, onJoined?: () => void) {
 }
 
 export function KnockNote() {
+  const tr = useT();
   const party = useParty();
   const waiting = !!party?.knocking && party.rules.approve;
-  return <p className="party-join-note" role="status" data-shown={waiting}>{waiting ? "Waiting for the host to let you in…" : null}</p>;
+  return <p className="party-join-note" role="status" data-shown={waiting}>{waiting ? tr("social.party.waitingHost") : null}</p>;
 }
 
 export function JoinForm({ me, onJoined, slots = false }: { me: Me; onJoined?: () => void; slots?: boolean }) {
@@ -243,11 +267,12 @@ export function JoinForm({ me, onJoined, slots = false }: { me: Me; onJoined?: (
 }
 
 export function JoinPartyBody({ me, done, className = "profile-sheet-join" }: { me: Me; done: () => void; className?: string }) {
+  const tr = useT();
   return (
     <div className={className}>
-      <p className="party-dialog-text">Enter the code a friend shared with you.</p>
+      <p className="party-dialog-text">{tr("social.party.enterCodePrompt")}</p>
       <JoinForm me={me} onJoined={done} />
-      <div className="party-or" aria-hidden><span>or watch a link together</span></div>
+      <div className="party-or" aria-hidden><span>{tr("social.party.orWatchLinkTogether")}</span></div>
       <LinkForm me={me} onDone={done} />
     </div>
   );
@@ -281,12 +306,15 @@ export function PartyFaces({ party }: { party: PartyState }) {
 
 export function partyBadgeLabel(party: PartyState) {
   const waiting = party.hostId === party.me ? party.knockers.length : 0;
-  return `Watch party, ${party.members.length} watching${waiting ? `, ${waiting} waiting to join` : ""}`;
+  return waiting
+    ? t("social.party.badgeAriaWaiting", { count: party.members.length, waiting })
+    : t("social.party.badgeAria", { count: party.members.length });
 }
 
 export function PartyBadge({ party, onOpen }: { party: PartyState; onOpen: () => void }) {
+  const tr = useT();
   return (
-    <Tip content="Watch party" side="bottom">
+    <Tip content={tr("social.party.watchPartyLower")} side="bottom">
       <button className="party-badge pressable" onClick={onOpen} aria-label={partyBadgeLabel(party)} data-status={party.status}>
         <PartyFaces party={party} />
       </button>
@@ -295,6 +323,7 @@ export function PartyBadge({ party, onOpen }: { party: PartyState; onOpen: () =>
 }
 
 export function PartyHold({ party, videoId }: { party: PartyState; videoId: string }) {
+  useT();
   const text = partyHoldText(party, videoId);
   const { shown } = usePresence(text, 140);
   return (
@@ -309,14 +338,16 @@ export function partyHoldText(party: PartyState, videoId: string): string | null
   const pb = party.playback;
   const stalled = (m: Member) => party.rules.stall && (m.buffering || party.positions[m.id]?.stalled);
   const waiters = party.members.filter((m) => (m.waiting || stalled(m)) && !m.away && m.id !== party.me);
-  if (party.error) return "Watch party unavailable";
-  if (party.status === "error") return "Reconnecting to the party…";
-  return pb?.held && pb.media.videoId === videoId && waiters.length
-    ? `Waiting for ${waiters.length === 1 ? waiters[0].name : `${waiters.length} people`}…`
-    : null;
+  if (party.error) return t("social.party.unavailable");
+  if (party.status === "error") return t("social.party.reconnectingToParty");
+  if (!pb?.held || pb.media.videoId !== videoId || !waiters.length) return null;
+  return waiters.length === 1
+    ? t("social.party.waitingForPerson", { name: waiters[0].name })
+    : t("social.party.waitingForPeople", { count: waiters.length });
 }
 
 export function PartyNotes({ party }: { party: PartyState }) {
+  const tr = useT();
   return (
     <div className="party-notes" aria-live="polite">
       <AnimatePresence initial={false} mode="popLayout">
@@ -332,7 +363,7 @@ export function PartyNotes({ party }: { party: PartyState }) {
             transition={{ duration: 0.24, ease: ease.out }}
           >
             {n.who && <Avatar id={n.who.avatar} />}
-            <span>{n.system ? n.text : <><strong>{n.who?.name ?? "Someone"}</strong> {n.text}</>}</span>
+            <span>{n.system ? n.text : <><strong>{n.who?.name ?? tr("social.party.someone")}</strong> {n.text}</>}</span>
           </motion.div>
         ))}
       </AnimatePresence>

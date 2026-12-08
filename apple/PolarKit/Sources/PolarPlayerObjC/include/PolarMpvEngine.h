@@ -57,6 +57,14 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)setProperty:(NSString *)name value:(NSString *)value;
 - (nullable NSString *)stringProperty:(NSString *)name;
 
+/// Reads multiple mpv string properties off the main thread and invokes `completion` on the main queue.
+/// Never blocks the main thread on libmpv's core lock during network stalls.
+- (void)readStringProperties:(NSArray<NSString *> *)names
+                  completion:(void (^)(NSDictionary<NSString *, NSString *> *values))completion;
+
+/// Steps subtitle timing to the adjacent subtitle event (`sub-step`, e.g. `-1` or `+1`).
+- (void)stepSubtitleLine:(NSInteger)delta;
+
 /// Explicitly suspends or resumes OpenGL ES rendering and video decoding across app backgrounding.
 - (void)setBackgrounded:(BOOL)backgrounded;
 

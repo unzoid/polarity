@@ -1,6 +1,7 @@
 import { Dialog } from "@base-ui/react/dialog";
 import { Suspense, useEffect, useRef, useState } from "react";
 import { setPinAsker, type PinAnswer, type PinRequest } from "../../lib/account/unlock";
+import { useT } from "../../lib/i18n";
 import { canPreloadChunks, lazyNamed, useFormFactor, whenIdle } from "../../lib/ui";
 import { useDismiss } from "../../lib/ui/dismiss";
 import { useTvMode } from "../../tv/tvMode";
@@ -14,6 +15,7 @@ type Pending = { id: number; request: PinRequest; resolve: (a: PinAnswer) => voi
 let asked = 0;
 
 export function PinHost() {
+  const t = useT();
   const [pending, setPending] = useState<Pending | null>(null);
   const current = useRef<Pending | null>(null);
   const tv = useTvMode();
@@ -90,7 +92,7 @@ export function PinHost() {
               {flow}
             </>
           )}
-          <Dialog.Close render={<Button size="block" variant="plain" className="pin-cancel" />}>Cancel</Dialog.Close>
+          <Dialog.Close render={<Button size="block" variant="plain" className="pin-cancel" />}>{t("common.cancel")}</Dialog.Close>
         </Dialog.Popup>
       </Dialog.Portal>
     </Dialog.Root>

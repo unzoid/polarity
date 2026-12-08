@@ -73,7 +73,8 @@
   align-items: center;
   gap: 12px;
   height: 64px;
-  padding: 0 18px 0 20px;
+  padding-block: 0;
+  padding-inline: 20px 18px;
 }
 
 .dk-cmd-search-icon {
@@ -203,7 +204,7 @@
   corner-shape: superellipse(1.45);
   background: transparent;
   color: var(--text);
-  text-align: left;
+  text-align: start;
   cursor: pointer;
   user-select: none;
 }
@@ -285,6 +286,7 @@
   border-radius: 2px;
   background: rgb(var(--ink) / 0.12);
   overflow: hidden;
+  direction: ltr;
   & > i {
     display: block;
     height: 100%;
@@ -306,7 +308,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-left: 8px;
+  margin-inline-start: 8px;
 }
 
 .dk-cmd-meta {
@@ -432,4 +434,8 @@
   .dk-cmd-hints {
     display: none;
   }
+}
+
+:root[dir="rtl"] :is(.dk-cmd-input, .dk-cmd-scope, .dk-cmd-title) {
+  letter-spacing: 0;
 }

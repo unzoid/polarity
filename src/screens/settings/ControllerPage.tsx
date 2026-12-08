@@ -3,16 +3,23 @@ import { Dropdown } from "../../components/Dropdown";
 import { Reset } from "../../components/icons";
 import { ActionRow, Card, RowText } from "../../components/settings/rows";
 import { SettingRow } from "../../components/settings/SettingRow";
+import { useT } from "../../lib/i18n";
 import { usePref } from "../../lib/settings";
 import { useControllerDetected, useGamepadConnected, useLastPadPress } from "../../tv/gamepad";
 import { canBind, NAV_ACTIONS, PAD_BUTTONS, padBindingsCustomized, PLAYER_ACTIONS, resetPadBindings, setPadBinding, usePadBindings, type Layout, type PadButton } from "../../tv/padBindings";
 import { PadGlyph } from "../../tv/TvChrome";
 import { useTvMode } from "../../tv/tvMode";
 
-const PAD_BUTTON_NAMES: Record<PadButton, string> = {
-  a: "Bottom button", b: "Right button", x: "Left button", y: "Top button",
-  lb: "Left bumper", rb: "Right bumper", menu: "Menu / Start", view: "View / Select",
-};
+const PAD_BUTTON_KEYS = {
+  a: "settings.controller.btn.a",
+  b: "settings.controller.btn.b",
+  x: "settings.controller.btn.x",
+  y: "settings.controller.btn.y",
+  lb: "settings.controller.btn.lb",
+  rb: "settings.controller.btn.rb",
+  menu: "settings.controller.btn.menu",
+  view: "settings.controller.btn.view",
+} as const satisfies Record<PadButton, string>;
 
 function usePressedButton() {
   const last = useLastPadPress();
@@ -27,6 +34,7 @@ function usePressedButton() {
 }
 
 const PadBindingRow = memo(function PadBindingRow({ layout, button, lit }: { layout: Layout; button: PadButton; lit: boolean }) {
+  const t = useT();
   const bindings = usePadBindings();
   const tv = useTvMode();
   const options = useMemo(() => {
@@ -37,42 +45,50 @@ const PadBindingRow = memo(function PadBindingRow({ layout, button, lit }: { lay
     return actions
       .filter((a) => canBind(bindings, layout, button, a.id as never))
       .map((a) => ({ value: a.id, label: a.label }));
-  }, [bindings, layout, button, tv]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bindings, layout, button, tv, t]);
   const onChange = useCallback((v: string) => setPadBinding(layout, button, v as never), [layout, button]);
-  const name = PAD_BUTTON_NAMES[button];
+  const name = t(PAD_BUTTON_KEYS[button]);
   return (
     <div className="settings-row pad-binding-row" data-lit={lit || undefined}>
       <span className="pad-binding-button">
         <PadGlyph button={button} />
         <RowText title={name} />
       </span>
-      <Dropdown label={`${name} ${layout === "nav" ? "while browsing" : "in the player"}`} value={bindings[layout][button] as string} options={options} onChange={onChange} />
+      <Dropdown
+        label={layout === "nav" ? t("settings.controller.dropdownBrowsing", { button: name }) : t("settings.controller.dropdownPlayer", { button: name })}
+        value={bindings[layout][button] as string}
+        options={options}
+        onChange={onChange}
+      />
     </div>
   );
 });
 
-function PadBindingsCard({ layout, title }: { layout: Layout; title: string }) {
+function PadBindingsCard({ layout, title, "data-setting": dataSetting }: { layout: Layout; title: string; "data-setting"?: string }) {
+  const t = useT();
   const bindings = usePadBindings();
   const lit = usePressedButton();
   return (
-    <Card title={title}>
+    <Card data-setting={dataSetting} title={title}>
       {PAD_BUTTONS.map((b) => <PadBindingRow key={b} layout={layout} button={b} lit={lit === b} />)}
-      <ActionRow title="Standard layout" label="Reset" glyph={<Reset size={15} />} disabled={!padBindingsCustomized(bindings, layout)} onClick={() => resetPadBindings(layout)} />
+      <ActionRow title={t("settings.controller.standardLayout")} label={t("common.reset")} glyph={<Reset size={15} />} disabled={!padBindingsCustomized(bindings, layout)} onClick={() => resetPadBindings(layout)} />
     </Card>
   );
 }
 
 export function ControllerPage() {
+  const t = useT();
   const padStick = usePref("padStick");
   const connected = useGamepadConnected();
   const detected = useControllerDetected();
   return (
     <>
-      <Card title="Controller">
+      <Card title={t("settings.section.controller")}>
         <div className="settings-row">
           <RowText
-            title={connected ? "Controller connected" : detected ? "Controller found" : "No controller connected"}
-            caption={connected ? "Press a button to find its row below" : detected ? "Press any button on it to start using it" : "Plug one in or switch it on. Xbox, PlayStation and most others work"}
+            title={connected ? t("settings.controller.status.connectedTitle") : detected ? t("settings.controller.status.foundTitle") : t("settings.controller.status.noneTitle")}
+            caption={connected ? t("settings.controller.status.connectedCaption") : detected ? t("settings.controller.status.foundCaption") : t("settings.controller.status.noneCaption")}
           />
         </div>
         <SettingRow id="controllerAlerts" />
@@ -80,13 +96,13 @@ export function ControllerPage() {
         <SettingRow id="padLabels" />
         <SettingRow id="padHints" />
       </Card>
-      <Card title="D-pad & Stick">
+      <Card title={t("settings.controller.dpadHeading")}>
         <SettingRow id="padRepeat" />
         <SettingRow id="padStick" />
         {padStick && <SettingRow id="padStickSensitivity" />}
       </Card>
-      <PadBindingsCard layout="nav" title="Buttons while browsing" />
-      <PadBindingsCard layout="player" title="Buttons in the player" />
+      <PadBindingsCard data-setting="padNav" layout="nav" title={t("settings.controller.navTitle")} />
+      <PadBindingsCard data-setting="padPlayer" layout="player" title={t("settings.controller.playerTitle")} />
     </>
   );
 }

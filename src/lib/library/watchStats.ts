@@ -1,11 +1,19 @@
 import type { Download } from "./downloads";
-import type { LibraryItem, Progress } from "../types";
+import type { ContentType, LibraryItem, Progress } from "../types";
 
 export const HEATMAP_WEEKS = 12;
 export const HEATMAP_DAYS = HEATMAP_WEEKS * 7; // 84 days
 const DEFAULT_WATCHED_THRESHOLD = 0.92;
 /** Cap any single video entry at 24h so corrupted durations cannot blow up totals. */
 const MAX_ENTRY_SECONDS = 24 * 3600;
+/** Less than this and nothing really got watched: opened, checked, closed. */
+const PEEK_SECONDS = 60;
+/** An unfinished movie touched within this window is still being watched, not given up on. */
+const STILL_WATCHING_MS = 14 * 86_400_000;
+/** Time watched is laid back from the moment it stopped, at most this far, to find the hours it happened in. */
+const SITTING_CAP_SECONDS = 4 * 3600;
+/** Nights belong to the day they started: until 5am counts as the evening before. */
+const DAY_TURNS_AT_HOUR = 5;
 
 export type HeatmapLevel = 0 | 1 | 2 | 3 | 4;
 
@@ -35,8 +43,94 @@ export interface TopShow {
   background?: string;
   /** Completed episodes count for this show. */
   episodes: number;
+  /** Distinct episodes actually watched (finished, or past a peek). */
+  episodesWatched: number;
   /** Total watched seconds across episodes of this show. */
   seconds: number;
+  /** Season and episode of the most recently watched episode. */
+  lastSeason?: number;
+  lastEpisode?: number;
+  /** Epoch ms of the most recent dated episode, 0 when undated. */
+  lastWatchedAt: number;
+}
+
+export type Daypart = "morning" | "afternoon" | "evening" | "late";
+
+export interface WatchRhythm {
+  /** Seconds watched per local weekday (0 = Sun) and hour (0..23), laid back from each stop over the time watched. */
+  grid: number[][];
+  totalSeconds: number;
+  /** Share (0..1) per part of the day: morning 5–12, afternoon 12–17, evening 17–21, late 21–5. */
+  dayparts: Record<Daypart, number>;
+  /** Weekday (0 = Sun) with the most time, nights counted to the day they started; null when nothing is dated. */
+  topWeekday: number | null;
+  topWeekdayShare: number;
+  /** Distinct local days with dated watching. */
+  activeDays: number;
+}
+
+export interface ShowRun {
+  metaId: string;
+  name: string;
+  poster?: string;
+  background?: string;
+  /** Distinct episodes watched in one day. */
+  episodes: number;
+  seconds: number;
+  /** Local date key of that day. */
+  dateKey: string;
+  /** Epoch ms of the last episode that day. */
+  at: number;
+}
+
+export interface ShowHabits {
+  /** Shows with at least one episode watched past a peek. */
+  started: number;
+  /** Of those, shows where a second episode got watched. */
+  keptGoing: number;
+  /** Most episodes of one show watched in a single day. */
+  longestRun?: ShowRun;
+}
+
+export interface MovieRun {
+  metaId: string;
+  name: string;
+  poster?: string;
+  background?: string;
+  position: number;
+  duration: number;
+  /** 0..1 of the runtime reached. */
+  fraction: number;
+  /** finished; stopped (unfinished and left alone for two weeks); watching (unfinished, touched lately). */
+  state: "finished" | "stopped" | "watching";
+  updatedAt: number;
+}
+
+export interface MovieHabits {
+  finished: number;
+  stopped: number;
+  watching: number;
+  /** Median point the stopped movies were left at, in seconds. */
+  medianStopSeconds: number;
+  /** Every movie watched past a peek, most recent first. */
+  movies: MovieRun[];
+}
+
+export interface WaitingItem {
+  id: string;
+  type: ContentType;
+  name: string;
+  poster?: string;
+  addedAt: number;
+}
+
+export interface WeekBucket {
+  /** Local date key of the first day of this rolling 7-day window. */
+  startKey: string;
+  /** "Nov 10–16" or "Nov 28 – Dec 4". */
+  label: string;
+  seconds: number;
+  count: number;
 }
 
 export interface MovieSeriesSplit {
@@ -77,9 +171,20 @@ export interface WatchStats {
   currentDayStreak: number;
   /** Longest consecutive run of active local calendar days across all dated history. */
   longestDayStreak: number;
-  /** Top 6 series ranked by completed episodes, then total watch time. */
+  /** Top 6 series ranked by watch time, then completed episodes. */
   topShows: TopShow[];
   movieVsSeriesSplit: MovieSeriesSplit;
+  /** The 12 rolling weeks of the heatmap, oldest first; the last one ends today. */
+  weeks: WeekBucket[];
+  /** Epoch ms of the earliest dated watching, 0 when nothing is dated. */
+  firstWatchedAt: number;
+  /** Dated watch time spread over every week since the first, 0 until there are two weeks of it. */
+  averageWeekSeconds: number;
+  rhythm: WatchRhythm;
+  showHabits: ShowHabits;
+  movieHabits: MovieHabits;
+  /** My List titles with nothing watched yet, longest waiting first. */
+  waiting: WaitingItem[];
 }
 
 export interface WatchStatsInput {
@@ -198,10 +303,21 @@ export function computeWatchStats(input: WatchStatsInput = {}): WatchStats {
     poster?: string;
     background?: string;
     episodes: number;
+    watched: Set<string>;
     seconds: number;
     lastUpdatedAt: number;
+    lastSeason?: number;
+    lastEpisode?: number;
   }
   const shows = new Map<string, ShowAcc>();
+  const startedMetaIds = new Set<string>();
+  const movies = new Map<string, MovieRun>();
+  const runs = new Map<string, ShowRun & { watched: Set<string> }>();
+  const grid = Array.from({ length: 7 }, () => new Array<number>(24).fill(0));
+  const nightDays = new Array<number>(7).fill(0);
+  let rhythmSeconds = 0;
+  let datedSeconds = 0;
+  let firstWatchedAt = 0;
 
   for (let i = 0; i < merged.length; i++) {
     const p = merged[i];
@@ -213,16 +329,34 @@ export function computeWatchStats(input: WatchStatsInput = {}): WatchStats {
     if (!completed && pos <= 0) continue;
 
     trackedEntries += 1;
+    startedMetaIds.add(p.metaId);
 
     // Exclude unmeasured durations (0, missing, or 1s mark-as-watched sentinel) from watch time.
     const watchedSeconds = dur > 1 ? Math.min(pos, dur, MAX_ENTRY_SECONDS) : 0;
     totalSeconds += watchedSeconds;
+    const watchedPastPeek = completed || pos >= PEEK_SECONDS;
+    const stamp = safePositive(p.updatedAt);
 
     if (p.type === "movie") {
       movieSeconds += watchedSeconds;
       if (completed) {
         completedMovies.add(p.metaId);
         completedMetaIds.add(p.metaId);
+      }
+      const prevRun = movies.get(p.metaId);
+      if (watchedPastPeek && (!prevRun || stamp >= prevRun.updatedAt)) {
+        const fraction = completed ? 1 : dur > 0 ? Math.min(1, pos / dur) : 0;
+        movies.set(p.metaId, {
+          metaId: p.metaId,
+          name: p.name || prevRun?.name || "Untitled Movie",
+          poster: p.poster ?? prevRun?.poster,
+          background: p.background ?? prevRun?.background,
+          position: Math.min(pos, dur || pos),
+          duration: dur,
+          fraction,
+          state: completed ? "finished" : stamp > 0 && nowMs - stamp < STILL_WATCHING_MS ? "watching" : "stopped",
+          updatedAt: stamp,
+        });
       }
     } else if (p.type === "series") {
       seriesSeconds += watchedSeconds;
@@ -231,7 +365,7 @@ export function computeWatchStats(input: WatchStatsInput = {}): WatchStats {
         episodesCompleted += 1;
         completedMetaIds.add(p.metaId);
       }
-      const updatedAt = safePositive(p.updatedAt);
+      const updatedAt = stamp;
       const existing = shows.get(p.metaId);
       if (!existing) {
         shows.set(p.metaId, {
@@ -240,14 +374,20 @@ export function computeWatchStats(input: WatchStatsInput = {}): WatchStats {
           poster: p.poster,
           background: p.background,
           episodes: completed ? 1 : 0,
+          watched: new Set(watchedPastPeek ? [entryKey(p)] : []),
           seconds: watchedSeconds,
           lastUpdatedAt: updatedAt,
+          lastSeason: p.season,
+          lastEpisode: p.episode,
         });
       } else {
         existing.episodes += completed ? 1 : 0;
+        if (watchedPastPeek) existing.watched.add(entryKey(p));
         existing.seconds += watchedSeconds;
         if (updatedAt >= existing.lastUpdatedAt) {
           existing.lastUpdatedAt = updatedAt;
+          if (p.season != null) existing.lastSeason = p.season;
+          if (p.episode != null) existing.lastEpisode = p.episode;
           if (p.name) existing.name = p.name;
           if (p.poster) existing.poster = p.poster;
           if (p.background) existing.background = p.background;
@@ -255,6 +395,40 @@ export function computeWatchStats(input: WatchStatsInput = {}): WatchStats {
           if (!existing.poster && p.poster) existing.poster = p.poster;
           if (!existing.background && p.background) existing.background = p.background;
         }
+      }
+      if (watchedPastPeek && stamp > 0) {
+        const runKey = `${p.metaId}|${localDateKey(new Date(stamp))}`;
+        const run = runs.get(runKey);
+        if (!run) {
+          runs.set(runKey, {
+            metaId: p.metaId, name: p.name || "Untitled Series", poster: p.poster, background: p.background,
+            episodes: 1, seconds: watchedSeconds, dateKey: localDateKey(new Date(stamp)), at: stamp, watched: new Set([entryKey(p)]),
+          });
+        } else if (!run.watched.has(entryKey(p))) {
+          run.watched.add(entryKey(p));
+          run.episodes += 1;
+          run.seconds += watchedSeconds;
+          if (stamp > run.at) run.at = stamp;
+          run.poster ??= p.poster;
+        }
+      }
+    }
+
+    if (stamp > 0 && watchedSeconds > 0) {
+      datedSeconds += watchedSeconds;
+      // Lay the time watched back from where it stopped, hour by hour, so a two-hour film ending at 1am fills 11pm to 1am.
+      const end = stamp;
+      let t = end - Math.min(watchedSeconds, SITTING_CAP_SECONDS) * 1000;
+      while (t < end) {
+        const at = new Date(t);
+        const nextHour = new Date(at.getFullYear(), at.getMonth(), at.getDate(), at.getHours() + 1).getTime();
+        const stop = Math.min(end, nextHour > t ? nextHour : t + 3_600_000);
+        const secs = (stop - t) / 1000;
+        grid[at.getDay()][at.getHours()] += secs;
+        const nightDay = at.getHours() < DAY_TURNS_AT_HOUR ? (at.getDay() + 6) % 7 : at.getDay();
+        nightDays[nightDay] += secs;
+        rhythmSeconds += secs;
+        t = stop;
       }
     }
 
@@ -266,6 +440,7 @@ export function computeWatchStats(input: WatchStatsInput = {}): WatchStats {
         const dayNum = localDayNumber(dt);
         if (dayNum <= todayNum) {
           activeDayNums.add(dayNum);
+          if (firstWatchedAt === 0 || updatedAt < firstWatchedAt) firstWatchedAt = updatedAt;
           const key = localDateKey(dt);
           const bucket = dayCounts.get(key);
           if (bucket) {
@@ -304,6 +479,18 @@ export function computeWatchStats(input: WatchStatsInput = {}): WatchStats {
     ...d,
     level: computeLevel(d.count, maxDayCount),
   }));
+
+  const weeks: WeekBucket[] = [];
+  for (let w = 0; w < HEATMAP_WEEKS; w++) {
+    const span = heatmap.slice(w * 7, w * 7 + 7);
+    const first = span[0], last = span[span.length - 1];
+    weeks.push({
+      startKey: first.dateKey,
+      label: first.monthShort === last.monthShort ? `${first.label}–${last.dayOfMonth}` : `${first.label} – ${last.label}`,
+      seconds: span.reduce((sum, d) => sum + d.seconds, 0),
+      count: span.reduce((sum, d) => sum + d.count, 0),
+    });
+  }
 
   // Active days in the last 30 local days (offsets 0..29 inclusive).
   let activeDaysLast30 = 0;
@@ -388,24 +575,81 @@ export function computeWatchStats(input: WatchStatsInput = {}): WatchStats {
     }
   }
 
-  // Top 6 shows ranked by completed episodes, then total watch time, then recency, then name.
+  // Top 6 shows ranked by time spent, then completed episodes, then recency, then name.
   const topShows: TopShow[] = [...shows.values()]
     .sort(
       (a, b) =>
-        b.episodes - a.episodes ||
         b.seconds - a.seconds ||
+        b.episodes - a.episodes ||
         b.lastUpdatedAt - a.lastUpdatedAt ||
         a.name.localeCompare(b.name),
     )
     .slice(0, 6)
-    .map(({ metaId, name, poster, background, episodes, seconds }) => ({
+    .map(({ metaId, name, poster, background, episodes, watched, seconds, lastSeason, lastEpisode, lastUpdatedAt }) => ({
       metaId,
       name,
       poster,
       background,
       episodes,
+      episodesWatched: Math.max(watched.size, episodes),
       seconds,
+      lastSeason,
+      lastEpisode,
+      lastWatchedAt: lastUpdatedAt,
     }));
+
+  // Shows tried vs kept, and the most episodes of one show in a day.
+  let showsTried = 0;
+  let showsKept = 0;
+  for (const show of shows.values()) {
+    if (show.watched.size === 0) continue;
+    showsTried += 1;
+    if (show.watched.size >= 2) showsKept += 1;
+  }
+  let longestRun: ShowRun | undefined;
+  for (const run of runs.values()) {
+    if (!longestRun || run.episodes > longestRun.episodes || (run.episodes === longestRun.episodes && run.seconds > longestRun.seconds)) {
+      longestRun = { metaId: run.metaId, name: run.name, poster: run.poster, background: run.background, episodes: run.episodes, seconds: run.seconds, dateKey: run.dateKey, at: run.at };
+    }
+  }
+
+  // Movies: how far each got.
+  const movieRuns = [...movies.values()].sort((a, b) => b.updatedAt - a.updatedAt);
+  const stoppedAt = movieRuns.filter((m) => m.state === "stopped").map((m) => m.position).sort((a, b) => a - b);
+  const mid = stoppedAt.length >> 1;
+  const medianStopSeconds = stoppedAt.length === 0 ? 0 : stoppedAt.length % 2 ? stoppedAt[mid] : (stoppedAt[mid - 1] + stoppedAt[mid]) / 2;
+
+  // When: parts of the day and the biggest weekday.
+  const share = (hours: number[]) => (rhythmSeconds > 0 ? hours.reduce((sum, h) => sum + grid.reduce((s, row) => s + row[h], 0), 0) / rhythmSeconds : 0);
+  const range = (from: number, to: number) => Array.from({ length: to - from }, (_, i) => from + i);
+  let topWeekday: number | null = null;
+  for (let d = 0; d < 7; d++) if (nightDays[d] > 0 && (topWeekday == null || nightDays[d] > nightDays[topWeekday])) topWeekday = d;
+  const rhythm: WatchRhythm = {
+    grid,
+    totalSeconds: rhythmSeconds,
+    dayparts: {
+      morning: share(range(5, 12)),
+      afternoon: share(range(12, 17)),
+      evening: share(range(17, 21)),
+      late: share([21, 22, 23, 0, 1, 2, 3, 4]),
+    },
+    topWeekday,
+    topWeekdayShare: topWeekday != null && rhythmSeconds > 0 ? nightDays[topWeekday] / rhythmSeconds : 0,
+    activeDays: activeDayNums.size,
+  };
+
+  // Pace: dated time over every week since the first dated day.
+  const firstDayNum = activeDayNums.size > 0 ? Math.min(...activeDayNums) : todayNum;
+  const spanDays = todayNum - firstDayNum + 1;
+  const averageWeekSeconds = activeDayNums.size > 0 && spanDays >= 14 ? datedSeconds / Math.ceil(spanDays / 7) : 0;
+
+  // My List titles nothing has been watched of yet, longest waiting first.
+  const waitingById = new Map<string, WaitingItem>();
+  for (const item of saved) {
+    if (!item?.id || startedMetaIds.has(item.id) || waitingById.has(item.id)) continue;
+    waitingById.set(item.id, { id: item.id, type: item.type, name: item.name, poster: item.poster, addedAt: safePositive(item.addedAt) });
+  }
+  const waiting = [...waitingById.values()].sort((a, b) => (a.addedAt || Infinity) - (b.addedAt || Infinity));
 
   // Movie vs Series watch-time split.
   const splitTotal = movieSeconds + seriesSeconds;
@@ -438,6 +682,19 @@ export function computeWatchStats(input: WatchStatsInput = {}): WatchStats {
       moviePct,
       seriesPct,
     },
+    weeks,
+    firstWatchedAt,
+    averageWeekSeconds,
+    rhythm,
+    showHabits: { started: showsTried, keptGoing: showsKept, longestRun },
+    movieHabits: {
+      finished: movieRuns.filter((m) => m.state === "finished").length,
+      stopped: stoppedAt.length,
+      watching: movieRuns.filter((m) => m.state === "watching").length,
+      medianStopSeconds,
+      movies: movieRuns,
+    },
+    waiting,
   };
 }
 

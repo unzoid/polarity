@@ -2,6 +2,7 @@ import "../../styles/family-settings-phone.css";
 import { AnimatePresence, animate, motion } from "motion/react";
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { useT } from "../../lib/i18n";
 import { prefersReducedMotion, project, rubberband, springs, useDismiss } from "../../lib/ui";
 import { maskStyle, useAppleCorners } from "../../lib/ui/cornerSmoothing";
 import { Check, ChevronLeft, Close, Reset } from "../icons";
@@ -100,6 +101,7 @@ function FamilyTrayInner({
   onExitComplete,
 }: FamilyTrayProps & { onExitComplete: () => void }) {
   useDismiss(open, onClose);
+  const t = useT();
   const reduced = prefersReducedMotion();
   const trayRef = useRef<HTMLDivElement>(null);
   const measureRef = useRef<HTMLDivElement>(null);
@@ -175,10 +177,10 @@ function FamilyTrayInner({
                     <motion.div key={stepKey} className="ft-step" custom={stepShift} initial={reduced ? { opacity: 0 } : { opacity: 0, x: stepShift, scale: 0.985 }} animate={{ opacity: 1, x: 0, scale: 1 }} exit={reduced ? { opacity: 0 } : { opacity: 0, x: -stepShift, scale: 0.985 }} transition={reduced ? { duration: 0.08 } : { duration: 0.2, ease }}>
                       <div className={heroIcon ? "ft-head ft-head-hero" : "ft-head"} data-ft-drag>
                         <div className="ft-head-left">
-                          {onBack && <button type="button" className="ft-circle-btn" aria-label="Back" onClick={onBack}><ChevronLeft size={16} strokeWidth={2.5} /></button>}
+                          {onBack && <button type="button" className="ft-circle-btn" aria-label={t("common.back")} onClick={onBack}><ChevronLeft size={16} strokeWidth={2.5} /></button>}
                           {heroIcon ? <span className="ft-hero-glyph" aria-hidden>{heroIcon}</span> : <h3 className="ft-title">{title}</h3>}
                         </div>
-                        <button type="button" className="ft-circle-btn" aria-label="Close" onClick={onClose}><Close size={15} strokeWidth={2.5} /></button>
+                        <button type="button" className="ft-circle-btn" aria-label={t("common.close")} onClick={onClose}><Close size={15} strokeWidth={2.5} /></button>
                       </div>
                       {heroIcon && <h3 className="ft-title ft-title-hero">{title}</h3>}
                       {children}
@@ -198,6 +200,7 @@ function FamilyTrayInner({
 export function FamilyPickerTray<V extends string | number | boolean>({ open, onClose, title, value, options, onPick }: {
   open: boolean; onClose: () => void; title: string; value: V; options: { value: V; label: string }[]; onPick: (value: V) => void;
 }) {
+  const t = useT();
   return (
     <FamilyTray open={open} onClose={onClose} title={title} stepKey={title}>
       <div className="ft-picker-list" role="radiogroup" aria-label={title}>
@@ -209,21 +212,22 @@ export function FamilyPickerTray<V extends string | number | boolean>({ open, on
         ))}
       </div>
       <div className="ft-actions ft-picker-foot">
-        <button type="button" className="ft-pill ft-pill-cta" onClick={onClose}>Done</button>
+        <button type="button" className="ft-pill ft-pill-cta" onClick={onClose}>{t("common.done")}</button>
       </div>
     </FamilyTray>
   );
 }
 
-export function FamilyConfirmTray({ open, onClose, title, description, confirmLabel, cancelLabel = "Cancel", destructive = true, pending = false, error, onConfirm }: {
+export function FamilyConfirmTray({ open, onClose, title, description, confirmLabel, cancelLabel, destructive = true, pending = false, error, onConfirm }: {
   open: boolean; onClose: () => void; title: string; description: string; confirmLabel: string; cancelLabel?: string; destructive?: boolean; pending?: boolean; error?: string | null; onConfirm: () => void;
 }) {
+  const t = useT();
   return (
     <FamilyTray open={open} onClose={onClose} title={title} heroIcon={destructive ? <FamilyWarningIcon size={36} className="ft-warn-ico" /> : undefined} stepKey={title}>
       <p className="ft-desc">{description}</p>
       {error && <p className="ft-desc ft-desc-error" role="alert">{error}</p>}
       <div className="ft-actions">
-        <button type="button" className="ft-pill ft-pill-secondary" onClick={onClose}>{cancelLabel}</button>
+        <button type="button" className="ft-pill ft-pill-secondary" onClick={onClose}>{cancelLabel ?? t("common.cancel")}</button>
         <button type="button" className={`ft-pill ${destructive ? "ft-pill-destructive" : "ft-pill-cta"}`} disabled={pending} onClick={onConfirm}>{confirmLabel}</button>
       </div>
     </FamilyTray>
@@ -250,35 +254,39 @@ export function FamilyHoldButton({ label, holdingLabel, onComplete }: { label: s
   );
 }
 
-const RESET_TITLES = { intro: "Restore Defaults", confirm: "Confirm Reset", done: "All Set" } as const;
-
 export function FamilyResetTray({ open, onClose, onConfirmReset }: { open: boolean; onClose: () => void; onConfirmReset: () => void }) {
+  const t = useT();
   const [step, setStep] = useState<"intro" | "confirm" | "done">("intro");
   const [dir, setDir] = useState<"forward" | "back">("forward");
   useEffect(() => { if (!open) { setStep("intro"); setDir("forward"); } }, [open]);
   const go = (next: "intro" | "confirm" | "done", d: "forward" | "back") => { setDir(d); setStep(next); };
+  const resetTitles = {
+    intro: t("settings.shell.restoreShort"),
+    confirm: t("settings.shell.restoreConfirmTitle"),
+    done: t("settings.shell.resetDone"),
+  } as const;
   return (
-    <FamilyTray open={open} onClose={onClose} title={RESET_TITLES[step]} stepKey={step} direction={dir} onBack={step === "confirm" ? () => go("intro", "back") : undefined}>
+    <FamilyTray open={open} onClose={onClose} title={resetTitles[step]} stepKey={step} direction={dir} onBack={step === "confirm" ? () => go("intro", "back") : undefined}>
       {step === "intro" && (
         <>
           <div className="ft-hero-badge ft-hero-danger" aria-hidden><Reset size={22} strokeWidth={2.2} /></div>
-          <p className="ft-desc">Resets playback, layout, downloads and sounds saved on this device. Your library and add-ons stay as they are.</p>
+          <p className="ft-desc">{t("settings.shell.restoreDesc")}</p>
           <div className="ft-actions">
-            <button type="button" className="ft-pill ft-pill-secondary" onClick={onClose}>Cancel</button>
-            <button type="button" className="ft-pill ft-pill-destructive" onClick={() => go("confirm", "forward")}>Continue</button>
+            <button type="button" className="ft-pill ft-pill-secondary" onClick={onClose}>{t("common.cancel")}</button>
+            <button type="button" className="ft-pill ft-pill-destructive" onClick={() => go("confirm", "forward")}>{t("common.continue")}</button>
           </div>
         </>
       )}
       {step === "confirm" && (
         <>
-          <p className="ft-desc">Press and hold to restore device defaults.</p>
-          <div className="ft-actions"><FamilyHoldButton label="Hold to Reset" holdingLabel="Resetting…" onComplete={() => { onConfirmReset(); go("done", "forward"); }} /></div>
+          <p className="ft-desc">{t("settings.shell.restoreHoldPrompt")}</p>
+          <div className="ft-actions"><FamilyHoldButton label={t("settings.shell.restoreHoldReady")} holdingLabel={t("settings.shell.restoreHolding")} onComplete={() => { onConfirmReset(); go("done", "forward"); }} /></div>
         </>
       )}
       {step === "done" && (
         <>
-          <div className="ft-done-row"><span className="ft-done-dot" aria-hidden><Check size={16} strokeWidth={3} /></span><span className="ft-done-text">Device defaults restored.</span></div>
-          <div className="ft-actions"><button type="button" className="ft-pill ft-pill-cta" onClick={onClose}>Done</button></div>
+          <div className="ft-done-row"><span className="ft-done-dot" aria-hidden><Check size={16} strokeWidth={3} /></span><span className="ft-done-text">{t("settings.shell.resetRestored")}</span></div>
+          <div className="ft-actions"><button type="button" className="ft-pill ft-pill-cta" onClick={onClose}>{t("common.done")}</button></div>
         </>
       )}
     </FamilyTray>

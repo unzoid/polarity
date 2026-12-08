@@ -1,4 +1,5 @@
 import { useLayoutEffect, useState, type RefObject } from "react";
+import { useT } from "../../lib/i18n";
 import { useTitleActions } from "../../lib/library";
 import { togglePinContinue, useContinuePrefs } from "../../lib/library/continuePrefs";
 import { addToQueue, playNext, queueItemFromCard, queueKeyOf, removeFromQueue, usePlayQueue } from "../../lib/playback/playQueue";
@@ -38,6 +39,7 @@ export function useCardMenuActions({
   extraPlay?: (a: ReturnType<typeof useTitleActions>) => CardMenuChoice[];
   extraGroup?: () => CardMenuChoice[];
 }) {
+  const t = useT();
   const { navigate } = useNavigation();
   const a = useTitleActions(item, entry);
   const queue = usePlayQueue();
@@ -48,11 +50,11 @@ export function useCardMenuActions({
 
   const play: CardMenuChoice[] = [
     ...(!tv && entry ? [{
-      id: "play", label: a.entryInProgress ? "Resume" : "Play", icon: "play" as const, symbol: "play",
+      id: "play", label: a.entryInProgress ? t("detail.resume") : t("detail.play"), icon: "play" as const, symbol: "play",
       run: () => navigate({ name: "player", type: entry.type, metaId: entry.metaId, videoId: entry.videoId }),
     }] : []),
     {
-      id: "open", label: a.isSeries ? "Go to Show" : "Go to Movie", icon: "info", symbol: "info.circle",
+      id: "open", label: a.isSeries ? t("browse.menu.goToShow") : t("browse.menu.goToMovie"), icon: "info", symbol: "info.circle",
       run: open ?? (() => { onNavigate?.(); navigate({ name: "detail", type: item.type, id: item.id, preview: item }); }),
     },
     ...(extraPlay ? extraPlay(a) : []),
@@ -62,7 +64,7 @@ export function useCardMenuActions({
     ? [
         {
           id: "play-next",
-          label: "Play Next",
+          label: t("browse.menu.playNext"),
           icon: "playNext",
           symbol: "text.insert",
           run: wrap(() => void playNext(queueCandidate)),
@@ -70,7 +72,7 @@ export function useCardMenuActions({
         queued
           ? {
               id: "queue-remove",
-              label: "Remove from Queue",
+              label: t("browse.menu.removeFromQueue"),
               icon: "queueRemove",
               symbol: "minus.circle",
               destructive: true,
@@ -78,7 +80,7 @@ export function useCardMenuActions({
             }
           : {
               id: "queue-add",
-              label: "Add to Queue",
+              label: t("browse.menu.addToQueue"),
               icon: "queueAdd",
               symbol: "text.append",
               run: wrap(() => void addToQueue(queueCandidate)),
@@ -87,19 +89,22 @@ export function useCardMenuActions({
     : [];
 
   const watched: CardMenuChoice[] = [];
-  if (a.episodeUnwatched) watched.push({ id: "episode-watched", label: `Mark ${a.episodeLabel} as Watched`, icon: "watched", symbol: "checkmark.circle", run: wrap(a.markEpisodeWatched) });
-  if (!tv && a.episodeWatched) watched.push({ id: "episode-unwatched", label: `Mark ${a.episodeLabel} as Unwatched`, icon: "reset", symbol: "arrow.uturn.backward.circle", run: wrap(a.markEpisodeUnwatched) });
+  if (a.episodeUnwatched) watched.push({ id: "episode-watched", label: t("browse.menu.markEpisodeWatched", { episode: a.episodeLabel ?? "" }), icon: "watched", symbol: "checkmark.circle", run: wrap(a.markEpisodeWatched) });
+  if (!tv && a.episodeWatched) watched.push({ id: "episode-unwatched", label: t("browse.menu.markEpisodeUnwatched", { episode: a.episodeLabel ?? "" }), icon: "reset", symbol: "arrow.uturn.backward.circle", run: wrap(a.markEpisodeUnwatched) });
   if (!tv && episode && onMarkUpToHere) {
     watched.push({
       id: "episode-watched-up-to",
-      label: markUpToLabel ?? "Mark Up to Here as Watched",
+      label: markUpToLabel ?? t("browse.menu.markUpToHereWatched"),
       icon: "watched",
       symbol: "checkmark.circle",
       run: wrap(onMarkUpToHere),
     });
   }
   watched.push({
-    id: "watched", label: `Mark ${a.isSeries ? "Show " : ""}as ${a.allWatched ? "Unwatched" : "Watched"}`,
+    id: "watched",
+    label: a.isSeries
+      ? (a.allWatched ? t("browse.menu.markShowUnwatched") : t("browse.menu.markShowWatched"))
+      : (a.allWatched ? t("browse.menu.markMovieUnwatched") : t("browse.menu.markMovieWatched")),
     icon: a.allWatched ? "reset" : "watched", symbol: a.allWatched ? "arrow.uturn.backward.circle" : "checkmark.circle",
     disabled: !a.canToggleWatched, run: wrap(a.toggleWatched),
   });
@@ -109,7 +114,7 @@ export function useCardMenuActions({
   if (isContinueItem) {
     watched.push({
       id: "continue-pin",
-      label: pinned ? "Unpin" : "Pin to Front",
+      label: pinned ? t("browse.continue.unpin") : t("browse.continue.pinToFront"),
       icon: pinned ? "unpin" : "pin",
       symbol: pinned ? "pin.slash" : "pin",
       run: wrap(() => { togglePinContinue(continueMetaId); }),
@@ -117,19 +122,19 @@ export function useCardMenuActions({
   }
   if (a.entryInProgress || (!tv && onRemoveContinue)) {
     watched.push({
-      id: "reset-entry", label: episode ? `Reset ${a.episodeLabel} Progress` : "Remove from Continue Watching",
+      id: "reset-entry", label: episode ? t("browse.menu.resetEpisodeProgress", { episode: a.episodeLabel ?? "" }) : t("browse.menu.removeFromContinue"),
       icon: episode ? "reset" : "close", destructive: !episode,
       run: wrap(() => (onRemoveContinue ? onRemoveContinue() : a.resetEntry())),
     });
   }
   if (a.hasProgress && !a.allWatched) {
-    watched.push({ id: "reset-all", label: !tv && a.isSeries ? "Reset Show Progress" : "Reset Progress", icon: "reset", run: wrap(a.resetAll) });
+    watched.push({ id: "reset-all", label: !tv && a.isSeries ? t("browse.menu.resetShowProgress") : t("browse.menu.resetProgress"), icon: "reset", run: wrap(a.resetAll) });
   }
 
   const keep: CardMenuChoice[] = [
-    { id: "library", label: a.inLibrary ? "Remove from Library" : "Add to Library", icon: a.inLibrary ? "minus" : "plus", symbol: a.inLibrary ? "minus.circle" : "plus", destructive: a.inLibrary, run: wrap(a.toggleLibrary) },
-    { id: "playlists", label: a.inPlaylist ? (tv ? "Edit Playlists" : "Playlists") : "Add to Playlist", icon: a.inPlaylist ? "check" : "playlist", symbol: "text.badge.plus", playlists: !tv, run: onOpenPlaylists },
-    { id: "hide", label: a.hidden ? "Unhide This Title" : "Hide This Title", icon: a.hidden && !tv ? "shown" : "hidden", symbol: a.hidden ? "eye" : "eye.slash", run: wrap(a.toggleHidden) },
+    { id: "library", label: a.inLibrary ? t("library.removeFromLibrary") : t("detail.addToLibrary"), icon: a.inLibrary ? "minus" : "plus", symbol: a.inLibrary ? "minus.circle" : "plus", destructive: a.inLibrary, run: wrap(a.toggleLibrary) },
+    { id: "playlists", label: a.inPlaylist ? (tv ? t("browse.menu.editPlaylists") : t("library.playlists")) : t("browse.menu.addToPlaylist"), icon: a.inPlaylist ? "check" : "playlist", symbol: "text.badge.plus", playlists: !tv, run: onOpenPlaylists },
+    { id: "hide", label: a.hidden ? t("browse.menu.unhideTitle") : t("browse.menu.hideTitle"), icon: a.hidden && !tv ? "shown" : "hidden", symbol: a.hidden ? "eye" : "eye.slash", run: wrap(a.toggleHidden) },
   ];
 
   const out = extraGroup?.() ?? [];

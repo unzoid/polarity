@@ -1,14 +1,29 @@
 import { api } from "../../lib/api";
+import { t, useT } from "../../lib/i18n";
 import { listClient, listImportDeps, liveLink, planListImport, previewList, SignedOut, type ListPreview, type ListService } from "../../lib/lists";
-import { count, ServiceImport } from "../shared/settingsImports";
+import { ServiceImport } from "../shared/settingsImports";
+
+function joinTwo(parts: string[]): string {
+  return parts.length === 2 ? t("settings.import.joinAnd", { first: parts[0], second: parts[1] }) : (parts[0] ?? "");
+}
 
 export function previewText(p: Pick<ListPreview, "shows" | "films" | "watched" | "adult">, hiddenBy?: string) {
-  const parts = [p.shows && count(p.shows, "show"), p.films && count(p.films, "film")].filter(Boolean);
-  const watched = p.films ? count(p.watched, "episode or film", "episodes and films") : count(p.watched, "episode");
-  const what = parts.length ? `${parts.join(" and ")} on your list, ${watched} watched` : "Your list is empty";
-  if (!p.adult) return `${what}.`;
-  const adult = `${count(p.adult, "adult entry", "adult entries")} left out`;
-  return hiddenBy ? `${what}. ${adult}: your ${hiddenBy} account hides them.` : `${what}. ${adult}.`;
+  const parts = [
+    p.shows && t("settings.import.count.show", { count: p.shows }),
+    p.films && t("settings.import.count.film", { count: p.films }),
+  ].filter((x): x is string => !!x);
+  const watched = p.films
+    ? t("settings.import.count.episodeOrFilm", { count: p.watched })
+    : t("settings.import.count.episode", { count: p.watched });
+  const what = parts.length
+    ? t("settings.import.list.preview", { items: joinTwo(parts), watched })
+    : t("settings.import.list.empty");
+  if (!p.adult) return what;
+  const adult = t("settings.import.count.adultEntry", { count: p.adult });
+  const note = hiddenBy
+    ? t("settings.import.list.adultHiddenBy", { adult, service: hiddenBy })
+    : t("settings.import.list.adultLeftOut", { adult });
+  return `${what} ${note}`;
 }
 
 export interface ImportSummary {
@@ -19,25 +34,29 @@ export interface ImportSummary {
 }
 
 export function summaryText(s: ImportSummary) {
-  const added = `Added ${count(s.library, "title")} to your library and ${count(s.progress, "watched episode")}.`;
+  const added = t("settings.import.list.summaryAdded", {
+    library: t("library.itemCount", { count: s.library }),
+    episodes: t("settings.import.count.watchedEpisode", { count: s.progress }),
+  });
   const skipped = [
-    s.unlinked && `${count(s.unlinked, "entry", "entries")} Polarity can't play from`,
-    s.unmatched && `the watched episodes of ${count(s.unmatched, "entry", "entries")} that couldn't all be matched`,
-  ].filter(Boolean);
-  return skipped.length ? `${added} Skipped ${skipped.join(" and ")}.` : added;
+    s.unlinked && t("settings.import.list.summaryUnlinked", { entries: t("settings.import.count.entry", { count: s.unlinked }) }),
+    s.unmatched && t("settings.import.list.summaryUnmatched", { entries: t("settings.import.count.entry", { count: s.unmatched }) }),
+  ].filter((x): x is string => !!x);
+  return skipped.length ? `${added} ${t("settings.import.list.summarySkipped", { reasons: joinTwo(skipped) })}` : added;
 }
 
 export function ListImport({ service, space }: { service: ListService; space: string | null }) {
+  const tr = useT();
   const { name } = listClient(service);
   return (
     <ServiceImport<ListPreview>
       space={space}
-      intro={`Add the anime on your ${name} list to your library, and mark the episodes you've watched. Nothing is removed, and importing again adds only what's new.`}
-      readLabel="Import List…"
-      readStep="Reading your list…"
-      libraryLabel="Add to library"
-      watchedLabel="Mark watched episodes"
-      failImport="Couldn't import the list. Try again."
+      intro={tr("settings.import.list.intro", { service: name })}
+      readLabel={tr("settings.import.list.readLabel")}
+      readStep={tr("settings.import.list.readStep")}
+      libraryLabel={tr("settings.import.list.addLibrary")}
+      watchedLabel={tr("settings.import.list.markWatched")}
+      failImport={tr("settings.import.list.fail")}
       previewText={(p) => previewText(p, service === "anilist" ? name : undefined)}
       read={async () => {
         const live = await liveLink(service, space);
@@ -46,14 +65,14 @@ export function ListImport({ service, space }: { service: ListService; space: st
       }}
       readError={(e) =>
         e instanceof SignedOut
-          ? `${name} no longer accepts this sign-in. Unlink, then sign in again.`
-          : `Couldn't read your ${name} list. Check your connection.`
+          ? tr("settings.import.list.readErrorSignedOut", { service: name })
+          : tr("settings.import.list.readErrorUnreachable", { service: name })
       }
       run={async (preview, choice, setStep, targetSpace, isActive) => {
-        setStep(`Matching… 0 of ${preview.entries.length}`);
-        const plan = await planListImport(preview.entries, choice, listImportDeps(service, (n, of) => setStep(`Matching… ${n} of ${of}`)));
+        setStep(tr("settings.import.list.matchingStep", { done: 0, total: preview.entries.length }));
+        const plan = await planListImport(preview.entries, choice, listImportDeps(service, (n, of) => setStep(tr("settings.import.list.matchingStep", { done: n, total: of }))));
         if (!isActive()) return "";
-        setStep("Importing…");
+        setStep(tr("settings.import.importing"));
         const added = await api.importLibrary(plan.library, plan.progress, targetSpace);
         return summaryText({ ...added, unlinked: plan.unlinked, unmatched: plan.unmatched });
       }}

@@ -1,3 +1,5 @@
+import { t, type TranslateFn } from "../i18n";
+import { genreLabel } from "./genres";
 import type {
   AnimeItem,
   HydratedMeta,
@@ -31,7 +33,7 @@ export const VIBE_PROMPTS = [
   "fun sci-fi movie not depressing",
 ] as const;
 
-/** D-pad friendly one-tap vibe & constraint chips for TV mode. */
+/** D-pad friendly one-tap vibe & constraint chips for TV mode (canonical English tokens for Rust parser). */
 export const TV_QUICK_CHIPS = [
   { label: "Cozy", token: "cozy" },
   { label: "90s", token: "90s" },
@@ -42,6 +44,18 @@ export const TV_QUICK_CHIPS = [
   { label: "Movies", token: "movies" },
 ] as const;
 
+export function tvQuickChips(translate: TranslateFn = t): readonly { label: string; token: string }[] {
+  return [
+    { label: translate("browse.search.chipCozy"), token: "cozy" },
+    { label: translate("browse.search.chip90s"), token: "90s" },
+    { label: translate("browse.search.chipUnder100m"), token: "under 100m" },
+    { label: translate("browse.search.chipNotScary"), token: "not scary" },
+    { label: translate("browse.search.chipTopRated"), token: "top rated" },
+    { label: translate("nav.anime"), token: "anime" },
+    { label: translate("nav.movies"), token: "movies" },
+  ];
+}
+
 export interface QuickRefiner {
   id: string;
   label: string;
@@ -51,42 +65,44 @@ export interface QuickRefiner {
   isActive: (signals: readonly SmartSignal[]) => boolean;
 }
 
-const ALL_REFINERS: readonly QuickRefiner[] = [
-  {
-    id: "ref:under100",
-    label: "+ Under 100m",
-    append: "under 100m",
-    isActive: (sigs) => sigs.some((s) => s.kind === "runtime"),
-  },
-  {
-    id: "ref:notscary",
-    label: "+ Not scary",
-    append: "not scary",
-    isActive: (sigs) => sigs.some((s) => s.id === "exclude:scary" || s.id === "tone:scary" || s.id === "genre:horror"),
-  },
-  {
-    id: "ref:movies",
-    label: "+ Movies only",
-    append: "movies",
-    isActive: (sigs) => sigs.some((s) => s.kind === "media"),
-  },
-  {
-    id: "ref:toprated",
-    label: "+ Top rated",
-    append: "top rated",
-    isActive: (sigs) => sigs.some((s) => s.kind === "quality"),
-  },
-  {
-    id: "ref:anime",
-    label: "+ Anime",
-    append: "anime",
-    isActive: (sigs) => sigs.some((s) => s.kind === "media"),
-  },
-];
+function allRefiners(translate: TranslateFn): readonly QuickRefiner[] {
+  return [
+    {
+      id: "ref:under100",
+      label: translate("browse.search.refineUnder100m"),
+      append: "under 100m",
+      isActive: (sigs) => sigs.some((s) => s.kind === "runtime"),
+    },
+    {
+      id: "ref:notscary",
+      label: translate("browse.search.refineNotScary"),
+      append: "not scary",
+      isActive: (sigs) => sigs.some((s) => s.id === "exclude:scary" || s.id === "tone:scary" || s.id === "genre:horror"),
+    },
+    {
+      id: "ref:movies",
+      label: translate("browse.search.refineMoviesOnly"),
+      append: "movies",
+      isActive: (sigs) => sigs.some((s) => s.kind === "media"),
+    },
+    {
+      id: "ref:toprated",
+      label: translate("browse.search.refineTopRated"),
+      append: "top rated",
+      isActive: (sigs) => sigs.some((s) => s.kind === "quality"),
+    },
+    {
+      id: "ref:anime",
+      label: translate("browse.search.refineAnime"),
+      append: "anime",
+      isActive: (sigs) => sigs.some((s) => s.kind === "media"),
+    },
+  ];
+}
 
 /** Contextual 1-tap refinement pills that steer semantic results without overlapping existing signals. */
-export function quickRefinersFor(signals: readonly SmartSignal[], allowAnime: boolean): QuickRefiner[] {
-  return ALL_REFINERS.filter((r) => {
+export function quickRefinersFor(signals: readonly SmartSignal[], allowAnime: boolean, translate: TranslateFn = t): QuickRefiner[] {
+  return allRefiners(translate).filter((r) => {
     if (r.id === "ref:anime" && !allowAnime) return false;
     return !r.isActive(signals);
   }).slice(0, 4);
@@ -145,14 +161,14 @@ export function smartHitToAnimeItem(entry: SmartSearchItemV2, hydrated?: Hydrate
 }
 
 /** Formats a compact metadata line for semantic search cards: `"2003 · 120m · ★ 8.4"`. */
-export function formatHitSubtitle(hit: SmartHit, hydrated?: HydratedMeta): string {
+export function formatHitSubtitle(hit: SmartHit, hydrated?: HydratedMeta, translate: TranslateFn = t): string {
   const parts: string[] = [];
   if (hit.year > 0) parts.push(String(hit.year));
   const mins = hydrated?.runtime ?? (hit.runtime > 0 ? hit.runtime : undefined);
   if (mins && mins > 0) parts.push(`${mins}m`);
   const rating = hydrated?.imdbRating;
   if (rating) parts.push(`★ ${rating}`);
-  else if (hit.genres.length && parts.length < 2) parts.push(hit.genres[0]);
+  else if (hit.genres.length && parts.length < 2) parts.push(genreLabel(hit.genres[0], translate));
   return parts.join(" · ");
 }
 

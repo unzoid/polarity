@@ -1,5 +1,6 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Tip } from "../components/ui/Tooltip";
+import { useT } from "../lib/i18n";
 import type { Video } from "../lib/types";
 import { prefersReducedMotion } from "../lib/ui";
 import { IconSearch } from "../phone/icons";
@@ -86,6 +87,7 @@ export const EpisodeSearch = memo(function EpisodeSearch({
   onChange: (next: string) => void;
   resetKey?: string | number;
 }) {
+  const t = useT();
   const [open, setOpen] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -107,13 +109,13 @@ export const EpisodeSearch = memo(function EpisodeSearch({
   const expanded = open || value.length > 0;
   return (
     <div ref={wrapRef} className="dk-eps-search" data-open={expanded || undefined}>
-      <Tip content="Search episodes" side="top" disabled={expanded}>
-        <button type="button" className="dk-eps-search-btn" aria-label={expanded ? "Focus episode search" : "Search episodes"} aria-expanded={expanded} onClick={() => { setOpen(true); inputRef.current?.focus(); }}>
+      <Tip content={t("detail.episode.search")} side="top" disabled={expanded}>
+        <button type="button" className="dk-eps-search-btn" aria-label={expanded ? t("detail.episode.focusSearch") : t("detail.episode.search")} aria-expanded={expanded} onClick={() => { setOpen(true); inputRef.current?.focus(); }}>
           <IconSearch size={15} stroke={2.1} />
         </button>
       </Tip>
       <input
-        ref={inputRef} type="search" className="dk-eps-search-input" aria-label="Search episodes" placeholder="Episode # or title"
+        ref={inputRef} type="search" className="dk-eps-search-input" aria-label={t("detail.episode.search")} placeholder={t("detail.episode.searchPlaceholder")}
         autoComplete="off" spellCheck={false} tabIndex={expanded ? 0 : -1} value={value} onChange={(e) => onChange(e.target.value)}
         onBlur={(e) => { if (!value && !wrapRef.current?.contains(e.relatedTarget as Node | null)) setOpen(false); }}
         onKeyDown={(e) => {
@@ -123,8 +125,8 @@ export const EpisodeSearch = memo(function EpisodeSearch({
         }}
       />
       {value && (
-        <Tip content="Clear search" shortcut="Esc" side="top">
-          <button type="button" className="dk-eps-search-clear" aria-label="Clear episode search" onPointerDown={(e) => e.preventDefault()} onClick={() => { onChange(""); inputRef.current?.focus(); }}>
+        <Tip content={t("detail.episode.clearSearch")} shortcut="Esc" side="top">
+          <button type="button" className="dk-eps-search-clear" aria-label={t("detail.episode.clearSearchAria")} onPointerDown={(e) => e.preventDefault()} onClick={() => { onChange(""); inputRef.current?.focus(); }}>
             <svg width="11" height="11" viewBox="0 0 12 12" aria-hidden><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /></svg>
           </button>
         </Tip>

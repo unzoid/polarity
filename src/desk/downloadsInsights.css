@@ -149,7 +149,7 @@ button.dk-dl-legend-pill {
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  margin-left: auto;
+  margin-inline-start: auto;
   padding: 3px;
   border-radius: 999px;
   background: var(--well-bg, rgb(var(--ink) / 0.06));
@@ -196,7 +196,7 @@ button.dk-dl-legend-pill {
 }
 
 .dk-dl-queue-actions {
-  margin-left: auto;
+  margin-inline-start: auto;
   display: inline-flex;
   flex-wrap: wrap;
   align-items: center;
@@ -204,7 +204,7 @@ button.dk-dl-legend-pill {
 }
 
 .dk-dl-queue-actions .dk-dl-stop-all {
-  margin-left: 4px;
+  margin-inline-start: 4px;
 }
 
 .dk-dl-queue-btn {

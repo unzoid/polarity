@@ -1,3 +1,4 @@
+import { t } from "./i18n";
 import { isRecord } from "./parse";
 
 /**
@@ -28,11 +29,43 @@ export type CommandErrorCode =
   | "player"
   | "other";
 
+/** Localized fallback message for a structured command error code. */
+export function commandErrorMessage(code: CommandErrorCode): string {
+  switch (code) {
+    case "not_found":
+      return t("errors.notFound");
+    case "unsupported":
+      return t("errors.unsupported");
+    case "network":
+      return t("errors.network");
+    case "bad_answer":
+      return t("errors.badAnswer");
+    case "upstream":
+      return t("errors.upstream");
+    case "save_failed":
+      return t("errors.saveFailed");
+    case "source":
+      return t("errors.sourceUnavailable");
+    case "player":
+      return t("errors.playbackFailed");
+    case "other":
+    default:
+      return t("errors.generic");
+  }
+}
+
 /** What to tell people about any failure: a command's, an account's, a thrown Error or a bare string. */
 export function errorMessage(e: unknown): string {
   if (typeof e === "string") return e;
-  if (e instanceof Error) return e.message;
-  if (isRecord(e) && typeof e.message === "string") return e.message;
+  if (e instanceof Error) {
+    if (e.message) return e.message;
+    const c = errorCode(e);
+    return c ? commandErrorMessage(c as CommandErrorCode) : t("errors.generic");
+  }
+  if (isRecord(e)) {
+    if (typeof e.message === "string" && e.message) return e.message;
+    if (typeof e.code === "string") return commandErrorMessage(e.code as CommandErrorCode);
+  }
   return String(e);
 }
 

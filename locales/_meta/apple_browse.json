@@ -1,0 +1,1148 @@
+{
+  "apple_browse.a11yActiveWatchParty": {
+    "desc": "VoiceOver label for the floating active Watch Party pill",
+    "params": {
+      "code": "string",
+      "status": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_browse.a11yAddToMyList": {
+    "desc": "VoiceOver label for adding a specific title to My List",
+    "params": {
+      "title": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_browse.a11yCardMenuHint": {
+    "desc": "VoiceOver hint on landscape card overflow menu button",
+    "platforms": ["apple"]
+  },
+  "apple_browse.a11yCategorySelected": {
+    "desc": "VoiceOver label for the category picker chip when a genre is selected",
+    "params": {
+      "category": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_browse.a11yChooseAnotherCategoryHint": {
+    "desc": "VoiceOver hint on genre section category switcher chip",
+    "platforms": ["apple"]
+  },
+  "apple_browse.a11yChooseCategoryHint": {
+    "desc": "VoiceOver hint on Discover category picker chip",
+    "platforms": ["apple"]
+  },
+  "apple_browse.a11yDeselectAllItems": {
+    "desc": "VoiceOver label for deselecting all items in batch selection bar",
+    "params": {
+      "items": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_browse.a11yFilterAndSort": {
+    "desc": "VoiceOver label for Discover filter and sort menu button",
+    "platforms": ["apple"]
+  },
+  "apple_browse.a11yFilterAndSortActive": {
+    "desc": "VoiceOver label for Discover filter and sort menu button with active filter count",
+    "params": {
+      "count": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_browse.a11yFilterCatalog": {
+    "desc": "VoiceOver label for catalog grid filter menu button",
+    "platforms": ["apple"]
+  },
+  "apple_browse.a11yLoadingTitleDetails": {
+    "desc": "VoiceOver label for the title detail deep-link loading skeleton",
+    "platforms": ["apple"]
+  },
+  "apple_browse.a11yMoreOptionsFor": {
+    "desc": "VoiceOver label for a card's overflow options menu",
+    "params": {
+      "title": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_browse.a11yNotificationsUnread": {
+    "desc": "VoiceOver label for the notifications bell button when unread items exist",
+    "params": {
+      "count": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_browse.a11yOpenWatchPartyHint": {
+    "desc": "VoiceOver hint for tapping the floating Watch Party pill",
+    "platforms": ["apple"]
+  },
+  "apple_browse.a11yPartyConnected": {
+    "desc": "VoiceOver status snippet for an active connected Watch Party",
+    "params": {
+      "viewers": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_browse.a11yPartyConnecting": {
+    "desc": "VoiceOver status snippet when connecting to a Watch Party",
+    "platforms": ["apple"]
+  },
+  "apple_browse.a11yPartyConnectionIssue": {
+    "desc": "VoiceOver status snippet when a Watch Party has a connection error",
+    "platforms": ["apple"]
+  },
+  "apple_browse.a11yPartyWaitingForHost": {
+    "desc": "VoiceOver status snippet when waiting for Watch Party host approval",
+    "platforms": ["apple"]
+  },
+  "apple_browse.a11yPercentWatched": {
+    "desc": "VoiceOver progress readout on poster and landscape cards",
+    "params": {
+      "percent": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_browse.a11yPersonCardHint": {
+    "desc": "VoiceOver hint on a person search result card",
+    "params": {
+      "name": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_browse.a11yPlayTitle": {
+    "desc": "VoiceOver label for quick-playing a specific title",
+    "params": {
+      "title": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_browse.a11yProfileAndSettings": {
+    "desc": "VoiceOver label for the browse header profile and settings avatar button",
+    "platforms": ["apple"]
+  },
+  "apple_browse.a11yProfileAndSettingsNamed": {
+    "desc": "VoiceOver label for the browse header avatar button with active profile name",
+    "params": {
+      "name": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_browse.a11yRated": {
+    "desc": "VoiceOver rating readout on cards and search results",
+    "params": {
+      "rating": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_browse.a11yRemoveCatalogFilter": {
+    "desc": "VoiceOver label to clear an active catalog filter chip",
+    "params": {
+      "catalog": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_browse.a11yRemoveEraFilter": {
+    "desc": "VoiceOver label to clear an active era filter chip",
+    "params": {
+      "era": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_browse.a11yRemoveFilter": {
+    "desc": "VoiceOver label to remove an active smart search signal chip",
+    "params": {
+      "filter": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_browse.a11yRemoveFromMyList": {
+    "desc": "VoiceOver label for removing a specific title from My List",
+    "params": {
+      "title": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_browse.a11yRemoveMinRatingFilter": {
+    "desc": "VoiceOver label to clear an active minimum rating filter chip",
+    "params": {
+      "rating": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_browse.a11yRemoveRecentSearch": {
+    "desc": "VoiceOver label on the delete button inside a recent search chip",
+    "params": {
+      "query": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_browse.a11yResumeTitle": {
+    "desc": "VoiceOver label and custom action for resuming playback of a specific title",
+    "params": {
+      "title": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_browse.a11ySelectAllItems": {
+    "desc": "VoiceOver label for selecting all items in batch selection bar",
+    "params": {
+      "items": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_browse.a11yShowsAll": {
+    "desc": "VoiceOver hint for tapping a shelf header to browse the full catalog",
+    "params": {
+      "title": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_browse.a11yTrashActionCount": {
+    "desc": "VoiceOver label for the destructive action button in the selection bar",
+    "params": {
+      "action": "string",
+      "count": "int",
+      "items": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_browse.addToMyList": {
+    "desc": "Context menu action to add a title to My List",
+    "platforms": ["apple"]
+  },
+  "apple_browse.addToPlaylist": {
+    "desc": "Context menu action to add a title to a playlist",
+    "platforms": ["apple"]
+  },
+  "apple_browse.allCategories": {
+    "desc": "Top option in the full-screen genre categories overlay clearing category selection",
+    "platforms": ["apple"]
+  },
+  "apple_browse.anyEra": {
+    "desc": "Discover era filter option matching all release years",
+    "platforms": ["apple"]
+  },
+  "apple_browse.anyRating": {
+    "desc": "Discover minimum rating filter option matching any score",
+    "platforms": ["apple"]
+  },
+  "apple_browse.becauseYouSaved": {
+    "desc": "Recommendation shelf heading seeded by a saved title",
+    "params": {
+      "title": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_browse.biography": {
+    "desc": "Person detail sheet section heading for biography",
+    "platforms": ["apple"]
+  },
+  "apple_browse.broadenSearch": {
+    "desc": "Lead label before smart search constraint relaxation chips",
+    "platforms": ["apple"]
+  },
+  "apple_browse.catalogHiddenGemMovies": {
+    "desc": "Discover catalog picker label for hidden gem movies",
+    "platforms": ["apple"]
+  },
+  "apple_browse.catalogSection": {
+    "desc": "Section heading inside the Discover filter menu for built-in catalogs",
+    "platforms": ["apple"]
+  },
+  "apple_browse.categories": {
+    "desc": "Category picker chip and overlay title",
+    "platforms": ["apple"]
+  },
+  "apple_browse.clearFilter": {
+    "desc": "VoiceOver label for the button clearing the active Home browse filter",
+    "platforms": ["apple"]
+  },
+  "apple_browse.clearFilters": {
+    "desc": "VoiceOver label for the button clearing active Discover filters",
+    "platforms": ["apple"]
+  },
+  "apple_browse.closeCategories": {
+    "desc": "VoiceOver label for the circular dismiss button on the categories overlay",
+    "platforms": ["apple"]
+  },
+  "apple_browse.copyErrorDetails": {
+    "desc": "Button label on startup error screen to copy redacted diagnostics",
+    "platforms": ["apple"]
+  },
+  "apple_browse.credits": {
+    "desc": "Person detail sheet section heading for filmography credits",
+    "platforms": ["apple"]
+  },
+  "apple_browse.deptActing": {
+    "desc": "Person credits department filter chip for acting roles",
+    "platforms": ["apple"]
+  },
+  "apple_browse.deptDirecting": {
+    "desc": "Person credits department filter chip for directing roles",
+    "platforms": ["apple"]
+  },
+  "apple_browse.deptWriting": {
+    "desc": "Person credits department filter chip for writing roles",
+    "platforms": ["apple"]
+  },
+  "apple_browse.deselectAll": {
+    "desc": "Selection bar button label to clear all selected items",
+    "platforms": ["apple"]
+  },
+  "apple_browse.dismiss": {
+    "desc": "VoiceOver label for the toast dismiss button",
+    "platforms": ["apple"]
+  },
+  "apple_browse.durationHours": {
+    "desc": "Compact remaining-duration label in whole hours (e.g. 1h)",
+    "params": {
+      "hours": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_browse.durationHoursMinutes": {
+    "desc": "Compact remaining-duration label in hours and minutes (e.g. 1h 30m)",
+    "params": {
+      "hours": "int",
+      "minutes": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_browse.durationMinutes": {
+    "desc": "Compact duration label in minutes (e.g. 56m)",
+    "params": {
+      "minutes": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_browse.emptySearchBroaden": {
+    "desc": "Empty search suggestion when active filter chips can be removed",
+    "platforms": ["apple"]
+  },
+  "apple_browse.emptySearchFallback": {
+    "desc": "Empty search suggestion prompting a different title, mood, or plot query",
+    "platforms": ["apple"]
+  },
+  "apple_browse.emptySearchRelax": {
+    "desc": "Empty search suggestion when relaxation chips are shown below",
+    "platforms": ["apple"]
+  },
+  "apple_browse.episodeCount": {
+    "desc": "Pluralized lowercase episode count used inside person credit rows",
+    "params": {
+      "count": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_browse.era": {
+    "desc": "Discover filter menu picker label for release decade/era",
+    "platforms": ["apple"]
+  },
+  "apple_browse.era2000s": {
+    "desc": "Discover era filter option for 2000–2009",
+    "platforms": ["apple"]
+  },
+  "apple_browse.era2010s": {
+    "desc": "Discover era filter option for 2010–2019",
+    "platforms": ["apple"]
+  },
+  "apple_browse.era2020s": {
+    "desc": "Discover era filter option for 2020 and later",
+    "platforms": ["apple"]
+  },
+  "apple_browse.eraPre2000": {
+    "desc": "Discover era filter option for releases before 2000",
+    "platforms": ["apple"]
+  },
+  "apple_browse.errorDetailsCopied": {
+    "desc": "Toast feedback shown after copying redacted startup error details",
+    "platforms": ["apple"]
+  },
+  "apple_browse.exitSelection": {
+    "desc": "VoiceOver label for the Back button in batch selection mode",
+    "platforms": ["apple"]
+  },
+  "apple_browse.fallbackTitle": {
+    "desc": "Fallback noun when a smart search pivot anchor title is missing",
+    "platforms": ["apple"]
+  },
+  "apple_browse.genreAction": {
+    "desc": "Genre display name for Action",
+    "platforms": ["apple"]
+  },
+  "apple_browse.genreActionAdventure": {
+    "desc": "Genre display name for Action & Adventure",
+    "platforms": ["apple"]
+  },
+  "apple_browse.genreAdventure": {
+    "desc": "Genre display name for Adventure",
+    "platforms": ["apple"]
+  },
+  "apple_browse.genreAnimation": {
+    "desc": "Genre display name for Animation",
+    "platforms": ["apple"]
+  },
+  "apple_browse.genreComedy": {
+    "desc": "Genre display name for Comedy",
+    "platforms": ["apple"]
+  },
+  "apple_browse.genreCrime": {
+    "desc": "Genre display name for Crime",
+    "platforms": ["apple"]
+  },
+  "apple_browse.genreDocumentary": {
+    "desc": "Genre display name for Documentary",
+    "platforms": ["apple"]
+  },
+  "apple_browse.genreDrama": {
+    "desc": "Genre display name for Drama",
+    "platforms": ["apple"]
+  },
+  "apple_browse.genreFamily": {
+    "desc": "Genre display name for Family",
+    "platforms": ["apple"]
+  },
+  "apple_browse.genreFantasy": {
+    "desc": "Genre display name for Fantasy",
+    "platforms": ["apple"]
+  },
+  "apple_browse.genreHistory": {
+    "desc": "Genre display name for History",
+    "platforms": ["apple"]
+  },
+  "apple_browse.genreHorror": {
+    "desc": "Genre display name for Horror",
+    "platforms": ["apple"]
+  },
+  "apple_browse.genreIsekai": {
+    "desc": "Anime genre display name for Isekai",
+    "platforms": ["apple"]
+  },
+  "apple_browse.genreIyashikei": {
+    "desc": "Anime genre display name for Iyashikei",
+    "platforms": ["apple"]
+  },
+  "apple_browse.genreKids": {
+    "desc": "Genre display name for Kids",
+    "platforms": ["apple"]
+  },
+  "apple_browse.genreMecha": {
+    "desc": "Anime genre display name for Mecha",
+    "platforms": ["apple"]
+  },
+  "apple_browse.genreMusic": {
+    "desc": "Genre display name for Music",
+    "platforms": ["apple"]
+  },
+  "apple_browse.genreMystery": {
+    "desc": "Genre display name for Mystery",
+    "platforms": ["apple"]
+  },
+  "apple_browse.genreNews": {
+    "desc": "Genre display name for News",
+    "platforms": ["apple"]
+  },
+  "apple_browse.genrePsychological": {
+    "desc": "Genre display name for Psychological",
+    "platforms": ["apple"]
+  },
+  "apple_browse.genreReality": {
+    "desc": "Genre display name for Reality",
+    "platforms": ["apple"]
+  },
+  "apple_browse.genreRomance": {
+    "desc": "Genre display name for Romance",
+    "platforms": ["apple"]
+  },
+  "apple_browse.genreSciFi": {
+    "desc": "Genre display name for Sci-Fi",
+    "platforms": ["apple"]
+  },
+  "apple_browse.genreSciFiFantasy": {
+    "desc": "Genre display name for Sci-Fi & Fantasy",
+    "platforms": ["apple"]
+  },
+  "apple_browse.genreShounen": {
+    "desc": "Anime genre display name for Shounen",
+    "platforms": ["apple"]
+  },
+  "apple_browse.genreSliceOfLife": {
+    "desc": "Anime genre display name for Slice of Life",
+    "platforms": ["apple"]
+  },
+  "apple_browse.genreSoap": {
+    "desc": "Genre display name for Soap",
+    "platforms": ["apple"]
+  },
+  "apple_browse.genreSports": {
+    "desc": "Genre display name for Sports",
+    "platforms": ["apple"]
+  },
+  "apple_browse.genreSupernatural": {
+    "desc": "Genre display name for Supernatural",
+    "platforms": ["apple"]
+  },
+  "apple_browse.genreTalk": {
+    "desc": "Genre display name for Talk",
+    "platforms": ["apple"]
+  },
+  "apple_browse.genreThriller": {
+    "desc": "Genre display name for Thriller",
+    "platforms": ["apple"]
+  },
+  "apple_browse.genreTvMovie": {
+    "desc": "Genre display name for TV Movie",
+    "platforms": ["apple"]
+  },
+  "apple_browse.genreWar": {
+    "desc": "Genre display name for War",
+    "platforms": ["apple"]
+  },
+  "apple_browse.genreWarPolitics": {
+    "desc": "Genre display name for War & Politics",
+    "platforms": ["apple"]
+  },
+  "apple_browse.genreWestern": {
+    "desc": "Genre display name for Western",
+    "platforms": ["apple"]
+  },
+  "apple_browse.goToMovie": {
+    "desc": "Context menu action to open a movie's detail sheet",
+    "platforms": ["apple"]
+  },
+  "apple_browse.goToShow": {
+    "desc": "Context menu action to open a series detail sheet",
+    "platforms": ["apple"]
+  },
+  "apple_browse.keepTypingMessage": {
+    "desc": "Empty-state helper text when search query is shorter than minimum length",
+    "platforms": ["apple"]
+  },
+  "apple_browse.keepTypingTitle": {
+    "desc": "Empty-state heading when search query is shorter than minimum length",
+    "platforms": ["apple"]
+  },
+  "apple_browse.knownFor": {
+    "desc": "Person detail sheet section heading for notable titles",
+    "platforms": ["apple"]
+  },
+  "apple_browse.loadCatalogFailed": {
+    "desc": "Error heading when a catalog grid fails to load",
+    "platforms": ["apple"]
+  },
+  "apple_browse.loadDiscoverFailed": {
+    "desc": "Error heading when the Discover screen hero fails to load",
+    "platforms": ["apple"]
+  },
+  "apple_browse.loadFeaturedFailed": {
+    "desc": "Error heading when Home featured hero titles fail to load",
+    "platforms": ["apple"]
+  },
+  "apple_browse.loadGenreFailed": {
+    "desc": "Error heading when a genre section hero fails to load",
+    "params": {
+      "genre": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_browse.loadMoreFailed": {
+    "desc": "Inline error message when paginating more catalog items fails",
+    "params": {
+      "error": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_browse.loadMoreResults": {
+    "desc": "Secondary empty-state button to fetch the next catalog page under client filters",
+    "platforms": ["apple"]
+  },
+  "apple_browse.loadPersonFailed": {
+    "desc": "Error heading when a person's profile fails to load",
+    "platforms": ["apple"]
+  },
+  "apple_browse.loadTrendingFailed": {
+    "desc": "Error heading when trending picks fail to load on Search",
+    "platforms": ["apple"]
+  },
+  "apple_browse.loadTrendingMessage": {
+    "desc": "Fallback error body when trending feeds fail to load",
+    "platforms": ["apple"]
+  },
+  "apple_browse.localFileAccessError": {
+    "desc": "Error toast shown when a local media file bookmark cannot be accessed",
+    "params": {
+      "name": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_browse.localStorageWarning": {
+    "desc": "Warning toast when local database storage reports a problem",
+    "platforms": ["apple"]
+  },
+  "apple_browse.markedAsUnwatched": {
+    "desc": "Undo toast confirmation after marking a title as unwatched",
+    "platforms": ["apple"]
+  },
+  "apple_browse.markedAsWatched": {
+    "desc": "Undo toast confirmation after marking a title as watched",
+    "platforms": ["apple"]
+  },
+  "apple_browse.menuNavigate": {
+    "desc": "iPadOS/macOS menu bar title for tab and modal navigation commands",
+    "platforms": ["apple"]
+  },
+  "apple_browse.minimumRating": {
+    "desc": "Discover filter menu picker label for minimum IMDb/TMDB rating",
+    "platforms": ["apple"]
+  },
+  "apple_browse.moreLikeTitle": {
+    "desc": "Search shelf heading for recommendations similar to a matched title",
+    "params": {
+      "title": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_browse.movieCategories": {
+    "desc": "Categories overlay title when browsing movies",
+    "platforms": ["apple"]
+  },
+  "apple_browse.myList": {
+    "desc": "Hero secondary CTA label to toggle library membership",
+    "platforms": ["apple"]
+  },
+  "apple_browse.noCreditsForPerson": {
+    "desc": "Empty-state body when a person has no listed filmography credits",
+    "params": {
+      "name": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_browse.noCreditsFound": {
+    "desc": "Empty-state heading when a person has no listed filmography credits",
+    "platforms": ["apple"]
+  },
+  "apple_browse.noMatchingTitles": {
+    "desc": "Empty-state heading when Discover client refinements exclude all loaded titles",
+    "platforms": ["apple"]
+  },
+  "apple_browse.noMatchingTitlesMessage": {
+    "desc": "Empty-state body suggesting widening Discover era or rating filters",
+    "platforms": ["apple"]
+  },
+  "apple_browse.noTitlesFound": {
+    "desc": "Empty-state heading when a catalog returns zero titles",
+    "platforms": ["apple"]
+  },
+  "apple_browse.noTitlesFoundMessage": {
+    "desc": "Empty-state body suggesting picking another genre or catalog",
+    "platforms": ["apple"]
+  },
+  "apple_browse.nothingTrendingMessage": {
+    "desc": "Empty-state body when Search trending picks return empty",
+    "platforms": ["apple"]
+  },
+  "apple_browse.nothingTrendingTitle": {
+    "desc": "Empty-state heading when Search trending picks return empty",
+    "platforms": ["apple"]
+  },
+  "apple_browse.openDetails": {
+    "desc": "VoiceOver custom action on cards to open the title detail drawer",
+    "platforms": ["apple"]
+  },
+  "apple_browse.partyConnecting": {
+    "desc": "Watch Party pill subtitle while establishing connection",
+    "platforms": ["apple"]
+  },
+  "apple_browse.partyConnectionIssue": {
+    "desc": "Watch Party pill subtitle when connection fails or reports an error",
+    "platforms": ["apple"]
+  },
+  "apple_browse.partyViewerCount": {
+    "desc": "Pluralized viewer count shown inside the floating Watch Party pill",
+    "params": {
+      "count": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_browse.partyWaitingForHost": {
+    "desc": "Watch Party pill subtitle while waiting for host to admit the viewer",
+    "platforms": ["apple"]
+  },
+  "apple_browse.paste": {
+    "desc": "Default label for the inline PolarPasteButton clipboard pill",
+    "platforms": ["apple"]
+  },
+  "apple_browse.people": {
+    "desc": "Search scope chip and section heading for cast and crew people",
+    "platforms": ["apple"]
+  },
+  "apple_browse.personBirthplace": {
+    "desc": "Person detail facts card row label for birthplace",
+    "platforms": ["apple"]
+  },
+  "apple_browse.personBorn": {
+    "desc": "Person detail facts card row label for birth date",
+    "platforms": ["apple"]
+  },
+  "apple_browse.personDied": {
+    "desc": "Person detail facts card row label for date of death",
+    "platforms": ["apple"]
+  },
+  "apple_browse.pivotLikeLabel": {
+    "desc": "Smart search intent chip label for similarity pivot anchor",
+    "params": {
+      "title": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_browse.popularAndTrending": {
+    "desc": "Search idle section heading for popular and trending titles",
+    "platforms": ["apple"]
+  },
+  "apple_browse.ratedFilterChip": {
+    "desc": "Active minimum rating filter chip label (e.g. 7.0+ Rated)",
+    "params": {
+      "rating": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_browse.ratingEightPlus": {
+    "desc": "Discover minimum rating option for 8.0 and above",
+    "platforms": ["apple"]
+  },
+  "apple_browse.ratingSevenPlus": {
+    "desc": "Discover minimum rating option for 7.0 and above",
+    "platforms": ["apple"]
+  },
+  "apple_browse.readMore": {
+    "desc": "Button to expand a truncated person biography",
+    "platforms": ["apple"]
+  },
+  "apple_browse.recent": {
+    "desc": "Search idle section heading for recent searches",
+    "platforms": ["apple"]
+  },
+  "apple_browse.refineLikePrompt": {
+    "desc": "Search bar placeholder when refining results similar to an anchor title",
+    "params": {
+      "title": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_browse.refinerAnime": {
+    "desc": "Smart search quick-refiner chip to restrict results to anime",
+    "platforms": ["apple"]
+  },
+  "apple_browse.refinerMoviesOnly": {
+    "desc": "Smart search quick-refiner chip to restrict results to movies",
+    "platforms": ["apple"]
+  },
+  "apple_browse.refinerNotScary": {
+    "desc": "Smart search quick-refiner chip to exclude scary or horror titles",
+    "platforms": ["apple"]
+  },
+  "apple_browse.refinerTopRated": {
+    "desc": "Smart search quick-refiner chip to prefer top-rated titles",
+    "platforms": ["apple"]
+  },
+  "apple_browse.refinerUnder100m": {
+    "desc": "Smart search quick-refiner chip for titles under 100 minutes",
+    "platforms": ["apple"]
+  },
+  "apple_browse.removeFromContinueWatching": {
+    "desc": "Destructive context menu action to remove a title from Continue Watching",
+    "platforms": ["apple"]
+  },
+  "apple_browse.removeFromMyList": {
+    "desc": "Destructive context menu action to remove a title from My List",
+    "platforms": ["apple"]
+  },
+  "apple_browse.removedFromContinueWatching": {
+    "desc": "Undo toast confirmation after removing a title from Continue Watching",
+    "platforms": ["apple"]
+  },
+  "apple_browse.resetFilters": {
+    "desc": "Button label to clear all active Discover or catalog filters",
+    "platforms": ["apple"]
+  },
+  "apple_browse.retrying": {
+    "desc": "Retry pill label shown while an error state retry is in progress",
+    "platforms": ["apple"]
+  },
+  "apple_browse.roleWithEpisodes": {
+    "desc": "Person credit role line combining character/job name and episode count",
+    "params": {
+      "episodes": "string",
+      "role": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_browse.scopeAll": {
+    "desc": "Filter chip label showing all result categories",
+    "platforms": ["apple"]
+  },
+  "apple_browse.searchPrompt": {
+    "desc": "Default search bar placeholder encouraging title, vibe, or plot queries",
+    "platforms": ["apple"]
+  },
+  "apple_browse.searchUnavailable": {
+    "desc": "Error heading when a search request fails",
+    "platforms": ["apple"]
+  },
+  "apple_browse.selectAll": {
+    "desc": "Selection bar button label to select every item",
+    "platforms": ["apple"]
+  },
+  "apple_browse.share": {
+    "desc": "Context menu action to share a title's name and release year",
+    "platforms": ["apple"]
+  },
+  "apple_browse.shelfClassicMovies": {
+    "desc": "Built-in catalog shelf heading for classic movies",
+    "platforms": ["apple"]
+  },
+  "apple_browse.shelfClassicSeries": {
+    "desc": "Built-in catalog shelf heading for classic series",
+    "platforms": ["apple"]
+  },
+  "apple_browse.shelfClassics": {
+    "desc": "Discover editorial shelf heading for classic titles",
+    "platforms": ["apple"]
+  },
+  "apple_browse.shelfCriticallyAcclaimed": {
+    "desc": "Discover editorial shelf heading for top-rated titles",
+    "platforms": ["apple"]
+  },
+  "apple_browse.shelfGenreAcclaimed": {
+    "desc": "Genre section shelf heading for critically acclaimed titles in a genre",
+    "params": {
+      "genre": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_browse.shelfGenreAcclaimedMovies": {
+    "desc": "Filtered shelf heading for critically acclaimed movies in a genre",
+    "params": {
+      "genre": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_browse.shelfGenreAcclaimedShows": {
+    "desc": "Filtered shelf heading for critically acclaimed shows in a genre",
+    "params": {
+      "genre": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_browse.shelfGenreMovieAction": {
+    "desc": "Built-in Home movie genre shelf heading for Action",
+    "platforms": ["apple"]
+  },
+  "apple_browse.shelfGenreMovieAnimation": {
+    "desc": "Built-in Home movie genre shelf heading for Animation",
+    "platforms": ["apple"]
+  },
+  "apple_browse.shelfGenreMovieComedy": {
+    "desc": "Built-in Home movie genre shelf heading for Comedy",
+    "platforms": ["apple"]
+  },
+  "apple_browse.shelfGenreMovieCrime": {
+    "desc": "Built-in Home movie genre shelf heading for Crime",
+    "platforms": ["apple"]
+  },
+  "apple_browse.shelfGenreMovieDocumentary": {
+    "desc": "Built-in Home movie genre shelf heading for Documentary",
+    "platforms": ["apple"]
+  },
+  "apple_browse.shelfGenreMovieFantasy": {
+    "desc": "Built-in Home movie genre shelf heading for Fantasy",
+    "platforms": ["apple"]
+  },
+  "apple_browse.shelfGenreMovieHorror": {
+    "desc": "Built-in Home movie genre shelf heading for Horror",
+    "platforms": ["apple"]
+  },
+  "apple_browse.shelfGenreMovieRomance": {
+    "desc": "Built-in Home movie genre shelf heading for Romance",
+    "platforms": ["apple"]
+  },
+  "apple_browse.shelfGenreMovieSciFi": {
+    "desc": "Built-in Home movie genre shelf heading for Sci-Fi",
+    "platforms": ["apple"]
+  },
+  "apple_browse.shelfGenreMovieThriller": {
+    "desc": "Built-in Home movie genre shelf heading for Thriller",
+    "platforms": ["apple"]
+  },
+  "apple_browse.shelfGenreMovies": {
+    "desc": "Filtered shelf heading for movies in a specific genre",
+    "params": {
+      "genre": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_browse.shelfGenreNewMovies": {
+    "desc": "Filtered shelf heading for new movies in a specific genre",
+    "params": {
+      "genre": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_browse.shelfGenreNewReleases": {
+    "desc": "Discover and genre section shelf heading for new releases in a genre",
+    "params": {
+      "genre": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_browse.shelfGenreNewShows": {
+    "desc": "Filtered shelf heading for new shows in a specific genre",
+    "params": {
+      "genre": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_browse.shelfGenrePopularMovies": {
+    "desc": "Filtered shelf heading for popular movies in a specific genre",
+    "params": {
+      "genre": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_browse.shelfGenrePopularShows": {
+    "desc": "Filtered shelf heading for popular shows in a specific genre",
+    "params": {
+      "genre": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_browse.shelfGenreSeriesAnimation": {
+    "desc": "Built-in Home series genre shelf heading for Animation",
+    "platforms": ["apple"]
+  },
+  "apple_browse.shelfGenreSeriesComedy": {
+    "desc": "Built-in Home series genre shelf heading for Comedy",
+    "platforms": ["apple"]
+  },
+  "apple_browse.shelfGenreSeriesCrime": {
+    "desc": "Built-in Home series genre shelf heading for Crime",
+    "platforms": ["apple"]
+  },
+  "apple_browse.shelfGenreSeriesDocumentary": {
+    "desc": "Built-in Home series genre shelf heading for Documentary",
+    "platforms": ["apple"]
+  },
+  "apple_browse.shelfGenreSeriesDrama": {
+    "desc": "Built-in Home series genre shelf heading for Drama",
+    "platforms": ["apple"]
+  },
+  "apple_browse.shelfGenreSeriesMystery": {
+    "desc": "Built-in Home series genre shelf heading for Mystery",
+    "platforms": ["apple"]
+  },
+  "apple_browse.shelfGenreSeriesSciFi": {
+    "desc": "Built-in Home series genre shelf heading for Sci-Fi",
+    "platforms": ["apple"]
+  },
+  "apple_browse.shelfGenreShows": {
+    "desc": "Filtered shelf heading for shows in a specific genre",
+    "params": {
+      "genre": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_browse.shelfGenreTopRatedMovies": {
+    "desc": "Discover filtered shelf heading for top rated movies in a genre",
+    "params": {
+      "genre": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_browse.shelfGenreTopRatedShows": {
+    "desc": "Discover filtered shelf heading for top rated shows in a genre",
+    "params": {
+      "genre": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_browse.shelfHiddenGemSeries": {
+    "desc": "Built-in catalog shelf heading for hidden gem series",
+    "platforms": ["apple"]
+  },
+  "apple_browse.shelfHiddenGems": {
+    "desc": "Built-in Home and Discover shelf heading for hidden gem titles",
+    "platforms": ["apple"]
+  },
+  "apple_browse.shelfNewMovies": {
+    "desc": "Built-in catalog shelf heading for new movies",
+    "platforms": ["apple"]
+  },
+  "apple_browse.shelfNewReleases": {
+    "desc": "Discover editorial shelf heading for new releases",
+    "platforms": ["apple"]
+  },
+  "apple_browse.shelfNewSeries": {
+    "desc": "Built-in catalog shelf heading for new series",
+    "platforms": ["apple"]
+  },
+  "apple_browse.shelfPopularMovies": {
+    "desc": "Built-in catalog shelf heading for popular movies",
+    "platforms": ["apple"]
+  },
+  "apple_browse.shelfPopularSeries": {
+    "desc": "Built-in catalog shelf heading for popular series",
+    "platforms": ["apple"]
+  },
+  "apple_browse.shelfPopularShows": {
+    "desc": "Discover editorial shelf heading for popular shows",
+    "platforms": ["apple"]
+  },
+  "apple_browse.shelfTopRatedMovies": {
+    "desc": "Built-in catalog shelf heading for top rated movies",
+    "platforms": ["apple"]
+  },
+  "apple_browse.shelfTopRatedSeries": {
+    "desc": "Built-in catalog shelf heading for top rated series",
+    "platforms": ["apple"]
+  },
+  "apple_browse.shelfTrendingMovies": {
+    "desc": "Built-in catalog shelf heading for trending movies",
+    "platforms": ["apple"]
+  },
+  "apple_browse.shelfTrendingSeries": {
+    "desc": "Built-in catalog shelf heading for trending series",
+    "platforms": ["apple"]
+  },
+  "apple_browse.shelfTrendingShows": {
+    "desc": "Discover editorial shelf heading for trending shows",
+    "platforms": ["apple"]
+  },
+  "apple_browse.show": {
+    "desc": "Singular media type label for a TV show on hero metadata and rows",
+    "platforms": ["apple"]
+  },
+  "apple_browse.showCategories": {
+    "desc": "Categories overlay title when browsing shows",
+    "platforms": ["apple"]
+  },
+  "apple_browse.showingResultsFor": {
+    "desc": "Lead phrase before an autocorrected search query button",
+    "platforms": ["apple"]
+  },
+  "apple_browse.shows": {
+    "desc": "Plural browse filter chip and section heading for TV shows",
+    "platforms": ["apple"]
+  },
+  "apple_browse.similarTo": {
+    "desc": "Search results heading when pivoted to titles similar to an anchor",
+    "params": {
+      "title": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_browse.startupErrorTitle": {
+    "desc": "Error heading displayed if the Polarity core fails to start on launch",
+    "platforms": ["apple"]
+  },
+  "apple_browse.syncLockedMessage": {
+    "desc": "Notice banner body prompting the user to unlock account sync in Settings",
+    "platforms": ["apple"]
+  },
+  "apple_browse.syncLockedTitle": {
+    "desc": "Notice banner heading when encrypted account sync secrets are locked",
+    "platforms": ["apple"]
+  },
+  "apple_browse.toastActionAvailable": {
+    "desc": "VoiceOver suffix appended to toast announcements when an action button is present",
+    "params": {
+      "action": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_browse.topResults": {
+    "desc": "Search section heading for top ranked results",
+    "platforms": ["apple"]
+  },
+  "apple_browse.trashTitlePlural": {
+    "desc": "Default plural item noun for PolarTrashSelectBar",
+    "platforms": ["apple"]
+  },
+  "apple_browse.trashTitleSingular": {
+    "desc": "Default singular item noun for PolarTrashSelectBar",
+    "platforms": ["apple"]
+  },
+  "apple_browse.trendingRightNow": {
+    "desc": "Fallback shelf heading shown below an empty search result state",
+    "platforms": ["apple"]
+  },
+  "apple_browse.tryAgain": {
+    "desc": "Default retry pill label on error and empty states",
+    "platforms": ["apple"]
+  },
+  "apple_browse.trySearchingByVibe": {
+    "desc": "Search idle section heading for natural-language vibe prompt chips",
+    "platforms": ["apple"]
+  },
+  "apple_browse.undo": {
+    "desc": "Default action button label on undo-capable toasts",
+    "platforms": ["apple"]
+  },
+  "apple_browse.vibePromptA24Horror": {
+    "desc": "Sample smart search vibe prompt chip for slow burn A24 horror",
+    "platforms": ["apple"]
+  },
+  "apple_browse.vibePromptChristmas": {
+    "desc": "Sample smart search vibe prompt chip for a comforting Christmas movie",
+    "platforms": ["apple"]
+  },
+  "apple_browse.vibePromptCozyAnime": {
+    "desc": "Sample smart search vibe prompt chip for cozy non-action anime",
+    "platforms": ["apple"]
+  },
+  "apple_browse.vibePromptFunSciFi": {
+    "desc": "Sample smart search vibe prompt chip for lighthearted sci-fi movies",
+    "platforms": ["apple"]
+  },
+  "apple_browse.vibePromptInceptionFunny": {
+    "desc": "Sample smart search vibe prompt chip for funny mind-bending movies",
+    "platforms": ["apple"]
+  },
+  "apple_browse.vibePromptKoreanThriller": {
+    "desc": "Sample smart search vibe prompt chip for Korean revenge thrillers",
+    "platforms": ["apple"]
+  },
+  "apple_browse.viewingLimitActiveTitle": {
+    "desc": "Notice banner heading when a profile viewing limit hides search/trending titles",
+    "platforms": ["apple"]
+  },
+  "apple_browse.viewingLimitHiddenMessage": {
+    "desc": "Notice banner body when trending titles are hidden by the profile viewing limit",
+    "platforms": ["apple"]
+  },
+  "apple_browse.viewingLimitMayBeHiddenMessage": {
+    "desc": "Notice banner body on empty search results when viewing limit may hide matches",
+    "platforms": ["apple"]
+  },
+  "apple_browse.watchPartyPillShort": {
+    "desc": "Compact inline Watch Party tab bar accessory label with room code",
+    "params": {
+      "code": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_browse.watchPartyPillTitle": {
+    "desc": "Floating Watch Party pill heading with room code",
+    "params": {
+      "code": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_browse.wordmarkWithSection": {
+    "desc": "VoiceOver label for PolarWordmark when accompanied by a section title",
+    "params": {
+      "section": "string"
+    },
+    "platforms": ["apple"]
+  }
+}

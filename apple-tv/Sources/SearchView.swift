@@ -23,24 +23,28 @@ struct SearchView: View {
     @State private var loadingLive = false
     @State private var searchGeneration = 0
 
-    private static let vibePrompts: [String] = [
-        "comforting christmas movie",
-        "cozy anime without fighting",
-        "slow burn korean revenge thriller",
-        "like inception but funnier",
-        "a24 slow burn horror",
-        "fun sci-fi movie not depressing",
-    ]
+    private static var vibePrompts: [(label: String, query: String)] {
+        [
+            (PolarL10n.string("apple_player.tvVibeChristmas", defaultValue: "comforting christmas movie"), "comforting christmas movie"),
+            (PolarL10n.string("apple_player.tvVibeCozyAnime", defaultValue: "cozy anime without fighting"), "cozy anime without fighting"),
+            (PolarL10n.string("apple_player.tvVibeKoreanThriller", defaultValue: "slow burn korean revenge thriller"), "slow burn korean revenge thriller"),
+            (PolarL10n.string("apple_player.tvVibeFunnierInception", defaultValue: "like inception but funnier"), "like inception but funnier"),
+            (PolarL10n.string("apple_player.tvVibeA24Horror", defaultValue: "a24 slow burn horror"), "a24 slow burn horror"),
+            (PolarL10n.string("apple_player.tvVibeFunScifi", defaultValue: "fun sci-fi movie not depressing"), "fun sci-fi movie not depressing"),
+        ]
+    }
 
-    private static let quickModifiers: [(label: String, token: String)] = [
-        ("Cozy", "cozy"),
-        ("90s", "90s"),
-        ("Under 100m", "under 100m"),
-        ("Not scary", "not scary"),
-        ("Top rated", "top rated"),
-        ("Anime", "anime"),
-        ("Movies", "movies"),
-    ]
+    private static var quickModifiers: [(label: String, token: String)] {
+        [
+            (PolarL10n.string("apple_player.tvModCozy", defaultValue: "Cozy"), "cozy"),
+            (PolarL10n.string("apple_player.tvMod90s", defaultValue: "90s"), "90s"),
+            (PolarL10n.string("apple_player.tvModUnder100m", defaultValue: "Under 100m"), "under 100m"),
+            (PolarL10n.string("apple_player.tvModNotScary", defaultValue: "Not scary"), "not scary"),
+            (PolarL10n.string("apple_player.tvModTopRated", defaultValue: "Top rated"), "top rated"),
+            (L10n.Anime.title, "anime"),
+            (L10n.Nav.movies, "movies"),
+        ]
+    }
 
     private var trimmedQuery: String {
         query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -104,10 +108,12 @@ struct SearchView: View {
             }
             .padding(.vertical, 24)
         }
-        .navigationTitle("Search")
+        .navigationTitle(L10n.Nav.search)
         .searchable(
             text: $query,
-            prompt: activePivot?.anchorTitle.map { "Refine like \($0)…" } ?? "Titles, vibes, or describe a plot"
+            prompt: activePivot?.anchorTitle.map {
+                PolarL10n.format("apple_player.tvRefineLikePrompt", defaultValue: "Refine like %1$@…", $0)
+            } ?? PolarL10n.string("apple_player.tvSearchPlaceholder", defaultValue: "Titles, vibes, or describe a plot")
         )
         .onChange(of: trimmedQuery) { oldVal, newVal in
             if oldVal != newVal { excludedSignalIDs = [] }
@@ -213,13 +219,13 @@ struct SearchView: View {
     }
 
     private var vibePromptsRow: some View {
-        TvShelf(title: "Try Searching by Vibe") {
-            ForEach(Self.vibePrompts, id: \.self) { prompt in
+        TvShelf(title: PolarL10n.string("apple_player.tvTryVibeSearch", defaultValue: "Try Searching by Vibe")) {
+            ForEach(Self.vibePrompts, id: \.query) { prompt in
                 Button {
                     activePivot = nil
-                    query = prompt
+                    query = prompt.query
                 } label: {
-                    Text(prompt)
+                    Text(prompt.label)
                         .font(.callout.weight(.semibold))
                         .multilineTextAlignment(.leading)
                         .frame(width: 340, height: 110, alignment: .leading)
@@ -233,7 +239,7 @@ struct SearchView: View {
     private var resultsContent: some View {
         if let corrected = smartOutput?.correctedTitle, !corrected.isEmpty {
             HStack(spacing: 16) {
-                Text("Showing results for")
+                Text(PolarL10n.string("apple_player.tvShowingResultsFor", defaultValue: "Showing results for"))
                     .foregroundStyle(.secondary)
                 Button(corrected) {
                     activePivot = nil
@@ -248,7 +254,8 @@ struct SearchView: View {
             ScrollView(.horizontal) {
                 HStack(spacing: 16) {
                     if let pivot = activePivot, !signals.contains(where: { $0.kind == "pivot" }) {
-                        Button("Like: \(pivot.anchorTitle ?? "Title") ×") {
+                        let pivotTitle = pivot.anchorTitle ?? PolarL10n.string("apple_player.tvFallbackTitle", defaultValue: "Title")
+                        Button(PolarL10n.format("apple_player.tvPivotChip", defaultValue: "Like: %1$@ ×", pivotTitle)) {
                             activePivot = nil
                         }
                     }
@@ -272,10 +279,11 @@ struct SearchView: View {
         if (loadingPhaseA || loadingLive) && displayHits.isEmpty && liveExtraCards.isEmpty {
             ProgressView().frame(maxWidth: .infinity)
         } else if displayHits.isEmpty && liveExtraCards.isEmpty {
+            let emptyQuery = trimmedQuery.isEmpty ? (activePivot?.anchorTitle ?? "") : trimmedQuery
             VStack(spacing: 24) {
                 Notice(
-                    title: "Nothing found for “\(trimmedQuery.isEmpty ? (activePivot?.anchorTitle ?? "") : trimmedQuery)”",
-                    message: "Try removing a filter pill above or picking a vibe prompt."
+                    title: emptyQuery.isEmpty ? L10n.Browse.noResults : L10n.Browse.noResultsFor(query: emptyQuery),
+                    message: PolarL10n.string("apple_player.tvSearchEmptyHint", defaultValue: "Try removing a filter pill above or picking a vibe prompt.")
                 )
                 let relaxations = smartOutput?.relaxations ?? []
                 if !relaxations.isEmpty {
@@ -293,7 +301,9 @@ struct SearchView: View {
             }
         } else {
             if !displayHits.isEmpty {
-                let heading = activePivot?.anchorTitle.map { "Similar to \($0)" } ?? "Top Results"
+                let heading = activePivot?.anchorTitle.map {
+                    PolarL10n.format("apple_player.tvSimilarTo", defaultValue: "Similar to %1$@", $0)
+                } ?? PolarL10n.string("apple_player.tvTopResults", defaultValue: "Top Results")
                 TvShelf(title: heading) {
                     ForEach(displayHits, id: \.card.id) { hit in
                         let card = upgraded(hit)
@@ -306,7 +316,7 @@ struct SearchView: View {
             }
 
             if !liveExtraCards.isEmpty {
-                TvShelf(title: "More Matches") {
+                TvShelf(title: PolarL10n.string("apple_player.tvMoreMatches", defaultValue: "More Matches")) {
                     ForEach(liveExtraCards, id: \.id) { card in
                         NavigationLink(value: card) {
                             TvPosterCard(card: card)
@@ -319,7 +329,7 @@ struct SearchView: View {
             let neighbors = smartOutput?.neighbors ?? []
             if !neighbors.isEmpty,
                let anchorTitle = smartOutput?.anchorTitle ?? smartOutput?.correctedTitle {
-                TvShelf(title: "More Like \(anchorTitle)") {
+                TvShelf(title: PolarL10n.format("apple_player.tvMoreLike", defaultValue: "More Like %1$@", anchorTitle)) {
                     ForEach(neighbors, id: \.card.id) { hit in
                         let card = upgraded(hit)
                         NavigationLink(value: card) {

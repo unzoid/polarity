@@ -30,6 +30,12 @@ describe("settings document wire format & sealing (I-009, #89)", () => {
     const a = doc({ a: 1, b: { x: 1, y: 2 } }), b = doc({ b: { y: 2, x: 1 }, a: 1 }, { unopened: "s1.x.y.z" });
     expect(sameDoc(a, b)).toBe(true);
     expect(sameDoc(a, { ...a, prefs: { matureContent: "hide" } })).toBe(false);
+
+    expect(synced("displayLanguage")).toBe(true);
+    const langDefaults = { displayLanguage: "", language: "en-US" };
+    expect(changedFrom({ displayLanguage: "ar", language: "en-US" }, langDefaults, synced)).toEqual({ displayLanguage: "ar" });
+    expect(changedFrom({ displayLanguage: "", language: "en-US" }, langDefaults, synced)).toEqual({});
+    expect(withDefaults({}, langDefaults, synced)).toEqual(langDefaults);
   });
 
   test("seals secrets with passphrase, passes plain without passphrase, and supports passphrase rotation", async () => {

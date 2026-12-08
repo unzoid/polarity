@@ -16,7 +16,7 @@
 }
 .selectable-hit:focus-visible, .trash-actions :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .select-check {
-  position: absolute; top: 8px; right: 8px;
+  position: absolute; top: 8px; inset-inline-end: 8px;
   display: grid; place-items: center;
   width: 24px; height: 24px;
   border-radius: 50%;
@@ -60,7 +60,7 @@
 }
 .select-key-glyph { position: relative; display: grid; }
 .select-key-count {
-  position: absolute; top: -5px; left: calc(100% - 7px);
+  position: absolute; top: -5px; inset-inline-start: calc(100% - 7px);
   min-width: 17px; height: 17px;
   padding: 0 5px;
   border-radius: 999px;
@@ -206,3 +206,4 @@
   .trash-go:hover { background: color-mix(in srgb, var(--danger) 88%, #fff); }
   .trash-cancel:hover { color: var(--text); }
 }
+:root[dir="rtl"] .trash-title { letter-spacing: 0; }

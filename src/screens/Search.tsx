@@ -19,6 +19,7 @@ import {
   clearRecentSearches,
   clearSearchPivot,
   FOCUS_SEARCH_EVENT,
+  genreLabel,
   genreOf,
   keepWithinLimit,
   SEARCH_ANIME,
@@ -37,6 +38,7 @@ import {
   useViewingLimit,
   type SearchRow,
 } from "../lib/catalog";
+import { useT } from "../lib/i18n";
 import { keys } from "../lib/net";
 import { useNavigation, useRouter } from "../lib/router";
 import { usePref } from "../lib/settings";
@@ -63,6 +65,7 @@ function pickSearch(q: string) {
 const renderPosterCard = (item: MetaPreview) => <PosterCard key={item.id} item={item} />;
 
 export function Search() {
+  const t = useT();
   const text = useSearchText().trim();
   const pivot = useSearchPivot();
   const animeEnabled = usePref("animeEnabled");
@@ -77,11 +80,11 @@ export function Search() {
           <SearchStart />
         ) : (
           // The stack's root with nothing typed yet: say what the field above is for.
-          alone && <EmptyState>{animeEnabled ? "Search for movies, series and anime." : "Search for movies and series."}</EmptyState>
+          alone && <EmptyState>{animeEnabled ? t("browse.search.emptyMoviesSeriesAnime") : t("browse.search.emptyMoviesAndSeries")}</EmptyState>
         )
       ) : !pivot && text.length < searchMinLength(text) ? (
         // One Latin letter matches half the catalog: ask for another rather than show an empty page.
-        <EmptyState>Type another letter to search.</EmptyState>
+        <EmptyState>{t("browse.search.typeAnotherLetter")}</EmptyState>
       ) : (
         <Results text={text} />
       )}
@@ -90,6 +93,7 @@ export function Search() {
 }
 
 function SearchHeader() {
+  const t = useT();
   const text = useSearchText();
   const animeEnabled = usePref("animeEnabled");
   const input = useRef<HTMLInputElement>(null);
@@ -111,10 +115,10 @@ function SearchHeader() {
       <SearchField
         ref={input}
         look="large"
-        label="Search"
+        label={t("common.search")}
         value={text}
         onChange={setSearchText}
-        placeholder={animeEnabled ? "Movies, series and anime" : "Movies and series"}
+        placeholder={animeEnabled ? t("browse.search.placeholderMoviesSeriesAnime") : t("browse.search.placeholderMoviesSeries")}
         enterKeyHint="search"
         autoCapitalize="none"
         autoCorrect="off"
@@ -130,6 +134,7 @@ function SearchHeader() {
 }
 
 export function SearchStart() {
+  const t = useT();
   const animeEnabled = usePref("animeEnabled");
   const recent = useRecentSearches();
   const together = useTogether();
@@ -139,8 +144,8 @@ export function SearchStart() {
       {recent.length > 0 && (
         <section className="search-start-section">
           <div className="search-start-head">
-            <h2 className="t-title2">Recent</h2>
-            <button className="search-start-clear" onClick={clearRecentSearches}>Clear</button>
+            <h2 className="t-title2">{t("browse.search.recentHeading")}</h2>
+            <button className="search-start-clear" onClick={clearRecentSearches}>{t("common.clear")}</button>
           </div>
           <div className="search-start-recent">
             {recent.map((r) => (
@@ -153,12 +158,12 @@ export function SearchStart() {
         </section>
       )}
       <section className="search-start-section">
-        <h2 className="t-title2">Genres</h2>
+        <h2 className="t-title2">{t("browse.genres")}</h2>
         <div className="genre-tiles">{SEARCH_GENRES.map((g) => <MovieGenreTile key={g} genre={g} />)}</div>
       </section>
       {animeEnabled && (
         <section className="search-start-section">
-          <h2 className="t-title2">Anime</h2>
+          <h2 className="t-title2">{t("nav.anime")}</h2>
           <div className="genre-tiles">{SEARCH_ANIME.map((g) => <GenreTile key={g} genre={g} image={animeArt?.[g]} pending={animeArtPending} />)}</div>
         </section>
       )}
@@ -198,6 +203,7 @@ const GenreTile = memo(function GenreTile({
   pending: boolean;
   tileRef?: Ref<HTMLButtonElement>;
 }) {
+  const t = useT();
   const [loaded, setLoaded] = useState<string>();
   const [failed, setFailed] = useState<string>();
   const [a, b] = TILE_HUES[genre] ?? [220, 280];
@@ -222,7 +228,7 @@ const GenreTile = memo(function GenreTile({
           onError={() => setFailed(image)}
         />
       )}
-      <span>{genre}</span>
+      <span>{genreLabel(genre, t)}</span>
     </button>
   );
 });
@@ -250,6 +256,7 @@ function Results({ text }: { text: string }) {
 }
 
 const ResultsBody = memo(function ResultsBody({ text, addonQuery }: { text: string; addonQuery: string }) {
+  const t = useT();
   const { navigate } = useNavigation();
   const search = useUnifiedSearch({ text });
   const {
@@ -329,13 +336,13 @@ const ResultsBody = memo(function ResultsBody({ text, addonQuery }: { text: stri
   const addonsFound = dedupedAddons.some((r) => r.items?.length);
 
   const filterOptions = useMemo(() => {
-    const opts: { id: SearchFilter; label: string }[] = [{ id: "all", label: "All" }];
-    if (movies.length || (genre && filter === "movies")) opts.push({ id: "movies", label: "Movies" });
-    if (series.length || (genre && filter === "series")) opts.push({ id: "series", label: "Series" });
-    if (people.length) opts.push({ id: "people", label: "People" });
-    if (allowAnime && animeItems.length) opts.push({ id: "anime", label: "Anime" });
+    const opts: { id: SearchFilter; label: string }[] = [{ id: "all", label: t("browse.all") }];
+    if (movies.length || (genre && filter === "movies")) opts.push({ id: "movies", label: t("nav.movies") });
+    if (series.length || (genre && filter === "series")) opts.push({ id: "series", label: t("nav.series") });
+    if (people.length) opts.push({ id: "people", label: t("browse.search.people") });
+    if (allowAnime && animeItems.length) opts.push({ id: "anime", label: t("nav.anime") });
     return opts;
-  }, [movies.length, series.length, people.length, allowAnime, animeItems.length, genre, filter]);
+  }, [movies.length, series.length, people.length, allowAnime, animeItems.length, genre, filter, t]);
 
   const showRow = (row: SearchRow) => {
     if (filter === "all") return true;
@@ -351,9 +358,9 @@ const ResultsBody = memo(function ResultsBody({ text, addonQuery }: { text: stri
       case "seriesGenre":
         return genre && <GenreRow key="seriesGenre" type="series" genre={genre} />;
       case "movies":
-        return !isError && <ResultRow key="movies" title={genre ? "Movies Named Like It" : "Movies"} items={!ready ? undefined : movies} />;
+        return !isError && <ResultRow key="movies" title={genre ? t("browse.search.moviesNamedLike") : t("nav.movies")} items={!ready ? undefined : movies} />;
       case "series":
-        return !isError && <ResultRow key="series" title={genre ? "Series Named Like It" : "Series"} items={!ready ? undefined : series} />;
+        return !isError && <ResultRow key="series" title={genre ? t("browse.search.seriesNamedLike") : t("nav.series")} items={!ready ? undefined : series} />;
       case "anime":
         return (
           allowAnime && (
@@ -394,7 +401,7 @@ const ResultsBody = memo(function ResultsBody({ text, addonQuery }: { text: stri
     <>
       {correctedTitle && (
         <div className="search-filters">
-          <span>Showing results for </span>
+          <span>{t("browse.search.showingResultsFor")} </span>
           <button type="button" className="search-recent-item" onClick={() => pickSearch(correctedTitle)}>
             {correctedTitle}
           </button>
@@ -408,10 +415,10 @@ const ResultsBody = memo(function ResultsBody({ text, addonQuery }: { text: stri
         </div>
       )}
       {(signals.length > 0 || !!pivot || (isSemanticMode && quickRefiners.length > 0)) && (
-        <div className="search-filters" role="group" aria-label="Detected search filters">
+        <div className="search-filters" role="group" aria-label={t("browse.search.detectedFilters")}>
           {pivot && !signals.some((s) => s.kind === "pivot") && (
             <button type="button" className="search-recent-item" onClick={() => clearSearchPivot()}>
-              <span>Like: {pivot.anchorTitle ?? "Title"}</span>
+              <span>{t("browse.search.likePivot", { title: pivot.anchorTitle ?? t("browse.titleFallback") })}</span>
               <span aria-hidden>×</span>
             </button>
           )}
@@ -422,7 +429,7 @@ const ResultsBody = memo(function ResultsBody({ text, addonQuery }: { text: stri
                 type="button"
                 className="search-recent-item"
                 onClick={() => dismissSignal(sig.id)}
-                title={`Remove filter "${sig.label}"`}
+                title={t("browse.search.removeFilter", { label: sig.label })}
               >
                 <span>{sig.label}</span>
                 <span aria-hidden>×</span>
@@ -448,17 +455,17 @@ const ResultsBody = memo(function ResultsBody({ text, addonQuery }: { text: stri
       )}
       {filterOptions.length > 2 && (
         <div className="search-filters">
-          <Segmented label="Filter results" options={filterOptions} value={filter} onChange={setFilter} />
+          <Segmented label={t("browse.search.filterResults")} options={filterOptions} value={filter} onChange={setFilter} />
         </div>
       )}
       {isError && (
-        <EmptyState action={{ label: "Try Again", onClick: refetch }}>
-          Couldn't load search results. Check your connection and try again.
+        <EmptyState action={{ label: t("browse.search.tryAgain"), onClick: refetch }}>
+          {t("browse.search.loadFailed")}
         </EmptyState>
       )}
       <div className="rows search-rows" onClickCapture={onResultClick}>
         {isSemanticMode && filter === "all" && topPreviews.length > 0 && (
-          <ResultRow title={pivot?.anchorTitle ? `Similar to ${pivot.anchorTitle}` : "Top Results"} items={topPreviews} />
+          <ResultRow title={pivot?.anchorTitle ? t("browse.search.similarTo", { title: pivot.anchorTitle }) : t("browse.search.topResults")} items={topPreviews} />
         )}
         {(!isSemanticMode || filter !== "all") &&
           searchRows(genre, animeLeads)
@@ -476,8 +483,8 @@ const ResultsBody = memo(function ResultsBody({ text, addonQuery }: { text: stri
       {nothing && (
         <>
           <EmptyState>
-            Nothing found for “{deferred || pivot?.anchorTitle}”.
-            {hasViewingLimit ? " Some titles may be hidden by this profile's viewing limit." : ""}
+            {t("browse.search.nothingFoundFor", { query: deferred || pivot?.anchorTitle || "" })}
+            {hasViewingLimit ? ` ${t("browse.viewingLimitSearchHint")}` : ""}
           </EmptyState>
           {relaxations.length > 0 && (
             <div className="search-filters">
@@ -496,6 +503,7 @@ const ResultsBody = memo(function ResultsBody({ text, addonQuery }: { text: stri
 });
 
 const PeopleRow = memo(function PeopleRow({ people }: { people: PersonHit[] }) {
+  const t = useT();
   const { navigate } = useNavigation();
   const renderPerson = useCallback(
     (p: PersonHit) => (
@@ -509,27 +517,36 @@ const PeopleRow = memo(function PeopleRow({ people }: { people: PersonHit[] }) {
     ),
     [navigate],
   );
-  return <Shelf title="People" items={people} card={renderPerson} />;
+  return <Shelf title={t("browse.search.people")} items={people} card={renderPerson} />;
 });
 
 /** Recovery shelf when a search returns zero hits so the user never hits a dead end. */
 const TrendingRecovery = memo(function TrendingRecovery() {
+  const t = useT();
   const trending = useTrending();
   const picks = useMemo(() => trendingPicks(trending.series, trending.movies, [], 14), [trending.series, trending.movies]);
   if (!picks.length) return null;
   return (
     <div className="rows search-recovery">
-      <ResultRow title="Trending Right Now" items={picks} />
+      <ResultRow title={t("browse.shelf.trendingRightNow")} items={picks} />
     </div>
   );
 });
 
 const GenreRow = memo(function GenreRow({ type, genre }: { type: ContentType; genre: string }) {
+  const t = useT();
   const { data } = useGenreRow(type, genre);
   const { navigate } = useNavigation();
   const onOpen = useCallback(() => navigate({ name: "discover", type, genre }), [navigate, type, genre]);
+  const label = genreLabel(genre, t);
   // The heading opens the genre's whole list in Movies or Series.
-  return <ResultRow title={`Popular ${genre} ${type === "movie" ? "Movies" : "Series"}`} items={data} onOpen={onOpen} />;
+  return (
+    <ResultRow
+      title={type === "movie" ? t("browse.shelf.popularGenreMovies", { genre: label }) : t("browse.shelf.popularGenreSeries", { genre: label })}
+      items={data}
+      onOpen={onOpen}
+    />
+  );
 });
 
 /** Leaves out what can't play and has nothing to show (#337): a stub whose poster and backdrop don't load. */
@@ -554,6 +571,7 @@ const AnimeRow = memo(function AnimeRow({
   retry: () => void;
   onOpen?: () => void;
 }) {
+  const t = useT();
   const animeTitles = usePref("animeTitles");
   const [kept, setKept] = useState<AnimeItem[] | undefined>(items);
   useEffect(() => {
@@ -569,7 +587,7 @@ const AnimeRow = memo(function AnimeRow({
         <div className="row-header">
           <h2 className="t-title2">{title}</h2>
         </div>
-        <EmptyState action={{ label: "Try Again", onClick: retry }}>Anime results couldn't load.</EmptyState>
+        <EmptyState action={{ label: t("browse.search.tryAgain"), onClick: retry }}>{t("browse.search.animeFailed")}</EmptyState>
       </section>
     );
   if (!loading && !previews?.length) return null;

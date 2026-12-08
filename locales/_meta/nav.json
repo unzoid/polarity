@@ -1,0 +1,351 @@
+{
+  "nav.brandHome": {
+    "desc": "Accessible label on the Polarity wordmark home button in the desktop navigation bar"
+  },
+  "nav.categories": {
+    "desc": "Header label for the phone genre categories picker sheet"
+  },
+  "nav.controller.connected": {
+    "desc": "Toast headline when a game controller connects",
+    "params": {
+      "name": "string"
+    }
+  },
+  "nav.controller.disconnected": {
+    "desc": "Toast headline when a game controller disconnects",
+    "params": {
+      "name": "string"
+    }
+  },
+  "nav.controller.dismiss": {
+    "desc": "Accessible label to dismiss the controller connection toast"
+  },
+  "nav.controller.openTvMode": {
+    "desc": "Action button on the controller toast to switch into TV Mode"
+  },
+  "nav.controller.pressAnyButton": {
+    "desc": "Helper line on controller toast when awaiting first button press"
+  },
+  "nav.controller.pressForTv": {
+    "desc": "Helper line telling the user which controller button opens TV mode",
+    "params": {
+      "button": "string"
+    }
+  },
+  "nav.downloadsInProgress": {
+    "desc": "Tooltip on the Downloads toolbar icon while downloads are active"
+  },
+  "nav.notif.empty": {
+    "desc": "Empty state text in the desktop Notifications popover"
+  },
+  "nav.notif.loading": {
+    "desc": "Loading status inside the desktop Notifications popover"
+  },
+  "nav.notif.newEpisode": {
+    "desc": "Headline above an episode release item in recent notifications"
+  },
+  "nav.palette.action.blurThumbsSub": {
+    "desc": "Command palette subtitle for blurring unwatched thumbnails"
+  },
+  "nav.palette.action.blurThumbsTitle": {
+    "desc": "Command palette action title to toggle unwatched thumbnail blur"
+  },
+  "nav.palette.action.cycleAppearanceSub": {
+    "desc": "Command palette subtitle for cycling color scheme"
+  },
+  "nav.palette.action.cycleAppearanceTitle": {
+    "desc": "Command palette action title to cycle color scheme"
+  },
+  "nav.palette.action.hideWatchedSub": {
+    "desc": "Command palette subtitle for hiding watched titles"
+  },
+  "nav.palette.action.hideWatchedTitle": {
+    "desc": "Command palette action title to toggle hiding watched titles"
+  },
+  "nav.palette.action.openFileSub": {
+    "desc": "Command palette subtitle for opening a local video file"
+  },
+  "nav.palette.action.openFileTitle": {
+    "desc": "Command palette action title to open a local video file"
+  },
+  "nav.palette.action.openSettingsSub": {
+    "desc": "Command palette subtitle for opening Settings"
+  },
+  "nav.palette.action.openSettingsTitle": {
+    "desc": "Command palette action title to open Settings"
+  },
+  "nav.palette.action.pickForMeSub": {
+    "desc": "Command palette subtitle for random library picker"
+  },
+  "nav.palette.action.pickForMeTitle": {
+    "desc": "Command palette action title to open Pick for Me dialog"
+  },
+  "nav.palette.action.playQueueMeta": {
+    "desc": "Pluralized badge showing how many items are in the Up Next queue",
+    "params": {
+      "count": "int"
+    }
+  },
+  "nav.palette.action.playQueueSub": {
+    "desc": "Command palette subtitle showing the first queued title",
+    "params": {
+      "title": "string"
+    }
+  },
+  "nav.palette.action.playQueueTitle": {
+    "desc": "Command palette action title to start playing the Up Next queue"
+  },
+  "nav.palette.action.reduceMotionSub": {
+    "desc": "Command palette subtitle for cycling Reduce Motion"
+  },
+  "nav.palette.action.reduceMotionTitle": {
+    "desc": "Command palette action title to cycle Reduce Motion"
+  },
+  "nav.palette.action.shortcutsSub": {
+    "desc": "Command palette subtitle for opening Keyboard Shortcuts overview"
+  },
+  "nav.palette.action.shortcutsTitle": {
+    "desc": "Command palette action title to show Keyboard Shortcuts"
+  },
+  "nav.palette.action.skipFillerSub": {
+    "desc": "Command palette subtitle for toggling Skip Filler Episodes"
+  },
+  "nav.palette.action.skipFillerTitle": {
+    "desc": "Command palette action title to toggle Skip Filler Episodes"
+  },
+  "nav.palette.action.themeDark": {
+    "desc": "Command palette action title to switch to dark color scheme"
+  },
+  "nav.palette.action.themeLight": {
+    "desc": "Command palette action title to switch to light color scheme"
+  },
+  "nav.palette.action.themeSystem": {
+    "desc": "Command palette action title to match OS color scheme"
+  },
+  "nav.palette.active": {
+    "desc": "Badge marking the currently active color scheme in the command palette"
+  },
+  "nav.palette.clearSearch": {
+    "desc": "Accessible label on the command palette clear input button"
+  },
+  "nav.palette.commands": {
+    "desc": "Accessible label on the command palette results listbox"
+  },
+  "nav.palette.download.downloading": {
+    "desc": "Status label for an active download without known percentage"
+  },
+  "nav.palette.download.downloadingPct": {
+    "desc": "Status label for an active download with progress percentage",
+    "params": {
+      "percent": "int"
+    }
+  },
+  "nav.palette.download.failed": {
+    "desc": "Status label for a failed download in the command palette"
+  },
+  "nav.palette.download.offline": {
+    "desc": "Status label for a completed offline download in the command palette"
+  },
+  "nav.palette.download.paused": {
+    "desc": "Status label for a paused download in the command palette"
+  },
+  "nav.palette.download.sub": {
+    "desc": "Subtitle for a movie download item in the command palette",
+    "params": {
+      "state": "string"
+    }
+  },
+  "nav.palette.download.subEpisode": {
+    "desc": "Subtitle for an episode download item in the command palette",
+    "params": {
+      "episode": "string",
+      "state": "string"
+    }
+  },
+  "nav.palette.emptyAll": {
+    "desc": "Empty state helper in the command palette when searching all scopes"
+  },
+  "nav.palette.emptyScoped": {
+    "desc": "Empty state helper in the command palette when filtered to a scope"
+  },
+  "nav.palette.emptyTitle": {
+    "desc": "Empty state title in the command palette"
+  },
+  "nav.palette.filterScope": {
+    "desc": "Accessible label for the command palette scope filter tabs"
+  },
+  "nav.palette.group.quickActions": {
+    "desc": "Section heading for quick actions in the command palette"
+  },
+  "nav.palette.group.recent": {
+    "desc": "Section heading for recently used commands in the command palette"
+  },
+  "nav.palette.hint.navigate": {
+    "desc": "Footer keyboard hint label for arrow navigation in the command palette"
+  },
+  "nav.palette.hint.scope": {
+    "desc": "Footer keyboard hint label for Tab scope cycling in the command palette"
+  },
+  "nav.palette.myListMovie": {
+    "desc": "Command palette subtitle for a movie saved in My List"
+  },
+  "nav.palette.myListSeries": {
+    "desc": "Command palette subtitle for a series saved in My List"
+  },
+  "nav.palette.nav.calendarSub": {
+    "desc": "Command palette subtitle for navigating to Calendar"
+  },
+  "nav.palette.nav.downloadsSub": {
+    "desc": "Command palette subtitle for navigating to Downloads"
+  },
+  "nav.palette.nav.librarySub": {
+    "desc": "Command palette subtitle for navigating to Library"
+  },
+  "nav.palette.nav.moviesSub": {
+    "desc": "Command palette subtitle for navigating to Movies"
+  },
+  "nav.palette.nav.searchSub": {
+    "desc": "Command palette subtitle for navigating to Search"
+  },
+  "nav.palette.nav.showsSub": {
+    "desc": "Command palette subtitle for navigating to Shows"
+  },
+  "nav.palette.nav.tvModeSub": {
+    "desc": "Command palette subtitle for switching to TV Mode"
+  },
+  "nav.palette.placeholder": {
+    "desc": "Placeholder text inside the command palette search box"
+  },
+  "nav.palette.resultCount": {
+    "desc": "Pluralized result count shown in the command palette footer",
+    "params": {
+      "count": "int"
+    }
+  },
+  "nav.palette.results": {
+    "desc": "Accessible fallback label for command palette results section"
+  },
+  "nav.palette.resumeWatching": {
+    "desc": "Default subtitle for a Continue Watching entry in the command palette"
+  },
+  "nav.palette.schemeDark": {
+    "desc": "Dark appearance badge in the command palette"
+  },
+  "nav.palette.schemeLight": {
+    "desc": "Light appearance badge in the command palette"
+  },
+  "nav.palette.scope.actions": {
+    "desc": "Command palette scope pill for quick actions"
+  },
+  "nav.palette.scope.all": {
+    "desc": "Command palette scope pill showing all command categories"
+  },
+  "nav.palette.scope.navigate": {
+    "desc": "Command palette scope pill and section label for navigation items"
+  },
+  "nav.palette.searchAria": {
+    "desc": "Accessible label on the command palette combobox input"
+  },
+  "nav.palette.settingsSub": {
+    "desc": "Command palette subtitle showing a setting's page and section path",
+    "params": {
+      "breadcrumb": "string"
+    }
+  },
+  "nav.palette.title": {
+    "desc": "Accessible dialog title for the command palette"
+  },
+  "nav.phone.sheetError": {
+    "desc": "Error message inside the phone title sheet error boundary"
+  },
+  "nav.phone.titleDialog": {
+    "desc": "Accessible dialog label for the phone title sheet error fallback"
+  },
+  "nav.route.browse": {
+    "desc": "Fallback page header title for anime browse routes"
+  },
+  "nav.route.myList": {
+    "desc": "Page header and command palette label for the saved My List collection"
+  },
+  "nav.route.playlist": {
+    "desc": "Fallback page header title and command palette subtitle for a playlist"
+  },
+  "nav.route.watched": {
+    "desc": "Page header title for the Watched collection"
+  },
+  "nav.searchBar.close": {
+    "desc": "Tooltip and accessible label to close the desktop navbar search box"
+  },
+  "nav.searchBar.focus": {
+    "desc": "Accessible label on the desktop search icon when search input is open"
+  },
+  "nav.searchBar.placeholder": {
+    "desc": "Placeholder text inside the desktop navbar search input"
+  },
+  "nav.searchBar.refineLike": {
+    "desc": "Placeholder text in desktop navbar search when pivoting from a title",
+    "params": {
+      "title": "string"
+    }
+  },
+  "nav.sections": {
+    "desc": "Accessible label for top-level navigation section bars and TV tab hint"
+  },
+  "nav.shows": {
+    "desc": "Desktop navigation link and header label for TV series"
+  },
+  "nav.tv.closeMenu": {
+    "desc": "Accessible label for closing the TV side menu"
+  },
+  "nav.tv.desktopMode": {
+    "desc": "TV side menu action to switch back to Desktop mode"
+  },
+  "nav.tv.episodeRatings": {
+    "desc": "Dialog title for the TV episode ratings grid panel"
+  },
+  "nav.tv.exitTvMode": {
+    "desc": "Floating button label in TV mode to return to desktop interface"
+  },
+  "nav.tv.hintOptions": {
+    "desc": "TV bottom controller hint label for context options"
+  },
+  "nav.tv.hintSelect": {
+    "desc": "TV bottom controller hint label for confirming selection"
+  },
+  "nav.tv.menu": {
+    "desc": "Accessible label for TV menu trigger, dialog, and bottom hint"
+  },
+  "nav.tv.more": {
+    "desc": "Button to expand a truncated episode synopsis in TV mode"
+  },
+  "nav.tv.moreAboutEpisode": {
+    "desc": "Accessible label on the button expanding a TV episode synopsis",
+    "params": {
+      "episode": "int"
+    }
+  },
+  "nav.tv.quit": {
+    "desc": "TV side menu action to close the application"
+  },
+  "nav.tv.signIn": {
+    "desc": "TV side menu action to sign in from guest mode"
+  },
+  "nav.tv.switchProfile": {
+    "desc": "TV side menu action to open the profile switcher"
+  },
+  "nav.tv.watchPartyCount": {
+    "desc": "TV side menu label showing an active Watch Party and participant count",
+    "params": {
+      "count": "int"
+    }
+  },
+  "nav.tvMode": {
+    "desc": "Tooltip and button label to switch into 10-foot TV Mode"
+  },
+  "nav.window.maximize": {
+    "desc": "Window control button label to maximize or restore the desktop window"
+  },
+  "nav.window.minimize": {
+    "desc": "Window control button label to minimize the desktop window"
+  }
+}

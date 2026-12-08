@@ -2,11 +2,13 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { AccountError } from "../../lib/account/backend";
 import type { Reauth } from "../../lib/account/unlock";
 import { errorMessage } from "../../lib/errors";
+import { useT } from "../../lib/i18n";
 import { Captcha } from "../../screens/account/Captcha";
 import { Button } from "../ui/Button";
 import { TextField } from "../ui/TextField";
 
 export function AccountCheck({ reauth, onDone }: { reauth: Reauth; onDone: () => void }) {
+  const t = useT();
   const [sent, setSent] = useState(false);
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
@@ -44,15 +46,15 @@ export function AccountCheck({ reauth, onDone }: { reauth: Reauth; onDone: () =>
     <div className="pin-account">
       {!sent ? (
         <>
-          <p className="pin-text">A code goes to <strong>{reauth.email}</strong>, as when signing in.</p>
-          {captcha > 0 && <Captcha key={captcha} onToken={(t) => void send(t)} />}
-          <Button variant="accent" size="block" busy={busy} disabled={busy} onClick={() => void send()}>Send Code</Button>
+          <p className="pin-text">{t("profile.pin.accountCheckPrompt", { email: reauth.email })}</p>
+          {captcha > 0 && <Captcha key={captcha} onToken={(tok) => void send(tok)} />}
+          <Button variant="accent" size="block" busy={busy} disabled={busy} onClick={() => void send()}>{t("profile.pin.sendCode")}</Button>
         </>
       ) : (
         <form onSubmit={confirm} className="pin-account-form">
-          <p className="pin-text">Enter the code sent to {reauth.email}.</p>
-          <TextField look="block" value={code} onChange={setCode} aria-label="Code from the email" placeholder="Code" inputMode="numeric" autoComplete="one-time-code" autoFocus />
-          <Button variant="accent" size="block" type="submit" busy={busy} disabled={busy || !code.trim()}>Confirm</Button>
+          <p className="pin-text">{t("profile.pin.enterCodeSentTo", { email: reauth.email })}</p>
+          <TextField look="block" value={code} onChange={setCode} aria-label={t("profile.pin.codeFromEmailAria")} placeholder={t("profile.pin.codePlaceholder")} inputMode="numeric" autoComplete="one-time-code" autoFocus />
+          <Button variant="accent" size="block" type="submit" busy={busy} disabled={busy || !code.trim()}>{t("common.confirm")}</Button>
         </form>
       )}
       {error && <p className="pin-error" role="alert">{error}</p>}

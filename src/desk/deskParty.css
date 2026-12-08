@@ -68,6 +68,7 @@
   position: relative;
   flex: 1;
   min-width: 0;
+  direction: ltr;
   cursor: text;
 }
 .dk-pp-cells-input {
@@ -106,7 +107,7 @@
   & input {
     flex: 1;
     min-width: 0; height: 100%;
-    padding: 0 calc(8 * var(--pl-pt)) 0 calc(18 * var(--pl-pt));
+    padding-block: 0; padding-inline: calc(18 * var(--pl-pt)) calc(8 * var(--pl-pt));
     border: 0; outline: 0;
     background: transparent; color: #fff;
     font: inherit; font-size: calc(14.5 * var(--pl-pt));
@@ -117,7 +118,7 @@
   --pill-h: calc(34 * var(--pl-pt));
   flex: none;
   height: var(--pill-h);
-  margin-right: calc(5 * var(--pl-pt)); padding: 0 calc(14 * var(--pl-pt));
+  margin-inline-end: calc(5 * var(--pl-pt)); padding: 0 calc(14 * var(--pl-pt));
   border: 0; border-radius: calc(var(--pill-h) / 2);
   background: #fff; color: #000;
   font-size: calc(13.5 * var(--pl-pt)); font-weight: 700;
@@ -127,7 +128,7 @@
 .dk-pp-send {
   flex: none; display: grid; place-items: center;
   width: calc(34 * var(--pl-pt)); height: calc(34 * var(--pl-pt));
-  margin-right: calc(5 * var(--pl-pt)); padding: 0;
+  margin-inline-end: calc(5 * var(--pl-pt)); padding: 0;
   border: 0; border-radius: 50%;
   background: #fff; color: #000;
   transition: background-color 140ms ease, color 140ms ease, transform 120ms var(--ease-out);
@@ -136,7 +137,7 @@
   &:not(:disabled):active { transform: scale(0.92); }
 }
 .dk-pp-error, .dk-pp-join .party-join-note {
-  margin: calc(8 * var(--pl-pt)) 0 0 calc(4 * var(--pl-pt));
+  margin-block: calc(8 * var(--pl-pt)) 0; margin-inline: calc(4 * var(--pl-pt)) 0;
   font-size: calc(12.5 * var(--pl-pt)); line-height: 1.35;
 }
 .dk-pp-error { color: var(--danger); }
@@ -151,6 +152,7 @@
 .dk-pp-code {
   font-size: calc(36 * var(--pl-pt)); font-weight: 700; line-height: 1.1; letter-spacing: 0.08em;
   color: #fff;
+  direction: ltr; unicode-bidi: isolate;
   user-select: all;
 }
 .dk-pp-note {
@@ -229,7 +231,7 @@
 }
 .dk-pp-reacts {
   display: flex; gap: calc(2 * var(--pl-pt));
-  margin-left: calc(-6 * var(--pl-pt));
+  margin-inline-start: calc(-6 * var(--pl-pt));
   & button {
     display: grid; place-items: center;
     width: calc(40 * var(--pl-pt)); height: calc(40 * var(--pl-pt));
@@ -253,7 +255,7 @@
   margin: 0 calc(-1 * var(--dk-pp-gutter)); padding: calc(11 * var(--pl-pt)) var(--dk-pp-gutter);
   border: 0;
   background: transparent; color: rgb(255 255 255 / 0.86);
-  text-align: left;
+  text-align: start;
   transition: color 120ms ease, background-color 120ms ease;
 }
 @media (hover: hover) and (pointer: fine) {
@@ -309,3 +311,6 @@
 @media (prefers-reduced-motion: reduce) {
   .dk-pp-swap, .dk-pp-reacts button, .dk-pp-send, .dk-pp-primary { transition: none; }
 }
+:root[dir="rtl"] .dk-pp .switch:checked::after { transform: translateX(calc(-16 * var(--pl-pt))); }
+:root[dir="rtl"] .dk-pp .switch:active:checked::after { transform: translateX(calc(-12 * var(--pl-pt))); }
+:root[dir="rtl"] :is(.dk-pp-heading, .dk-pp-label, .dk-pp-primary, .dk-pp-friends .party-kicker) { letter-spacing: 0; }

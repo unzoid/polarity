@@ -1,0 +1,724 @@
+{
+  "account.continueAsGuest": {
+    "desc": "Button allowing user to use Polarity locally without signing into an account"
+  },
+  "account.createAccount": {
+    "desc": "Button to register a new account"
+  },
+  "account.deleteAccount": {
+    "desc": "Destructive action to permanently delete the user's account"
+  },
+  "account.email": {
+    "desc": "Email address field label"
+  },
+  "account.guestMode": {
+    "desc": "Label indicating local guest session"
+  },
+  "account.password": {
+    "desc": "Password field label"
+  },
+  "account.signIn": {
+    "desc": "Sign-in button and screen title"
+  },
+  "account.signOut": {
+    "desc": "Sign-out button label"
+  },
+  "account.syncNow": {
+    "desc": "Action to trigger immediate cloud sync"
+  },
+  "anime.airingToday": {
+    "desc": "Anime shelf heading for episodes airing today"
+  },
+  "anime.browseAll": {
+    "desc": "Action to open full anime catalog browser"
+  },
+  "anime.characters": {
+    "desc": "Anime detail section heading for characters and voice actors"
+  },
+  "anime.filler": {
+    "desc": "Short badge marking a filler anime episode"
+  },
+  "anime.franchise": {
+    "desc": "Anime detail section heading for related entries in the same franchise"
+  },
+  "anime.movies": {
+    "desc": "Anime shelf heading for anime films"
+  },
+  "anime.popular": {
+    "desc": "Anime shelf heading for popular anime"
+  },
+  "anime.recap": {
+    "desc": "Short badge marking a recap anime episode"
+  },
+  "anime.schedule": {
+    "desc": "Anime airing schedule section label"
+  },
+  "anime.studios": {
+    "desc": "Anime detail label for animation studios"
+  },
+  "anime.thisSeason": {
+    "desc": "Anime shelf heading for current broadcast season"
+  },
+  "anime.title": {
+    "desc": "Anime hub screen title"
+  },
+  "anime.topRated": {
+    "desc": "Anime shelf heading for highest-rated anime"
+  },
+  "anime.trending": {
+    "desc": "Anime shelf heading for trending anime"
+  },
+  "anime.upcoming": {
+    "desc": "Anime shelf heading for upcoming anime"
+  },
+  "browse.allGenres": {
+    "desc": "Filter option showing all genres"
+  },
+  "browse.becauseYouWatched": {
+    "desc": "Recommendation shelf heading seeded by a previously watched title",
+    "params": {
+      "title": "string"
+    }
+  },
+  "browse.clearRecent": {
+    "desc": "Button to clear recent search queries"
+  },
+  "browse.continueWatching": {
+    "desc": "Home shelf heading for in-progress titles"
+  },
+  "browse.featured": {
+    "desc": "Featured titles section heading"
+  },
+  "browse.filter": {
+    "desc": "Filter control label"
+  },
+  "browse.genres": {
+    "desc": "Genres filter or section label"
+  },
+  "browse.noResults": {
+    "desc": "Empty search result message without query"
+  },
+  "browse.noResultsFor": {
+    "desc": "Empty search result message including user query",
+    "params": {
+      "query": "string"
+    }
+  },
+  "browse.popular": {
+    "desc": "Standard catalog shelf heading for popular titles"
+  },
+  "browse.recentSearches": {
+    "desc": "Heading above recent search history"
+  },
+  "browse.searchPlaceholder": {
+    "desc": "Placeholder text inside global search input"
+  },
+  "browse.sortBy": {
+    "desc": "Sort selector label"
+  },
+  "browse.trending": {
+    "desc": "Standard catalog shelf heading for trending titles"
+  },
+  "common.add": {
+    "desc": "Generic add button label"
+  },
+  "common.back": {
+    "desc": "Generic navigate-back button label"
+  },
+  "common.cancel": {
+    "desc": "Generic cancel action label"
+  },
+  "common.clear": {
+    "desc": "Generic clear action label"
+  },
+  "common.close": {
+    "desc": "Generic close button label"
+  },
+  "common.confirm": {
+    "desc": "Generic confirmation button label"
+  },
+  "common.continue": {
+    "desc": "Generic continue action label"
+  },
+  "common.copied": {
+    "desc": "Brief feedback after copying text to clipboard"
+  },
+  "common.copy": {
+    "desc": "Generic copy-to-clipboard button label"
+  },
+  "common.default": {
+    "desc": "Label indicating the default option"
+  },
+  "common.delete": {
+    "desc": "Generic destructive delete button label"
+  },
+  "common.done": {
+    "desc": "Generic completion button label"
+  },
+  "common.edit": {
+    "desc": "Generic edit action label"
+  },
+  "common.loading": {
+    "desc": "Generic loading indicator text"
+  },
+  "common.moreOptions": {
+    "desc": "Accessible label for overflow action menus"
+  },
+  "common.no": {
+    "desc": "Negative response label"
+  },
+  "common.none": {
+    "desc": "Label representing no selection or value"
+  },
+  "common.off": {
+    "desc": "Disabled state label"
+  },
+  "common.ok": {
+    "desc": "Generic acknowledgement button label"
+  },
+  "common.on": {
+    "desc": "Enabled state label"
+  },
+  "common.remove": {
+    "desc": "Generic remove action label"
+  },
+  "common.reset": {
+    "desc": "Generic reset action label"
+  },
+  "common.retry": {
+    "desc": "Generic retry button after a failure"
+  },
+  "common.save": {
+    "desc": "Generic save action label"
+  },
+  "common.search": {
+    "desc": "Generic search action or label"
+  },
+  "common.seeAll": {
+    "desc": "Link to expand a shelf or list"
+  },
+  "common.showLess": {
+    "desc": "Toggle to collapse expanded text or list"
+  },
+  "common.showMore": {
+    "desc": "Toggle to expand truncated text or list"
+  },
+  "common.skip": {
+    "desc": "Generic skip button label"
+  },
+  "common.system": {
+    "desc": "Option following the operating system setting"
+  },
+  "common.unknown": {
+    "desc": "Fallback label when a value is unknown"
+  },
+  "common.yes": {
+    "desc": "Affirmative response label"
+  },
+  "detail.addToLibrary": {
+    "desc": "Button to save a title to the user's library"
+  },
+  "detail.airsDate": {
+    "desc": "Episode label for upcoming air date within the next week",
+    "params": {
+      "date": "string"
+    }
+  },
+  "detail.cast": {
+    "desc": "Title detail section heading for cast members"
+  },
+  "detail.comingDate": {
+    "desc": "Episode label for future release date beyond one week",
+    "params": {
+      "date": "string"
+    }
+  },
+  "detail.crew": {
+    "desc": "Title detail section heading for directors and writers"
+  },
+  "detail.details": {
+    "desc": "Title detail section heading for metadata facts"
+  },
+  "detail.episodes": {
+    "desc": "Title detail section heading for episode list"
+  },
+  "detail.extras": {
+    "desc": "Title detail section heading for trailers and featurettes"
+  },
+  "detail.inLibrary": {
+    "desc": "Button state showing a title is already in the library"
+  },
+  "detail.markUnwatched": {
+    "desc": "Context action to clear watched status"
+  },
+  "detail.markWatched": {
+    "desc": "Context action to mark a title or episode as watched"
+  },
+  "detail.moreLikeThis": {
+    "desc": "Title detail section heading for similar recommendations"
+  },
+  "detail.overview": {
+    "desc": "Title synopsis heading"
+  },
+  "detail.play": {
+    "desc": "Primary play button on title detail screen"
+  },
+  "detail.restart": {
+    "desc": "Action to restart playback from 0:00"
+  },
+  "detail.resume": {
+    "desc": "Primary resume button for an in-progress title"
+  },
+  "detail.trailer": {
+    "desc": "Button to play the title's trailer"
+  },
+  "errors.generic": {
+    "desc": "Fallback generic error message"
+  },
+  "errors.invalidPin": {
+    "desc": "Validation error when a profile PIN is not 4 digits"
+  },
+  "errors.loadFailed": {
+    "desc": "Error shown when a screen or list fails to load"
+  },
+  "errors.network": {
+    "desc": "Error shown when a network request fails"
+  },
+  "errors.notFound": {
+    "desc": "Error shown when a requested item cannot be found"
+  },
+  "errors.offline": {
+    "desc": "Banner or error shown when device has no internet connection"
+  },
+  "errors.playbackFailed": {
+    "desc": "Error shown when media playback fails to start"
+  },
+  "errors.saveFailed": {
+    "desc": "Error shown when persisting settings or library data fails"
+  },
+  "errors.sourceUnavailable": {
+    "desc": "Error shown when a chosen media source cannot be opened"
+  },
+  "errors.timeout": {
+    "desc": "Error shown when an operation times out"
+  },
+  "errors.tryAgain": {
+    "desc": "Secondary error prompt encouraging user to retry"
+  },
+  "errors.unauthorized": {
+    "desc": "Error shown when an action requires authentication"
+  },
+  "errors.unexpectedMessage": {
+    "desc": "Error boundary body explaining an unexpected runtime failure"
+  },
+  "errors.unexpectedTitle": {
+    "desc": "Error boundary heading for an unexpected failure"
+  },
+  "library.clearHistory": {
+    "desc": "Action to clear watch history"
+  },
+  "library.downloadedCount": {
+    "desc": "Pluralized count of downloaded titles or episodes",
+    "params": {
+      "count": "int"
+    }
+  },
+  "library.downloads": {
+    "desc": "Library section for offline downloads"
+  },
+  "library.emptySubtitle": {
+    "desc": "Empty library helper text"
+  },
+  "library.emptyTitle": {
+    "desc": "Empty library headline"
+  },
+  "library.history": {
+    "desc": "Library section for watch history"
+  },
+  "library.itemCount": {
+    "desc": "Pluralized count of titles in a library view or playlist",
+    "params": {
+      "count": "int"
+    }
+  },
+  "library.newPlaylist": {
+    "desc": "Button to create a new playlist"
+  },
+  "library.playlists": {
+    "desc": "Library section for user playlists"
+  },
+  "library.removeFromLibrary": {
+    "desc": "Action to remove a title from the library"
+  },
+  "library.sortRecent": {
+    "desc": "Sort option ordering by most recently added"
+  },
+  "library.sortTitle": {
+    "desc": "Sort option ordering alphabetically by title"
+  },
+  "library.title": {
+    "desc": "Library screen title"
+  },
+  "library.watchlist": {
+    "desc": "Library section for saved watchlist titles"
+  },
+  "media.episodeNumber": {
+    "desc": "Formatted episode number label",
+    "params": {
+      "episode": "int"
+    }
+  },
+  "media.episodes": {
+    "desc": "Pluralized episode count label",
+    "params": {
+      "count": "int"
+    }
+  },
+  "media.movie": {
+    "desc": "Media type label for a film"
+  },
+  "media.runtimeHoursMinutes": {
+    "desc": "Media duration formatted with hours and minutes",
+    "params": {
+      "hours": "int",
+      "minutes": "int"
+    }
+  },
+  "media.runtimeMinutes": {
+    "desc": "Media duration formatted in minutes only",
+    "params": {
+      "minutes": "int"
+    }
+  },
+  "media.seasonEpisode": {
+    "desc": "Compact season and episode code",
+    "params": {
+      "episode": "int",
+      "season": "int"
+    }
+  },
+  "media.seasonNumber": {
+    "desc": "Formatted season label",
+    "params": {
+      "season": "int"
+    }
+  },
+  "media.seasons": {
+    "desc": "Pluralized season count label",
+    "params": {
+      "count": "int"
+    }
+  },
+  "media.series": {
+    "desc": "Media type label for a TV series"
+  },
+  "media.specials": {
+    "desc": "Label for Season 0 / special episodes"
+  },
+  "nav.anime": {
+    "desc": "Top-level navigation item for Anime"
+  },
+  "nav.back": {
+    "desc": "Navigation back button label"
+  },
+  "nav.calendar": {
+    "desc": "Top-level navigation item for Calendar"
+  },
+  "nav.discover": {
+    "desc": "Top-level navigation item for Discover"
+  },
+  "nav.downloads": {
+    "desc": "Navigation item for Downloads"
+  },
+  "nav.friends": {
+    "desc": "Navigation item for Friends"
+  },
+  "nav.home": {
+    "desc": "Top-level navigation item for Home"
+  },
+  "nav.library": {
+    "desc": "Top-level navigation item for Library"
+  },
+  "nav.movies": {
+    "desc": "Top-level navigation item for Movies"
+  },
+  "nav.myPolarity": {
+    "desc": "Top-level navigation item for My Polarity hub"
+  },
+  "nav.notifications": {
+    "desc": "Navigation item for Notifications"
+  },
+  "nav.profiles": {
+    "desc": "Navigation item for Profiles"
+  },
+  "nav.search": {
+    "desc": "Top-level navigation item for Search"
+  },
+  "nav.series": {
+    "desc": "Top-level navigation item for Series"
+  },
+  "nav.settings": {
+    "desc": "Navigation item for Settings"
+  },
+  "player.audio": {
+    "desc": "Player track picker label for audio tracks"
+  },
+  "player.endsAt": {
+    "desc": "Player clock showing projected finish time",
+    "params": {
+      "time": "string"
+    }
+  },
+  "player.exitFullscreen": {
+    "desc": "Player control tooltip to leave fullscreen mode"
+  },
+  "player.fullscreen": {
+    "desc": "Player control tooltip to enter fullscreen mode"
+  },
+  "player.loadingSource": {
+    "desc": "Status shown while opening a playback source"
+  },
+  "player.mute": {
+    "desc": "Player control tooltip to mute audio"
+  },
+  "player.nextEpisode": {
+    "desc": "Player control to jump to the next episode"
+  },
+  "player.noSources": {
+    "desc": "Empty state when no playback sources are returned"
+  },
+  "player.pause": {
+    "desc": "Player pause control label"
+  },
+  "player.play": {
+    "desc": "Player play control label"
+  },
+  "player.quality": {
+    "desc": "Player label for video quality"
+  },
+  "player.skipIntro": {
+    "desc": "Overlay button to skip an episode intro"
+  },
+  "player.skipRecap": {
+    "desc": "Overlay button to skip an episode recap"
+  },
+  "player.sources": {
+    "desc": "Player panel heading for selecting a playback source"
+  },
+  "player.speed": {
+    "desc": "Player panel heading for playback speed"
+  },
+  "player.stillWatching": {
+    "desc": "Prompt heading asking whether the viewer is still watching"
+  },
+  "player.stillWatchingPrompt": {
+    "desc": "Prompt body explaining autoplay paused after consecutive episodes"
+  },
+  "player.subtitles": {
+    "desc": "Player track picker label for subtitles"
+  },
+  "player.subtitlesOff": {
+    "desc": "Option disabling subtitles"
+  },
+  "player.timeLeft": {
+    "desc": "Player remaining playback time label",
+    "params": {
+      "time": "string"
+    }
+  },
+  "player.unmute": {
+    "desc": "Player control tooltip to unmute audio"
+  },
+  "player.upNext": {
+    "desc": "Overlay heading for upcoming episode card"
+  },
+  "player.upNextCountdown": {
+    "desc": "Countdown text before next episode autoplays",
+    "params": {
+      "seconds": "int"
+    }
+  },
+  "profile.addProfile": {
+    "desc": "Button to create a new viewer profile"
+  },
+  "profile.kids": {
+    "desc": "Badge or label for a kids profile"
+  },
+  "profile.manageProfiles": {
+    "desc": "Action to open profile management"
+  },
+  "profile.pin.attemptsRemaining": {
+    "desc": "Pluralized count of remaining PIN attempts before lockout",
+    "params": {
+      "count": "int"
+    }
+  },
+  "profile.pin.enter": {
+    "desc": "Prompt asking for a specific profile's PIN",
+    "params": {
+      "name": "string"
+    }
+  },
+  "profile.pin.incorrect": {
+    "desc": "Error message after an incorrect PIN entry"
+  },
+  "profile.pin.locked": {
+    "desc": "Error message when PIN entry is temporarily locked"
+  },
+  "profile.pin.remove": {
+    "desc": "Button to remove a profile's PIN lock"
+  },
+  "profile.pin.set": {
+    "desc": "Button to configure a profile PIN lock"
+  },
+  "profile.pin.title": {
+    "desc": "Title for the profile PIN dialog"
+  },
+  "profile.switchProfile": {
+    "desc": "Action to switch active viewer profile"
+  },
+  "profile.whoIsWatching": {
+    "desc": "Profile picker screen heading"
+  },
+  "settings.displayLanguage.caption": {
+    "desc": "Helper caption under the Display language setting"
+  },
+  "settings.displayLanguage.keywords": {
+    "desc": "Search keywords for finding the Display language setting",
+    "platforms": [
+      "web"
+    ]
+  },
+  "settings.displayLanguage.syncNote": {
+    "desc": "Note explaining display language syncs per profile"
+  },
+  "settings.displayLanguage.systemDefault": {
+    "desc": "Choice label for following the OS display language"
+  },
+  "settings.displayLanguage.systemDefaultWithName": {
+    "desc": "Choice label showing System default along with the resolved language name",
+    "params": {
+      "language": "string"
+    }
+  },
+  "settings.displayLanguage.title": {
+    "desc": "Row title for the UI display language setting"
+  },
+  "settings.metadataLanguage.caption": {
+    "desc": "Helper caption under the TMDB metadata language setting"
+  },
+  "settings.metadataLanguage.title": {
+    "desc": "Row title for the TMDB metadata language setting"
+  },
+  "settings.resetAll": {
+    "desc": "Action to restore all settings to defaults"
+  },
+  "settings.searchPlaceholder": {
+    "desc": "Placeholder for the settings search bar"
+  },
+  "settings.section.about": {
+    "desc": "Settings sidebar/page title for About"
+  },
+  "settings.section.account": {
+    "desc": "Settings sidebar/page title for Account"
+  },
+  "settings.section.addons": {
+    "desc": "Settings sidebar/page title for Add-ons"
+  },
+  "settings.section.advanced": {
+    "desc": "Settings sidebar/page title for Advanced"
+  },
+  "settings.section.anime": {
+    "desc": "Settings sidebar/page title for Anime"
+  },
+  "settings.section.appearance": {
+    "desc": "Settings sidebar/page title for Appearance"
+  },
+  "settings.section.browsing": {
+    "desc": "Settings sidebar/page title for Browsing"
+  },
+  "settings.section.controller": {
+    "desc": "Settings sidebar/page title for Controller"
+  },
+  "settings.section.controls": {
+    "desc": "Settings sidebar/page title for Controls"
+  },
+  "settings.section.marketplace": {
+    "desc": "Settings sidebar/page title for Add-on Directory"
+  },
+  "settings.section.notifications": {
+    "desc": "Settings sidebar/page title for Notifications"
+  },
+  "settings.section.playback": {
+    "desc": "Settings sidebar/page title for Playback"
+  },
+  "settings.section.services": {
+    "desc": "Settings sidebar/page title for Services"
+  },
+  "settings.section.sources": {
+    "desc": "Settings sidebar/page title for Sources"
+  },
+  "settings.section.subtitles": {
+    "desc": "Settings sidebar/page title for Audio & Subtitles"
+  },
+  "settings.title": {
+    "desc": "Settings screen title"
+  },
+  "settings.version": {
+    "desc": "App version label with version string",
+    "params": {
+      "version": "string"
+    }
+  },
+  "social.copyCode": {
+    "desc": "Button to copy the user's friend code"
+  },
+  "social.friendCode": {
+    "desc": "Label for the user's shareable friend code"
+  },
+  "social.friends": {
+    "desc": "Friends panel heading"
+  },
+  "social.inviteFriend": {
+    "desc": "Action to invite a friend"
+  },
+  "social.joinWatchParty": {
+    "desc": "Action to join an active Watch Party"
+  },
+  "social.leaveWatchParty": {
+    "desc": "Action to leave the current Watch Party"
+  },
+  "social.markAllRead": {
+    "desc": "Button to mark all notifications as read"
+  },
+  "social.noNotifications": {
+    "desc": "Empty state message when there are no unread notifications"
+  },
+  "social.notifications": {
+    "desc": "Notifications panel heading"
+  },
+  "social.offline": {
+    "desc": "Presence status label when a friend is offline"
+  },
+  "social.online": {
+    "desc": "Presence status label when a friend is online"
+  },
+  "social.participants": {
+    "desc": "Pluralized count of participants in a Watch Party",
+    "params": {
+      "count": "int"
+    }
+  },
+  "social.startWatchParty": {
+    "desc": "Action to create a new Watch Party"
+  },
+  "social.watchParty": {
+    "desc": "Watch Party feature label"
+  },
+  "social.watchingNow": {
+    "desc": "Friend presence line showing the currently watched title",
+    "params": {
+      "title": "string"
+    }
+  }
+}

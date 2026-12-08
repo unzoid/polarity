@@ -48,7 +48,14 @@ private struct PlayerStage: View {
                 MpvVideo(view: video).ignoresSafeArea()
             }
             if let problem = player.problem {
-                Notice(title: "This source didn't play", message: "\(problem) Press Menu to choose another.")
+                Notice(
+                    title: PolarL10n.string("apple_player.tvSourceDidntPlay", defaultValue: "This source didn't play"),
+                    message: PolarL10n.format(
+                        "apple_player.tvPressMenuChooseAnother",
+                        defaultValue: "%1$@ Press Menu to choose another.",
+                        problem
+                    )
+                )
             } else {
                 if player.buffering {
                     ProgressView()
@@ -118,7 +125,7 @@ private struct PlayerStage: View {
     private var heading: String {
         guard let episode = playing.episode else { return playing.card.name }
         let title = episode.title.isEmpty ? "" : " · \(episode.title)"
-        return "\(playing.card.name) · S\(episode.season) E\(episode.episode)\(title)"
+        return "\(playing.card.name) · \(L10n.Media.seasonEpisode(season: Int(episode.season), episode: Int(episode.episode)))\(title)"
     }
 
     private func togglePause() {
@@ -230,6 +237,8 @@ private struct PlayerBar: View {
     let paused: Bool
     let hasTracks: Bool
 
+    @Environment(\.polarL10n) private var polarL10n
+
     private var safePosition: Double {
         position.isFinite && position > 0 ? position : 0
     }
@@ -242,19 +251,34 @@ private struct PlayerBar: View {
         VStack(alignment: .leading, spacing: 18) {
             Spacer()
             Text(heading).font(.title3).bold().lineLimit(1)
-            if hasDuration {
-                ProgressView(value: min(max(safePosition / duration, 0), 1))
+            VStack(spacing: 18) {
+                if hasDuration {
+                    ProgressView(value: min(max(safePosition / duration, 0), 1))
+                }
+                HStack {
+                    Image(systemName: paused ? "pause.fill" : "play.fill")
+                    Text(timeText(safePosition))
+                    Spacer()
+                    HStack(spacing: 10) {
+                        Text(PolarL10n.format("apple_player.tvSeekHint", defaultValue: "◀ ▶ %1$lld s", Int64(10)))
+                        if hasTracks {
+                            Text("·")
+                            HStack(spacing: 4) {
+                                Text("▼")
+                                Text(L10n.Settings.Section.subtitles)
+                            }
+                            .environment(\.layoutDirection, polarL10n.layoutDirection)
+                        }
+                    }
+                    .foregroundStyle(.secondary)
+                    Spacer()
+                    Text(hasDuration ? "-\(timeText(max(duration - safePosition, 0)))" : "")
+                }
+                .font(.callout)
+                .monospacedDigit()
             }
-            HStack {
-                Image(systemName: paused ? "pause.fill" : "play.fill")
-                Text(timeText(safePosition))
-                Spacer()
-                Text(hasTracks ? "◀ ▶ 10 s  ·  ▼ Audio and subtitles" : "◀ ▶ 10 s").foregroundStyle(.secondary)
-                Spacer()
-                Text(hasDuration ? "-\(timeText(max(duration - safePosition, 0)))" : "")
-            }
-            .font(.callout)
-            .monospacedDigit()
+            // Pin media timeline scrubber, seek arrows, and elapsed/remaining clocks to LTR under RTL locales.
+            .environment(\.layoutDirection, .leftToRight)
         }
         .padding(.horizontal, 90)
         .padding(.bottom, 60)
@@ -285,12 +309,12 @@ private struct TrackPicker: View {
         let subtitles = tracks.filter { $0.kind == "sub" }
         List {
             if !audio.isEmpty {
-                Section("Audio") {
+                Section(L10n.Player.audio) {
                     ForEach(audio) { track in row(track.label, selected: track.selected) { choose(track, "audio") } }
                 }
             }
-            Section("Subtitles") {
-                row("Off", selected: !subtitles.contains { $0.selected }) { choose(nil, "sub") }
+            Section(L10n.Player.subtitles) {
+                row(L10n.Player.subtitlesOff, selected: !subtitles.contains { $0.selected }) { choose(nil, "sub") }
                 ForEach(subtitles) { track in row(track.label, selected: track.selected) { choose(track, "sub") } }
             }
         }

@@ -2,9 +2,10 @@ import PolarKit
 import SwiftUI
 import UIKit
 
-/// Netflix-styled single-row video timeline: a slim 4pt track (swelling to 7pt while scrubbing) with buffered
-/// range, chapter notches, skip segment bands, accent-colored played fill + circular thumb knob, floating Seekr
-/// preview bubble while dragging, and a single inline tappable remaining timecode on the right.
+/// Polarity video timeline: a 5pt track (swelling to 8pt while scrubbing inside a 44pt hit area)
+/// with buffered range, chapter notches, accent-tinted intro/recap bands, `#F5F5F7` played fill +
+/// `×1.25` scaling thumb knob, bottom-anchored floating Seekr preview bubble, and an independently
+/// accessible trailing timecode button.
 struct PlayerScrubber: View {
     /// What the bar shows: the playhead, or the scrub position while dragging.
     let position: Double
@@ -40,6 +41,8 @@ struct PlayerScrubber: View {
     @State private var atEdge = false
     @State private var scrubbed: Double = 0
     @State private var scrubSpeedLabel: String?
+    @State private var measuredBubbleWidth: CGFloat = 0
+    @State private var lastChapterIndex: Int?
 
     /// Pure incremental scrubbing step (`APPLE-14`) so changing vertical fine-scrub sensitivity
     /// never rescales cumulative horizontal travel and snaps the playhead backward.
@@ -55,10 +58,10 @@ struct PlayerScrubber: View {
         let speedLabel: String?
         if absY > 110 {
             sensitivity = 0.25
-            speedLabel = "Fine Scrubbing"
+            speedLabel = PolarL10n.string("apple_player.fineScrubbing", defaultValue: "Fine Scrubbing")
         } else if absY > 52 {
             sensitivity = 0.5
-            speedLabel = "Half-Speed Scrubbing"
+            speedLabel = PolarL10n.string("apple_player.halfSpeedScrubbing", defaultValue: "Half-Speed Scrubbing")
         } else {
             sensitivity = 1.0
             speedLabel = nil
@@ -90,31 +93,33 @@ struct PlayerScrubber: View {
         HStack(alignment: .center, spacing: 14) {
             GeometryReader { geo in
                 let width = max(1, geo.size.width)
-                let trackHeight: CGFloat = active ? 7 : 4
-                let knobSize: CGFloat = active ? 18 : 14
-                let knobX = min(max(knobSize / 2, width * CGFloat(fraction)), max(knobSize / 2, width - knobSize / 2))
+                let trackHeight: CGFloat = active ? 8 : 5
+                let baseKnobSize: CGFloat = 14
+                let activeKnobScale: CGFloat = active ? 1.25 : 1.0
+                let knobHalf = (baseKnobSize * activeKnobScale) / 2
+                let knobX = min(max(knobHalf, width * CGFloat(fraction)), max(knobHalf, width - knobHalf))
 
                 ZStack(alignment: .leading) {
-                    // Slim track bar
+                    // Track bar (5pt rest -> 8pt scrubbing)
                     ZStack(alignment: .leading) {
-                        // Base unplayed track
-                        Rectangle().fill(Color.white.opacity(0.28))
+                        // Base unplayed track (white .22)
+                        Rectangle().fill(Color.white.opacity(0.22))
 
-                        // Buffered range indicator
+                        // Buffered range indicator (white .28)
                         if bufferedFraction > 0 {
                             Rectangle()
-                                .fill(Color.white.opacity(0.42))
+                                .fill(Color.white.opacity(0.28))
                                 .frame(width: width * CGFloat(bufferedFraction))
                         }
 
-                        // Skip segment highlights (subtle monochrome bands)
+                        // Skip segment highlights (intro/recap in accent @ 48%)
                         if enabled, let segments {
                             segmentBands(segments: segments, width: width)
                         }
 
-                        // Played progress fill (accent color)
+                        // Played progress fill (#F5F5F7)
                         Rectangle()
-                            .fill(accentColor)
+                            .fill(PolarColors.progress)
                             .frame(width: width * CGFloat(fraction))
 
                         // Chapter tick marks
@@ -133,17 +138,18 @@ struct PlayerScrubber: View {
                     .frame(height: trackHeight)
                     .clipShape(Capsule())
 
-                    // Circular thumb knob riding the played fill's end
+                    // Circular thumb knob riding the played fill's end (scales ×1.25 while scrubbing)
                     if enabled {
                         Circle()
-                            .fill(accentColor)
-                            .frame(width: knobSize, height: knobSize)
+                            .fill(PolarColors.progress)
+                            .frame(width: baseKnobSize, height: baseKnobSize)
+                            .scaleEffect(activeKnobScale)
                             .shadow(color: .black.opacity(0.45), radius: active ? 6 : 3, y: 1)
                             .position(x: knobX, y: geo.size.height / 2)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .overlay(alignment: .topLeading) {
+                .overlay(alignment: .bottomLeading) {
                     if active, enabled {
                         scrubPreviewBubble(width: width)
                             .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.92, anchor: .bottom)))
@@ -153,35 +159,45 @@ struct PlayerScrubber: View {
                 .contentShape(Rectangle())
                 .gesture(drag(width: width), including: enabled ? .all : .none)
             }
-            .frame(height: 36)
+            .frame(height: 44)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(PolarL10n.string("apple_player.a11yPlaybackPosition", defaultValue: "Playback position"))
+            .accessibilityValue("\(PlaybackTimeFormat.clock(position)), \(trailing)")
+            .accessibilityAdjustableAction { direction in
+                switch direction {
+                case .increment: onEnd(min(duration, position + step))
+                case .decrement: onEnd(max(0, position - step))
+                @unknown default: break
+                }
+            }
+            .accessibilityAction(
+                named: PolarL10n.string("apple_player.a11yChangeClock", defaultValue: "Change what the clock shows"),
+                onTrailingTap
+            )
 
             Button(action: onTrailingTap) {
                 Text(trailing)
-                    .font(.polar(13.5, weight: .medium).monospacedDigit())
+                    .font(.polar(12.5, weight: .medium).monospacedDigit())
                     .foregroundStyle(.white.opacity(0.92))
+                    .shadow(color: .black.opacity(0.5), radius: 3, y: 1)
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
                     .frame(minWidth: 42, minHeight: 44, alignment: .trailing)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("\(trailing). Change what the clock shows")
+            .accessibilityLabel(trailing)
+            .accessibilityHint(
+                PolarL10n.string("apple_player.a11yDoubleTapChangeClock", defaultValue: "Double tap to change what the clock shows")
+            )
+            .accessibilityAddTraits(.isButton)
         }
-        .animation(reduceMotion ? nil : .spring(duration: 0.28, bounce: 0.18), value: active)
+        // Pin media timeline, buffered track, chapters, drag coordinates, and timecodes to LTR so RTL never mirrors playback time.
+        .environment(\.layoutDirection, .leftToRight)
+        .animation(reduceMotion ? PolarMotion.reduced : PolarMotion.ui, value: active)
         .sensoryFeedback(.impact(weight: .light, intensity: 0.6), trigger: edgeBumps)
         .sensoryFeedback(.selection, trigger: active) { _, now in now }
         .opacity(enabled ? 1 : 0.5)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Playback position")
-        .accessibilityValue("\(PlaybackTimeFormat.clock(position)), \(trailing)")
-        .accessibilityAdjustableAction { direction in
-            switch direction {
-            case .increment: onEnd(min(duration, position + step))
-            case .decrement: onEnd(max(0, position - step))
-            @unknown default: break
-            }
-        }
-        .accessibilityAction(named: "Change what the clock shows", onTrailingTap)
         .onChange(of: isGestureActive) { _, isActive in
             if !isActive && active {
                 cancelActiveScrub()
@@ -197,10 +213,10 @@ struct PlayerScrubber: View {
     @ViewBuilder
     private func segmentBands(segments: SkipSegments, width: CGFloat) -> some View {
         let spans: [(String, SkipSpan?, Color)] = [
-            ("recap", segments.recap, Color.white.opacity(0.45)),
-            ("intro", segments.intro, Color.white.opacity(0.55)),
-            ("outro", segments.outro, Color.white.opacity(0.40)),
-            ("post", segments.postCredits, Color.white.opacity(0.45)),
+            ("recap", segments.recap, accentColor.opacity(0.48)),
+            ("intro", segments.intro, accentColor.opacity(0.48)),
+            ("outro", segments.outro, Color.white.opacity(0.36)),
+            ("post", segments.postCredits, accentColor.opacity(0.38)),
         ]
         ForEach(spans, id: \.0) { _, span, color in
             if let span {
@@ -218,12 +234,14 @@ struct PlayerScrubber: View {
 
     private func scrubPreviewBubble(width: CGFloat) -> some View {
         let hasThumb = activeCue != nil
-        let bubbleW: CGFloat = hasThumb ? 164 : 136
-        let rawX = CGFloat(fraction) * width - bubbleW / 2
-        let clampedX = min(max(0, rawX), max(0, width - bubbleW))
-        let verticalOffset: CGFloat = hasThumb ? -136 : -54
+        let maxBubbleW: CGFloat = min(220, max(160, width))
+        let fallbackW: CGFloat = hasThumb ? 164 : (activeContextLabel != nil ? min(200, maxBubbleW) : 84)
+        let effectiveW = min(max(measuredBubbleWidth > 1 ? measuredBubbleWidth : fallbackW, hasThumb ? 160 : 68), maxBubbleW)
+        let rawX = CGFloat(fraction) * width - effectiveW / 2
+        let clampedX = min(max(0, rawX), max(0, width - effectiveW))
+        let labelCorner: CGFloat = scrubSpeedLabel == nil ? 14 : 12
 
-        return VStack(spacing: 5) {
+        return VStack(spacing: 6) {
             if let cue = activeCue {
                 SpriteThumbnailView(cue: cue)
                     .frame(width: 160, height: 90)
@@ -240,42 +258,84 @@ struct PlayerScrubber: View {
                     Text(PlaybackTimeFormat.clock(position))
                         .font(.polar(12.5, weight: .bold).monospacedDigit())
                         .foregroundStyle(.white)
+                        .fixedSize(horizontal: true, vertical: false)
                     if let ctx = activeContextLabel {
                         Text("·")
                             .foregroundStyle(.white.opacity(0.5))
+                            .fixedSize(horizontal: true, vertical: false)
                         Text(ctx)
                             .font(.polar(11.5, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.85))
+                            .foregroundStyle(.white.opacity(0.88))
                             .lineLimit(1)
+                            .truncationMode(.tail)
                     }
                 }
                 if let speedLabel = scrubSpeedLabel {
                     Text(speedLabel)
                         .font(.polar(10, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.65))
+                        .foregroundStyle(.white.opacity(0.72))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
             }
-            .padding(.horizontal, 10)
+            .padding(.horizontal, 11)
             .padding(.vertical, 5)
             .background {
                 ZStack {
-                    Capsule().fill(.ultraThinMaterial)
-                    Capsule().fill(Color.black.opacity(0.55))
+                    RoundedRectangle(cornerRadius: labelCorner, style: .continuous).fill(.ultraThinMaterial)
+                    RoundedRectangle(cornerRadius: labelCorner, style: .continuous).fill(Color.black.opacity(0.58))
                 }
             }
-            .overlay(Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.75))
+            .overlay(
+                RoundedRectangle(cornerRadius: labelCorner, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.16), lineWidth: 0.75)
+            )
         }
-        .frame(width: bubbleW)
-        .offset(x: clampedX, y: verticalOffset)
+        .frame(maxWidth: maxBubbleW)
+        .fixedSize(horizontal: false, vertical: true)
+        .background {
+            GeometryReader { bubbleGeo in
+                Color.clear.preference(key: ScrubberBubbleWidthKey.self, value: bubbleGeo.size.width)
+            }
+        }
+        .onPreferenceChange(ScrubberBubbleWidthKey.self) { newWidth in
+            if abs(newWidth - measuredBubbleWidth) > 0.5 {
+                measuredBubbleWidth = newWidth
+            }
+        }
+        // Bottom-anchored above the 44pt track box so 1-line, 2-line fine-scrub, and thumbnail bubbles
+        // always grow upward and never collide with the track or scaled knob.
+        .offset(x: clampedX, y: -42)
     }
 
     private func segmentLabel(at seconds: Double) -> String? {
         guard let segments else { return nil }
-        if let s = segments.recap, seconds >= s.start, seconds < s.end { return "Recap" }
-        if let s = segments.intro, seconds >= s.start, seconds < s.end { return "Intro" }
-        if let s = segments.postCredits, seconds >= s.start, seconds < s.end { return "Post-Credits" }
-        if let s = segments.outro, seconds >= s.start, seconds < s.end { return "Credits" }
+        if let s = segments.recap, seconds >= s.start, seconds < s.end {
+            return PolarL10n.string("apple_player.segmentRecap", defaultValue: "Recap")
+        }
+        if let s = segments.intro, seconds >= s.start, seconds < s.end {
+            return PolarL10n.string("apple_player.segmentIntro", defaultValue: "Intro")
+        }
+        if let s = segments.postCredits, seconds >= s.start, seconds < s.end {
+            return PolarL10n.string("apple_player.segmentPostCredits", defaultValue: "Post-Credits")
+        }
+        if let s = segments.outro, seconds >= s.start, seconds < s.end {
+            return PolarL10n.string("apple_player.segmentCredits", defaultValue: "Credits")
+        }
         return nil
+    }
+
+    private func chapterIndex(at seconds: Double) -> Int? {
+        guard !chapters.isEmpty else { return nil }
+        var idx: Int?
+        for (i, chapter) in chapters.enumerated() {
+            if chapter.time <= seconds {
+                idx = i
+            } else {
+                break
+            }
+        }
+        return idx
     }
 
     private func cancelActiveScrub() {
@@ -284,6 +344,8 @@ struct PlayerScrubber: View {
         lastTranslationX = nil
         atEdge = false
         scrubSpeedLabel = nil
+        lastChapterIndex = nil
+        PolarHaptics.endGesture()
         if let onCancel {
             onCancel()
         } else {
@@ -303,7 +365,9 @@ struct PlayerScrubber: View {
                     dragOrigin = startPos
                     lastTranslationX = 0
                     scrubbed = startPos
+                    lastChapterIndex = chapterIndex(at: startPos)
                     active = true
+                    PolarHaptics.prepareSelection()
                     onBegin()
                 }
                 guard dragOrigin != nil, width > 0 else { return }
@@ -320,6 +384,11 @@ struct PlayerScrubber: View {
                 scrubSpeedLabel = stepResult.speedLabel
                 if stepResult.hitEdge && !atEdge { edgeBumps += 1 }
                 atEdge = stepResult.hitEdge
+                let nextChapter = chapterIndex(at: stepResult.position)
+                if nextChapter != lastChapterIndex, lastChapterIndex != nil {
+                    PolarHaptics.selection()
+                }
+                lastChapterIndex = nextChapter
                 scrubbed = stepResult.position
                 onChange(stepResult.position)
             }
@@ -330,12 +399,23 @@ struct PlayerScrubber: View {
                 lastTranslationX = nil
                 atEdge = false
                 scrubSpeedLabel = nil
+                lastChapterIndex = nil
+                PolarHaptics.endGesture()
                 onEnd(finalPos)
             }
     }
 }
 
-/// Renders a single cropped tile from a Seekr preview sprite sheet using `ImagePipeline`.
+private struct ScrubberBubbleWidthKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        let next = nextValue()
+        if next > 0 { value = next }
+    }
+}
+
+/// Renders a single cropped tile from a Seekr preview sprite sheet using full-resolution decoding
+/// so sprite sheets exceeding 4096px preserve exact `cue.x/y/w/h` pixel coordinates.
 private struct SpriteThumbnailView: View {
     let cue: SeekCue
 
@@ -362,7 +442,13 @@ private struct SpriteThumbnailView: View {
         .task(id: cueKey) {
             let key = cueKey
             if loadedKey == key, tileImage != nil { return }
-            guard let sheet = await ImagePipeline.shared.load(urlString: cue.sheet, maxPixelSize: 4096),
+            let sheet: UIImage?
+            if let cached = ImagePipeline.shared.cachedFullResolutionImageNow(for: cue.sheet) {
+                sheet = cached
+            } else {
+                sheet = await ImagePipeline.shared.loadFullResolution(urlString: cue.sheet)
+            }
+            guard let sheet,
                   !Task.isCancelled,
                   let cg = sheet.cgImage
             else { return }

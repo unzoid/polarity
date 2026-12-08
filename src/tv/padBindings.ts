@@ -1,4 +1,5 @@
 import { storeLocal } from "../lib/errors";
+import { t, type PlainKey } from "../lib/i18n";
 import { createStore } from "../lib/store";
 
 export type PadButton = "a" | "b" | "x" | "y" | "lb" | "rb" | "view" | "menu";
@@ -9,21 +10,43 @@ export type PlayerPadAction =
   | "playPause" | "back" | "tracks" | "episodes" | "sources" | "speed"
   | "skipOrNext" | "skip" | "nextEpisode" | "mute" | "fullscreen" | "fill" | "none";
 
-export const NAV_ACTIONS: { id: NavAction; label: string }[] = [
-  { id: "select", label: "Select" }, { id: "back", label: "Back" },
-  { id: "options", label: "Title options" }, { id: "search", label: "Search" },
-  { id: "prevTab", label: "Previous section" }, { id: "nextTab", label: "Next section" },
-  { id: "menu", label: "Menu" }, { id: "none", label: "Nothing" },
+const navAct = (id: NavAction, key: PlainKey): { id: NavAction; readonly label: string } => {
+  const entry = { id } as { id: NavAction; label: string };
+  Object.defineProperty(entry, "label", { enumerable: true, get: () => t(key) });
+  return entry;
+};
+
+const playerAct = (id: PlayerPadAction, key: PlainKey): { id: PlayerPadAction; readonly label: string } => {
+  const entry = { id } as { id: PlayerPadAction; label: string };
+  Object.defineProperty(entry, "label", { enumerable: true, get: () => t(key) });
+  return entry;
+};
+
+export const NAV_ACTIONS: { id: NavAction; readonly label: string }[] = [
+  navAct("select", "nav.tv.hintSelect"),
+  navAct("back", "nav.back"),
+  navAct("options", "settings.controller.action.options"),
+  navAct("search", "nav.search"),
+  navAct("prevTab", "settings.controller.action.prevTab"),
+  navAct("nextTab", "settings.controller.action.nextTab"),
+  navAct("menu", "nav.tv.menu"),
+  navAct("none", "settings.controller.action.none"),
 ];
 
-export const PLAYER_ACTIONS: { id: PlayerPadAction; label: string }[] = [
-  { id: "playPause", label: "Play / pause" }, { id: "back", label: "Back" },
-  { id: "tracks", label: "Subtitles & audio" }, { id: "episodes", label: "Episodes" },
-  { id: "sources", label: "Sources" }, { id: "speed", label: "Playback speed" },
-  { id: "skipOrNext", label: "Skip intro, or next episode" }, { id: "skip", label: "Skip intro / recap" },
-  { id: "nextEpisode", label: "Next episode" }, { id: "mute", label: "Mute" },
-  { id: "fullscreen", label: "Fullscreen" }, { id: "fill", label: "Crop mode: Fit, Crop black bars, Fill window" },
-  { id: "none", label: "Nothing" },
+export const PLAYER_ACTIONS: { id: PlayerPadAction; readonly label: string }[] = [
+  playerAct("playPause", "settings.controls.keybind.playPause"),
+  playerAct("back", "nav.back"),
+  playerAct("tracks", "settings.controls.keybind.tracks"),
+  playerAct("episodes", "detail.episodes"),
+  playerAct("sources", "player.sources"),
+  playerAct("speed", "player.speed"),
+  playerAct("skipOrNext", "settings.controller.action.skipOrNext"),
+  playerAct("skip", "settings.controls.keybind.skip"),
+  playerAct("nextEpisode", "player.nextEpisode"),
+  playerAct("mute", "player.mute"),
+  playerAct("fullscreen", "player.fullscreen"),
+  playerAct("fill", "settings.controller.action.cropAll"),
+  playerAct("none", "settings.controller.action.none"),
 ];
 
 export const REQUIRED = { nav: new Set<NavAction>(["select", "back"]), player: new Set<PlayerPadAction>(["back"]) };

@@ -1,6 +1,7 @@
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { ANIME_GENRES, ANIME_TAGS, animeItemName, useAnimeSearchCatalog, withoutAnimeItems } from "../anime";
+import { useT } from "../i18n";
 import { keys, smartSearchV2Key, useHydrateSmartHits, useSearch, useSmartSearchV2 } from "../net";
 import { usePrefs } from "../settings";
 import { genreOf } from "./genres";
@@ -206,6 +207,7 @@ export function useUnifiedSearch({
   publishPhase = false,
   onSetText,
 }: UseUnifiedSearchOptions): UnifiedSearchResult {
+  const t = useT();
   const qc = useQueryClient();
   const sharedPivot = useSearchPivot();
   const activePivot = pivotOverride !== undefined ? pivotOverride : sharedPivot;
@@ -794,8 +796,8 @@ export function useUnifiedSearch({
       seen.add(n.hit.id);
       out.push(entry);
     }
-    return { neighbors: out, neighborsTitle: out.length ? `More Like ${anchorTitle}` : null };
-  }, [smartNeighbors, intent, allowAnime, hydratedById, topIds, viewing]);
+    return { neighbors: out, neighborsTitle: out.length ? t("browse.search.moreLike", { title: anchorTitle }) : null };
+  }, [smartNeighbors, intent, allowAnime, hydratedById, topIds, viewing, t]);
 
   const correctedTitle =
     intent?.kind === "fuzzyTitle"
@@ -810,8 +812,8 @@ export function useUnifiedSearch({
       : null;
 
   const quickRefiners = useMemo(
-    () => (isSemanticMode ? quickRefinersFor(signals, animeEnabled) : []),
-    [isSemanticMode, signals, animeEnabled],
+    () => (isSemanticMode ? quickRefinersFor(signals, animeEnabled, t) : []),
+    [isSemanticMode, signals, animeEnabled, t],
   );
 
   // Optical beam & aurora phase:

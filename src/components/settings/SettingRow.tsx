@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useT } from "../../lib/i18n";
 import { choicesOf, shownNumber, storedNumber, useSetting, type Value } from "../../lib/settings/catalog";
 import { useFormFactor } from "../../lib/ui";
 import { Dropdown } from "../Dropdown";
@@ -8,6 +9,7 @@ import { NumberRow, PhoneChoiceButton, PickRow, ToggleRow } from "./rows";
 export function SettingRow({ id, caption, status, disabled, onChanged, omit }: {
   id: string; caption?: string; status?: string | null; disabled?: boolean; onChanged?: (v: Value) => void; omit?: Value[];
 }) {
+  useT();
   const { def, value, set } = useSetting(id);
   const phone = useFormFactor().form === "phone";
   const [trayOpen, setTrayOpen] = useState(false);

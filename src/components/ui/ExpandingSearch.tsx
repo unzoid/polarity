@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from "react";
+import { useT } from "../../lib/i18n";
 import { Close, Search } from "../icons";
 import { Tip } from "./Tooltip";
 
 export function ExpandingSearch({ value, onChange, label, placeholder, className }: { value: string; onChange: (value: string) => void; label: string; placeholder?: string; className?: string }) {
+  const t = useT();
   const [open, setOpen] = useState(!!value);
   const input = useRef<HTMLInputElement>(null);
   const box = useRef<HTMLDivElement>(null);
@@ -42,11 +44,11 @@ export function ExpandingSearch({ value, onChange, label, placeholder, className
         tabIndex={open ? 0 : -1}
       />
       {open && value && (
-        <Tip content="Clear search" shortcut="Esc" side="top">
+        <Tip content={t("common.clearSearch")} shortcut="Esc" side="top">
           <button
             type="button"
             className="expanding-search-clear"
-            aria-label="Clear search"
+            aria-label={t("common.clearSearch")}
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => (onChange(""), input.current?.focus())}
           >

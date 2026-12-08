@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Button } from "../ui/Button";
 import { api } from "../../lib/api";
+import { useT } from "../../lib/i18n";
 import { keys } from "../../lib/net";
 import { usePrefs } from "../../lib/settings";
 import {
@@ -18,9 +19,8 @@ import {
 } from "../../lib/party";
 import { PartyConfirmModal, usePartySurface } from "../shared/party";
 
-const PROGRESS = { asking: "Asking to join…", waiting: "Waiting for the host to let you in…", joining: "Joining…" } as const;
-
 export function DiscordJoin() {
+  const t = useT();
   const party = useParty();
   const { discordPresence, discordJoin } = usePrefs();
   const { data: discord } = useQuery({ queryKey: keys.discord, queryFn: api.discordAvailable, staleTime: Infinity });
@@ -37,16 +37,16 @@ export function DiscordJoin() {
   if (request) {
     const more = requests.length - 1;
     return (
-      <PartyConfirmModal key={request.id} titleId="party-discord-title" title={`${request.name} wants to join`} onEscape={() => answerJoinRequest(request.id, false)}>
+      <PartyConfirmModal key={request.id} titleId="party-discord-title" title={t("social.party.discord.wantsToJoin", { name: request.name })} onEscape={() => answerJoinRequest(request.id, false)}>
         <p className="t-callout">
-          Asked from Join on your Discord profile.{more > 0 && ` ${more} more waiting.`}
+          {more > 0 ? t("social.party.discord.askedWithMore", { count: more }) : t("social.party.discord.askedFromProfile")}
         </p>
         <div className="player-status-actions">
           <Button variant="glass" onClick={() => answerJoinRequest(request.id, false)}>
-            Decline
+            {t("social.friends.decline")}
           </Button>
           <Button variant="primary" onClick={() => answerJoinRequest(request.id, true)} autoFocus>
-            Allow
+            {t("social.party.discord.allow")}
           </Button>
         </div>
       </PartyConfirmModal>
@@ -54,16 +54,16 @@ export function DiscordJoin() {
   }
   if (join?.progress === "confirm") {
     return (
-      <PartyConfirmModal key={join.id} titleId="party-discord-title" title="Join a watch party?" onEscape={dismissLinkJoin}>
+      <PartyConfirmModal key={join.id} titleId="party-discord-title" title={t("social.party.discord.joinConfirmTitle")} onEscape={dismissLinkJoin}>
         <p className="t-callout">
-          Discord or a link asks to join someone's watch party for you. The host sees your profile name, {join.name ?? ""}, and decides whether to let you in.
+          {t("social.party.discord.joinConfirmBody", { name: join.name ?? "" })}
         </p>
         <div className="player-status-actions">
           <Button variant="glass" onClick={dismissLinkJoin}>
-            Cancel
+            {t("common.cancel")}
           </Button>
           <Button variant="primary" onClick={confirmLinkJoin} autoFocus>
-            Ask to Join
+            {t("social.party.discord.askToJoin")}
           </Button>
         </div>
       </PartyConfirmModal>
@@ -74,14 +74,20 @@ export function DiscordJoin() {
       if (!join.error && join.progress === "joining" && getParty()?.knocking) leaveParty();
       dismissLinkJoin();
     };
+    const progressText =
+      join.progress === "asking"
+        ? t("social.party.discord.progressAsking")
+        : join.progress === "waiting"
+          ? t("social.party.waitingHost")
+          : t("social.party.discord.progressJoining");
     return (
-      <PartyConfirmModal key={join.id} titleId="party-discord-title" title={join.error ? "Couldn't join the watch party" : "Joining a Watch Party"} onEscape={cancel}>
+      <PartyConfirmModal key={join.id} titleId="party-discord-title" title={join.error ? t("social.party.discord.couldntJoinTitle") : t("social.party.discord.joiningTitle")} onEscape={cancel}>
         <p className="t-callout" role="status" data-testid="party-discord-status">
-          {join.error ?? PROGRESS[join.progress]}
+          {join.error ?? progressText}
         </p>
         <div className="player-status-actions">
           <Button variant={join.error ? "primary" : "glass"} onClick={cancel} autoFocus>
-            {join.error ? "OK" : "Cancel"}
+            {join.error ? t("common.ok") : t("common.cancel")}
           </Button>
         </div>
       </PartyConfirmModal>

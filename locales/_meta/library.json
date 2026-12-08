@@ -1,0 +1,1528 @@
+{
+  "library.arrange.emptyNote": {
+    "desc": "TV Library note when active filters hide all saved and watched titles"
+  },
+  "library.arrange.showLabel": {
+    "desc": "TV Library filter pill showing active media type filter",
+    "params": {
+      "label": "string"
+    }
+  },
+  "library.arrange.sortLabel": {
+    "desc": "TV Library filter pill showing active sort order",
+    "params": {
+      "label": "string"
+    }
+  },
+  "library.arrange.statusLabel": {
+    "desc": "TV Library filter pill showing active watch-status filter",
+    "params": {
+      "label": "string"
+    }
+  },
+  "library.arrange.title": {
+    "desc": "TV Library rail heading for filter and sort controls"
+  },
+  "library.calendar.airedOn": {
+    "desc": "TV Calendar footer kicker for an already-aired episode",
+    "params": {
+      "date": "string",
+      "episode": "int",
+      "season": "int"
+    }
+  },
+  "library.calendar.airsOn": {
+    "desc": "TV Calendar footer kicker for an upcoming episode",
+    "params": {
+      "date": "string",
+      "episode": "int",
+      "season": "int"
+    }
+  },
+  "library.calendar.chooseWeek": {
+    "desc": "Accessible label and dialog title for the TV Calendar week picker"
+  },
+  "library.calendar.comingUp": {
+    "desc": "Divider label separating past and upcoming episodes in Calendar"
+  },
+  "library.calendar.emptyNoDates": {
+    "desc": "TV Calendar empty state when followed shows have no scheduled air dates"
+  },
+  "library.calendar.emptyNoEpisodes": {
+    "desc": "Calendar empty state when followed shows have no recent or upcoming episodes"
+  },
+  "library.calendar.emptyNoShowsBody": {
+    "desc": "Calendar empty state explanation when no shows are saved or watched"
+  },
+  "library.calendar.emptyNoShowsTitle": {
+    "desc": "Calendar empty state headline when user has no series in library or history"
+  },
+  "library.calendar.emptyThisWeek": {
+    "desc": "TV Calendar empty week message"
+  },
+  "library.calendar.episodeCode": {
+    "desc": "Compact season and episode code shown on Calendar episode cards",
+    "params": {
+      "episode": "int",
+      "season": "int"
+    }
+  },
+  "library.calendar.nextMonth": {
+    "desc": "Accessible label for advancing one month in TV Calendar week picker"
+  },
+  "library.calendar.nextWeek": {
+    "desc": "Accessible label for advancing one week in TV Calendar"
+  },
+  "library.calendar.previousMonth": {
+    "desc": "Accessible label for going back one month in TV Calendar week picker"
+  },
+  "library.calendar.previousWeek": {
+    "desc": "Accessible label for going back one week in TV Calendar"
+  },
+  "library.calendar.subtitle": {
+    "desc": "Subtitle explaining what appears on the Calendar screen"
+  },
+  "library.calendar.thisWeek": {
+    "desc": "Label for the current week in TV Calendar header"
+  },
+  "library.calendar.thisWeekButton": {
+    "desc": "Button to jump back to the current week in TV Calendar"
+  },
+  "library.calendar.today": {
+    "desc": "Calendar day heading for today"
+  },
+  "library.calendar.tomorrow": {
+    "desc": "Calendar day heading for tomorrow"
+  },
+  "library.calendar.yesterday": {
+    "desc": "Calendar day heading for yesterday"
+  },
+  "library.dl.allWatched": {
+    "desc": "Status summary when every downloaded episode of a show has been watched"
+  },
+  "library.dl.autoAria": {
+    "desc": "Accessible label for list of shows with automatic downloads active"
+  },
+  "library.dl.autoFull": {
+    "desc": "Badge note on an automatically downloaded episode row"
+  },
+  "library.dl.autoLine": {
+    "desc": "Status line listing episodes queued by automatic downloads for a show",
+    "params": {
+      "codes": "string",
+      "name": "string"
+    }
+  },
+  "library.dl.autoShort": {
+    "desc": "Compact badge indicating an automatically downloaded episode"
+  },
+  "library.dl.batch.allSeasonTip": {
+    "desc": "Tooltip when all episodes in a season are already downloaded"
+  },
+  "library.dl.batch.allShowTip": {
+    "desc": "Tooltip when all episodes in a show are already downloaded"
+  },
+  "library.dl.batch.cancelSeasonAria": {
+    "desc": "Accessible label for cancelling a season batch download"
+  },
+  "library.dl.batch.cancelShowAria": {
+    "desc": "Accessible label for cancelling a show batch download"
+  },
+  "library.dl.batch.cancelTip": {
+    "desc": "Tooltip explaining what cancelling an active batch download does"
+  },
+  "library.dl.batch.downloadSeason": {
+    "desc": "Button label to download all episodes of a season"
+  },
+  "library.dl.batch.downloadShow": {
+    "desc": "Button label to download all episodes of a show"
+  },
+  "library.dl.batch.downloadingStatus": {
+    "desc": "Progress status line while a batch download is active",
+    "params": {
+      "current": "int",
+      "percent": "int",
+      "total": "int"
+    }
+  },
+  "library.dl.batch.failedReasonTip": {
+    "desc": "Tooltip showing failed episode count and error reason for a batch download",
+    "params": {
+      "count": "int",
+      "error": "string"
+    }
+  },
+  "library.dl.batch.failedTip": {
+    "desc": "Tooltip showing failed episode count for a batch download",
+    "params": {
+      "count": "int"
+    }
+  },
+  "library.dl.batch.pauseSeasonAria": {
+    "desc": "Accessible label for pausing a season batch download"
+  },
+  "library.dl.batch.pauseShowAria": {
+    "desc": "Accessible label for pausing a show batch download"
+  },
+  "library.dl.batch.pausedStatus": {
+    "desc": "Progress status line while a batch download is paused",
+    "params": {
+      "done": "int",
+      "total": "int"
+    }
+  },
+  "library.dl.batch.resumeSeasonAria": {
+    "desc": "Accessible label for resuming a paused season batch download"
+  },
+  "library.dl.batch.resumeShowAria": {
+    "desc": "Accessible label for resuming a paused show batch download"
+  },
+  "library.dl.batch.retrySeason": {
+    "desc": "Button label to retry failed episodes in a season batch download",
+    "params": {
+      "count": "int"
+    }
+  },
+  "library.dl.batch.retryShow": {
+    "desc": "Button label to retry failed episodes in a show batch download",
+    "params": {
+      "count": "int"
+    }
+  },
+  "library.dl.batch.seasonAria": {
+    "desc": "Accessible group label for season batch download controls"
+  },
+  "library.dl.batch.seasonDownloaded": {
+    "desc": "Button label when an entire season is already downloaded"
+  },
+  "library.dl.batch.showAria": {
+    "desc": "Accessible group label for show batch download controls"
+  },
+  "library.dl.batch.showDownloaded": {
+    "desc": "Button label when an entire show is already downloaded"
+  },
+  "library.dl.batch.startSeasonHaveTip": {
+    "desc": "Tooltip for season batch download when some episodes are already downloaded",
+    "params": {
+      "have": "int"
+    }
+  },
+  "library.dl.batch.startSeasonTip": {
+    "desc": "Tooltip for starting a season batch download"
+  },
+  "library.dl.batch.startShowHaveTip": {
+    "desc": "Tooltip for show batch download when some episodes are already downloaded",
+    "params": {
+      "have": "int"
+    }
+  },
+  "library.dl.batch.startShowTip": {
+    "desc": "Tooltip for starting a show batch download"
+  },
+  "library.dl.batch.stopCount": {
+    "desc": "Button label to stop an active batch download showing finished count",
+    "params": {
+      "have": "int",
+      "total": "int"
+    }
+  },
+  "library.dl.batch.stopSeasonTip": {
+    "desc": "Tooltip explaining stopping an active season batch download"
+  },
+  "library.dl.batch.stopShowTip": {
+    "desc": "Tooltip explaining stopping an active show batch download"
+  },
+  "library.dl.cancelDownload": {
+    "desc": "Menu action to cancel an active download"
+  },
+  "library.dl.chooseAnotherSource": {
+    "desc": "Menu action to pick another media source after a failed download"
+  },
+  "library.dl.clearWatched": {
+    "desc": "Button to delete watched downloads when size is unknown",
+    "params": {
+      "count": "int"
+    }
+  },
+  "library.dl.clearWatchedWithSize": {
+    "desc": "Button to delete watched downloads showing item count and reclaimable storage",
+    "params": {
+      "count": "int",
+      "size": "string"
+    }
+  },
+  "library.dl.clickAgainActionAria": {
+    "desc": "Accessible label when a two-step bulk delete button is armed",
+    "params": {
+      "label": "string"
+    }
+  },
+  "library.dl.clickAgainDelete": {
+    "desc": "Tooltip prompt for confirming a two-step download deletion"
+  },
+  "library.dl.clickAgainDeleteEpisodeAria": {
+    "desc": "Accessible label confirming deletion of a downloaded episode"
+  },
+  "library.dl.clickAgainDeleteMovieAria": {
+    "desc": "Accessible label confirming deletion of a downloaded movie"
+  },
+  "library.dl.clickAgainDeleteTargetAria": {
+    "desc": "Accessible label confirming deletion of a downloaded specific episode code",
+    "params": {
+      "target": "string"
+    }
+  },
+  "library.dl.confirmDelete": {
+    "desc": "Two-step confirmation label for deleting downloads"
+  },
+  "library.dl.deleteAll": {
+    "desc": "Action to delete all downloaded episodes of a show"
+  },
+  "library.dl.deleteAllWatchedCount": {
+    "desc": "Action to delete all watched downloads across the library",
+    "params": {
+      "count": "int"
+    }
+  },
+  "library.dl.deleteDownload": {
+    "desc": "Action to delete a single downloaded movie or episode"
+  },
+  "library.dl.deleteDownloadQuality": {
+    "desc": "Tooltip to delete a download showing its video quality label",
+    "params": {
+      "quality": "string"
+    }
+  },
+  "library.dl.deleteDownloadedAria": {
+    "desc": "Accessible label for deleting a downloaded movie or episode",
+    "params": {
+      "target": "string"
+    }
+  },
+  "library.dl.deleteEpisode": {
+    "desc": "Action to delete a single downloaded episode"
+  },
+  "library.dl.deleteSeason": {
+    "desc": "Action to delete all downloaded episodes in a season"
+  },
+  "library.dl.deleteTitle": {
+    "desc": "Action to delete all downloaded items for a specific title",
+    "params": {
+      "name": "string"
+    }
+  },
+  "library.dl.deleteWatchedCount": {
+    "desc": "Action to delete watched downloaded episodes in a show or season",
+    "params": {
+      "count": "int"
+    }
+  },
+  "library.dl.deselectAllLower": {
+    "desc": "Button to clear all selected items in Desktop Downloads selection bar"
+  },
+  "library.dl.deskSortAlpha": {
+    "desc": "Desktop Downloads sort pill for alphabetical ordering"
+  },
+  "library.dl.deskSortLargest": {
+    "desc": "Desktop Downloads sort pill for ordering by disk size"
+  },
+  "library.dl.deskSortRecent": {
+    "desc": "Desktop Downloads sort pill for ordering by most recently downloaded"
+  },
+  "library.dl.download": {
+    "desc": "Action verb and sheet title for downloading media"
+  },
+  "library.dl.downloadCount": {
+    "desc": "Pluralized total download count in storage summary",
+    "params": {
+      "count": "int"
+    }
+  },
+  "library.dl.downloadFailed": {
+    "desc": "Short pill text when a download failed"
+  },
+  "library.dl.downloadFailedPeriod": {
+    "desc": "Fallback inline error line when a download fails without a specific message"
+  },
+  "library.dl.downloadTarget": {
+    "desc": "Button label and tooltip to download a movie, episode, or season-episode code",
+    "params": {
+      "target": "string"
+    }
+  },
+  "library.dl.downloadTargetWithTitle": {
+    "desc": "Tooltip to download a specific episode with its title",
+    "params": {
+      "target": "string",
+      "title": "string"
+    }
+  },
+  "library.dl.downloaded": {
+    "desc": "Section heading and pill state for completed downloads"
+  },
+  "library.dl.downloadedTarget": {
+    "desc": "Menu header indicating a movie or episode is downloaded",
+    "params": {
+      "target": "string"
+    }
+  },
+  "library.dl.downloadedTargetOptionsAria": {
+    "desc": "Accessible label for opening the menu on a downloaded title pill",
+    "params": {
+      "target": "string"
+    }
+  },
+  "library.dl.downloading": {
+    "desc": "Status label for an active download without known progress percentage"
+  },
+  "library.dl.downloadingDotPercent": {
+    "desc": "Status line for an active download with progress percentage",
+    "params": {
+      "percent": "int"
+    }
+  },
+  "library.dl.downloadingOf": {
+    "desc": "Section heading showing how many queued items are actively transferring",
+    "params": {
+      "moving": "int",
+      "total": "int"
+    }
+  },
+  "library.dl.downloadingPercent": {
+    "desc": "Short pill label for an active download with progress percentage",
+    "params": {
+      "percent": "int"
+    }
+  },
+  "library.dl.emptyActive": {
+    "desc": "Empty state when filtering by In Progress with no active downloads"
+  },
+  "library.dl.emptyActiveDesk": {
+    "desc": "Desktop Downloads empty state for the In Progress filter"
+  },
+  "library.dl.emptyAllTv": {
+    "desc": "TV Downloads empty state when no downloads match"
+  },
+  "library.dl.emptyBodyClassic": {
+    "desc": "Classic Downloads empty state body; {icon} is replaced inline with the download icon glyph",
+    "params": {
+      "icon": "string"
+    },
+    "platforms": [
+      "web"
+    ]
+  },
+  "library.dl.emptyBodyDesk": {
+    "desc": "Desktop Downloads empty state body"
+  },
+  "library.dl.emptyBodyTv": {
+    "desc": "TV Downloads empty state body"
+  },
+  "library.dl.emptyCategoryDesk": {
+    "desc": "Desktop Downloads empty state when the selected media filter has no items"
+  },
+  "library.dl.emptyMatch": {
+    "desc": "Empty state when search or filter yields zero downloads"
+  },
+  "library.dl.emptyMoviesTv": {
+    "desc": "TV Downloads empty state for Movies filter"
+  },
+  "library.dl.emptyShowsTv": {
+    "desc": "TV Downloads empty state for Shows filter"
+  },
+  "library.dl.emptyTitle": {
+    "desc": "Headline shown when the user has no offline downloads"
+  },
+  "library.dl.episode": {
+    "desc": "Singular noun for an episode in download controls"
+  },
+  "library.dl.episodeCount": {
+    "desc": "Pluralized lowercase episode count for download groups and tooltips",
+    "params": {
+      "count": "int"
+    }
+  },
+  "library.dl.failed": {
+    "desc": "Short status label for a failed download row"
+  },
+  "library.dl.failedRetryAria": {
+    "desc": "Accessible label for retrying a failed download by choosing another source",
+    "params": {
+      "error": "string"
+    }
+  },
+  "library.dl.failedRetryTip": {
+    "desc": "Tooltip explaining a download failure and prompting source selection",
+    "params": {
+      "error": "string"
+    }
+  },
+  "library.dl.fileCount": {
+    "desc": "Pluralized downloaded file count",
+    "params": {
+      "count": "int"
+    }
+  },
+  "library.dl.filterActive": {
+    "desc": "Filter tab showing active or paused downloads"
+  },
+  "library.dl.filterAll": {
+    "desc": "Filter tab showing all downloads"
+  },
+  "library.dl.filterAria": {
+    "desc": "Accessible label for downloads filter tab bar"
+  },
+  "library.dl.filterMovies": {
+    "desc": "Filter tab showing downloaded movies"
+  },
+  "library.dl.filterShows": {
+    "desc": "Filter tab showing downloaded TV series"
+  },
+  "library.dl.folderChange": {
+    "desc": "Button to pick a custom download folder"
+  },
+  "library.dl.folderChangeDesk": {
+    "desc": "Desktop Downloads link to pick a custom download folder"
+  },
+  "library.dl.folderInternal": {
+    "desc": "Default storage volume option for downloads"
+  },
+  "library.dl.folderLocationAria": {
+    "desc": "Accessible label for download volume picker"
+  },
+  "library.dl.folderSaveTo": {
+    "desc": "Label before the download storage volume picker"
+  },
+  "library.dl.folderSavedIn": {
+    "desc": "Label showing the current downloads folder path",
+    "params": {
+      "dir": "string"
+    }
+  },
+  "library.dl.folderUseDefault": {
+    "desc": "Button to restore the default download folder"
+  },
+  "library.dl.freeSize": {
+    "desc": "Confirmation label showing how much storage deleting watched downloads will reclaim",
+    "params": {
+      "size": "string"
+    }
+  },
+  "library.dl.freeSpace": {
+    "desc": "Available disk space indicator in Downloads summary",
+    "params": {
+      "size": "string"
+    }
+  },
+  "library.dl.inProgress": {
+    "desc": "Heading for the active/paused/failed downloads section"
+  },
+  "library.dl.inProgressAria": {
+    "desc": "Accessible section label for active downloads"
+  },
+  "library.dl.itemCount": {
+    "desc": "Pluralized download item count in storage breakdown tooltip",
+    "params": {
+      "count": "int"
+    }
+  },
+  "library.dl.overallProgressAria": {
+    "desc": "Accessible label for the combined downloads progress bar"
+  },
+  "library.dl.pauseAll": {
+    "desc": "Bulk action to pause all actively downloading items"
+  },
+  "library.dl.pauseDownload": {
+    "desc": "Menu action to pause an active download"
+  },
+  "library.dl.paused": {
+    "desc": "Status label for a paused download without known percentage"
+  },
+  "library.dl.pausedDotPercent": {
+    "desc": "Status line for a paused download with progress percentage",
+    "params": {
+      "percent": "int"
+    }
+  },
+  "library.dl.pausedPercent": {
+    "desc": "Short pill text for a paused download with progress percentage",
+    "params": {
+      "percent": "int"
+    }
+  },
+  "library.dl.remainingBytesLeft": {
+    "desc": "Remaining download transfer size indicator",
+    "params": {
+      "size": "string"
+    }
+  },
+  "library.dl.removeFailed": {
+    "desc": "Menu action to remove a failed download entry"
+  },
+  "library.dl.resumeAll": {
+    "desc": "Bulk action to resume all paused downloads"
+  },
+  "library.dl.resumeDownload": {
+    "desc": "Menu action to resume a paused download"
+  },
+  "library.dl.retryFailedCount": {
+    "desc": "Bulk action to retry all failed downloads showing count",
+    "params": {
+      "count": "int"
+    }
+  },
+  "library.dl.searchAria": {
+    "desc": "Accessible label for the downloads search input"
+  },
+  "library.dl.selectAllEpisodesDesk": {
+    "desc": "Accessible checkbox label to select all downloaded episodes of a series on Desktop",
+    "params": {
+      "name": "string"
+    }
+  },
+  "library.dl.selectAllEpisodesSeason": {
+    "desc": "Accessible checkbox label to select all downloaded episodes of a season",
+    "params": {
+      "season": "string"
+    }
+  },
+  "library.dl.selectAllEpisodesShow": {
+    "desc": "Accessible checkbox label to select all downloaded episodes of a series",
+    "params": {
+      "name": "string"
+    }
+  },
+  "library.dl.selectAllLower": {
+    "desc": "Button to select all items in Desktop Downloads selection bar"
+  },
+  "library.dl.selectDownloads": {
+    "desc": "Selection bar status prompt when zero downloads are selected"
+  },
+  "library.dl.selectItemAria": {
+    "desc": "Accessible checkbox label to select a downloaded item",
+    "params": {
+      "name": "string"
+    }
+  },
+  "library.dl.selectedCount": {
+    "desc": "Selection bar count of selected downloads",
+    "params": {
+      "count": "int"
+    }
+  },
+  "library.dl.showDownloadedInFolderAria": {
+    "desc": "Accessible label for revealing a downloaded movie or episode in file manager",
+    "params": {
+      "target": "string"
+    }
+  },
+  "library.dl.showInFolder": {
+    "desc": "Action to reveal a downloaded file in the system file manager"
+  },
+  "library.dl.sortAria": {
+    "desc": "Accessible group label for Desktop Downloads sort buttons"
+  },
+  "library.dl.sortByValueAria": {
+    "desc": "Accessible label for TV downloads sort cycle button",
+    "params": {
+      "label": "string"
+    }
+  },
+  "library.dl.sortLabel": {
+    "desc": "Short sort button prefix in TV Downloads header"
+  },
+  "library.dl.sortPrefix": {
+    "desc": "Button text for cycling download sort order",
+    "params": {
+      "label": "string"
+    }
+  },
+  "library.dl.sortRecent": {
+    "desc": "Download sort option ordering by most recently downloaded"
+  },
+  "library.dl.sortSize": {
+    "desc": "Download sort option ordering by file size"
+  },
+  "library.dl.sortTitle": {
+    "desc": "Download sort option ordering alphabetically by title"
+  },
+  "library.dl.sortWatched": {
+    "desc": "Download sort option ordering by most recently watched"
+  },
+  "library.dl.startingAria": {
+    "desc": "Accessible label while a download is starting"
+  },
+  "library.dl.startingTip": {
+    "desc": "Tooltip shown while a download is starting"
+  },
+  "library.dl.statusDownloading": {
+    "desc": "Download menu header and label while downloading without target or percentage"
+  },
+  "library.dl.statusDownloadingPercent": {
+    "desc": "Download label while downloading with percentage",
+    "params": {
+      "percent": "int"
+    }
+  },
+  "library.dl.statusDownloadingTarget": {
+    "desc": "Download label while downloading a specific episode/movie without percentage",
+    "params": {
+      "target": "string"
+    }
+  },
+  "library.dl.statusDownloadingTargetPercent": {
+    "desc": "Download label while downloading a specific episode/movie with percentage",
+    "params": {
+      "percent": "int",
+      "target": "string"
+    }
+  },
+  "library.dl.statusFailed": {
+    "desc": "Download menu header when a download failed"
+  },
+  "library.dl.statusFailedReason": {
+    "desc": "Download tooltip when a download failed with an error message",
+    "params": {
+      "error": "string"
+    }
+  },
+  "library.dl.statusFailedTarget": {
+    "desc": "Download menu header when a specific episode/movie download failed",
+    "params": {
+      "target": "string"
+    }
+  },
+  "library.dl.statusFailedTargetReason": {
+    "desc": "Download tooltip when a specific episode/movie download failed with a reason",
+    "params": {
+      "error": "string",
+      "target": "string"
+    }
+  },
+  "library.dl.statusPaused": {
+    "desc": "Download menu header when paused without percentage"
+  },
+  "library.dl.statusPausedPercent": {
+    "desc": "Download label when paused with percentage",
+    "params": {
+      "percent": "int"
+    }
+  },
+  "library.dl.statusPausedTarget": {
+    "desc": "Download menu header when a specific episode/movie download is paused",
+    "params": {
+      "target": "string"
+    }
+  },
+  "library.dl.statusPausedTargetPercent": {
+    "desc": "Download label when a specific episode/movie download is paused with percentage",
+    "params": {
+      "percent": "int",
+      "target": "string"
+    }
+  },
+  "library.dl.stopAll": {
+    "desc": "Bulk action to cancel and remove all active downloads"
+  },
+  "library.dl.storageBreakdownAria": {
+    "desc": "Accessible section label for the Desktop Downloads storage breakdown card"
+  },
+  "library.dl.storageByTitleAria": {
+    "desc": "Accessible group label for the segmented storage bar"
+  },
+  "library.dl.storageLessThanOne": {
+    "desc": "Percentage label for storage segments occupying less than 0.5%"
+  },
+  "library.dl.storageOther": {
+    "desc": "Legend pill for folded remaining titles in storage breakdown",
+    "params": {
+      "count": "int"
+    }
+  },
+  "library.dl.storageOtherName": {
+    "desc": "Name of the aggregated remainder segment in storage breakdown tooltip"
+  },
+  "library.dl.tryAgain": {
+    "desc": "Menu action to retry a failed download"
+  },
+  "library.dl.tv.cardAria": {
+    "desc": "Accessible label for a download card on TV",
+    "params": {
+      "line": "string",
+      "name": "string"
+    }
+  },
+  "library.dl.tv.cardWatchedAria": {
+    "desc": "Accessible label for a watched download card on TV",
+    "params": {
+      "line": "string",
+      "name": "string"
+    }
+  },
+  "library.dl.tv.footerHint": {
+    "desc": "Default TV Downloads footer description when no card is focused"
+  },
+  "library.dl.tv.goToMovie": {
+    "desc": "TV Downloads menu action to open the movie detail page"
+  },
+  "library.dl.tv.goToShow": {
+    "desc": "TV Downloads menu action to open the series detail page"
+  },
+  "library.dl.tv.newCount": {
+    "desc": "Badge showing count of unwatched downloaded episodes on TV",
+    "params": {
+      "count": "int"
+    }
+  },
+  "library.dl.tv.open": {
+    "desc": "TV Downloads menu action to open a series download group"
+  },
+  "library.dl.tv.optionsAria": {
+    "desc": "Accessible menu label for TV Downloads item options",
+    "params": {
+      "title": "string"
+    }
+  },
+  "library.dl.tv.playCode": {
+    "desc": "Primary play button for the next downloaded episode on TV",
+    "params": {
+      "code": "string"
+    }
+  },
+  "library.dl.tv.pressAgainCancel": {
+    "desc": "TV two-step confirmation label for cancelling a download"
+  },
+  "library.dl.tv.pressAgainDelete": {
+    "desc": "TV two-step confirmation label for deleting a download"
+  },
+  "library.dl.tv.pressAgainDeleteEpisodes": {
+    "desc": "TV two-step confirmation label for deleting all downloaded episodes of a show",
+    "params": {
+      "count": "int"
+    }
+  },
+  "library.dl.tv.seasonsAria": {
+    "desc": "Accessible tablist label for seasons in TV Downloads show view"
+  },
+  "library.dl.unwatchedCount": {
+    "desc": "Pluralized count of unwatched episodes in a downloaded show or season",
+    "params": {
+      "count": "int"
+    }
+  },
+  "library.downloadsCard.downloadingMany": {
+    "desc": "Summary card title when multiple titles are downloading",
+    "params": {
+      "count": "int"
+    }
+  },
+  "library.downloadsCard.downloadingOne": {
+    "desc": "Summary card title when a single title is downloading",
+    "params": {
+      "name": "string"
+    }
+  },
+  "library.downloadsCard.emptyHint": {
+    "desc": "Summary card subtitle when no titles are downloaded"
+  },
+  "library.downloadsCard.readyOffline": {
+    "desc": "Summary card subtitle showing count of completed offline downloads",
+    "params": {
+      "count": "int"
+    }
+  },
+  "library.downloadsCard.starting": {
+    "desc": "Progress label on Downloads summary card before size is known"
+  },
+  "library.downloadsPanel.downloadingCount": {
+    "desc": "Library Downloads panel subtitle when downloads are in progress",
+    "params": {
+      "count": "int"
+    }
+  },
+  "library.downloadsPanel.emptyHint": {
+    "desc": "Library Downloads panel subtitle when empty"
+  },
+  "library.downloadsPanel.videoCount": {
+    "desc": "Pluralized count of downloaded videos in Library Downloads panel",
+    "params": {
+      "count": "int"
+    }
+  },
+  "library.emptyBody": {
+    "desc": "Empty Library explanation covering saved, downloaded, watched, and playlist items"
+  },
+  "library.emptySavedBody": {
+    "desc": "Empty Saved collection helper text"
+  },
+  "library.emptySavedTitle": {
+    "desc": "Empty Saved collection headline"
+  },
+  "library.emptyWatchedBody": {
+    "desc": "Empty Watched collection helper text"
+  },
+  "library.emptyWatchedTitle": {
+    "desc": "Empty Watched collection headline"
+  },
+  "library.filter.all": {
+    "desc": "Library filter option showing both movies and shows"
+  },
+  "library.filter.allGenres": {
+    "desc": "Library genre dropdown default option"
+  },
+  "library.filter.anyYear": {
+    "desc": "Library decade/year dropdown default option"
+  },
+  "library.filter.clearFilters": {
+    "desc": "Button to reset all active library collection filters"
+  },
+  "library.filter.decade": {
+    "desc": "Decade label in library year filter (e.g. 1990s)",
+    "params": {
+      "decade": "string"
+    }
+  },
+  "library.filter.genre": {
+    "desc": "Library genre dropdown accessible label"
+  },
+  "library.filter.listAnd": {
+    "desc": "Conjunction joining the last item in a list of active filter names",
+    "params": {
+      "head": "string",
+      "last": "string"
+    }
+  },
+  "library.filter.movies": {
+    "desc": "Library filter option showing only movies"
+  },
+  "library.filter.nothingMatches": {
+    "desc": "Empty state message naming the collection and filters that excluded all items",
+    "params": {
+      "filters": "string",
+      "title": "string"
+    }
+  },
+  "library.filter.quotedQuery": {
+    "desc": "Quoted search query shown inside active filter mismatch message",
+    "params": {
+      "query": "string"
+    }
+  },
+  "library.filter.searchAndFilterAria": {
+    "desc": "Accessible landmark label for the library filter toolbar",
+    "params": {
+      "title": "string"
+    }
+  },
+  "library.filter.searchAria": {
+    "desc": "Accessible label for searching within a library collection",
+    "params": {
+      "title": "string"
+    }
+  },
+  "library.filter.show": {
+    "desc": "Library media-type dropdown accessible label"
+  },
+  "library.filter.shownOfTotal": {
+    "desc": "Filter summary showing visible count out of total collection size",
+    "params": {
+      "count": "int",
+      "shown": "int"
+    }
+  },
+  "library.filter.shows": {
+    "desc": "Library filter option showing only TV series"
+  },
+  "library.filter.sortAdded": {
+    "desc": "Library sort option ordering by most recently added"
+  },
+  "library.filter.sortRating": {
+    "desc": "Library sort option ordering by rating"
+  },
+  "library.filter.sortTitle": {
+    "desc": "Library sort option ordering alphabetically by title"
+  },
+  "library.filter.sortWatched": {
+    "desc": "Library sort option ordering by most recently watched"
+  },
+  "library.filter.sortYear": {
+    "desc": "Library sort option ordering by release year"
+  },
+  "library.filter.status": {
+    "desc": "Library watch-status dropdown accessible label"
+  },
+  "library.filter.statusAny": {
+    "desc": "Library status filter option matching any watch status"
+  },
+  "library.filter.statusProgress": {
+    "desc": "Library status filter option for partially watched titles"
+  },
+  "library.filter.statusUnstarted": {
+    "desc": "Library status filter option for unwatched titles"
+  },
+  "library.filter.statusWatched": {
+    "desc": "Library status filter option for completed titles"
+  },
+  "library.filter.stillLookingUp": {
+    "desc": "Status note while library metadata is still loading for filtered items",
+    "params": {
+      "count": "int"
+    }
+  },
+  "library.filter.year": {
+    "desc": "Library year/decade dropdown accessible label"
+  },
+  "library.findSomethingToWatch": {
+    "desc": "Empty Library call-to-action button navigating to Home"
+  },
+  "library.import.action": {
+    "desc": "Button to start importing a Letterboxd list"
+  },
+  "library.import.findingProgress": {
+    "desc": "Progress status while matching imported Letterboxd films against catalog",
+    "params": {
+      "done": "int",
+      "total": "int"
+    }
+  },
+  "library.import.foundSummary": {
+    "desc": "Summary of matched films after scanning an imported list",
+    "params": {
+      "count": "int",
+      "found": "int"
+    }
+  },
+  "library.import.importing": {
+    "desc": "Busy button label while importing a Letterboxd list"
+  },
+  "library.import.intro": {
+    "desc": "Introductory text in the Import Playlist dialog"
+  },
+  "library.import.invalidLink": {
+    "desc": "Validation hint when entered URL is not a Letterboxd list link"
+  },
+  "library.import.linkAria": {
+    "desc": "Accessible label for the Letterboxd list URL input"
+  },
+  "library.import.linkPlaceholder": {
+    "desc": "Placeholder URL example for the Letterboxd list input"
+  },
+  "library.import.makePlaylist": {
+    "desc": "Submit button creating a playlist with the matched films",
+    "params": {
+      "count": "int"
+    }
+  },
+  "library.import.noFilms": {
+    "desc": "Error shown when an imported Letterboxd list contains zero films"
+  },
+  "library.import.noFilmsToAdd": {
+    "desc": "Disabled submit button label when zero films were matched or chosen"
+  },
+  "library.import.notFoundLeftOut": {
+    "desc": "Status label for an unmatched film in Import Playlist review"
+  },
+  "library.import.pickRestNote": {
+    "desc": "Helper note prompting user to disambiguate unmatched films"
+  },
+  "library.import.reading": {
+    "desc": "Status message while fetching a Letterboxd list"
+  },
+  "library.import.truncatedNote": {
+    "desc": "Notice shown when an imported list exceeds the 500-item playlist cap"
+  },
+  "library.import.useAnotherLink": {
+    "desc": "Secondary button to go back and enter a different list URL"
+  },
+  "library.myList": {
+    "desc": "User's saved titles list label"
+  },
+  "library.phoneEmptyBody": {
+    "desc": "Phone My Polarity empty state helper text"
+  },
+  "library.phoneEmptyTitle": {
+    "desc": "Phone My Polarity empty state headline"
+  },
+  "library.pick.browseHome": {
+    "desc": "Empty-state action button in Pick For Me navigating to Home"
+  },
+  "library.pick.counter": {
+    "desc": "Counter showing current pick position out of matching titles in Pick For Me",
+    "params": {
+      "position": "int",
+      "total": "int"
+    }
+  },
+  "library.pick.emptyAllWatchedDesc": {
+    "desc": "Pick For Me empty state body when all saved titles are already watched"
+  },
+  "library.pick.emptyAllWatchedTitle": {
+    "desc": "Pick For Me empty state title when Unwatched filter finds nothing"
+  },
+  "library.pick.emptyListDesc": {
+    "desc": "Pick For Me empty state body when user's My List is empty"
+  },
+  "library.pick.emptyListTitle": {
+    "desc": "Pick For Me empty state title when user's My List is empty"
+  },
+  "library.pick.emptyNoMatchDesc": {
+    "desc": "Pick For Me empty state body when current filters exclude every candidate"
+  },
+  "library.pick.emptyNoMatchTitle": {
+    "desc": "Pick For Me empty state title when current filters exclude every candidate"
+  },
+  "library.pick.emptyNoPlaylistsDesc": {
+    "desc": "Pick For Me empty state body when Playlist source is chosen with no playlists"
+  },
+  "library.pick.emptyNoPlaylistsTitle": {
+    "desc": "Pick For Me empty state title when user has no playlists"
+  },
+  "library.pick.hintClose": {
+    "desc": "Keyboard shortcut hint in Pick For Me footer to close the dialog"
+  },
+  "library.pick.hintNext": {
+    "desc": "Keyboard shortcut hint in Pick For Me footer to cycle to next pick"
+  },
+  "library.pick.imdbAria": {
+    "desc": "Accessible label for IMDb rating badge in Pick For Me",
+    "params": {
+      "score": "string"
+    }
+  },
+  "library.pick.lengthAny": {
+    "desc": "Pick For Me length filter option allowing any runtime"
+  },
+  "library.pick.lengthAria": {
+    "desc": "Accessible radiogroup label for runtime length filter in Pick For Me"
+  },
+  "library.pick.lengthShort": {
+    "desc": "Pick For Me length filter option for titles under 90 minutes"
+  },
+  "library.pick.lengthUnder2h": {
+    "desc": "Pick For Me length filter option for titles under 2 hours"
+  },
+  "library.pick.openTitle": {
+    "desc": "Primary CTA in Pick For Me to open the recommended title's detail view"
+  },
+  "library.pick.passNumber": {
+    "desc": "Cycle counter shown after looping through all Pick For Me candidates",
+    "params": {
+      "pass": "int"
+    }
+  },
+  "library.pick.pickAnother": {
+    "desc": "Secondary CTA in Pick For Me to draw another random title"
+  },
+  "library.pick.playlistAria": {
+    "desc": "Accessible label for the playlist selector in Pick For Me"
+  },
+  "library.pick.resetFilters": {
+    "desc": "Empty-state button in Pick For Me to reset filters"
+  },
+  "library.pick.runtimeHours": {
+    "desc": "Compact whole-hour runtime in Pick For Me",
+    "params": {
+      "hours": "int"
+    }
+  },
+  "library.pick.runtimeHoursMinutes": {
+    "desc": "Compact hours and minutes runtime in Pick For Me",
+    "params": {
+      "hours": "int",
+      "minutes": "int"
+    }
+  },
+  "library.pick.runtimeMinutes": {
+    "desc": "Compact minutes-only runtime in Pick For Me",
+    "params": {
+      "minutes": "int"
+    }
+  },
+  "library.pick.show": {
+    "desc": "Media type badge for a TV series in Pick For Me"
+  },
+  "library.pick.skipForNow": {
+    "desc": "Footer link in Pick For Me to skip the current recommendation"
+  },
+  "library.pick.skippedCount": {
+    "desc": "Count of titles skipped in the current Pick For Me session",
+    "params": {
+      "count": "int"
+    }
+  },
+  "library.pick.sourceAria": {
+    "desc": "Accessible radiogroup label for Pick For Me source filter"
+  },
+  "library.pick.sourcePlaylist": {
+    "desc": "Pick For Me source option choosing from a playlist"
+  },
+  "library.pick.sourceSaved": {
+    "desc": "Pick For Me source option choosing from all saved titles"
+  },
+  "library.pick.sourceUnwatched": {
+    "desc": "Pick For Me source option choosing from unwatched saved titles"
+  },
+  "library.pick.spaceKey": {
+    "desc": "Keyboard keycap label for the Space bar shortcut"
+  },
+  "library.pick.subtitle": {
+    "desc": "Subtitle in Pick For Me dialog header"
+  },
+  "library.pick.title": {
+    "desc": "Title of the random library picker dialog"
+  },
+  "library.pick.typeAll": {
+    "desc": "Pick For Me media-type filter allowing both movies and shows"
+  },
+  "library.pick.typeAria": {
+    "desc": "Accessible radiogroup label for Pick For Me media-type filter"
+  },
+  "library.pick.typeMovies": {
+    "desc": "Pick For Me media-type filter for movies"
+  },
+  "library.pick.typeShows": {
+    "desc": "Pick For Me media-type filter for shows"
+  },
+  "library.playlist.actionsAria": {
+    "desc": "Accessible label for the playlist overflow menu popup"
+  },
+  "library.playlist.addToList": {
+    "desc": "Sheet title for adding a title to My List or playlists"
+  },
+  "library.playlist.addToPlaylist": {
+    "desc": "Tooltip and accessible label for the playlist popover button"
+  },
+  "library.playlist.clickAgainDelete": {
+    "desc": "Two-step confirmation menu item to permanently delete a playlist"
+  },
+  "library.playlist.completionAria": {
+    "desc": "Accessible label for the playlist watched progress bar"
+  },
+  "library.playlist.copyMarkdown": {
+    "desc": "Playlist menu action to copy the playlist as a Markdown checklist"
+  },
+  "library.playlist.create": {
+    "desc": "Submit button to create a newly named playlist"
+  },
+  "library.playlist.createButton": {
+    "desc": "Short submit button label in the inline playlist creation form"
+  },
+  "library.playlist.delete": {
+    "desc": "Menu action to delete the open playlist"
+  },
+  "library.playlist.deleteBody": {
+    "desc": "Confirmation body when deleting one or more playlists",
+    "params": {
+      "count": "int"
+    }
+  },
+  "library.playlist.deleteNote": {
+    "desc": "Reassuring note below playlist deletion confirmation"
+  },
+  "library.playlist.deleteTitle": {
+    "desc": "Confirmation heading when deleting selected playlists",
+    "params": {
+      "count": "int"
+    }
+  },
+  "library.playlist.editEntryAria": {
+    "desc": "Accessible toolbar label for reordering or removing a playlist entry",
+    "params": {
+      "title": "string"
+    }
+  },
+  "library.playlist.empty": {
+    "desc": "Subtitle on a playlist tile that contains zero items"
+  },
+  "library.playlist.emptyBody": {
+    "desc": "Empty playlist detail helper text"
+  },
+  "library.playlist.emptyHint": {
+    "desc": "Helper text on the Playlists collection page when none exist yet"
+  },
+  "library.playlist.emptyTitle": {
+    "desc": "Empty playlist detail headline"
+  },
+  "library.playlist.exportJson": {
+    "desc": "Playlist menu action to export playlist as a JSON file"
+  },
+  "library.playlist.fallbackTitle": {
+    "desc": "Fallback accessible label for a playlist entry whose title has not loaded yet"
+  },
+  "library.playlist.import": {
+    "desc": "Button and dialog title for importing a Letterboxd playlist"
+  },
+  "library.playlist.limitError": {
+    "desc": "Validation error when the maximum number of playlists has been reached",
+    "params": {
+      "count": "int"
+    }
+  },
+  "library.playlist.listsAria": {
+    "desc": "Accessible group label for My List and playlist checkboxes in PlaylistTray"
+  },
+  "library.playlist.moreActionsAria": {
+    "desc": "Accessible label for the playlist overflow menu trigger"
+  },
+  "library.playlist.moveDownAria": {
+    "desc": "Accessible label for moving a title later in a playlist",
+    "params": {
+      "title": "string"
+    }
+  },
+  "library.playlist.moveDownTip": {
+    "desc": "Tooltip for moving a playlist item later"
+  },
+  "library.playlist.moveUpAria": {
+    "desc": "Accessible label for moving a title earlier in a playlist",
+    "params": {
+      "title": "string"
+    }
+  },
+  "library.playlist.moveUpTip": {
+    "desc": "Tooltip for moving a playlist item earlier"
+  },
+  "library.playlist.movieCount": {
+    "desc": "Pluralized movie count in a playlist tile summary",
+    "params": {
+      "count": "int"
+    }
+  },
+  "library.playlist.nameAria": {
+    "desc": "Accessible label for playlist name input fields"
+  },
+  "library.playlist.newTitle": {
+    "desc": "Title-case label for creating a new playlist tile, button, or tray"
+  },
+  "library.playlist.packedNote": {
+    "desc": "Notice when a synced playlist uses a newer format version"
+  },
+  "library.playlist.remainingHours": {
+    "desc": "Remaining unwatched playlist runtime in whole hours",
+    "params": {
+      "hours": "int"
+    }
+  },
+  "library.playlist.remainingHoursMinutes": {
+    "desc": "Remaining unwatched playlist runtime in hours and minutes",
+    "params": {
+      "hours": "int",
+      "minutes": "int"
+    }
+  },
+  "library.playlist.remainingMinutes": {
+    "desc": "Remaining unwatched playlist runtime in minutes",
+    "params": {
+      "minutes": "int"
+    }
+  },
+  "library.playlist.removeBody": {
+    "desc": "Confirmation body when removing selected titles from a playlist",
+    "params": {
+      "count": "int",
+      "name": "string"
+    }
+  },
+  "library.playlist.removeEntryAria": {
+    "desc": "Accessible label for removing a single title from a playlist",
+    "params": {
+      "title": "string"
+    }
+  },
+  "library.playlist.removeEntryTip": {
+    "desc": "Tooltip for removing a single title from a playlist"
+  },
+  "library.playlist.removeNote": {
+    "desc": "Reassuring note below playlist item removal confirmation"
+  },
+  "library.playlist.removeTitle": {
+    "desc": "Confirmation heading for removing titles from a playlist"
+  },
+  "library.playlist.saveOrder": {
+    "desc": "Button to persist the currently sorted order back into the playlist"
+  },
+  "library.playlist.saveToPlaylist": {
+    "desc": "Heading inside the playlist checklist popover"
+  },
+  "library.playlist.showCount": {
+    "desc": "Pluralized show count in a playlist tile summary",
+    "params": {
+      "count": "int"
+    }
+  },
+  "library.playlist.shuffle": {
+    "desc": "Button to shuffle and open an unwatched-first title from the playlist"
+  },
+  "library.playlist.sortAlpha": {
+    "desc": "Playlist sort option ordering alphabetically"
+  },
+  "library.playlist.sortAria": {
+    "desc": "Accessible label for the playlist sort dropdown"
+  },
+  "library.playlist.sortCustom": {
+    "desc": "Playlist sort option using the user's manual order"
+  },
+  "library.playlist.sortUnwatched": {
+    "desc": "Playlist sort option placing unwatched titles first"
+  },
+  "library.playlist.sortYearAsc": {
+    "desc": "Playlist sort option ordering by release year ascending"
+  },
+  "library.playlist.sortYearDesc": {
+    "desc": "Playlist sort option ordering by release year descending"
+  },
+  "library.playlist.statusExported": {
+    "desc": "Brief confirmation after exporting a playlist as JSON"
+  },
+  "library.playlist.statusSavedMd": {
+    "desc": "Brief confirmation after downloading a playlist Markdown file"
+  },
+  "library.playlist.tileAria": {
+    "desc": "Accessible label for a playlist card combining name and item summary",
+    "params": {
+      "name": "string",
+      "summary": "string"
+    }
+  },
+  "library.playlist.toolsAria": {
+    "desc": "Accessible toolbar label for playlist action controls"
+  },
+  "library.playlist.watchedCount": {
+    "desc": "Count of completed titles inside a playlist header",
+    "params": {
+      "count": "int"
+    }
+  },
+  "library.queue.dragToReorder": {
+    "desc": "Tooltip on the drag handle of a queued item"
+  },
+  "library.queue.listAria": {
+    "desc": "Accessible label for the ordered list of queued items"
+  },
+  "library.queue.moveDown": {
+    "desc": "Tooltip for moving a queued item down one slot"
+  },
+  "library.queue.moveUp": {
+    "desc": "Tooltip for moving a queued item up one slot"
+  },
+  "library.queue.panelAria": {
+    "desc": "Accessible label for the Up Next queue popover panel"
+  },
+  "library.queue.playItemAria": {
+    "desc": "Accessible label for immediately playing a queued item",
+    "params": {
+      "title": "string"
+    }
+  },
+  "library.queue.playNow": {
+    "desc": "Tooltip for immediately playing a queued item"
+  },
+  "library.queue.playQueue": {
+    "desc": "Primary button to start playback from the head of the queue"
+  },
+  "library.queue.removeItemAria": {
+    "desc": "Accessible label for removing an item from the Up Next queue",
+    "params": {
+      "title": "string"
+    }
+  },
+  "library.queue.saveAsPlaylist": {
+    "desc": "Button to save the current Up Next queue as a new playlist"
+  },
+  "library.queue.saveFailedDetail": {
+    "desc": "Toast detail when saving the queue fails due to playlist limit"
+  },
+  "library.queue.saveFailedTitle": {
+    "desc": "Toast title when saving the queue as a playlist fails"
+  },
+  "library.queue.savedAsPlaylistName": {
+    "desc": "Default playlist name created when saving the Up Next queue",
+    "params": {
+      "date": "string"
+    }
+  },
+  "library.queue.savedAsPlaylistTitle": {
+    "desc": "Toast title confirming the queue was saved as a playlist"
+  },
+  "library.queue.tip": {
+    "desc": "Tooltip on the navbar queue button showing title count",
+    "params": {
+      "count": "string"
+    }
+  },
+  "library.queue.triggerAria": {
+    "desc": "Accessible label on the navbar queue trigger button",
+    "params": {
+      "count": "string"
+    }
+  },
+  "library.queue.undo": {
+    "desc": "Toast action button to undo adding an item to the queue"
+  },
+  "library.queue.upNext": {
+    "desc": "Heading for the Up Next playback queue drawer"
+  },
+  "library.recentFiles": {
+    "desc": "Library row heading for recently played local media files"
+  },
+  "library.recentlyWatched": {
+    "desc": "Library row heading for watch history"
+  },
+  "library.removeRecentFileAria": {
+    "desc": "Accessible label for removing a local file from Recent Files",
+    "params": {
+      "name": "string"
+    }
+  },
+  "library.saved": {
+    "desc": "Library section and row heading for saved titles"
+  },
+  "library.select.button": {
+    "desc": "Button to enter multi-select mode"
+  },
+  "library.select.deletePlaylists": {
+    "desc": "Confirm button and accessible label for deleting selected playlists",
+    "params": {
+      "count": "int"
+    }
+  },
+  "library.select.deselectAll": {
+    "desc": "Selection bar action to clear all selected items"
+  },
+  "library.select.playlistsSelected": {
+    "desc": "Selection bar status showing count of selected playlists",
+    "params": {
+      "count": "int"
+    }
+  },
+  "library.select.removeTitles": {
+    "desc": "Confirm button and accessible label for removing selected titles from a playlist",
+    "params": {
+      "count": "int"
+    }
+  },
+  "library.select.selectAll": {
+    "desc": "Selection bar action to select every item"
+  },
+  "library.select.selectNone": {
+    "desc": "Downloads selection bar action to deselect all items"
+  },
+  "library.select.selectPlaylists": {
+    "desc": "Selection bar prompt when zero playlists are selected"
+  },
+  "library.select.selectTitles": {
+    "desc": "Selection bar prompt when zero titles are selected"
+  },
+  "library.select.titlesSelected": {
+    "desc": "Selection bar status showing count of selected titles",
+    "params": {
+      "count": "int"
+    }
+  },
+  "library.select.toolbarAria": {
+    "desc": "Accessible toolbar label for multi-select actions"
+  },
+  "library.watched": {
+    "desc": "Library section heading and watched badge text"
+  }
+}

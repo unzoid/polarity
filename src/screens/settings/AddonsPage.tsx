@@ -14,6 +14,7 @@ import { linkHasKey, useAccount, useSecretsLocked } from "../../lib/account";
 import { api } from "../../lib/api";
 import { addonHomeCatalogs, catalogKey, useAddonCatalogs, useHomeCatalogSetting, withAddonOnHome, withCatalogMoved } from "../../lib/catalog";
 import { errorMessage } from "../../lib/errors";
+import { useT } from "../../lib/i18n";
 import { keys, useAddons } from "../../lib/net";
 import { setStremioLinks, stremioLinksOs } from "../../lib/platform";
 import { setPrefs } from "../../lib/settings";
@@ -24,6 +25,7 @@ const hintsTried = new Set<string>();
 const EMPTY_IDS: string[] = [];
 
 export function AddonsPage() {
+  const t = useT();
   const qc = useQueryClient();
   const { data: addons } = useAddons();
   const expand = useExpanded();
@@ -113,13 +115,13 @@ export function AddonsPage() {
     <>
       {locked && (
         <div className="settings-key-warning" role="status" data-kind="locked">
-          <p className="settings-expand-text"><strong>Your account's add-ons are locked on this device.</strong> They're encrypted with your passphrase, and can't be installed or used here until you type it.</p>
-          <div className="settings-expand-form"><Button variant="primary" onClick={showWhereStored}>Unlock</Button></div>
+          <p className="settings-expand-text"><strong>{t("settings.addons.lockedTitle")}</strong> {t("settings.addons.lockedBody")}</p>
+          <div className="settings-expand-form"><Button variant="primary" onClick={showWhereStored}>{t("settings.account.secrets.unlock")}</Button></div>
         </div>
       )}
       {!!addons?.length && (
-        <section className="settings-group">
-          <h2 className="settings-group-title">Installed</h2>
+        <section className="settings-group" data-setting="addonsInstalled">
+          <h2 className="settings-group-title">{t("settings.addons.installedTitle")}</h2>
           <Reorder.Group as="div" axis="y" ref={listRef} className="settings-card addon-list" values={order} onReorder={setDraft}>
             {order.map((id, i) => {
               const a = byId.get(id);
@@ -143,29 +145,29 @@ export function AddonsPage() {
                   <p className="settings-expand-text settings-url">{a.manifestUrl}</p>
                   {linkHasKey(a.manifestUrl) && (
                     <p className="settings-expand-text settings-keyed" data-keyed-link>
-                      <strong>This link contains a key.</strong>{" "}
-                      {plain ? "It's stored on your account unencrypted: anyone with access to the account server could read it. Set a passphrase to encrypt it. " : "Keep it to yourself: anyone with the link can use what the key opens. "}
-                      <button type="button" className="settings-link" onClick={showWhereStored}>{plain ? "Set a passphrase" : "What's stored where"}</button>
+                      <strong>{t("settings.addons.keyedHeading")}</strong>{" "}
+                      {plain ? t("settings.addons.keyedPlain") : t("settings.addons.keyedPrivate")}{" "}
+                      <button type="button" className="settings-link" onClick={showWhereStored}>{plain ? t("settings.addons.setPassphraseLink") : t("settings.account.keyWarn.whereStored")}</button>
                     </p>
                   )}
-                  {phone && <label className="settings-expand-toggle"><span>Enabled</span><Switch checked={!a.disabled} onChange={(on) => toggle.mutate({ id, on })} /></label>}
+                  {phone && <label className="settings-expand-toggle"><span>{t("settings.addons.enabled")}</span><Switch checked={!a.disabled} onChange={(on) => toggle.mutate({ id, on })} /></label>}
                   {!a.disabled && <HomeLists addon={id} />}
                   <div className="settings-expand-actions">
                     {phone && <CopyLink url={a.manifestUrl} name={a.manifest.name} pill />}
                     {a.manifest.behaviorHints?.configurable && <ConfigureButton manifestUrl={a.manifestUrl} />}
                     <Button variant="danger" busy={remove.isPending && remove.variables === id} disabled={remove.isPending && remove.variables === id} onClick={() => remove.mutate(id)}>
-                      <Trash size={15} /> Remove
+                      <Trash size={15} /> {t("common.remove")}
                     </Button>
                   </div>
                 </AddonItem>
               );
             })}
           </Reorder.Group>
-          <p className="settings-footer">{addons.length > 1 ? <>Drag to change the order: equally good sources, and subtitles in one language, are listed in it. {note}</> : note}</p>
+          <p className="settings-footer">{addons.length > 1 ? <>{t("settings.addons.dragFooter")} {note}</> : note}</p>
         </section>
       )}
       {addons && !addons.length && (
-        <Card title="Installed" footer={note}><p className="settings-card-pad settings-expand-text">No add-ons yet. Titles have no sources to play until you install one.</p></Card>
+        <Card data-setting="addonsInstalled" title={t("settings.addons.installedTitle")} footer={note}><p className="settings-card-pad settings-expand-text">{t("settings.addons.empty")}</p></Card>
       )}
       <InstallAddonCard phone={phone} onInstalled={refresh} />
       <StremioLinksCard />
@@ -175,6 +177,7 @@ export function AddonsPage() {
 
 /** Isolated install form so typing a manifest URL never re-renders the installed Reorder.Group. */
 const InstallAddonCard = memo(function InstallAddonCard({ phone, onInstalled }: { phone: boolean; onInstalled: () => void }) {
+  const t = useT();
   const [url, setUrl] = useState("");
   const gate = useKeyGate();
   const install = useMutation({
@@ -185,11 +188,11 @@ const InstallAddonCard = memo(function InstallAddonCard({ phone, onInstalled }: 
     },
   });
   return (
-    <Card title={phone ? undefined : "Install from URL"}>
+    <Card data-setting="addonUrl" title={phone ? undefined : t("settings.addons.installUrlTitle")}>
       <FormRow
-        title="Install from URL"
+        title={t("settings.addons.installUrlTitle")}
         icon={Plus}
-        emptyValue="Paste link"
+        emptyValue={t("settings.addons.pasteLink")}
         placeholder="https://…/manifest.json"
         value={url}
         onChange={(v) => {
@@ -206,10 +209,10 @@ const InstallAddonCard = memo(function InstallAddonCard({ phone, onInstalled }: 
             });
           })
         }
-        submit="Install"
+        submit={t("settings.addons.installBtn")}
         glyph={<Plus size={16} />}
         pending={install.isPending}
-        pendingLabel="Installing…"
+        pendingLabel={t("settings.addons.installing")}
         error={install.isError && errorMessage(install.error)}
       />
       {gate.warning}
@@ -221,11 +224,13 @@ function AddonItem({ addon: a, sortable, moving, bounds, onLift, onDrop, onStep,
   addon: InstalledAddon; sortable: boolean; moving: boolean; bounds: RefObject<HTMLDivElement | null>;
   onLift: () => void; onDrop: () => void; onStep: (by: -1 | 1) => void; onEnable: (on: boolean) => void; enabling: boolean; children: ReactNode;
 }) {
+  const t = useT();
   const phone = useFormFactor().form === "phone";
   const controls = useDragControls();
   const dragged = useRef(false);
   const [lifted, setLifted] = useState(false);
   const name = a.manifest.name;
+  const statusLabel = a.disabled ? t("settings.addons.disabled") : t("settings.addons.enabled");
   return (
     <Reorder.Item
       as="div" value={a.manifest.id} className="addon-item" data-off={a.disabled || undefined} data-lifted={lifted || undefined} tabIndex={-1}
@@ -238,7 +243,7 @@ function AddonItem({ addon: a, sortable, moving, bounds, onLift, onDrop, onStep,
       <ExpandRow
         handle={sortable && (
           <button
-            type="button" className="addon-grip" aria-label={`Move ${name}: drag, or use the up and down arrow keys`} title="Drag to Reorder"
+            type="button" className="addon-grip" aria-label={t("settings.addons.moveAria", { name })} title={t("settings.addons.dragReorder")}
             onPointerDown={(e) => { dragged.current = false; controls.start(e); }}
             onKeyDown={(e) => { if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return; e.preventDefault(); e.stopPropagation(); onStep(e.key === "ArrowUp" ? -1 : 1); }}
           >
@@ -246,12 +251,12 @@ function AddonItem({ addon: a, sortable, moving, bounds, onLift, onDrop, onStep,
           </button>
         )}
         lead={<AddonLogo key={`${a.manifestUrl} ${a.manifest.logo ?? ""}`} addon={a} />}
-        title={name} caption={linkHasKey(a.manifestUrl) ? "This link contains a key" : undefined} value={phone ? (a.disabled ? "Disabled" : "Enabled") : undefined}
+        title={name} caption={linkHasKey(a.manifestUrl) ? t("settings.addons.keyedCaption") : undefined} value={phone ? statusLabel : undefined}
         accessory={
           <>
             <CopyLink url={a.manifestUrl} name={name} />
-            <button type="button" className="addon-power" aria-pressed={!a.disabled} aria-label={`Use ${name}`} title={a.disabled ? "Off: asked for nothing. Click to turn it on." : "On. Click to turn it off; it stays installed."} disabled={enabling} onClick={() => onEnable(!!a.disabled)}>
-              {a.disabled ? "Disabled" : "Enabled"}
+            <button type="button" className="addon-power" aria-pressed={!a.disabled} aria-label={t("settings.addons.powerAria", { name })} title={a.disabled ? t("settings.addons.powerOffTip") : t("settings.addons.powerOnTip")} disabled={enabling} onClick={() => onEnable(!!a.disabled)}>
+              {statusLabel}
             </button>
           </>
         }
@@ -272,11 +277,12 @@ function AddonLogo({ addon }: { addon: InstalledAddon }) {
 }
 
 function ConfigureButton({ manifestUrl }: { manifestUrl: string }) {
+  const t = useT();
   const [error, setError] = useState<string | null>(null);
   return (
     <>
-      <Button title="Opens the add-on's settings page. Install the new link it gives you to apply them." onClick={() => { setError(null); api.openExternal(manifestUrl.replace(/\/manifest\.json$/, "/configure")).catch((e: unknown) => setError(`Couldn't open its settings page: ${errorMessage(e)}`)); }}>
-        <Cog size={15} /> Configure
+      <Button title={t("settings.addons.configureTitle")} onClick={() => { setError(null); api.openExternal(manifestUrl.replace(/\/manifest\.json$/, "/configure")).catch((e: unknown) => setError(t("settings.addons.configureError", { error: errorMessage(e) }))); }}>
+        <Cog size={15} /> {t("settings.addons.configure")}
       </Button>
       {error && <p className="settings-expand-text addon-error" role="alert">{error}</p>}
     </>
@@ -284,18 +290,21 @@ function ConfigureButton({ manifestUrl }: { manifestUrl: string }) {
 }
 
 function CopyLink({ url, name, pill }: { url: string; name: string; pill?: boolean }) {
+  const t = useT();
   const { copied, copy } = useCopied();
-  const label = copied ? `${name} link copied` : `Copy ${name} link`;
+  const label = copied ? t("settings.addons.copyLinkCopiedAria", { name }) : t("settings.addons.copyLinkAria", { name });
+  const text = copied ? t("common.copied") : t("settings.addons.copyLink");
   return pill ? (
-    <Button aria-label={label} onClick={() => copy(url)}>{copied ? <Check size={15} /> : <LinkIcon size={15} />}{copied ? "Copied" : "Copy Link"}</Button>
+    <Button aria-label={label} onClick={() => copy(url)}>{copied ? <Check size={15} /> : <LinkIcon size={15} />}{text}</Button>
   ) : (
-    <IconButton variant="settings" label={label} title={copied ? "Copied" : "Copy Link"} onClick={() => copy(url)}>
+    <IconButton variant="settings" label={label} title={text} onClick={() => copy(url)}>
       <SwapIcon state={copied ? "copied" : "copy"}>{copied ? <Check size={16} /> : <LinkIcon size={16} />}</SwapIcon>
     </IconButton>
   );
 }
 
 function HomeLists({ addon }: { addon: string }) {
+  const t = useT();
   const catalogs = useAddonCatalogs();
   const [setting, set] = useHomeCatalogSetting();
   const own = addonHomeCatalogs(catalogs, setting, addon);
@@ -303,14 +312,14 @@ function HomeLists({ addon }: { addon: string }) {
   const on = setting.on.includes(addon);
   return (
     <div className="settings-home-lists" data-setting="addonCatalogsHome">
-      <label className="settings-expand-toggle"><span>{own.length === 1 ? "Show its list on Home" : `Show its ${own.length} lists on Home`}</span><Switch checked={on} onChange={(v) => set(withAddonOnHome(setting, addon, v))} /></label>
+      <label className="settings-expand-toggle"><span>{own.length === 1 ? t("settings.addons.homeListSingle") : t("settings.addons.homeListsCount", { count: own.length })}</span><Switch checked={on} onChange={(v) => set(withAddonOnHome(setting, addon, v))} /></label>
       {on && own.length > 1 && (
-        <ol className="settings-home-order" aria-label="Order on Home">
+        <ol className="settings-home-order" aria-label={t("settings.addons.homeOrderAria")}>
           {own.map((c, i) => (
             <li key={catalogKey(c)}>
-              <span className="settings-home-name">{c.name} <span className="settings-home-kind">{c.type === "movie" ? "Movies" : "Series"}</span></span>
-              <IconButton label={`Move ${c.name} up`} disabled={i === 0} onClick={() => set(withCatalogMoved(catalogs, setting, c, -1))}><ArrowUp size={15} /></IconButton>
-              <IconButton label={`Move ${c.name} down`} disabled={i === own.length - 1} onClick={() => set(withCatalogMoved(catalogs, setting, c, 1))}><ArrowDown size={15} /></IconButton>
+              <span className="settings-home-name">{c.name} <span className="settings-home-kind">{c.type === "movie" ? t("nav.movies") : t("nav.series")}</span></span>
+              <IconButton label={t("settings.addons.moveCatalogUp", { name: c.name })} disabled={i === 0} onClick={() => set(withCatalogMoved(catalogs, setting, c, -1))}><ArrowUp size={15} /></IconButton>
+              <IconButton label={t("settings.addons.moveCatalogDown", { name: c.name })} disabled={i === own.length - 1} onClick={() => set(withCatalogMoved(catalogs, setting, c, 1))}><ArrowDown size={15} /></IconButton>
             </li>
           ))}
         </ol>
@@ -320,11 +329,12 @@ function HomeLists({ addon }: { addon: string }) {
 }
 
 function StremioLinksCard() {
+  const t = useT();
   const [error, setError] = useState<string | null>(null);
   if (!stremioLinksOs()) return null;
   return (
-    <Card title="Links">
-      <SettingRow id="stremioLinks" onChanged={(v) => { setError(null); setStremioLinks(!!v).catch((e: unknown) => { setPrefs({ stremioLinks: !v }); setError(`Couldn't change which app opens Stremio links: ${errorMessage(e)}`); }); }} />
+    <Card title={t("settings.addons.linksHeading")}>
+      <SettingRow id="stremioLinks" onChanged={(v) => { setError(null); setStremioLinks(!!v).catch((e: unknown) => { setPrefs({ stremioLinks: !v }); setError(t("settings.addons.stremioLinksError", { error: errorMessage(e) })); }); }} />
       {error && <p className="settings-card-pad settings-error" role="alert">{error}</p>}
     </Card>
   );

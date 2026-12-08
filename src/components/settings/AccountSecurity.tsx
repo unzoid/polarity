@@ -1,7 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { deviceLabel, groupSecret, isTwoStepCode, tidyCode, tidyEmail, TWO_STEP_CODE_LENGTH, useAccount, type AccountSecurity, type Authenticator, type AuthenticatorSetup } from "../../lib/account";
 import { errorMessage } from "../../lib/errors";
+import { useT } from "../../lib/i18n";
 import { formFactor, isTvDevice, os } from "../../lib/platform";
 import { Edit, Key, Lock } from "../icons";
 import { guardAccountManage } from "../profileLock/ManageGate";
@@ -11,12 +12,24 @@ import { Card, ExpandRow, FormRow, type Expandable } from "./rows";
 const authenticatorsKey = (userId: string) => ["account", "authenticators", userId] as const;
 const passkeysKey = (userId: string) => ["account", "passkeys", userId] as const;
 
+function renderTokens(text: string, tokens: Record<string, ReactNode>): ReactNode {
+  const parts = text.split(/(\u0000[a-zA-Z]+\u0000)/);
+  return parts.map((part, i) => {
+    if (part.startsWith("\u0000") && part.endsWith("\u0000")) {
+      const name = part.slice(1, -1);
+      if (name in tokens) return <Fragment key={i}>{tokens[name]}</Fragment>;
+    }
+    return part;
+  });
+}
+
 export function AccountSecurityCard({ expand }: { expand: (id: string) => Expandable }) {
+  const t = useT();
   const account = useAccount();
   if (!account.security || !account.user) return null;
   const userId = account.user.id;
   return (
-    <Card key={userId} title="Sign-in">
+    <Card key={userId} title={t("settings.account.security.heading")}>
       <EmailRow security={account.security} email={account.user.email} waiting={account.user.newEmail} {...expand("email")} />
       {account.security.passkeys && <PasskeysRow security={account.security} userId={userId} {...expand("passkeys")} />}
       <TwoStepRow security={account.security} userId={userId} {...expand("two-step")} />
@@ -25,11 +38,12 @@ export function AccountSecurityCard({ expand }: { expand: (id: string) => Expand
 }
 
 function CredentialList({ label, items, disabled, onRemove }: { label: string; items: { id: string; name: string }[]; disabled?: boolean; onRemove: (id: string) => void }) {
+  const t = useT();
   if (!items.length) return null;
   return (
     <ul className="settings-expand-text" aria-label={label}>
       {items.map((item) => (
-        <li key={item.id}>{item.name} <Button variant="plain" onClick={() => onRemove(item.id)} disabled={disabled}>Remove {item.name}</Button></li>
+        <li key={item.id}>{item.name} <Button variant="plain" onClick={() => onRemove(item.id)} disabled={disabled}>{t("settings.account.security.removeCredential", { name: item.name })}</Button></li>
       ))}
     </ul>
   );
@@ -38,6 +52,7 @@ function CredentialList({ label, items, disabled, onRemove }: { label: string; i
 type EmailStage = { to: string; ask: "new" | "current" };
 
 function EmailRow({ security, email, waiting, ...props }: Expandable & { security: AccountSecurity; email: string; waiting?: string }) {
+  const t = useT();
   const account = useAccount();
   const [typed, setTyped] = useState("");
   const [code, setCode] = useState("");
@@ -72,24 +87,24 @@ function EmailRow({ security, email, waiting, ...props }: Expandable & { securit
       if (!res) return;
       const { at, changed } = res;
       setCode("");
-      if (changed) { setStage(null); setTyped(""); setDone(`Your email address is now ${at.to}.`); }
+      if (changed) { setStage(null); setTyped(""); setDone(t("settings.account.security.emailChanged", { email: at.to })); }
       else setStage({ to: at.to, ask: "current" });
     },
   });
 
   return (
-    <ExpandRow setting="email" icon={Edit} title="Email address" caption={pending ? `Waiting for confirmation of ${pending.to}` : email} value={pending ? "Waiting" : "Change…"} {...props}>
+    <ExpandRow data-setting="email" icon={Edit} title={t("settings.account.security.emailTitle")} caption={pending ? t("settings.account.security.emailWaitingCaption", { email: pending.to }) : email} value={pending ? t("settings.account.security.emailWaiting") : t("settings.account.security.changeBtn")} {...props}>
       {!pending ? (
         <>
-          <p className="settings-expand-text">You sign in with <strong>{email}</strong>. To change it, enter the new address: a code is emailed there to confirm it.</p>
+          <p className="settings-expand-text">{renderTokens(t("settings.account.security.emailIntro", { email: "\u0000email\u0000" }), { email: <strong>{email}</strong> })}</p>
           <FormRow
-            look="expand" inputMode="email" aria-label="New email address" placeholder="New email address" autoComplete="email"
-            value={typed} onChange={(v) => (setTyped(v), setProblem(null), change.reset())} submit="Change" pending={change.isPending} pendingLabel="Sending…"
+            look="expand" inputMode="email" aria-label={t("settings.account.security.emailNewPlaceholder")} placeholder={t("settings.account.security.emailNewPlaceholder")} autoComplete="email"
+            value={typed} onChange={(v) => (setTyped(v), setProblem(null), change.reset())} submit={t("settings.account.secrets.change")} pending={change.isPending} pendingLabel={t("settings.account.security.sending")}
             error={problem ?? (change.isError && errorMessage(change.error))}
             onSubmit={(v) => {
               const to = tidyEmail(v);
-              if (!to) return setProblem("Enter a valid email address.");
-              if (to === email.toLowerCase()) return setProblem("That's already your email address.");
+              if (!to) return setProblem(t("settings.account.security.emailInvalid"));
+              if (to === email.toLowerCase()) return setProblem(t("settings.account.security.emailAlready"));
               setProblem(null);
               change.mutate(to);
             }}
@@ -99,13 +114,13 @@ function EmailRow({ security, email, waiting, ...props }: Expandable & { securit
         <>
           <p className="settings-expand-text" role="status">
             {pending.ask === "new"
-              ? <>Check <strong>{pending.to}</strong> to confirm, and enter the code from that email. If a code also comes to <strong>{email}</strong>, it's asked for next. Until then you keep signing in with {email}.</>
-              : <><strong>{pending.to}</strong> is confirmed. Now enter the code sent to <strong>{email}</strong>, your current address.</>}
+              ? renderTokens(t("settings.account.security.emailCheckNew", { newEmail: "\u0000newEmail\u0000", currentEmail: "\u0000currentEmail\u0000" }), { newEmail: <strong>{pending.to}</strong>, currentEmail: <strong>{email}</strong> })
+              : renderTokens(t("settings.account.security.emailCheckCurrent", { newEmail: "\u0000newEmail\u0000", currentEmail: "\u0000currentEmail\u0000" }), { newEmail: <strong>{pending.to}</strong>, currentEmail: <strong>{email}</strong> })}
           </p>
-          <FormRow look="expand" aria-label={`Code sent to ${pending.ask === "new" ? pending.to : email}`} placeholder="Code" inputMode="numeric" autoComplete="one-time-code" maxLength={10} value={code} onChange={(v) => (setCode(v.replace(/\D/g, "")), confirm.reset())} submit="Confirm" pending={confirm.isPending} pendingLabel="Confirming…" error={confirm.isError && errorMessage(confirm.error)} onSubmit={(v) => confirm.mutate({ at: pending, to: pending.to, value: v })} />
+          <FormRow look="expand" aria-label={t("settings.account.security.codeSentAria", { email: pending.ask === "new" ? pending.to : email })} placeholder={t("settings.account.security.codePlaceholder")} inputMode="numeric" autoComplete="one-time-code" maxLength={10} value={code} onChange={(v) => (setCode(v.replace(/\D/g, "")), confirm.reset())} submit={t("common.confirm")} pending={confirm.isPending} pendingLabel={t("settings.account.security.confirming")} error={confirm.isError && errorMessage(confirm.error)} onSubmit={(v) => confirm.mutate({ at: pending, to: pending.to, value: v })} />
           <div className="settings-expand-form">
-            <Button onClick={() => change.mutate(pending.to)} disabled={change.isPending}>Send the Code Again</Button>
-            <Button variant="plain" onClick={() => (setStage(null), setAnother(true), setCode(""), change.reset(), confirm.reset(), setTyped(""))}>Use Another Address</Button>
+            <Button onClick={() => change.mutate(pending.to)} disabled={change.isPending}>{t("settings.account.security.resendCode")}</Button>
+            <Button variant="plain" onClick={() => (setStage(null), setAnother(true), setCode(""), change.reset(), confirm.reset(), setTyped(""))}>{t("settings.account.security.useAnotherEmail")}</Button>
           </div>
           {change.isError && <p className="settings-error">{errorMessage(change.error)}</p>}
         </>
@@ -116,6 +131,7 @@ function EmailRow({ security, email, waiting, ...props }: Expandable & { securit
 }
 
 function PasskeysRow({ security, userId, ...props }: Expandable & { security: AccountSecurity; userId: string }) {
+  const t = useT();
   const account = useAccount();
   const qc = useQueryClient();
   const queryKey = passkeysKey(userId);
@@ -128,7 +144,7 @@ function PasskeysRow({ security, userId, ...props }: Expandable & { security: Ac
       await security.addPasskey!(deviceLabel(os, formFactor().form, isTvDevice));
       return true;
     },
-    onSuccess: (ok) => { if (!ok) return; setDone("Passkey added."); void qc.invalidateQueries({ queryKey }); },
+    onSuccess: (ok) => { if (!ok) return; setDone(t("settings.account.security.passkeyAdded")); void qc.invalidateQueries({ queryKey }); },
   });
   const remove = useMutation({
     mutationFn: async (id: string) => {
@@ -136,21 +152,21 @@ function PasskeysRow({ security, userId, ...props }: Expandable & { security: Ac
       await security.removePasskey!(id);
       return true;
     },
-    onSuccess: (ok) => { if (!ok) return; setDone("Passkey removed."); void qc.invalidateQueries({ queryKey }); },
+    onSuccess: (ok) => { if (!ok) return; setDone(t("settings.account.security.passkeyRemoved")); void qc.invalidateQueries({ queryKey }); },
   });
   const addError = add.isError && (!(add.error instanceof Error) || !("code" in add.error) || add.error.code !== "cancelled");
 
   return (
-    <ExpandRow setting="passkeys" icon={Key} title="Passkeys" caption="Sign in faster with biometrics or a security key" value={list.isSuccess ? (passkeys.length ? `${passkeys.length} saved` : "None") : undefined} {...props}>
+    <ExpandRow data-setting="passkeys" icon={Key} title={t("settings.account.security.passkeysTitle")} caption={t("settings.account.security.passkeysCaption")} value={list.isSuccess ? (passkeys.length ? t("settings.account.security.passkeysSaved", { count: passkeys.length }) : t("common.none")) : undefined} {...props}>
       {list.isError && <p className="settings-error">{errorMessage(list.error)}</p>}
       {list.isSuccess && (
         <>
-          <p className="settings-expand-text">{passkeys.length ? "You can sign in directly with any of these passkeys instead of waiting for an emailed code." : "Add a passkey on this device to sign in with Touch ID, Face ID, Windows Hello, or a password manager."}</p>
-          <CredentialList label="Passkeys" items={passkeys} disabled={remove.isPending} onRemove={(id) => (setDone(null), remove.mutate(id))} />
+          <p className="settings-expand-text">{passkeys.length ? t("settings.account.security.passkeysExisting") : t("settings.account.security.passkeysEmpty")}</p>
+          <CredentialList label={t("settings.account.security.passkeysTitle")} items={passkeys} disabled={remove.isPending} onRemove={(id) => (setDone(null), remove.mutate(id))} />
           {security.passkeysSupported ? (
-            <div className="settings-expand-form"><Button variant="primary" onClick={() => (setDone(null), add.mutate())} disabled={add.isPending}>{add.isPending ? "Waiting for passkey…" : "Add Passkey"}</Button></div>
+            <div className="settings-expand-form"><Button variant="primary" onClick={() => (setDone(null), add.mutate())} disabled={add.isPending}>{add.isPending ? t("settings.account.security.passkeysWaiting") : t("settings.account.security.addPasskey")}</Button></div>
           ) : (
-            <p className="settings-expand-text">This device doesn&apos;t support WebAuthn passkeys in this build.</p>
+            <p className="settings-expand-text">{t("settings.account.security.passkeysUnsupported")}</p>
           )}
           {addError && <p className="settings-error">{errorMessage(add.error)}</p>}
           {remove.isError && <p className="settings-error">{errorMessage(remove.error)}</p>}
@@ -164,6 +180,7 @@ function PasskeysRow({ security, userId, ...props }: Expandable & { security: Ac
 type TwoStepAction = { kind: "add" } | { kind: "remove"; ids: string[]; all: boolean };
 
 function TwoStepRow({ security, userId, ...props }: Expandable & { security: AccountSecurity; userId: string }) {
+  const t = useT();
   const account = useAccount();
   const qc = useQueryClient();
   const queryKey = authenticatorsKey(userId);
@@ -188,7 +205,7 @@ function TwoStepRow({ security, userId, ...props }: Expandable & { security: Acc
       await security.confirmAuthenticator(id, code);
       return true;
     },
-    onSuccess: (ok) => { if (!ok) return; setSetup(null); setDone(on ? "Backup authenticator added." : "Two-step sign-in is on."); void refresh(); },
+    onSuccess: (ok) => { if (!ok) return; setSetup(null); setDone(on ? t("settings.account.security.backupAdded") : t("settings.account.security.twoStepOn")); void refresh(); },
   });
   const remove = useMutation({
     mutationFn: async ({ ids, proof }: { ids: string[]; proof: { id: string; code: string }; all: boolean }) => {
@@ -196,28 +213,27 @@ function TwoStepRow({ security, userId, ...props }: Expandable & { security: Acc
       await security.removeAuthenticators(ids, proof);
       return true;
     },
-    onSuccess: (ok, { all }) => { if (!ok) return; setAction(null); setDone(all ? "Two-step sign-in is off." : "Authenticator removed."); void refresh(); },
+    onSuccess: (ok, { all }) => { if (!ok) return; setAction(null); setDone(all ? t("settings.account.security.twoStepOff") : t("settings.account.security.authRemoved")); void refresh(); },
   });
 
   return (
-    <ExpandRow setting="two-step" icon={Lock} title="Two-step sign-in" caption="A code from an authenticator app after the email code" value={list.isSuccess ? (on ? "On" : "Off") : undefined} {...props}>
+    <ExpandRow data-setting="two-step" icon={Lock} title={t("settings.account.security.twoStepTitle")} caption={t("settings.account.security.twoStepCaption")} value={list.isSuccess ? (on ? t("common.on") : t("common.off")) : undefined} {...props}>
       {list.isError && <p className="settings-error">{errorMessage(list.error)}</p>}
       {list.isSuccess && !setup && !action && (
         <>
-          <p className="settings-expand-text">{on ? "Signing in with your email also asks for a code from one of these authenticator apps." : `Signing in with your email will also ask for a ${TWO_STEP_CODE_LENGTH}-digit code from an authenticator app on your phone.`}</p>
-          <CredentialList label="Authenticators" items={authenticators} onRemove={(id) => (setAction({ kind: "remove", ids: [id], all: authenticators.length === 1 }), setDone(null))} />
+          <p className="settings-expand-text">{on ? t("settings.account.security.twoStepIntroOn") : t("settings.account.security.twoStepIntroOff", { digits: TWO_STEP_CODE_LENGTH })}</p>
+          <CredentialList label={t("settings.account.security.authenticatorsLabel")} items={authenticators} onRemove={(id) => (setAction({ kind: "remove", ids: [id], all: authenticators.length === 1 }), setDone(null))} />
           <p className="settings-expand-text">
-            There are no recovery codes. If you lose the phone with your only authenticator, you can't finish signing in with your email.
-            {on ? " Add a second authenticator as a backup, on another phone or in another app." : " Add a second authenticator as a backup once it's on."}
+            {on ? t("settings.account.security.twoStepRecoveryOn") : t("settings.account.security.twoStepRecoveryOff")}
           </p>
           <div className="settings-expand-form">
             {on ? (
               <>
-                <Button variant="primary" onClick={() => (setAction({ kind: "add" }), setDone(null))}>Add a Backup Authenticator</Button>
-                <Button variant="danger" onClick={() => (setAction({ kind: "remove", ids: authenticators.map((a) => a.id), all: true }), setDone(null))}>Turn Off</Button>
+                <Button variant="primary" onClick={() => (setAction({ kind: "add" }), setDone(null))}>{t("settings.account.security.addBackupAuth")}</Button>
+                <Button variant="danger" onClick={() => (setAction({ kind: "remove", ids: authenticators.map((a) => a.id), all: true }), setDone(null))}>{t("settings.account.security.turnOff")}</Button>
               </>
             ) : (
-              <Button variant="primary" onClick={() => start.mutate(undefined)} disabled={start.isPending}>{start.isPending ? "Starting…" : "Turn On"}</Button>
+              <Button variant="primary" onClick={() => start.mutate(undefined)} disabled={start.isPending}>{start.isPending ? t("settings.account.security.starting") : t("settings.account.security.turnOn")}</Button>
             )}
           </div>
           {start.isError && <p className="settings-error">{errorMessage(start.error)}</p>}
@@ -227,8 +243,8 @@ function TwoStepRow({ security, userId, ...props }: Expandable & { security: Acc
       {action && (
         <ProveCode
           authenticators={authenticators}
-          lead={action.kind === "add" ? "First, a code from an authenticator you already have." : action.all ? "Turning two-step sign-in off: enter a code from your authenticator app." : "Removing an authenticator: enter a code from it or another one."}
-          submit={action.kind === "add" ? "Continue" : action.all ? "Turn Off" : "Remove"}
+          lead={action.kind === "add" ? t("settings.account.security.twoStepProveAdd") : action.all ? t("settings.account.security.twoStepProveRemoveAll") : t("settings.account.security.twoStepProveRemoveOne")}
+          submit={action.kind === "add" ? t("common.continue") : action.all ? t("settings.account.security.turnOff") : t("common.remove")}
           pending={start.isPending || remove.isPending}
           error={(start.isError && errorMessage(start.error)) || (remove.isError && errorMessage(remove.error)) || null}
           onProof={(proof) => (action.kind === "add" ? start.mutate(proof) : remove.mutate({ ids: action.ids, proof, all: action.all }))}
@@ -238,12 +254,12 @@ function TwoStepRow({ security, userId, ...props }: Expandable & { security: Acc
 
       {setup && (
         <>
-          <p className="settings-expand-text">In your authenticator app, add an account and scan this code, or type the key below. Then enter the {TWO_STEP_CODE_LENGTH}-digit code it shows.</p>
-          {setup.qr ? <img className="settings-qr" src={setup.qr} alt="QR code for your authenticator app" draggable={false} /> : <p className="settings-expand-text">The QR code can't be shown here: type the key instead.</p>}
-          <p className="settings-expand-text">Key: <code className="settings-secret">{groupSecret(setup.secret)}</code></p>
-          {!on && <p className="settings-expand-text">Once it's on, your other devices may be signed out and sign in again with both codes.</p>}
-          <CodeForm label="Code from the authenticator app" submit="Confirm" pending={confirm.isPending} error={confirm.isError ? errorMessage(confirm.error) : null} onReset={() => confirm.reset()} onCode={(code) => confirm.mutate({ id: setup.id, code })} />
-          <div className="settings-expand-form"><Button variant="plain" onClick={() => { void security.cancelAuthenticator(setup.id).catch(() => {}); setSetup(null); confirm.reset(); }}>Cancel</Button></div>
+          <p className="settings-expand-text">{t("settings.account.security.twoStepScan", { digits: TWO_STEP_CODE_LENGTH })}</p>
+          {setup.qr ? <img className="settings-qr" src={setup.qr} alt={t("settings.account.security.qrAlt")} draggable={false} /> : <p className="settings-expand-text">{t("settings.account.security.qrUnavailable")}</p>}
+          <p className="settings-expand-text">{renderTokens(t("settings.account.security.twoStepKeyLabel", { secret: "\u0000secret\u0000" }), { secret: <code className="settings-secret">{groupSecret(setup.secret)}</code> })}</p>
+          {!on && <p className="settings-expand-text">{t("settings.account.security.twoStepOtherDevices")}</p>}
+          <CodeForm label={t("settings.account.security.authCodeLabel")} submit={t("common.confirm")} pending={confirm.isPending} error={confirm.isError ? errorMessage(confirm.error) : null} onReset={() => confirm.reset()} onCode={(code) => confirm.mutate({ id: setup.id, code })} />
+          <div className="settings-expand-form"><Button variant="plain" onClick={() => { void security.cancelAuthenticator(setup.id).catch(() => {}); setSetup(null); confirm.reset(); }}>{t("common.cancel")}</Button></div>
         </>
       )}
 
@@ -255,29 +271,31 @@ function TwoStepRow({ security, userId, ...props }: Expandable & { security: Acc
 function ProveCode({ authenticators, lead, submit, pending, error, onProof, onCancel }: {
   authenticators: Authenticator[]; lead: string; submit: string; pending: boolean; error: string | null; onProof: (proof: { id: string; code: string }) => void; onCancel: () => void;
 }) {
+  const t = useT();
   const [from, setFrom] = useState(authenticators[0]?.id ?? "");
   return (
     <>
       <p className="settings-expand-text">{lead}</p>
       {authenticators.length > 1 && (
-        <div className="settings-expand-form" role="group" aria-label="Code from">
+        <div className="settings-expand-form" role="group" aria-label={t("settings.account.security.codeFrom")}>
           {authenticators.map((a) => <Button key={a.id} variant={a.id === from ? "primary" : "plain"} aria-pressed={a.id === from} onClick={() => setFrom(a.id)}>{a.name}</Button>)}
         </div>
       )}
-      <CodeForm label="Code from the authenticator app" submit={submit} pending={pending} error={error} onCode={(code) => onProof({ id: from, code })} />
-      <div className="settings-expand-form"><Button variant="plain" onClick={onCancel}>Cancel</Button></div>
+      <CodeForm label={t("settings.account.security.authCodeLabel")} submit={submit} pending={pending} error={error} onCode={(code) => onProof({ id: from, code })} />
+      <div className="settings-expand-form"><Button variant="plain" onClick={onCancel}>{t("common.cancel")}</Button></div>
     </>
   );
 }
 
 function CodeForm({ label, submit, pending, error, onCode, onReset }: { label: string; submit: string; pending: boolean; error: string | null; onCode: (code: string) => void; onReset?: () => void }) {
+  const t = useT();
   const [code, setCode] = useState("");
   const [short, setShort] = useState(false);
   return (
     <FormRow
       look="expand" aria-label={label} placeholder="123456" inputMode="numeric" autoComplete="one-time-code" maxLength={TWO_STEP_CODE_LENGTH}
       value={code} onChange={(v) => (setCode(tidyCode(v)), setShort(false), onReset?.())} tidy={tidyCode}
-      submit={submit} pending={pending} pendingLabel="Checking…" error={(short && `Enter the ${TWO_STEP_CODE_LENGTH}-digit code.`) || error}
+      submit={submit} pending={pending} pendingLabel={t("settings.account.security.checking")} error={(short && t("settings.account.security.enterDigits", { digits: TWO_STEP_CODE_LENGTH })) || error}
       onSubmit={(v) => (isTwoStepCode(v) ? (onCode(v), setCode("")) : setShort(true))}
     />
   );
