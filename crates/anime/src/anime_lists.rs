@@ -1850,8 +1850,12 @@ mod tests {
         assert!(stale_hit.is_some());
         assert!(start.elapsed() < Duration::from_millis(120), "SWR blocked reader: {:?}", start.elapsed());
 
-        // Wait for background refresh to complete and verify conditional ETag 304 was sent.
-        tokio::time::sleep(Duration::from_millis(350)).await;
+        // Wait for background refresh (including sidecar meta persistence) to complete and verify ETag 304.
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while lists.inner.refreshing.load(Ordering::Acquire) && std::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(!lists.inner.refreshing.load(Ordering::Acquire), "background SWR refresh did not finish in time");
         assert_eq!(hits.load(Ordering::SeqCst), 2);
         assert_eq!(got_if_none_match.load(Ordering::SeqCst), 1);
 
