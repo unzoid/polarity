@@ -14,7 +14,7 @@ packages:
 settings:
   base:
     SWIFT_VERSION: "6.0"
-    MARKETING_VERSION: "0.23.0"
+    MARKETING_VERSION: "0.24.0"
     CURRENT_PROJECT_VERSION: "1"
     # Signing is the owner's: set DEVELOPMENT_TEAM in Xcode, or pass it to xcodebuild.
     CODE_SIGN_STYLE: Automatic

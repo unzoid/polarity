@@ -1707,7 +1707,7 @@ struct BundledLicenseDocument: Identifiable, Hashable {
 struct AboutCreditsView: View {
     var colorScheme: ColorScheme? = nil
 
-    private let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.23.0"
+    private let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.24.0"
     private let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
     @State private var bundledLicenses: [BundledLicenseDocument] = []
     @State private var selectedLicense: BundledLicenseDocument?

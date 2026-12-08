@@ -553,7 +553,7 @@ struct SettingsView: View {
     }
 
     private var appVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.23.0"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.24.0"
     }
 
     private var shortIndexSource: String {
