@@ -27,7 +27,7 @@ import { useLayer } from "../lib/ui";
 import { appleCornerPath } from "../lib/ui/cornerSmoothing";
 import { IconPlayRing } from "../phone/icons";
 import { playSound } from "../tv/sounds";
-import { focusEl, KEY_DIRS, move, navigables, nearest } from "../tv/spatial";
+import { focusEl, KEY_DIRS, move, navigables, nearest, ownsArrows } from "../tv/spatial";
 import { useTvMode } from "../tv/tvMode";
 import { IconCheck, IconPlayerClose, IconShuffle, IconTune } from "./DeskPlayerIcons";
 import { DeskSoundSettings, DeskSubtitleStyle } from "./DeskSubtitleStyle";
@@ -113,7 +113,8 @@ function DeskSheet({ open, side, kind, label, media, onClose, instant = false, e
       const dir = KEY_DIRS[e.key], t = e.target as HTMLElement | null;
       if (!dir || !root.current || !t) return;
       const list = t.closest<HTMLElement>('[role="listbox"]');
-      if ((!list && !root.current.contains(t)) || t.closest('[role="slider"], input[type="range"]')) return;
+      const hasMod = e.shiftKey || e.ctrlKey || e.metaKey || e.altKey;
+      if ((!list && !root.current.contains(t)) || t.closest('[role="slider"], input[type="range"]') || ownsArrows(t, hasMod ? undefined : dir)) return;
       e.preventDefault(); e.stopPropagation();
       if (list) { const next = nearest(t, navigables(list), dir); if (next) focusEl(next); return playSound(next ? "move" : "edge"); }
       playSound(move(dir) ? "move" : "edge");
@@ -317,15 +318,50 @@ function useDrawerWindow(
     const end = Math.min(count, Math.max(clampedInit + EP_WINDOW_OVERSCAN + 8, EP_WINDOW_OVERSCAN * 2 + 8));
     return { start, end };
   };
-  const [range, setRange] = useState(initialRange);
-  const metricsRef = useRef({ rowH: EP_ESTIMATE_ROW_H, gap: EP_ESTIMATE_GAP });
-  const prevKeyRef = useRef(`${count}:${resetKey ?? ""}`);
   const curKey = `${count}:${resetKey ?? ""}`;
-  if (prevKeyRef.current !== curKey) {
-    prevKeyRef.current = curKey;
-    const next = initialRange();
-    if (range.start !== next.start || range.end !== next.end) setRange(next);
+  const [windowState, setWindowState] = useState(() => ({ key: curKey, range: initialRange() }));
+  const range = windowState.key === curKey ? windowState.range : initialRange();
+  if (windowState.key !== curKey) {
+    setWindowState({ key: curKey, range });
   }
+  const [metrics, setMetrics] = useState({ rowH: EP_ESTIMATE_ROW_H, gap: EP_ESTIMATE_GAP });
+  const metricsRef = useRef(metrics);
+  metricsRef.current = metrics;
+  const calibratedKeyRef = useRef<string | null>(null);
+
+  const calibrate = useCallback(() => {
+    const scroller = scrollerRef.current;
+    const list = listRef.current;
+    if (!scroller || !list) return false;
+    const rows = list.querySelectorAll<HTMLElement>(":scope > :not([data-spacer])");
+    if (rows.length < 2) return false;
+    let sum = 0;
+    const n = Math.min(rows.length, 10);
+    for (let i = 0; i < n; i++) sum += rows[i].offsetHeight;
+    const avg = sum / n;
+    if (!(avg > 40)) return false;
+    const cs = getComputedStyle(list);
+    const parsedGap = parseFloat(cs.rowGap || cs.gap);
+    const gap = Number.isFinite(parsedGap) && parsedGap >= 0 ? parsedGap : EP_ESTIMATE_GAP;
+    calibratedKeyRef.current = curKey;
+    const prev = metricsRef.current;
+    const oldStride = Math.max(40, prev.rowH + prev.gap);
+    const newStride = Math.max(40, avg + gap);
+    if (Math.abs(prev.rowH - avg) > 0.5 || Math.abs(prev.gap - gap) > 0.5) {
+      metricsRef.current = { rowH: avg, gap };
+      if (scroller.scrollTop > 0) {
+        scroller.scrollTop = Math.round((scroller.scrollTop / oldStride) * newStride);
+      }
+      setMetrics({ rowH: avg, gap });
+      return true;
+    }
+    return false;
+  }, [scrollerRef, listRef, curKey]);
+
+  useLayoutEffect(() => {
+    if (!active) return;
+    if (calibratedKeyRef.current !== curKey) calibrate();
+  }, [active, curKey, calibrate]);
 
   useEffect(() => {
     if (!active) return;
@@ -333,40 +369,29 @@ function useDrawerWindow(
     const list = listRef.current;
     if (!scroller || !list) return;
 
-    const calibrate = () => {
-      const rows = list.querySelectorAll<HTMLElement>(":scope > :not([data-spacer])");
-      if (rows.length >= 2) {
-        let sum = 0;
-        const n = Math.min(rows.length, 10);
-        for (let i = 0; i < n; i++) sum += rows[i].offsetHeight;
-        const avg = sum / n;
-        const cs = getComputedStyle(list);
-        const gap = parseFloat(cs.rowGap || cs.gap) || EP_ESTIMATE_GAP;
-        if (avg > 40) metricsRef.current = { rowH: avg, gap };
-      }
-    };
-    calibrate();
-
     let raf = 0;
     const compute = () => {
       raf = 0;
+      if (calibratedKeyRef.current !== curKey && calibrate()) return;
       const { rowH, gap } = metricsRef.current;
       const stride = Math.max(40, rowH + gap);
-      const visStart = Math.floor(scroller.scrollTop / stride);
-      const visCount = Math.ceil((scroller.clientHeight || 600) / stride);
-      const nextStart = Math.max(0, visStart - EP_WINDOW_OVERSCAN);
-      const nextEnd = Math.min(count, visStart + visCount + EP_WINDOW_OVERSCAN);
-      setRange((prev) => {
-        if (prev.start === nextStart && prev.end === nextEnd) return prev;
+      const visCount = Math.max(1, Math.ceil((scroller.clientHeight || 600) / stride));
+      const maxStart = Math.max(0, count - visCount - EP_WINDOW_OVERSCAN);
+      const visStart = Math.floor(Math.max(0, scroller.scrollTop) / stride);
+      const nextStart = Math.min(maxStart, Math.max(0, visStart - EP_WINDOW_OVERSCAN));
+      const nextEnd = Math.min(count, Math.max(nextStart + visCount + EP_WINDOW_OVERSCAN, visStart + visCount + EP_WINDOW_OVERSCAN));
+      setWindowState((prev) => {
+        if (prev.key !== curKey) return prev;
+        if (prev.range.start === nextStart && prev.range.end === nextEnd) return prev;
         if (
           nextStart > 0 &&
           nextEnd < count &&
-          Math.abs(prev.start - nextStart) < 2 &&
-          Math.abs(prev.end - nextEnd) < 2
+          Math.abs(prev.range.start - nextStart) < 2 &&
+          Math.abs(prev.range.end - nextEnd) < 2
         ) {
           return prev;
         }
-        return { start: nextStart, end: nextEnd };
+        return { key: curKey, range: { start: nextStart, end: nextEnd } };
       });
     };
 
@@ -381,16 +406,17 @@ function useDrawerWindow(
       scroller.removeEventListener("scroll", onScroll);
       ro?.disconnect();
     };
-  }, [active, count, scrollerRef, listRef, resetKey]);
+  }, [active, count, scrollerRef, listRef, curKey, calibrate]);
 
-  if (!active) return { active: false, start: 0, end: count, topPx: 0, bottomPx: 0 };
-  const { rowH, gap } = metricsRef.current;
-  const stride = rowH + gap;
-  const start = Math.min(range.start, count);
-  const end = Math.min(range.end, count);
+  if (!active) return { active: false, start: 0, end: count, topPx: 0, bottomPx: 0, stride: 0 };
+  const { rowH, gap } = metrics;
+  const stride = Math.max(40, rowH + gap);
+  const maxStart = Math.max(0, count - 1);
+  const start = Math.max(0, Math.min(range.start, maxStart));
+  const end = Math.max(Math.min(count, start + 1), Math.min(range.end, count));
   const topPx = start > 0 ? Math.max(0, Math.round(start * stride - gap)) : 0;
   const bottomPx = end < count ? Math.max(0, Math.round((count - end) * stride - gap)) : 0;
-  return { active: true, start, end, topPx, bottomPx };
+  return { active: true, start, end, topPx, bottomPx, stride };
 }
 
 const DeskEpisodeRow = memo(function DeskEpisodeRow({ video: v, progress: p, watchedCut, current, num, thumb, meta, onPick }: {
@@ -425,8 +451,14 @@ function DeskEpisodesSheet({ p, open }: { p: DeskPlayerSheetsProps; open: boolea
   const { onClose, onPlayEpisode } = p;
   const firstEp = p.episodes[0]?.id;
   const playingIdx = p.local ? 0 : Math.max(0, p.episodes.findIndex((v) => v.id === p.playing));
+  const [openCycle, setOpenCycle] = useState({ open, gen: 0 });
+  const openGen = open && !openCycle.open ? openCycle.gen + 1 : openCycle.gen;
+  if (open !== openCycle.open) {
+    setOpenCycle({ open, gen: openGen });
+  }
+  const windowResetKey = `${openGen}:${firstEp ?? ""}:${p.playing}`;
   // Keep windowing active during the brief exit animation so closing never mounts all episodes on frame 0.
-  const win = useDrawerWindow(listRef, olRef, p.episodes.length, playingIdx, !p.local, firstEp);
+  const win = useDrawerWindow(listRef, olRef, p.episodes.length, playingIdx, !p.local, windowResetKey);
 
   const handlePickEpisode = useCallback((id: string) => {
     onClose();
@@ -437,7 +469,7 @@ function DeskEpisodesSheet({ p, open }: { p: DeskPlayerSheetsProps; open: boolea
     if (!open) return;
     const list = listRef.current, active = list?.querySelector<HTMLElement>('[aria-current="true"]');
     if (list) list.scrollTop = active ? Math.max(0, active.offsetTop - list.clientHeight / 3) : 0;
-  }, [open, firstEp, p.playing]);
+  }, [open, firstEp, p.playing, win.stride]);
 
   const seasonLabel = p.seasonGroups.find((g) => g.id === p.shownSeason)?.label ?? (p.shownSeason != null ? `Season ${p.shownSeason}` : "Episodes");
   const watchedCut = watchedFraction();

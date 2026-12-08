@@ -49,6 +49,7 @@ const MAX_SEARCHED = 12;
 const searchLimit = concurrency(4);
 
 export function useAddonSearches(query: string): { catalog: AddonCatalog; items?: MetaPreview[]; failed: boolean }[] {
+  const viewing = useViewingLimit();
   const allCatalogs = useAddonCatalogs();
   const catalogs = useMemo(() => allCatalogs.filter(searchable).slice(0, MAX_SEARCHED), [allCatalogs]);
   const queries = useMemo(
@@ -64,8 +65,12 @@ export function useAddonSearches(query: string): { catalog: AddonCatalog; items?
   );
   const combine = useCallback(
     (results: { data?: MetaPreview[]; isError: boolean }[]) =>
-      catalogs.map((catalog, i) => ({ catalog, items: results[i]?.data, failed: !!results[i]?.isError })),
-    [catalogs],
+      catalogs.map((catalog, i) => ({
+        catalog,
+        items: results[i]?.data ? keepWithinLimit(results[i].data, viewing) : undefined,
+        failed: !!results[i]?.isError,
+      })),
+    [catalogs, viewing],
   );
   return useQueries({ queries, combine });
 }

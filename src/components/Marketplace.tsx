@@ -4,7 +4,7 @@ import { api } from "../lib/api";
 import { MARKET_CATEGORIES, MARKETPLACE_REPO, searchMarketplace, useMarketplace, type MarketCategory } from "../lib/catalog";
 import { errorMessage } from "../lib/errors";
 import { keys, useAddons } from "../lib/net";
-import { openSettings } from "../lib/settings";
+import { openSettings, useSettingsOverlay } from "../lib/settings";
 import { useFormFactor } from "../lib/ui";
 import { Captions, Check, Info, LayoutList, Play, type Icon } from "./icons";
 import { Card } from "./settings/rows";
@@ -20,7 +20,9 @@ export function MarketplacePage() {
   const [installing, setInstalling] = useState<Set<string>>(() => new Set());
   const [installError, setInstallError] = useState<string | null>(null);
   const { addons: market } = useMarketplace();
+  const { embedded } = useSettingsOverlay();
   const phone = useFormFactor().form === "phone";
+  const openAddons = () => openSettings("addons", embedded ? { embedded: true } : undefined);
 
   const startInstall = (url: string) => {
     if (installing.has(url)) return;
@@ -61,7 +63,7 @@ export function MarketplacePage() {
               const setupNote = a.setupRequired && !installed && (
                 <span className="market-about">
                   {phone ? "Set up on its page, then paste the link in " : "Set it up on its page, then paste the link it gives you into "}
-                  <button type="button" className="settings-link" onClick={() => openSettings("addons")}>Install from URL</button>.
+                  <button type="button" className="settings-link" onClick={openAddons}>Install from URL</button>.
                 </span>
               );
               return phone ? (
@@ -95,7 +97,7 @@ export function MarketplacePage() {
       {!groups.length && (
         <p className="market-empty">
           {trimmed ? `Nothing matches “${trimmed}”.` : "No add-ons are listed right now."} If you have an add-on's link,{" "}
-          <button className="settings-link" onClick={() => openSettings("addons")}>install it from its URL</button>.
+          <button className="settings-link" onClick={openAddons}>install it from its URL</button>.
         </p>
       )}
       {installError && <p className="settings-error" role="alert">{installError}</p>}

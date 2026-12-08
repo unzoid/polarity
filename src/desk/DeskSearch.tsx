@@ -390,7 +390,8 @@ const Results = memo(function Results({ search }: { search: ReturnType<typeof us
   }
 
   const totalCount = unifiedTop.length;
-  if (!ready || (!totalCount && !people.length && liveFetching)) {
+  const animeBusy = allowAnime && animeLoading;
+  if (!ready || (!totalCount && !people.length && (liveFetching || animeBusy))) {
     return (
       <>
         {typoLine}
@@ -402,7 +403,7 @@ const Results = memo(function Results({ search }: { search: ReturnType<typeof us
     );
   }
 
-  if (!totalCount && !people.length && !animeLoading) {
+  if (!totalCount && !people.length && !animeBusy) {
     return (
       <>
         {typoLine}

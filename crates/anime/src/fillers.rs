@@ -31,6 +31,9 @@ const MAX_RETRIES: u32 = 5;
 const MAX_CONCURRENT_SLUGS: usize = 4;
 const MAX_SLUGS: usize = 6;
 const AFL_TIMEOUT: Duration = Duration::from_secs(6);
+const MAX_JIKAN_PAGE_BYTES: usize = 4 << 20;
+const MAX_AFL_HTML_BYTES: usize = 4 << 20;
+const MAX_FILLERS_CACHE_BYTES: usize = 8 << 20;
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -113,6 +116,7 @@ impl Fillers {
             .timeout(Duration::from_secs(15))
             .pool_idle_timeout(Duration::from_secs(90))
             .http2_adaptive_window(true)
+            .redirect(reqwest::redirect::Policy::limited(5))
             .user_agent(concat!("polarity/", env!("CARGO_PKG_VERSION")))
             .build()
             .unwrap_or_default();
@@ -230,7 +234,9 @@ impl Fillers {
 
     /// The file's entries; none if it is missing, unreadable or from another version.
     async fn read(&self) -> BTreeMap<u32, Entry> {
-        let Ok(bytes) = tokio::fs::read(&self.path).await else { return BTreeMap::new() };
+        let Some(bytes) = crate::read_file_capped_async(&self.path, MAX_FILLERS_CACHE_BYTES).await else {
+            return BTreeMap::new();
+        };
         tokio::task::spawn_blocking(move || match serde_json::from_slice::<CacheFile>(&bytes) {
             Ok(f) if f.version == VERSION => f.entries,
             _ => BTreeMap::new(),
@@ -298,7 +304,8 @@ impl Fillers {
                 s if !(200..300).contains(&s) => return None,
                 _ => {}
             }
-            let body: JikanPage = res.json().await.ok()?;
+            let raw = crate::read_response_capped(res, MAX_JIKAN_PAGE_BYTES).await.ok()?;
+            let body: JikanPage = serde_json::from_slice(&raw).ok()?;
             for e in body.data {
                 if e.filler == Some(true) {
                     flags.filler.push(e.mal_id);
@@ -362,9 +369,10 @@ impl Fillers {
                 if !(200..300).contains(&status) {
                     return (idx, ProbeResult::Down);
                 }
-                let Ok(html) = res.text().await else {
+                let Ok(raw) = crate::read_response_capped(res, MAX_AFL_HTML_BYTES).await else {
                     return (idx, ProbeResult::Down);
                 };
+                let html = String::from_utf8_lossy(&raw);
                 match parse_animefillerlist(&html) {
                     Some(eps) => (idx, ProbeResult::Hit(eps)),
                     None => (idx, ProbeResult::Empty),

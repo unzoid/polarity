@@ -24,14 +24,25 @@ export type EpisodeFlagGetter = (v: Video) => EpisodeFlags | undefined;
 
 export const shortDateFmt = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
 export const fullDateFmt = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric" });
-export const formatShortDate = (iso?: string) => (iso ? shortDateFmt.format(new Date(iso)) : undefined);
-export const formatFullDate = (iso?: string) => (iso ? fullDateFmt.format(new Date(iso)) : undefined);
+const parseValidDate = (iso?: string): Date | undefined => {
+  if (!iso) return undefined;
+  const ts = Date.parse(iso);
+  return Number.isNaN(ts) ? undefined : new Date(ts);
+};
+export const formatShortDate = (iso?: string) => {
+  const dt = parseValidDate(iso);
+  return dt ? shortDateFmt.format(dt) : undefined;
+};
+export const formatFullDate = (iso?: string) => {
+  const dt = parseValidDate(iso);
+  return dt ? fullDateFmt.format(dt) : undefined;
+};
 export const compactRuntime = (raw?: string) => raw?.replace(/\s*min\b/i, "m").replace(/\s*hr\b/i, "h");
 export const shortCode = (v: Video) => (v.season === 0 ? `Special ${v.episode}` : `S${v.season}:E${v.episode}`);
 
 export function dateLine(v: Video, unreleased = !isOpenable(v)) {
-  if (!v.released) return unreleased ? "Not yet released" : undefined;
-  const date = fullDateFmt.format(new Date(v.released));
+  const date = formatFullDate(v.released);
+  if (!date) return unreleased ? "Not yet released" : undefined;
   return isReleased(v) ? date : unreleased ? `Coming ${date}` : `Airs ${date}`;
 }
 
@@ -244,6 +255,7 @@ export function useAnimeEpisodesCore(anime: Anime, pb: ReturnType<typeof useAnim
   const prefs = useMemo(() => ({ animeHideRecaps, animeSkipFiller }), [animeHideRecaps, animeSkipFiller]);
   const { data: flags } = useEpisodeFlags(pb.malId, [anime.title.english, anime.title.romaji]);
   const hasFiller = !!flags && [...flags.values()].some((f) => f.filler);
+  const hasRecaps = !!flags && [...flags.values()].some((f) => f.recap);
   const list = useMemo(() => shelfEpisodes(pb.episodes ?? NO_VIDEOS, flags, animeHideRecaps), [pb.episodes, flags, animeHideRecaps]);
   useEffect(() => {
     if (flags && pb.metaId) playContext.filler(pb.metaId, pb.episodes.flatMap((e) => (e.video ? [e.video.id] : [])), pb.episodes.flatMap((e) => (e.video && flags.get(e.number)?.filler ? [e.video.id] : [])));
@@ -257,7 +269,7 @@ export function useAnimeEpisodesCore(anime: Anime, pb: ReturnType<typeof useAnim
   const request = (v: Video): PlayRequest | undefined => animeEpisodeRequest(pb.metaId, v, isResumable(pb.byVideo.get(v.id), watchedFraction()));
   useOfferedEpisode(episode, list, !!pb.metaId, request, onChoose);
   const rangeOptions = Array.from({ length: pages }, (_, i) => ({ id: i, label: `Episodes ${list[i * ANIME_EPISODE_PAGE]?.episode}–${list[Math.min(list.length, (i + 1) * ANIME_EPISODE_PAGE) - 1]?.episode}` }));
-  return { prefs, flags, hasFiller, list, pages, page, setPage, upNextId, upTo, currentPage, request, rangeOptions };
+  return { prefs, flags, hasFiller, hasRecaps, list, pages, page, setPage, upNextId, upTo, currentPage, request, rangeOptions };
 }
 
 /** Shared AniList recommendations + franchise-related entries. */

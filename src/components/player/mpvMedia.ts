@@ -330,13 +330,21 @@ export class MpvMedia extends MediaAdapter {
   get muted() { return this.isMuted; }
   set muted(m: boolean) { if (m !== this.isMuted && this.isPaused && this.loaded) this.staleAudio = true; this.isMuted = m; void this.set("mute", m); }
   get playbackRate() { return this.rate; }
-  set playbackRate(r: number) { this.rate = r; void this.set("speed", r); }
+  set playbackRate(r: number) {
+    if (!Number.isFinite(r) || r <= 0) return;
+    const changed = r !== this.rate;
+    this.time = this.currentTime;
+    this.stamp = performance.now();
+    this.rate = r;
+    void this.set("speed", r);
+    if (changed) this.emit("ratechange");
+  }
   play() {
     this.time = this.currentTime; this.stamp = performance.now();
     if (this.staleAudio) { this.staleAudio = false; void this.command("seek", this.time, "absolute+exact").catch(warnFailed("mpv seek")); }
     return this.set("pause", false) as Promise<void>;
   }
-  pause() { this.time = this.currentTime; void this.set("pause", true); }
+  pause() { this.time = this.currentTime; this.stamp = performance.now(); void this.set("pause", true); }
 
   private note(text: string) { this.dispatchEvent(new CustomEvent<string>("watch", { detail: text })); }
   private step(text: string, tone?: StepTone, stage?: StartStage, key?: string) { this.dispatchEvent(new CustomEvent<StepDetail>("step", { detail: { text, tone, stage, key } })); }

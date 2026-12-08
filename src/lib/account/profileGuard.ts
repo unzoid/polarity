@@ -21,8 +21,9 @@ async function askFor(unlock: Unlock, ctx: GuardContext, words: { title: string;
   if (unlock.by === "none") return "none";
   if (unlock.by === "account") return ctx.reauth && (await askPin({ kind: "account", ...words, reauth: ctx.reauth })) === true ? "account" : null;
   const answer = await askPin({ kind: "check", ...words, profiles: unlock.profiles, forgot: (forgot && ctx.reauth) || undefined });
-  if (answer === "account") return "account";
+  if (answer === "account") return forgot && ctx.reauth ? "account" : null;
   if (answer && typeof answer === "object" && "profile" in answer) {
+    if (!unlock.profiles.some((p) => p.id === answer.profile)) return null;
     void rehash(ctx, answer.profile, answer.pin);
     return answer.profile;
   }

@@ -80,6 +80,16 @@ export function PhoneApp({ Screen }: { Screen: ComponentType<{ route: Route }> }
   const kbOpen = useKeyboardOpen();
 
   useLayoutEffect(() => ((document.documentElement.dataset.phoneUi = ""), () => void delete document.documentElement.dataset.phoneUi), []);
+  useEffect(() => {
+    if (playing) {
+      notifications.set(false);
+      categories.set(null);
+    }
+  }, [playing]);
+  useEffect(() => () => {
+    notifications.set(false);
+    categories.set(null);
+  }, []);
   useEffect(() => watchOrigins(), []);
   useEffect(watchInputModality, []);
   useEffect(() => {

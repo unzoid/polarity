@@ -10,6 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use futures::future::join_all;
@@ -27,14 +28,13 @@ use polar_library::saver::write_atomic;
 use polar_library::{Changes, Display, Pushed};
 use serde_json::{Map, Value};
 
-use crate::core::{AppCore, AppError};
+use crate::core::{AppCore, AppError, MAX_SECRET_ENTRY};
 use crate::locks::{Locked, ReadWrite};
 use crate::platform::{AppEvent, ArcSecretStore};
 use crate::store::{now, Settings, LOCAL_SPACE};
 
 const SESSION_KEY: &str = "polar.account.session";
 const PRIVATE_KEY_PREFIX: &str = "polar.account.private.";
-const MAX_KEYCHAIN_CHUNK: usize = 1 << 20;
 const HYDRATE_CONCURRENCY: usize = 4;
 const HYDRATE_LIMIT_PER_ROUND: usize = 24;
 
@@ -66,7 +66,14 @@ pub struct AccountState {
     secrets: Chunked<ArcSecretStore>,
     client: RwLock<Option<Arc<SupabaseClient>>>,
     session: Mutex<Option<AuthSession>>,
+    /// Serializes sync rounds and account lifecycle transitions (sign-in / switch / delete / sign-out).
+    /// Lock order: always acquire `sync_lock` before `refresh_lock` before `write_lock` before `cache`/`session`.
+    sync_lock: tokio::sync::Mutex<()>,
     refresh_lock: tokio::sync::Mutex<()>,
+    /// Monotonic counter bumped on sign-in, profile switch, profile deletion, and sign-out.
+    lifecycle_gen: AtomicU64,
+    /// Serializes `account.json` snapshot + atomic disk writes.
+    write_lock: Mutex<()>,
     cache: Mutex<AccountCache>,
     private_cache: Mutex<HashMap<String, ProfilePrivate>>,
     settings_problem: Mutex<Option<String>>,
@@ -77,7 +84,7 @@ pub struct AccountState {
 impl AccountState {
     pub fn open(data_dir: &std::path::Path, raw_secrets: ArcSecretStore) -> Self {
         let cache_path = data_dir.join("account.json");
-        let secrets = Chunked::new(raw_secrets, MAX_KEYCHAIN_CHUNK);
+        let secrets = Chunked::new(raw_secrets, MAX_SECRET_ENTRY);
         let cache = match opened::open::<AccountCache>(std::fs::read(&cache_path)) {
             Opened::Data(c) => c,
             _ => AccountCache::default(),
@@ -88,12 +95,23 @@ impl AccountState {
             secrets,
             client: RwLock::new(None),
             session: Mutex::new(session),
+            sync_lock: tokio::sync::Mutex::new(()),
             refresh_lock: tokio::sync::Mutex::new(()),
+            lifecycle_gen: AtomicU64::new(0),
+            write_lock: Mutex::new(()),
             cache: Mutex::new(cache),
             private_cache: Mutex::new(HashMap::new()),
             settings_problem: Mutex::new(None),
             pbkdf2_rounds: DEFAULT_ROUNDS,
         }
+    }
+
+    pub(crate) fn lifecycle_generation(&self) -> u64 {
+        self.lifecycle_gen.load(Ordering::Acquire)
+    }
+
+    fn bump_lifecycle(&self) -> u64 {
+        self.lifecycle_gen.fetch_add(1, Ordering::AcqRel).wrapping_add(1)
     }
 
     pub fn configure(&self, url: &str, publishable_key: &str, http: reqwest::Client) -> bool {
@@ -132,19 +150,39 @@ impl AccountState {
     }
 
     fn save_cache(&self) -> Result<(), AppError> {
+        let _write = self.write_lock.locked();
         let cache = self.cache.locked().clone();
         let bytes = serde_json::to_vec(&cache).map_err(|e| AppError::Storage(e.to_string()))?;
         write_atomic(&self.cache_path, &bytes).map_err(|e| AppError::Storage(e.to_string()))
     }
 
-    fn set_session(&self, next: Option<AuthSession>) -> Result<(), AppError> {
+    fn replace_session_and_bump(&self, next: Option<AuthSession>) -> Result<u64, AppError> {
+        let mut guard = self.session.locked();
+        let gen = self.bump_lifecycle();
         match &next {
             Some(s) => save_keychain_json(&self.secrets, SESSION_KEY, s)?,
             None => {
                 let _ = self.secrets.delete(SESSION_KEY);
             }
         }
-        *self.session.locked() = next;
+        *guard = next;
+        Ok(gen)
+    }
+
+    fn set_session_if_generation(&self, next: Option<AuthSession>, expected_gen: u64) -> Result<(), AppError> {
+        let mut guard = self.session.locked();
+        if self.lifecycle_generation() != expected_gen {
+            return Err(map_account_error(AccountError::Unauthorized(
+                "Account session changed before token refresh completed.".into(),
+            )));
+        }
+        match &next {
+            Some(s) => save_keychain_json(&self.secrets, SESSION_KEY, s)?,
+            None => {
+                let _ = self.secrets.delete(SESSION_KEY);
+            }
+        }
+        *guard = next;
         Ok(())
     }
 
@@ -190,6 +228,7 @@ impl AccountState {
         }
         // Singleflight token refresh so concurrent callers never race on single-use refresh tokens.
         let _refresh_guard = self.refresh_lock.lock().await;
+        let gen = self.lifecycle_generation();
         let current = self
             .session
             .locked()
@@ -200,7 +239,7 @@ impl AccountState {
         }
         let refreshed = client.refresh_session(&current.refresh_token).await.map_err(map_account_error)?;
         let token = refreshed.access_token.clone();
-        self.set_session(Some(refreshed))?;
+        self.set_session_if_generation(Some(refreshed), gen)?;
         Ok(token)
     }
 }
@@ -307,11 +346,13 @@ impl AppCore {
     }
 
     async fn finish_sign_in(&self, session: AuthSession) -> Result<AccountStatus, AppError> {
-        self.account.set_session(Some(session))?;
+        self.account.bump_lifecycle();
+        let sync_guard = self.account.sync_lock.lock().await;
+        self.account.replace_session_and_bump(Some(session))?;
         let profiles = self.account_refresh_profiles().await?;
         if let Some(first) = profiles.first() {
             let id = first.id.clone();
-            self.account_select_profile(&id, false).await?;
+            self.select_profile_locked(&sync_guard, &id, false).await?;
         } else {
             self.events.emit(AppEvent::AccountChanged);
         }
@@ -320,8 +361,12 @@ impl AppCore {
 
     /// Fetches the account's profiles from Supabase and updates the local cache.
     pub async fn account_refresh_profiles(&self) -> Result<Vec<Profile>, AppError> {
+        let gen = self.account.lifecycle_generation();
         let (client, token) = self.account.authed().await?;
         let profiles = client.list_profiles(&token).await.map_err(map_account_error)?;
+        if self.account.lifecycle_generation() != gen {
+            return Err(AppError::Invalid("Account state changed.".into()));
+        }
         {
             let mut cache = self.account.cache.locked();
             cache.profiles = profiles.clone();
@@ -486,6 +531,10 @@ impl AppCore {
         let (client, token) = self.account.authed().await?;
         client.delete_profile(&token, profile_id).await.map_err(map_account_error)?;
 
+        self.account.bump_lifecycle();
+        let sync_guard = self.account.sync_lock.lock().await;
+        self.account.bump_lifecycle();
+
         let (was_active, next_active) = {
             let mut cache = self.account.cache.locked();
             cache.profiles.retain(|p| p.id != profile_id);
@@ -498,6 +547,7 @@ impl AppCore {
             }
         };
         self.account.delete_private(profile_id);
+        self.trackers.forget_space(profile_id);
         let _ = self.playlists.forget_space(profile_id);
         self.persist_now(|d| {
             if profile_id != LOCAL_SPACE {
@@ -510,7 +560,7 @@ impl AppCore {
         self.account.save_cache()?;
 
         if let Some(next_id) = next_active {
-            self.account_select_profile(&next_id, false).await?;
+            self.select_profile_locked(&sync_guard, &next_id, false).await?;
         } else if was_active {
             if !self.restore_saved_settings(LOCAL_SPACE).await {
                 self.reset_to_default_setup();
@@ -538,6 +588,21 @@ impl AppCore {
         if profile_id.is_empty() || profile_id == LOCAL_SPACE {
             return Err(AppError::Invalid("Invalid profile id.".into()));
         }
+        self.account.bump_lifecycle();
+        let sync_guard = self.account.sync_lock.lock().await;
+        self.select_profile_locked(&sync_guard, profile_id, import_local).await
+    }
+
+    async fn select_profile_locked(
+        &self,
+        _sync_guard: &tokio::sync::MutexGuard<'_, ()>,
+        profile_id: &str,
+        import_local: bool,
+    ) -> Result<AccountStatus, AppError> {
+        if profile_id.is_empty() || profile_id == LOCAL_SPACE {
+            return Err(AppError::Invalid("Invalid profile id.".into()));
+        }
+        self.account.bump_lifecycle();
 
         // Snapshot previous owner's settings + secrets before switching away (unless it was just deleted).
         let (prev_owner, should_snapshot) = {
@@ -591,22 +656,44 @@ impl AppCore {
         if flush_first {
             let _ = self.account_sync_now().await;
         }
-        let current_session = self.account.session.locked().clone();
-        if let (Ok(client), Some(session)) = (self.account.client(), current_session) {
-            let _ = client.sign_out(&session.access_token).await;
+        self.account.bump_lifecycle();
+        let _sync_guard = self.account.sync_lock.lock().await;
+        let _refresh_guard = self.account.refresh_lock.lock().await;
+
+        let access_token_to_revoke = self.account.session.locked().as_ref().map(|s| s.access_token.clone());
+        self.account.replace_session_and_bump(None)?;
+        if let (Ok(client), Some(access_token)) = (self.account.client(), access_token_to_revoke) {
+            let _ = client.sign_out(&access_token).await;
         }
 
-        let profile_ids: Vec<String> = {
+        let (mut non_local_spaces, was_local_owner): (BTreeSet<String>, bool) = {
             let cache = self.account.cache.locked();
-            cache.profiles.iter().map(|p| p.id.clone()).collect()
+            let mut ids: BTreeSet<String> =
+                cache.profiles.iter().map(|p| p.id.clone()).filter(|id| id != LOCAL_SPACE).collect();
+            if let Some(active) = cache.active_profile_id.as_ref().filter(|id| id.as_str() != LOCAL_SPACE) {
+                ids.insert(active.clone());
+            }
+            for k in cache.saved_settings.keys().filter(|id| id.as_str() != LOCAL_SPACE) {
+                ids.insert(k.clone());
+            }
+            let is_local = cache.settings_owner.as_deref().is_none_or(|o| o == LOCAL_SPACE);
+            (ids, is_local)
         };
-        for id in &profile_ids {
-            self.account.delete_private(id);
+        {
+            let store = self.store.locked();
+            for k in store.data.spaces.keys().filter(|id| id.as_str() != LOCAL_SPACE) {
+                non_local_spaces.insert(k.clone());
+            }
         }
-        self.account.set_session(None)?;
+        for id in &non_local_spaces {
+            self.account.delete_private(id);
+            self.trackers.forget_space(id);
+        }
 
-        // Restore guest ("local") settings & add-ons kept aside before signing in.
-        if !self.restore_saved_settings(LOCAL_SPACE).await {
+        // Restore guest ("local") settings & add-ons only when a non-local profile owned device
+        // settings; when LOCAL_SPACE (or None, e.g. a 0-profile account) owns settings, keep the
+        // current guest setup untouched.
+        if !was_local_owner && !self.restore_saved_settings(LOCAL_SPACE).await {
             self.reset_to_default_setup();
         }
 
@@ -706,6 +793,10 @@ impl AppCore {
     }
 
     async fn install_addons_batch(&self, urls: &[String]) -> Vec<String> {
+        self.install_addons_batch_checked(urls, None).await
+    }
+
+    async fn install_addons_batch_checked(&self, urls: &[String], expected_gen: Option<(u64, &str)>) -> Vec<String> {
         let have: BTreeSet<String> = self.addons().into_iter().map(|a| a.manifest_url).collect();
         let to_install: Vec<String> = urls.iter().filter(|url| !have.contains(*url)).cloned().collect();
         if to_install.is_empty() {
@@ -719,6 +810,12 @@ impl AppCore {
             .buffer_unordered(6)
             .collect()
             .await;
+
+        if let Some((gen, space)) = expected_gen {
+            if self.ensure_sync_generation(gen, space).is_err() {
+                return Vec::new();
+            }
+        }
 
         let mut installed = Vec::new();
         let mut missing = Vec::new();
@@ -774,14 +871,26 @@ impl AppCore {
 
     // --- Full Sync Round -----------------------------------------------------
 
+    fn ensure_sync_generation(&self, expected_gen: u64, space: &str) -> Result<(), AppError> {
+        if self.account.lifecycle_generation() != expected_gen
+            || self.account.active_profile_id().as_deref() != Some(space)
+        {
+            return Err(AppError::Invalid("Account state changed during sync.".into()));
+        }
+        Ok(())
+    }
+
     /// Runs one full sync round for the active profile:
     /// 1. Refreshes the auth session token if near expiry.
     /// 2. Pushes unpushed `library`, `progress`, and `anime_links`, then pulls and LWW-merges.
     /// 3. Runs 3-way `settingsDoc` sync (with passphrase sealing/unsealing and LWW retry).
     /// 4. Hydrates untitled pulled titles with names & pictures without moving timestamps.
     pub async fn account_sync_now(&self) -> Result<SyncSummary, AppError> {
+        let _sync_guard = self.account.sync_lock.lock().await;
+        let gen = self.account.lifecycle_generation();
         let space = self.active_profile_space()?;
         let (client, token) = self.account.authed().await?;
+        self.ensure_sync_generation(gen, &space)?;
 
         let mut summary = SyncSummary::default();
 
@@ -802,6 +911,7 @@ impl AppCore {
                 client.push_playlists(&token, &space, &dirty_lists).await
             }
         });
+        self.ensure_sync_generation(gen, &space)?;
 
         let push_res = push_space_res.map_err(map_account_error)?;
         if let Some(err_msg) = push_res.limit_error {
@@ -844,12 +954,13 @@ impl AppCore {
             client.pull_playlists(&token, &space, list_cursor.as_deref()),
             client.get_settings(&token, &space),
         );
+        self.ensure_sync_generation(gen, &space)?;
 
         let has_pushed = !pushed.library.is_empty() || !pushed.progress.is_empty() || !pushed.links.is_empty();
         let pulled = match pulled_space_res {
             Ok(p) => p,
             Err(e) => {
-                if has_pushed {
+                if has_pushed && self.ensure_sync_generation(gen, &space).is_ok() {
                     let _ = self.persist(|d| {
                         if let Some(s) = d.spaces.get_mut(&space) {
                             s.mark_pushed(&pushed);
@@ -887,18 +998,20 @@ impl AppCore {
         }
 
         // 3. Three-way settings & secrets sync (reusing initial get_settings fetch).
-        match self.sync_settings_round(&client, &token, &space, Some(initial_settings_res)).await {
+        match self.sync_settings_round(&client, &token, &space, gen, Some(initial_settings_res)).await {
             Ok((changed, locked)) => {
                 summary.settings_changed = changed;
                 summary.secrets_locked = locked;
             }
             Err(e) => {
+                self.ensure_sync_generation(gen, &space)?;
                 summary.warnings.push(format!("Settings sync skipped: {e}"));
             }
         }
 
-        // 3. Hydrate names and pictures for untitled pulled items (never moves timestamps).
-        summary.hydrated_titles = self.hydrate_untitled(&space).await;
+        // 4. Hydrate names and pictures for untitled pulled items (never moves timestamps).
+        summary.hydrated_titles = self.hydrate_untitled(&space, gen).await;
+        self.ensure_sync_generation(gen, &space)?;
 
         {
             let mut cache = self.account.cache.locked();
@@ -926,6 +1039,7 @@ impl AppCore {
         client: &SupabaseClient,
         token: &str,
         space: &str,
+        expected_gen: u64,
         mut prefetched_remote: Option<Result<Option<RemoteSettings>, AccountError>>,
     ) -> Result<(bool, bool), AppError> {
         let rounds = self.account.pbkdf2_rounds;
@@ -934,6 +1048,7 @@ impl AppCore {
                 Some(res) => res,
                 None => client.get_settings(token, space).await,
             };
+            self.ensure_sync_generation(expected_gen, space)?;
             let remote = match remote_res {
                 Ok(r) => {
                     *self.account.settings_problem.locked() = None;
@@ -989,6 +1104,7 @@ impl AppCore {
                     }
                 }
             };
+            self.ensure_sync_generation(expected_gen, space)?;
 
             let next = match (&remote, &theirs, &saved) {
                 (None, _, _) | (_, None, _) => local.clone(),
@@ -1013,11 +1129,12 @@ impl AppCore {
 
             let mut missing_addons = private.missing_addons.clone();
             let applied_locally = if theirs.is_some() && !same_doc(&next, &local) {
-                missing_addons = self.apply_settings_doc(&next).await?;
+                missing_addons = self.apply_settings_doc_checked(&next, Some((expected_gen, space))).await?;
                 true
             } else {
                 false
             };
+            self.ensure_sync_generation(expected_gen, space)?;
 
             let is_locked = next.unopened.is_some();
             let remote_was_sealed = remote.as_ref().and_then(|r| r.data.get("sealed")).is_some_and(Value::is_string);
@@ -1055,19 +1172,23 @@ impl AppCore {
             } else {
                 to_wire_with_rounds(&next, seal_decision.seal.as_deref(), rounds).map_err(AppError::Storage)?
             };
+            self.ensure_sync_generation(expected_gen, space)?;
             let updated_at = now().max(remote.as_ref().map_or(0, |r| r.updated_at.saturating_add(1)));
 
             match client.put_settings(token, space, &wire, updated_at).await {
                 Ok(Some(stored_at)) => {
+                    self.ensure_sync_generation(expected_gen, space)?;
                     *self.account.settings_problem.locked() = None;
                     self.save_synced_doc(space, &next, stored_at, settled_lock, missing_addons)?;
                     return Ok((applied_locally, is_locked));
                 }
                 Ok(None) => {
+                    self.ensure_sync_generation(expected_gen, space)?;
                     // Server kept a newer document; retry loop merges against it.
                     continue;
                 }
                 Err(AccountError::SettingsTooLarge(_)) => {
+                    self.ensure_sync_generation(expected_gen, space)?;
                     *self.account.settings_problem.locked() = Some("too_large".into());
                     return Ok((applied_locally, is_locked));
                 }
@@ -1077,7 +1198,7 @@ impl AppCore {
         Ok((false, false))
     }
 
-    async fn hydrate_untitled(&self, space: &str) -> u32 {
+    async fn hydrate_untitled(&self, space: &str, expected_gen: u64) -> u32 {
         let untitled = {
             let store = self.store.locked();
             store.data.spaces.get(space).map(|s| s.untitled()).unwrap_or_default()
@@ -1089,6 +1210,9 @@ impl AppCore {
         let mut all_found = Vec::new();
 
         for batch in todo.chunks(HYDRATE_CONCURRENCY) {
+            if self.ensure_sync_generation(expected_gen, space).is_err() {
+                return 0;
+            }
             let lookups = join_all(batch.iter().map(|u| async move {
                 let meta = self.meta(&u.ty, &u.id).await.ok();
                 (u, meta)
@@ -1109,7 +1233,7 @@ impl AppCore {
                 });
             }
         }
-        if all_found.is_empty() {
+        if all_found.is_empty() || self.ensure_sync_generation(expected_gen, space).is_err() {
             return 0;
         }
         let count = all_found.len() as u32;
@@ -1206,6 +1330,17 @@ impl AppCore {
     }
 
     async fn apply_settings_doc(&self, doc: &Doc) -> Result<Vec<String>, AppError> {
+        self.apply_settings_doc_checked(doc, None).await
+    }
+
+    async fn apply_settings_doc_checked(
+        &self,
+        doc: &Doc,
+        expected_gen: Option<(u64, &str)>,
+    ) -> Result<Vec<String>, AppError> {
+        if let Some((gen, space)) = expected_gen {
+            self.ensure_sync_generation(gen, space)?;
+        }
         let mut merged_map: Map<String, Value> = settings_to_map(&self.settings()).into_iter().collect();
         let def_map = settings_to_map(&Settings::default());
         merged_map.extend(with_defaults(&doc.settings, &def_map, is_synced_setting));
@@ -1227,7 +1362,7 @@ impl AppCore {
             });
             self.events.emit(AppEvent::AddonsChanged);
         }
-        Ok(self.install_addons_batch(&sec.addons).await)
+        Ok(self.install_addons_batch_checked(&sec.addons, expected_gen).await)
     }
 }
 
@@ -1567,5 +1702,313 @@ mod tests {
         assert_eq!(core.addons().len(), 1);
         assert_eq!(core.addons()[0].manifest_url, guest_addon_url);
         assert_eq!(core.account.cache.locked().settings_owner.as_deref(), Some(LOCAL_SPACE));
+    }
+
+    #[tokio::test]
+    async fn sign_out_zero_profile_account_preserves_guest_setup_and_clears_tracker_tokens() {
+        use crate::trackers::{StoredTrackerLink, TrackerService};
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = PlatformPaths::under(dir.path().to_path_buf());
+        let secrets = Arc::new(MemSecrets::default());
+        let base = spawn_mock_supabase(Arc::new(move |method, path, _body| {
+            if method == "POST" && path == "/auth/v1/verify" {
+                return (
+                    200,
+                    json!({
+                        "access_token": "ZERO_PROF_JWT",
+                        "refresh_token": "ZERO_PROF_RT",
+                        "expires_in": 3600,
+                        "user": { "id": "u-0", "email": "zero@example.com" }
+                    })
+                    .to_string(),
+                );
+            }
+            if method == "GET" && path.starts_with("/rest/v1/profiles") {
+                return (200, "[]".into());
+            }
+            if method == "POST" && path.starts_with("/auth/v1/logout") {
+                return (204, String::new());
+            }
+            (404, "{}".into())
+        }))
+        .await;
+
+        let core = AppCore::open(paths, ArcSecretStore::new(secrets.clone()), Arc::new(NoopEventSink)).unwrap();
+        let mut guest_s = core.settings();
+        guest_s.seek_step = 22;
+        guest_s.tmdb_key = Some("MY_GUEST_KEY".into());
+        core.update_settings(guest_s).unwrap();
+
+        assert!(core.configure_account(&base, "PUB_KEY"));
+        let signed = core.account_verify_code("zero@example.com", "111111").await.unwrap();
+        assert!(signed.signed_in);
+        assert!(signed.profiles.is_empty());
+
+        // Seed a non-local tracker token in Keychain to verify sign-out forgets non-local spaces
+        // while leaving LOCAL_SPACE tracker tokens untouched.
+        let sample_link = |service: TrackerService, tok: &str| StoredTrackerLink {
+            service,
+            account_id: "1".into(),
+            account_name: "Tester".into(),
+            access_token: tok.into(),
+            refresh_token: None,
+            expires_at_ms: now() + 3_600_000,
+            refused: false,
+        };
+        core.trackers.save_link_for_test("prof-orphan", &sample_link(TrackerService::Trakt, "PROF_TOK"));
+        core.trackers.save_link_for_test(LOCAL_SPACE, &sample_link(TrackerService::Trakt, "LOCAL_TOK"));
+        core.persist_now(|d| {
+            d.spaces.entry("prof-orphan".into()).or_default();
+        })
+        .unwrap();
+
+        // CORE-11: Signing out of a 0-profile account MUST preserve guest seek_step and TMDB key.
+        let out = core.account_sign_out(false).await.unwrap();
+        assert!(!out.signed_in);
+        assert_eq!(core.settings().seek_step, 22);
+        assert_eq!(core.settings().tmdb_key.as_deref(), Some("MY_GUEST_KEY"));
+
+        // CORE-19: Non-local tracker tokens are deleted, while guest tracker remains.
+        assert!(!core.trackers.has_link_for_test(TrackerService::Trakt, "prof-orphan"));
+        assert!(core.trackers.has_link_for_test(TrackerService::Trakt, LOCAL_SPACE));
+    }
+
+    #[tokio::test]
+    async fn sign_out_prevents_in_flight_token_refresh_from_resurrecting_jwt_and_forgets_deleted_profile_trackers() {
+        use crate::trackers::{StoredTrackerLink, TrackerService};
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = PlatformPaths::under(dir.path().to_path_buf());
+        let secrets = Arc::new(MemSecrets::default());
+        let refresh_started = Arc::new(tokio::sync::Notify::new());
+        let allow_refresh_finish = Arc::new(tokio::sync::Notify::new());
+        let refresh_started_srv = refresh_started.clone();
+        let allow_refresh_finish_srv = allow_refresh_finish.clone();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let rs = refresh_started_srv.clone();
+                let af = allow_refresh_finish_srv.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 4096];
+                    let n = stream.read(&mut buf).await.unwrap_or(0);
+                    let head = String::from_utf8_lossy(&buf[..n]);
+                    let mut parts = head.lines().next().unwrap_or("").split_whitespace();
+                    let (method, path) = (parts.next().unwrap_or("GET"), parts.next().unwrap_or("/"));
+                    let (status, body) = if method == "POST" && path.contains("grant_type=refresh_token") {
+                        rs.notify_waiters();
+                        af.notified().await;
+                        (
+                            200,
+                            json!({
+                                "access_token": "RESURRECTED_JWT",
+                                "refresh_token": "RESURRECTED_RT",
+                                "expires_in": 3600,
+                                "user": { "id": "u-1", "email": "alice@example.com" }
+                            })
+                            .to_string(),
+                        )
+                    } else if (method == "DELETE" && path.starts_with("/rest/v1/profiles"))
+                        || (method == "POST" && path.starts_with("/auth/v1/logout"))
+                    {
+                        (204, String::new())
+                    } else {
+                        (404, "{}".into())
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let core = AppCore::open(paths, ArcSecretStore::new(secrets.clone()), Arc::new(NoopEventSink)).unwrap();
+        assert!(core.configure_account(&base, "PUB_KEY"));
+
+        // Seed a valid session + prof-1 + tracker links, delete prof-1 -> tracker links wiped (CORE-19).
+        core.account
+            .replace_session_and_bump(Some(AuthSession {
+                access_token: "VALID_JWT".into(),
+                refresh_token: "VALID_RT".into(),
+                expires_at: (now() / 1000) + 3600,
+                user: polar_account::AccountUser {
+                    id: "u-1".into(),
+                    email: "alice@example.com".into(),
+                    new_email: None,
+                },
+            }))
+            .unwrap();
+        core.account.cache.locked().profiles.push(Profile {
+            id: "prof-1".into(),
+            name: "Alice".into(),
+            avatar: "aurora".into(),
+            position: 0,
+            lock: None,
+        });
+        for svc in [TrackerService::Trakt, TrackerService::Simkl, TrackerService::Anilist, TrackerService::Mal] {
+            core.trackers.save_link_for_test(
+                "prof-1",
+                &StoredTrackerLink {
+                    service: svc,
+                    account_id: "1".into(),
+                    account_name: "Alice".into(),
+                    access_token: "TOK".into(),
+                    refresh_token: None,
+                    expires_at_ms: now() + 3_600_000,
+                    refused: false,
+                },
+            );
+        }
+        core.account_delete_profile("prof-1").await.unwrap();
+        for svc in [TrackerService::Trakt, TrackerService::Simkl, TrackerService::Anilist, TrackerService::Mal] {
+            assert!(!core.trackers.has_link_for_test(svc, "prof-1"), "tracker {svc:?} leaked after profile delete");
+        }
+
+        // Now seed an expired session so `valid_access_token` initiates a refresh, then sign out
+        // concurrently while refresh is in flight -> refreshed JWT MUST NOT resurrect in Keychain!
+        core.account
+            .replace_session_and_bump(Some(AuthSession {
+                access_token: "EXPIRED_JWT".into(),
+                refresh_token: "OLD_RT".into(),
+                expires_at: 1,
+                user: polar_account::AccountUser {
+                    id: "u-1".into(),
+                    email: "alice@example.com".into(),
+                    new_email: None,
+                },
+            }))
+            .unwrap();
+
+        let core_refresh = core.clone();
+        let refresh_task = tokio::spawn(async move { core_refresh.account.valid_access_token().await });
+        refresh_started.notified().await;
+
+        let core_signout = core.clone();
+        let signout_task = tokio::spawn(async move { core_signout.account_sign_out(false).await });
+        // Give sign_out a moment to bump lifecycle_gen before letting refresh HTTP respond.
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        allow_refresh_finish.notify_waiters();
+
+        let refresh_res = refresh_task.await.unwrap();
+        assert!(refresh_res.is_err(), "stale refresh must fail after sign-out: {refresh_res:?}");
+        signout_task.await.unwrap().unwrap();
+
+        assert!(!core.account_status().signed_in);
+        assert!(
+            load_keychain_json::<AuthSession>(&core.account.secrets, SESSION_KEY).is_none(),
+            "JWT was resurrected in Keychain after sign-out!"
+        );
+    }
+
+    #[tokio::test]
+    async fn profile_switch_aborts_in_flight_sync_without_leaking_pulled_items_or_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = PlatformPaths::under(dir.path().to_path_buf());
+        let secrets = Arc::new(MemSecrets::default());
+        let pull_started = Arc::new(tokio::sync::Notify::new());
+        let allow_pull_finish = Arc::new(tokio::sync::Notify::new());
+        let ps = pull_started.clone();
+        let af = allow_pull_finish.clone();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let ps = ps.clone();
+                let af = af.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 4096];
+                    let n = stream.read(&mut buf).await.unwrap_or(0);
+                    let head = String::from_utf8_lossy(&buf[..n]);
+                    let mut parts = head.lines().next().unwrap_or("").split_whitespace();
+                    let (method, path) = (parts.next().unwrap_or("GET"), parts.next().unwrap_or("/"));
+                    let (status, body) = if method == "GET" && path.starts_with("/rest/v1/library") {
+                        ps.notify_waiters();
+                        af.notified().await;
+                        (
+                            200,
+                            json!([{
+                                "meta_id": "tt7777777",
+                                "kind": 0,
+                                "added_at": 1700000000,
+                                "updated_at": 1700000000000_u64,
+                                "synced_at": "2026-12-01T00:00:00.000Z"
+                            }])
+                            .to_string(),
+                        )
+                    } else if method == "GET" && path.starts_with("/rest/v1/profile_settings") {
+                        (
+                            200,
+                            json!([{
+                                "profile_id": "prof-1",
+                                "data": { "settings": { "seekStep": 44 }, "keybinds": {}, "prefs": {} },
+                                "updated_at": 9000
+                            }])
+                            .to_string(),
+                        )
+                    } else if method == "GET"
+                        && (path.starts_with("/rest/v1/progress")
+                            || path.starts_with("/rest/v1/anime_links")
+                            || path.starts_with("/rest/v1/playlists"))
+                    {
+                        (200, "[]".into())
+                    } else if method == "POST" && path.starts_with("/rest/v1/rpc/polar_every_episode") {
+                        (404, json!({ "code": "PGRST202", "message": "missing" }).to_string())
+                    } else {
+                        (200, "[]".into())
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let core = AppCore::open(paths, ArcSecretStore::new(secrets), Arc::new(NoopEventSink)).unwrap();
+        assert!(core.configure_account(&base, "PUB_KEY"));
+        core.account
+            .replace_session_and_bump(Some(AuthSession {
+                access_token: "JWT".into(),
+                refresh_token: "RT".into(),
+                expires_at: (now() / 1000) + 3600,
+                user: polar_account::AccountUser {
+                    id: "u-1".into(),
+                    email: "alice@example.com".into(),
+                    new_email: None,
+                },
+            }))
+            .unwrap();
+        {
+            let mut cache = core.account.cache.locked();
+            cache.profiles = vec![
+                Profile { id: "prof-1".into(), name: "Alice".into(), avatar: "aurora".into(), position: 0, lock: None },
+                Profile { id: "prof-2".into(), name: "Bob".into(), avatar: "amber".into(), position: 1, lock: None },
+            ];
+        }
+        core.account_select_profile("prof-1", false).await.unwrap();
+
+        let core_sync = core.clone();
+        let sync_task = tokio::spawn(async move { core_sync.account_sync_now().await });
+        pull_started.notified().await;
+
+        let core_switch = core.clone();
+        let switch_task = tokio::spawn(async move { core_switch.account_select_profile("prof-2", false).await });
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        allow_pull_finish.notify_waiters();
+
+        let sync_res = sync_task.await.unwrap();
+        assert!(sync_res.is_err(), "sync must abort when profile switch bumps lifecycle_gen: {sync_res:?}");
+        switch_task.await.unwrap().unwrap();
+
+        assert_eq!(core.account_status().active_profile_id.as_deref(), Some("prof-2"));
+        assert_ne!(core.settings().seek_step, 44, "prof-1 settings must not leak onto prof-2");
+        assert!(!core.in_library("tt7777777"), "prof-1 library must not leak onto prof-2");
     }
 }

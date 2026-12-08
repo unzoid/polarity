@@ -92,24 +92,35 @@ describe("limits", () => {
     await start(32, 132, 7);
   });
 
-  test("ten code lookups per user in ten minutes, counted per user", async () => {
+  test("ten failed code lookups per user in ten minutes, counted per user; hits are blocked once capped", async () => {
     await asOwnerThenService(`delete from tv_sign_in_tries`);
-    for (let i = 0; i < 9; i++) await look(A, 999);
+    for (let i = 0; i < 9; i++) expect(await look(A, 999)).toBeNull();
+    // Hits do not consume a try before the limit is reached.
     expect(await look(A, 32)).toBe("Living room TV");
+    expect(await countOf(db, `tv_sign_in_tries where user_id = '${A}'`)).toBe(9);
+    // 10th miss reaches the cap; subsequent hits and misses are both rate-limited.
+    expect(await look(A, 999)).toBeNull();
     expect(await ref(`select tv_sign_in_look('${A}', '${h(32)}')`)).toBe("rate_limited");
     expect(await look(B, 32)).toBe("Living room TV");
     await asOwnerThenService(`update tv_sign_in_tries set at = now() - interval '11 minutes'`);
     expect(await look(A, 32)).toBe("Living room TV");
+    expect(await countOf(db, `tv_sign_in_tries where user_id = '${A}'`)).toBe(0);
+    expect(await look(A, 999)).toBeNull();
     expect(await countOf(db, `tv_sign_in_tries where user_id = '${A}'`)).toBe(1);
   });
 
-  test("answers to codes that aren't there count towards the same limit; a right answer always goes through", async () => {
+  test("answers and lookups share the ten-miss limit, and valid hits are blocked once capped", async () => {
     await asOwnerThenService(`delete from tv_sign_in_tries`);
     for (let i = 0; i < 10; i++) expect(await answer(A, 900 + i, true)).toBe(false);
     expect(await ref(`select tv_sign_in_answer('${A}', '${h(910)}', true)`)).toBe("rate_limited");
     expect(await ref(`select tv_sign_in_look('${A}', '${h(910)}')`)).toBe("rate_limited");
+    // Even a valid live code is blocked for the capped user (no state mutation).
     await start(41, 141, 10);
-    expect(await answer(A, 41, false)).toBe(true);
+    expect(await ref(`select tv_sign_in_answer('${A}', '${h(41)}', false)`)).toBe("rate_limited");
+    expect(await ref(`select tv_sign_in_look('${A}', '${h(41)}')`)).toBe("rate_limited");
+    expect(await claim(141)).toEqual({ state: "pending", user_id: null });
+    // Another uncapped user can still answer the live request.
+    expect(await answer(B, 41, false)).toBe(true);
     expect(await claim(141)).toEqual({ state: "denied", user_id: null });
   });
 
@@ -210,6 +221,7 @@ describe("hardening: advisory lock, claim lease, client IP, and MFA AAL2", () =>
         return `token-for-${userId}`;
       },
       secret: "TEST_SECRET",
+      trustedIpHeader: "x-forwarded-for",
       random: (n) => Uint8Array.from({ length: n }, () => (seed = (seed * 1103515245 + 12345) % 2 ** 31) & 0xff),
       now: Date.now,
     };
@@ -248,14 +260,35 @@ describe("hardening: advisory lock, claim lease, client IP, and MFA AAL2", () =>
     expect(blocked).toEqual({ status: 429, body: { error: "rate_limited" } });
   });
 
-  test("callerAddress prefers platform headers and falls back to rightmost x-forwarded-for", () => {
+  test("callerAddress trusts only the configured proxy header or remoteAddr fallback", () => {
     const req = (headers: Record<string, string>) => new Request("https://example.com", { headers });
-    expect(callerAddress(req({ "cf-connecting-ip": "1.1.1.1", "fly-client-ip": "2.2.2.2", "x-real-ip": "3.3.3.3", "x-forwarded-for": "4.4.4.4, 5.5.5.5" }))).toBe("1.1.1.1");
-    expect(callerAddress(req({ "fly-client-ip": "2.2.2.2", "x-real-ip": "3.3.3.3", "x-forwarded-for": "4.4.4.4, 5.5.5.5" }))).toBe("2.2.2.2");
-    expect(callerAddress(req({ "x-real-ip": "3.3.3.3", "x-forwarded-for": "4.4.4.4, 5.5.5.5" }))).toBe("3.3.3.3");
-    expect(callerAddress(req({ "x-forwarded-for": "spoofed.1, spoofed.2, 198.51.100.42" }))).toBe("198.51.100.42");
-    expect(callerAddress(req({ "x-forwarded-for": "198.51.100.42, " }))).toBe("198.51.100.42");
-    expect(callerAddress(req({}))).toBe("unknown");
+    // Without trustedIpHeader, client-supplied proxy headers are ignored in favor of remoteAddr / "unknown".
+    expect(
+      callerAddress(req({ "cf-connecting-ip": "1.1.1.1", "fly-client-ip": "2.2.2.2", "x-real-ip": "3.3.3.3", "x-forwarded-for": "4.4.4.4, 5.5.5.5" })),
+    ).toBe("unknown");
+    expect(
+      callerAddress(req({ "cf-connecting-ip": "1.1.1.1", "x-forwarded-for": "4.4.4.4" }), { remoteAddr: "198.51.100.9" }),
+    ).toBe("198.51.100.9");
+    // With a configured single-IP header, only that header is trusted (forged sibling headers are ignored).
+    expect(
+      callerAddress(req({ "cf-connecting-ip": "1.1.1.1", "x-real-ip": "3.3.3.3" }), { trustedIpHeader: "x-real-ip", remoteAddr: "198.51.100.9" }),
+    ).toBe("3.3.3.3");
+    expect(
+      callerAddress(req({ "cf-connecting-ip": "1.1.1.1" }), { trustedIpHeader: "CF-Connecting-IP" }),
+    ).toBe("1.1.1.1");
+    expect(
+      callerAddress(req({ "cf-connecting-ip": "1.1.1.1" }), { trustedIpHeader: "x-real-ip", remoteAddr: "198.51.100.9" }),
+    ).toBe("198.51.100.9");
+    // With trustedIpHeader="x-forwarded-for", use rightmost non-empty entry.
+    expect(
+      callerAddress(req({ "cf-connecting-ip": "1.1.1.1", "x-forwarded-for": "spoofed.1, spoofed.2, 198.51.100.42" }), {
+        trustedIpHeader: "x-forwarded-for",
+      }),
+    ).toBe("198.51.100.42");
+    expect(
+      callerAddress(req({ "x-forwarded-for": "198.51.100.42, " }), { trustedIpHeader: "x-forwarded-for" }),
+    ).toBe("198.51.100.42");
+    expect(callerAddress(req({}), { trustedIpHeader: "x-forwarded-for" })).toBe("unknown");
   });
 
   test("hasRequiredAal requires aal2 for accounts with verified MFA factors", () => {

@@ -3,12 +3,13 @@ import { useEffect, useMemo, useState } from "react";
 import { Avatar } from "../../components/Avatar";
 import { FriendsSettings } from "../../components/friends/FriendsSettings";
 import { Edit, Lock, Trash, Tv } from "../../components/icons";
+import { guardAccountManage } from "../../components/profileLock/ManageGate";
 import { AccountSecurityCard } from "../../components/settings/AccountSecurity";
 import { CopySetup } from "../../components/settings/CopySetup";
 import { useSecretsPlain } from "../../components/settings/KeyWarning";
 import { LetterboxdImport } from "../../components/settings/LetterboxdImport";
 import { PolarityExport } from "../../components/settings/PolarityExport";
-import { ActionRow, Card, ExpandRow, FormRow, LinkRow, RowText, useExpanded, type Expandable } from "../../components/settings/rows";
+import { ActionRow, Card, ExpandRow, FormRow, LinkRow, RowText, type Expandable } from "../../components/settings/rows";
 import { deviceStoreText, takeWhereStored, useSecretsNote } from "../../components/settings/secretsNote";
 import { SettingRow } from "../../components/settings/SettingRow";
 import { StremioImport } from "../../components/settings/StremioImport";
@@ -22,10 +23,16 @@ import { api } from "../../lib/api";
 import { errorMessage } from "../../lib/errors";
 import { keys, useAddons, useSettings } from "../../lib/net";
 import { os } from "../../lib/platform";
+import { useSettingsOverlay } from "../../lib/settings";
 
 export function AccountPage() {
   const account = useAccount();
-  const expand = useExpanded(() => (takeWhereStored() ? "secrets" : null));
+  const overlay = useSettingsOverlay();
+  const [openRow, setOpenRow] = useState<string | null>(() => (takeWhereStored() || (overlay.open && overlay.settingId === "secrets") ? "secrets" : null));
+  const expand = (id: string): Expandable => ({ open: openRow === id, onToggle: () => setOpenRow((o) => (o === id ? null : id)) });
+  useEffect(() => {
+    if (takeWhereStored() || (overlay.open && overlay.settingId === "secrets")) setOpenRow("secrets");
+  }, [overlay]);
   const settingsProblem = useSettingsSyncProblem(account.profile?.id);
 
   if (account.status === "guest") {
@@ -110,6 +117,7 @@ function ExposedNotice({ profileId, onPassphrase }: { profileId: string; onPassp
 }
 
 function SecretsRow({ profileId, ...props }: Expandable & { profileId: string }) {
+  const account = useAccount();
   const note = useSecretsNote();
   const { data: place } = useQuery({ queryKey: keys.secretsPlace, queryFn: api.secretsPlace, staleTime: Infinity });
   const [phrase, setPhrase] = useState("");
@@ -122,6 +130,7 @@ function SecretsRow({ profileId, ...props }: Expandable & { profileId: string })
   useEffect(() => { if (state !== "locked") setTried(false); }, [state]);
   useEffect(() => { if (props.open) document.querySelector('[data-setting="secrets"]')?.scrollIntoView({ block: "nearest" }); }, [props.open]);
   const change = async (fn: () => void) => {
+    if (!(await guardAccountManage(account))) return;
     fn(); setPhrase(""); setConfirming(false); setSyncError(null); setBusy(true);
     try {
       await sync.flush();
@@ -190,8 +199,17 @@ function TvSignInRow(props: Expandable) {
   const [done, setDone] = useState<string | null>(null);
   const look = useMutation({ mutationFn: async (typed: string) => ({ code: typed, device: await account.tvSignIn.look(typed) }), onSuccess: (found) => (setAsking(found), setDone(null)) });
   const answer = useMutation({
-    mutationFn: async (approve: boolean) => { if (asking) await account.tvSignIn.answer(asking.code, approve); return approve; },
-    onSuccess: (approve) => { setDone(approve ? `${asking?.device} is signing in. Pick a profile there.` : "Denied. That device stays signed out."); setAsking(null); setCode(""); },
+    mutationFn: async (approve: boolean) => {
+      if (approve && !(await guardAccountManage(account))) return null;
+      if (asking) await account.tvSignIn.answer(asking.code, approve);
+      return approve;
+    },
+    onSuccess: (approve) => {
+      if (approve === null) return;
+      setDone(approve ? `${asking?.device} is signing in. Pick a profile there.` : "Denied. That device stays signed out.");
+      setAsking(null);
+      setCode("");
+    },
   });
   useLinkedTvCode((linked) => { if (!props.open) props.onToggle(); setAsking(null); setDone(null); setCode(formatTvCode(linked)); look.mutate(linked); });
   const typedWrong = code.replace(/[^A-Za-z0-9]/g, "").length >= 8 && !isTvCode(code);
@@ -220,7 +238,12 @@ function TvSignInRow(props: Expandable) {
 function DeleteAccountRow(props: Expandable) {
   const account = useAccount();
   const [typed, setTyped] = useState("");
-  const remove = useMutation({ mutationFn: () => account.deleteAccount() });
+  const remove = useMutation({
+    mutationFn: async () => {
+      if (!(await guardAccountManage(account))) return;
+      await account.deleteAccount();
+    },
+  });
   return (
     <ExpandRow icon={Trash} title="Delete account" caption="Removes all profiles and synced data" {...props}>
       <p className="settings-expand-text">This can't be undone. Type <strong>delete</strong> to confirm.</p>

@@ -16,6 +16,7 @@ function DropdownInner<T extends string>({
   onChange,
   label,
   size = "default",
+  disabled,
   className = "select-trigger",
   children,
 }: {
@@ -24,6 +25,7 @@ function DropdownInner<T extends string>({
   onChange: (v: T) => void;
   label: string;
   size?: "default" | "large";
+  disabled?: boolean;
   className?: string;
   /** Drawn inside the trigger in place of the value and chevron; the menu then opens at the trigger's end at its own width. */
   children?: ReactNode;
@@ -32,8 +34,8 @@ function DropdownInner<T extends string>({
   const chevron = t3 ? <LucideChevronDown size={14} aria-hidden /> : <ChevronDown size={size === "large" ? 20 : 15} strokeWidth={2.25} />;
   const handleValueChange = useCallback((v: T | null) => v != null && onChange(v), [onChange]);
   return (
-    <Select.Root value={value} onValueChange={handleValueChange} items={options}>
-      <Select.Trigger className={className} data-size={size} data-look={t3 ? "t3" : undefined} aria-label={label}>
+    <Select.Root value={value} onValueChange={handleValueChange} items={options} disabled={disabled}>
+      <Select.Trigger className={className} data-size={size} data-look={t3 ? "t3" : undefined} aria-label={label} disabled={disabled}>
         {children ?? (
           <>
             <Select.Value className="select-value" />

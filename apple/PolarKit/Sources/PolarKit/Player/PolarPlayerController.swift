@@ -43,7 +43,14 @@ private final class MpvDelegateProxy: NSObject, PolarMpvEngineDelegate, @uncheck
         let target = owner
         lock.unlock()
         guard let target else { return }
-        Task { @MainActor in block(target) }
+        // `PolarMpvEngine` dispatches delegate callbacks onto `dispatch_get_main_queue()`.
+        // Delivering inline on MainActor avoids an extra async hop that could interleave across
+        // synchronous `loadURL` / `stop` generation changes.
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { block(target) }
+        } else {
+            Task { @MainActor in block(target) }
+        }
     }
 
     func mpvEngine(_ engine: PolarMpvEngine, didUpdatePosition position: Double) {
@@ -107,7 +114,11 @@ private final class PiPDelegateProxy: NSObject, AVPictureInPictureControllerDele
         let target = owner
         lock.unlock()
         guard let target else { return }
-        Task { @MainActor in block(target) }
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { block(target) }
+        } else {
+            Task { @MainActor in block(target) }
+        }
     }
 
     func pictureInPictureControllerDidStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
@@ -130,6 +141,102 @@ private final class PiPDelegateProxy: NSObject, AVPictureInPictureControllerDele
         restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void
     ) {
         completionHandler(true)
+    }
+}
+
+/// Bridges non-Sendable AVPlayer teardown objects to main-thread cleanup on `deinit`.
+private struct ControllerAVTeardownBox: @unchecked Sendable {
+    let player: AVPlayer?
+    let timeObserver: Any?
+    let endObserver: NSObjectProtocol?
+    let failObserver: NSObjectProtocol?
+    let statusObservation: NSKeyValueObservation?
+    let pipController: AVPictureInPictureController?
+}
+
+/// Thread-safe teardown box so `PolarPlayerController.deinit` cancels background tasks and cleans up
+/// `AVPlayer` observers/PiP even if a controller is released without calling `close()`.
+private final class ControllerTeardownState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var tasks: [String: Task<Void, Never>] = [:]
+    private var avPlayer: AVPlayer?
+    private var avTimeObserver: Any?
+    private var avEndObserver: NSObjectProtocol?
+    private var avFailObserver: NSObjectProtocol?
+    private var avStatusObservation: NSKeyValueObservation?
+    private var pipController: AVPictureInPictureController?
+
+    func setTask(_ key: String, _ task: Task<Void, Never>?) {
+        lock.lock()
+        let previous = tasks[key]
+        tasks[key] = task
+        lock.unlock()
+        previous?.cancel()
+    }
+
+    func setAVResources(
+        player: AVPlayer?,
+        timeObserver: Any?,
+        endObserver: NSObjectProtocol?,
+        failObserver: NSObjectProtocol?,
+        statusObservation: NSKeyValueObservation?,
+        pipController: AVPictureInPictureController?
+    ) {
+        lock.lock()
+        self.avPlayer = player
+        self.avTimeObserver = timeObserver
+        self.avEndObserver = endObserver
+        self.avFailObserver = failObserver
+        self.avStatusObservation = statusObservation
+        self.pipController = pipController
+        lock.unlock()
+    }
+
+    func teardownFromDeinit() {
+        lock.lock()
+        let running = Array(tasks.values)
+        tasks.removeAll()
+        let box = ControllerAVTeardownBox(
+            player: avPlayer,
+            timeObserver: avTimeObserver,
+            endObserver: avEndObserver,
+            failObserver: avFailObserver,
+            statusObservation: avStatusObservation,
+            pipController: pipController
+        )
+        avPlayer = nil
+        avTimeObserver = nil
+        avEndObserver = nil
+        avFailObserver = nil
+        avStatusObservation = nil
+        pipController = nil
+        lock.unlock()
+
+        for task in running {
+            task.cancel()
+        }
+        box.statusObservation?.invalidate()
+        if let end = box.endObserver {
+            NotificationCenter.default.removeObserver(end)
+        }
+        if let fail = box.failObserver {
+            NotificationCenter.default.removeObserver(fail)
+        }
+        guard box.player != nil || box.timeObserver != nil || box.pipController != nil else { return }
+        let finishOnMain: @MainActor @Sendable () -> Void = {
+            if let obs = box.timeObserver, let player = box.player {
+                player.removeTimeObserver(obs)
+            }
+            box.player?.pause()
+            box.pipController?.delegate = nil
+        }
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { finishOnMain() }
+        } else {
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { finishOnMain() }
+            }
+        }
     }
 }
 
@@ -187,6 +294,9 @@ public final class PolarPlayerController {
     private var autoSkipped: Set<Double> = []
     /// The tracks were chosen by language for this file (once, so the user's own picks stand).
     private var tracksChosen = false
+    /// Intended spoken audio language after async track selection so foreign-only external subtitle
+    /// selection doesn't read stale pre-switch `tracks`.
+    private var intendedAudioLanguage: String?
     /// Prevents Up Next from restarting after the viewer explicitly pressed Cancel.
     private var upNextDismissed = false
     /// Active hold-to-2x temporary override speed (does not overwrite user's saved `speed`).
@@ -216,16 +326,35 @@ public final class PolarPlayerController {
 
     private weak var client: PolarClient?
     private let mediaSession = PolarPlayerMediaSession()
-    private var saveTask: Task<Void, Never>?
-    private var upNextTask: Task<Void, Never>?
-    private var loadTask: Task<Void, Never>?
-    private var hydrationTask: Task<Void, Never>?
-    private var startupWatchdogTask: Task<Void, Never>?
-    private var previewTask: Task<Void, Never>?
+    private let teardownState = ControllerTeardownState()
+    private var saveTask: Task<Void, Never>? {
+        didSet { teardownState.setTask("save", saveTask) }
+    }
+    private var upNextTask: Task<Void, Never>? {
+        didSet { teardownState.setTask("upNext", upNextTask) }
+    }
+    private var loadTask: Task<Void, Never>? {
+        didSet { teardownState.setTask("load", loadTask) }
+    }
+    private var hydrationTask: Task<Void, Never>? {
+        didSet { teardownState.setTask("hydration", hydrationTask) }
+    }
+    private var startupWatchdogTask: Task<Void, Never>? {
+        didSet { teardownState.setTask("watchdog", startupWatchdogTask) }
+    }
+    private var previewTask: Task<Void, Never>? {
+        didSet { teardownState.setTask("preview", previewTask) }
+    }
     private var previewFetchedVideoId: String?
-    private var avTrackLoadTask: Task<Void, Never>?
-    private var autoSkipNoticeTask: Task<Void, Never>?
-    private var sleepTask: Task<Void, Never>?
+    private var avTrackLoadTask: Task<Void, Never>? {
+        didSet { teardownState.setTask("avTracks", avTrackLoadTask) }
+    }
+    private var autoSkipNoticeTask: Task<Void, Never>? {
+        didSet { teardownState.setTask("autoSkip", autoSkipNoticeTask) }
+    }
+    private var sleepTask: Task<Void, Never>? {
+        didSet { teardownState.setTask("sleep", sleepTask) }
+    }
     private var sleepDeadline: Date?
     private var sleepOriginalVolume: Double?
     private var closed = false
@@ -276,6 +405,39 @@ public final class PolarPlayerController {
         wireMediaSession()
     }
 
+    deinit {
+        teardownState.teardownFromDeinit()
+    }
+
+    private func syncAVTeardownState() {
+        teardownState.setAVResources(
+            player: avPlayer,
+            timeObserver: avTimeObserver,
+            endObserver: avEndObserver,
+            failObserver: avFailObserver,
+            statusObservation: avStatusObservation,
+            pipController: pipController
+        )
+    }
+
+    /// Safely converts a finite `Double` to `Int` without trapping on `NaN`, `Infinity`, or overflow.
+    private static func safeInt(_ value: Double) -> Int? {
+        guard value.isFinite else { return nil }
+        let rounded = value.rounded()
+        let limit = 9_007_199_254_740_992.0 // 2^53, exact IEEE-754 integer bound
+        guard rounded >= -limit, rounded <= limit else { return nil }
+        return Int(rounded)
+    }
+
+    /// Safely converts a finite non-negative `Double` to `UInt64` without trapping.
+    private static func safeUInt64(_ value: Double) -> UInt64? {
+        guard value.isFinite, value >= 0 else { return nil }
+        let rounded = value.rounded()
+        let limit = 9_007_199_254_740_992.0 // 2^53
+        guard rounded <= limit else { return nil }
+        return UInt64(rounded)
+    }
+
     /// Opens `request`. `fresh` is a new title or episode (resume preferences and the start speed apply); a
     /// switch to another source of the same video passes false and keeps its place exactly.
     public func start(request: PlaybackSessionRequest, client: PolarClient?, fresh: Bool = true) {
@@ -286,6 +448,7 @@ public final class PolarPlayerController {
         }()
         autoSkipped = []
         tracksChosen = false
+        intendedAudioLanguage = nil
         upNextDismissed = false
         temporarySpeed = nil
         seekTarget = nil
@@ -350,6 +513,9 @@ public final class PolarPlayerController {
     private func beginCandidateAttempt(source: Source, baseRequest: PlaybackSessionRequest, startAt: Double) {
         loadGeneration &+= 1
         activeEngineGeneration = 0
+        // Stop any active playback immediately so old audio/video never plays behind probing/errors.
+        mpvEngine?.stop()
+        teardownAVPlayer()
         let gen = loadGeneration
         loadTask?.cancel()
         startupWatchdogTask?.cancel()
@@ -369,6 +535,7 @@ public final class PolarPlayerController {
         self.tracks = []
         self.chapters = []
         self.tracksChosen = false
+        self.intendedAudioLanguage = nil
 
         let isLocalFile = source.url.hasPrefix("file://") || source.url.hasPrefix("/")
         self.isCurrentSourceLocal = isLocalFile
@@ -561,11 +728,13 @@ public final class PolarPlayerController {
     }
 
     public func seek(by seconds: Double) {
+        guard seconds.isFinite else { return }
         let target = max(0, duration > 0 ? min(duration, position + seconds) : position + seconds)
         seek(to: target)
     }
 
     public func seek(to seconds: Double) {
+        guard seconds.isFinite else { return }
         let clamped = max(0, duration > 0 ? min(duration, seconds) : seconds)
         if ended, duration > 0, clamped < duration - 0.5 {
             ended = false
@@ -591,6 +760,7 @@ public final class PolarPlayerController {
 
     /// Lightweight keyframe seek for live video frame previewing during horizontal thumb-swipe scrubbing.
     public func seekPreview(to seconds: Double) {
+        guard seconds.isFinite else { return }
         let clamped = max(0, duration > 0 ? min(duration, seconds) : seconds)
         seekTarget = clamped
         seekIssuedAt = ContinuousClock.now
@@ -612,6 +782,7 @@ public final class PolarPlayerController {
     }
 
     public func setSpeed(_ newSpeed: Double) {
+        guard newSpeed.isFinite else { return }
         let clamped = min(max(newSpeed, 0.25), 3.0)
         speed = clamped
         applyPlaybackRate(effectiveSpeed)
@@ -620,6 +791,7 @@ public final class PolarPlayerController {
 
     /// Temporarily overrides playback rate (e.g. hold-to-2x) without changing the viewer's base speed.
     public func setTemporarySpeed(_ override: Double?) {
+        if let override, !override.isFinite { return }
         temporarySpeed = override.map { min(max($0, 0.25), 3.0) }
         applyPlaybackRate(effectiveSpeed)
         updateNowPlaying()
@@ -634,6 +806,7 @@ public final class PolarPlayerController {
     }
 
     public func setVolume(_ newVolume: Double) {
+        guard newVolume.isFinite else { return }
         let clamped = min(max(newVolume, 0), 150)
         volume = clamped
         if sleepOriginalVolume != nil {
@@ -651,6 +824,7 @@ public final class PolarPlayerController {
     }
 
     public func selectAudioTrack(_ track: PlaybackTrack?) {
+        intendedAudioLanguage = PlayerPreferences.base(track?.lang)
         if let mpvEngine {
             mpvEngine.selectAudioTrack(track?.id ?? 0)
         } else if let item = avPlayer?.currentItem {
@@ -826,7 +1000,9 @@ public final class PolarPlayerController {
             sleepTimerRemainingSeconds = nil
         case .endOfEpisode:
             sleepDeadline = nil
-            sleepTimerRemainingSeconds = duration > position ? Int((duration - position) / max(effectiveSpeed, 0.25)) : nil
+            sleepTimerRemainingSeconds = (duration.isFinite && position.isFinite && duration > position)
+                ? Self.safeInt((duration - position) / max(effectiveSpeed, 0.25))
+                : nil
             startSleepMonitor()
         default:
             if let secs = choice.durationSeconds {
@@ -873,8 +1049,8 @@ public final class PolarPlayerController {
                 } else {
                     remaining = nil
                 }
-                guard let rem = remaining else { continue }
-                self.sleepTimerRemainingSeconds = Int(ceil(rem))
+                guard let rem = remaining, rem.isFinite else { continue }
+                self.sleepTimerRemainingSeconds = Self.safeInt(ceil(rem))
 
                 // Smooth audio fade-out over the final 30 seconds.
                 if rem <= 30, rem > 0 {
@@ -925,10 +1101,11 @@ public final class PolarPlayerController {
                 return s
             }
             func dbl(_ name: String) -> Double? {
-                str(name).flatMap(Double.init)
+                guard let v = str(name).flatMap(Double.init), v.isFinite else { return nil }
+                return v
             }
             func intVal(_ name: String) -> Int? {
-                dbl(name).map { Int($0.rounded()) }
+                dbl(name).flatMap(Self.safeInt)
             }
 
             let w = intVal("video-params/w")
@@ -960,11 +1137,11 @@ public final class PolarPlayerController {
                 pixelFormat: str("video-params/pixelformat"),
                 colorSpace: colorSpace,
                 hwdec: str("hwdec-current") ?? (tune.hwdec ? "videotoolbox-copy" : "software"),
-                videoBitrateKbps: dbl("video-bitrate").map { Int(($0 / 1000.0).rounded()) },
+                videoBitrateKbps: dbl("video-bitrate").flatMap { Self.safeInt($0 / 1000.0) },
                 audioCodec: str("audio-codec-name"),
                 audioChannels: chText,
                 audioSampleRateHz: intVal("audio-params/samplerate"),
-                audioBitrateKbps: dbl("audio-bitrate").map { Int(($0 / 1000.0).rounded()) },
+                audioBitrateKbps: dbl("audio-bitrate").flatMap { Self.safeInt($0 / 1000.0) },
                 cacheSeconds: dbl("demuxer-cache-duration") ?? max(0, bufferedPosition - position),
                 droppedFrames: intVal("frame-drop-count") ?? 0,
                 decoderDroppedFrames: intVal("decoder-frame-drop-count") ?? 0,
@@ -975,9 +1152,19 @@ public final class PolarPlayerController {
         } else {
             let item = avPlayer?.currentItem
             let size = item?.presentationSize ?? .zero
-            let res = (size.width > 0 && size.height > 0) ? "\(Int(size.width))×\(Int(size.height))" : nil
+            let res: String? = {
+                guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0,
+                      let w = Self.safeInt(Double(size.width)),
+                      let h = Self.safeInt(Double(size.height))
+                else { return nil }
+                return "\(w)×\(h)"
+            }()
             let event = item?.accessLog()?.events.last
-            let kbps = event.flatMap { $0.indicatedBitrate > 0 ? Int(($0.indicatedBitrate / 1000.0).rounded()) : nil }
+            let kbps = event.flatMap {
+                $0.indicatedBitrate.isFinite && $0.indicatedBitrate > 0
+                    ? Self.safeInt($0.indicatedBitrate / 1000.0)
+                    : nil
+            }
             return PlayerStatsSnapshot(
                 engine: .avPlayer,
                 container: "AVFoundation",
@@ -1027,7 +1214,15 @@ public final class PolarPlayerController {
     }
 
     public func saveProgressNow() {
-        guard let client, let req = activeRequest, duration > 30, position > 5 else { return }
+        guard let client,
+              let req = activeRequest,
+              !req.card.id.hasPrefix("local:"),
+              !req.videoId.hasPrefix("local:"),
+              duration.isFinite,
+              position.isFinite,
+              duration > 30,
+              position > 5
+        else { return }
         let entry = Resume(
             metaId: req.card.id,
             videoId: req.videoId,
@@ -1097,6 +1292,7 @@ public final class PolarPlayerController {
             #endif
             pipController = pip
             isPiPSupported = true
+            syncAVTeardownState()
         } else {
             isPiPSupported = false
         }
@@ -1224,6 +1420,7 @@ public final class PolarPlayerController {
                 self.handleEngineFailure(err ?? "Playback stopped due to a network or decoding error")
             }
         }
+        syncAVTeardownState()
     }
 
     private func scheduleAVTrackLoad(for item: AVPlayerItem, generation: UInt64) {
@@ -1367,6 +1564,7 @@ public final class PolarPlayerController {
         pipController?.delegate = nil
         pipController = nil
         isPiPActive = false
+        syncAVTeardownState()
     }
 
     private func wireMediaSession() {
@@ -1416,13 +1614,15 @@ public final class PolarPlayerController {
         guard preferences.seekPreviews,
               let client,
               let req = activeRequest,
+              duration.isFinite,
               duration > 30,
+              let durationMs = Self.safeUInt64(duration * 1000.0),
+              durationMs > 0,
               previewFetchedVideoId != req.videoId,
               !req.source.url.hasPrefix("file://"),
               !req.source.url.hasPrefix("/")
         else { return }
         previewFetchedVideoId = req.videoId
-        let durationMs = UInt64((duration * 1000.0).rounded())
         previewTask?.cancel()
         previewTask = Task { [weak self] in
             guard let track = (try? await client.seekPreviews(videoId: req.videoId, durationMs: durationMs)) ?? nil,
@@ -1512,7 +1712,7 @@ public final class PolarPlayerController {
     }
 
     fileprivate func handlePosition(_ value: Double) {
-        guard isAcceptingEngineEvents else { return }
+        guard isAcceptingEngineEvents, value.isFinite, value >= 0 else { return }
         if let target = seekTarget, let issued = seekIssuedAt {
             if abs(value - target) > seekLandingTolerance && (ContinuousClock.now - issued) < seekStaleWindow {
                 return
@@ -1525,7 +1725,7 @@ public final class PolarPlayerController {
     }
 
     fileprivate func handleDuration(_ value: Double) {
-        guard isAcceptingEngineEvents else { return }
+        guard isAcceptingEngineEvents, value.isFinite, value >= 0 else { return }
         if isSuspectedPlaceholderClip(duration: value) {
             if failoverFromCurrentSource(reason: "This source returned a placeholder error clip.") {
                 return
@@ -1604,6 +1804,7 @@ public final class PolarPlayerController {
         let playingAudio = audio.first { PlayerPreferences.base($0.lang) == p.audioLanguage && !p.audioLanguage.isEmpty }
             ?? audio.first(where: \.selected) ?? audio.first
         let audioLang = PlayerPreferences.base(playingAudio?.lang)
+        intendedAudioLanguage = audioLang
 
         let subs = tracks.filter { $0.kind == "sub" }
         let wantSubs = !p.subtitleLanguage.isEmpty && !(p.subtitlesForeignOnly && audioLang == p.subtitleLanguage)
@@ -1613,17 +1814,19 @@ public final class PolarPlayerController {
             mpvEngine.selectSubtitleTrack(match.id)
         } else {
             mpvEngine.selectSubtitleTrack(0)
-            chooseExternalSubtitleIfNeeded()
+            chooseExternalSubtitleIfNeeded(audioLang: audioLang)
         }
     }
 
     /// No embedded subtitle in the wanted language: one from an add-on, when one has it.
-    private func chooseExternalSubtitleIfNeeded() {
+    private func chooseExternalSubtitleIfNeeded(audioLang overrideAudioLang: String? = nil) {
         let p = preferences
         guard tracksChosen, !p.subtitleLanguage.isEmpty, let mpvEngine else { return }
         let subs = tracks.filter { $0.kind == "sub" }
         if subs.contains(where: { PlayerPreferences.base($0.lang) == p.subtitleLanguage }) { return }
-        let audioLang = PlayerPreferences.base(tracks.first { $0.kind == "audio" && $0.selected }?.lang)
+        let audioLang = overrideAudioLang
+            ?? intendedAudioLanguage
+            ?? PlayerPreferences.base(tracks.first { $0.kind == "audio" && $0.selected }?.lang)
         if p.subtitlesForeignOnly && audioLang == p.subtitleLanguage { return }
         if let ext = externalSubtitles.first(where: { PlayerPreferences.base($0.lang) == p.subtitleLanguage }) {
             selectedExternalSubtitleURL = ext.url
@@ -1735,6 +1938,10 @@ public final class PolarPlayerController {
         if let bad = activeSource {
             SourceReliabilityTracker.shared.recordFailure(source: bad)
         }
+        // Terminal failure: stop any playing engine cleanly so stale media never keeps playing behind errors.
+        activeEngineGeneration = 0
+        mpvEngine?.stop()
+        teardownAVPlayer()
         failoverStatus = nil
         errorMessage = message
         buffering = false

@@ -2044,52 +2044,11 @@ impl PolarClient {
     }
 }
 
-/// Strictly redacts filesystem paths, emails, URL credentials/tokens, and private LAN IPs
-/// from diagnostics text before it crosses to UI / clipboard / share sheets (AGENTS.md rule 10).
+/// Strictly redacts filesystem paths (including space-containing paths), emails, URLs (including
+/// path-embedded add-on tokens and URL-wrapped private/link-local/IPv6 addresses), and bare
+/// non-public IPv4/IPv6 literals before text crosses to UI / clipboard / share sheets.
 pub(crate) fn redact_diagnostics_text(input: &str, extra_paths: &[String]) -> String {
-    let out = extra_paths
-        .iter()
-        .filter(|p| !p.is_empty())
-        .fold(input.to_owned(), |acc, p| acc.replace(p.as_str(), "[redacted-path]"));
-    out.lines().map(|l| l.split(' ').map(redact_token).collect::<Vec<_>>().join(" ")).collect::<Vec<_>>().join("\n")
-}
-
-fn redact_token(token: &str) -> String {
-    let trimmed = token.trim_matches(|c: char| matches!(c, '(' | ')' | '[' | ']' | '{' | '}' | '"' | '\'' | ',' | ';'));
-    if looks_like_filesystem_path(trimmed)
-        || looks_like_email(trimmed)
-        || looks_like_sensitive_url(trimmed)
-        || looks_like_private_ip(trimmed)
-    {
-        return token.replace(trimmed, "[redacted]");
-    }
-    token.to_owned()
-}
-
-fn looks_like_filesystem_path(s: &str) -> bool {
-    const PREFIXES: &[&str] =
-        &["/Users/", "/var/", "/private/", "/tmp/", "/Applications/", "/Library/", "/home/", "file://", "C:\\", "c:\\"];
-    PREFIXES.iter().any(|p| s.starts_with(p))
-}
-
-fn looks_like_email(s: &str) -> bool {
-    s.split_once('@').is_some_and(|(local, domain)| {
-        !local.is_empty() && !local.contains("://") && domain.contains('.') && domain.len() >= 3
-    })
-}
-
-fn looks_like_sensitive_url(s: &str) -> bool {
-    let lower = s.to_ascii_lowercase();
-    let Some((_, rest)) = lower.split_once("://") else { return false };
-    if !["http://", "https://", "stremio://"].iter().any(|p| lower.starts_with(p)) {
-        return false;
-    }
-    rest.split('/').next().unwrap_or("").contains('@')
-        || ["token=", "api_key=", "apikey=", "key=", "secret=", "manifest.json"].iter().any(|k| lower.contains(k))
-}
-
-fn looks_like_private_ip(s: &str) -> bool {
-    s.split(':').next().unwrap_or(s).parse::<std::net::Ipv4Addr>().is_ok_and(|ip| ip.is_private())
+    polar_library::logfile::redact_diagnostics_text(input, extra_paths)
 }
 
 fn map_anime_item(a: AnimeItem) -> AnimeCard {

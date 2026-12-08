@@ -27,7 +27,7 @@ const FAMILY_PUSH = { type: "spring" as const, stiffness: 560, damping: 44, mass
 const FAMILY_ENTER = { duration: 0.26, ease: [0.22, 1, 0.36, 1] as const };
 
 export function PhoneFamilySettings({ embedded = false, onExit, onHead }: { embedded?: boolean; onExit?: () => void; onHead?: (head: SettingsHead) => void }) {
-  const { open, page: requested, embedded: openedEmbedded } = useSettingsOverlay();
+  const { open, page: requested, embedded: openedEmbedded, settingId } = useSettingsOverlay();
   const visible = embedded ? true : open && !openedEmbedded;
   const prefs = usePrefs();
   const { data: settingsData } = useSettings();
@@ -55,6 +55,7 @@ export function PhoneFamilySettings({ embedded = false, onExit, onHead }: { embe
   const s = useSettingsShell({
     visible,
     requested,
+    requestedSettingId: settingId,
     transform,
     onReset: (asked) => { setView(asked ? "page" : "list"); setSearchOpen(false); setResetTrayOpen(false); setAnimating(false); },
   });

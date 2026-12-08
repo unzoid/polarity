@@ -7,17 +7,17 @@ pub type Stream = tokio::net::UnixStream;
 
 /// Where this app instance's mpv in `role` listens: `mpv` the player,
 /// `probe-N` autocrop's pre-roll probes.
-pub fn endpoint(role: &str) -> String {
+pub fn endpoint(role: &str) -> std::io::Result<String> {
     #[cfg(windows)]
     {
-        format!(r"\\.\pipe\polar-{role}-{}", std::process::id())
+        Ok(format!(r"\\.\pipe\polar-{role}-{}", std::process::id()))
     }
     #[cfg(unix)]
     {
-        let path = super::scratch_dir().join(format!("polar-{role}-{}.sock", std::process::id()));
-        // A socket left by an earlier run with this pid would refuse mpv's bind.
+        let path = super::runtime_dir()?.join(format!("{role}.sock"));
+        // Remove any stale socket left inside our own private directory.
         let _ = std::fs::remove_file(&path);
-        path.to_string_lossy().into_owned()
+        Ok(path.to_string_lossy().into_owned())
     }
 }
 
@@ -41,6 +41,17 @@ impl Drop for EndpointGuard {
     }
 }
 
+#[cfg(unix)]
+fn verify_peer_uid(stream: &tokio::net::UnixStream) -> std::io::Result<()> {
+    let cred = stream.peer_cred()?;
+    // SAFETY: `geteuid` is always safe and cannot fail.
+    let expected = unsafe { libc::geteuid() };
+    if cred.uid() != expected {
+        return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "mpv IPC peer UID mismatch"));
+    }
+    Ok(())
+}
+
 pub async fn connect(endpoint: &str) -> std::io::Result<Stream> {
     #[cfg(windows)]
     {
@@ -48,7 +59,151 @@ pub async fn connect(endpoint: &str) -> std::io::Result<Stream> {
     }
     #[cfg(unix)]
     {
-        tokio::net::UnixStream::connect(endpoint).await
+        let stream = tokio::net::UnixStream::connect(endpoint).await?;
+        verify_peer_uid(&stream)?;
+        Ok(stream)
+    }
+}
+
+#[cfg(desktop)]
+#[derive(Debug, Clone)]
+struct IpcEvent {
+    name: String,
+    entry_id: Option<u64>,
+}
+
+/// JSON-line protocol driver for headless mpv IPC, split out so framing and event matching can be
+/// exercised in unit tests over in-memory streams without spawning an external binary.
+#[cfg(desktop)]
+struct IpcClient<R, W> {
+    reader: tokio::io::BufReader<R>,
+    writer: W,
+    next: u64,
+    events: std::collections::VecDeque<IpcEvent>,
+    raw_buf: Vec<u8>,
+}
+
+#[cfg(desktop)]
+impl<R: tokio::io::AsyncRead + Unpin, W: tokio::io::AsyncWrite + Unpin> IpcClient<R, W> {
+    fn new(reader: R, writer: W) -> Self {
+        Self {
+            reader: tokio::io::BufReader::new(reader),
+            writer,
+            next: 0,
+            events: std::collections::VecDeque::new(),
+            raw_buf: Vec::with_capacity(512),
+        }
+    }
+
+    async fn command(&mut self, command: serde_json::Value) -> Option<serde_json::Value> {
+        use tokio::io::AsyncWriteExt;
+        self.next += 1;
+        let mut line = serde_json::to_vec(&serde_json::json!({ "command": command, "request_id": self.next })).ok()?;
+        line.push(b'\n');
+        self.writer.write_all(&line).await.ok()?;
+        loop {
+            let msg = self.message().await?;
+            if msg.get("request_id").and_then(serde_json::Value::as_u64) == Some(self.next) {
+                return (msg.get("error").and_then(serde_json::Value::as_str) == Some("success"))
+                    .then(|| msg.get("data").cloned().unwrap_or(serde_json::Value::Null));
+            }
+        }
+    }
+
+    async fn wait_event(&mut self, mut pred: impl FnMut(&IpcEvent) -> bool) -> Option<IpcEvent> {
+        loop {
+            while let Some(ev) = self.events.pop_front() {
+                if pred(&ev) {
+                    return Some(ev);
+                }
+            }
+            self.message().await?;
+        }
+    }
+
+    async fn event(&mut self, names: &[&str]) -> Option<String> {
+        self.wait_event(|ev| names.contains(&ev.name.as_str())).await.map(|ev| ev.name)
+    }
+
+    fn forget(&mut self) {
+        self.events.clear();
+    }
+
+    async fn message(&mut self) -> Option<serde_json::Value> {
+        use tokio::io::AsyncBufReadExt;
+        loop {
+            self.raw_buf.clear();
+            if self.reader.read_until(b'\n', &mut self.raw_buf).await.ok()? == 0 {
+                return None;
+            }
+            let line = String::from_utf8_lossy(&self.raw_buf);
+            if let Ok(msg) = serde_json::from_str::<serde_json::Value>(&line) {
+                if let Some(e) = msg.get("event").and_then(serde_json::Value::as_str) {
+                    let entry_id = msg.get("playlist_entry_id").and_then(serde_json::Value::as_u64);
+                    self.events.push_back(IpcEvent { name: e.to_owned(), entry_id });
+                }
+                return Some(msg);
+            }
+        }
+    }
+
+    async fn load_url(&mut self, url: &str, fields: &[String]) -> bool {
+        if self.command(serde_json::json!(["set_property", "http-header-fields", fields])).await.is_none() {
+            return false;
+        }
+        self.forget();
+        let Some(data) = self.command(serde_json::json!(["loadfile", url, "replace"])).await else {
+            return false;
+        };
+        let expected_entry = data.get("playlist_entry_id").and_then(serde_json::Value::as_u64);
+        // Wait for the new file's `start-file` before accepting `end-file` so a trailing
+        // `end-file` from the previous stream or an idle `stop` is never misread as failure.
+        let Some(started) = self
+            .wait_event(|ev| {
+                ev.name == "start-file" && expected_entry.is_none_or(|id| ev.entry_id.is_none_or(|e| e == id))
+            })
+            .await
+        else {
+            return false;
+        };
+        let target_entry = expected_entry.or(started.entry_id);
+        self.wait_event(|ev| {
+            ev.name == "playback-restart"
+                || (ev.name == "end-file" && target_entry.is_none_or(|id| ev.entry_id.is_none_or(|e| e == id)))
+        })
+        .await
+        .is_some_and(|ev| ev.name == "playback-restart")
+    }
+
+    async fn seek(&mut self, to: f64, how: &str) -> Result<bool, ()> {
+        self.forget();
+        if self.command(serde_json::json!(["seek", to, how])).await.is_none() {
+            return Ok(false);
+        }
+        match self.event(&["playback-restart", "end-file"]).await.as_deref() {
+            Some("playback-restart") => Ok(true),
+            _ => Err(()),
+        }
+    }
+}
+
+/// Removes a temporary screenshot directory if `HeadlessMpv::start` returns early or is cancelled.
+#[cfg(desktop)]
+struct DirGuard(Option<std::path::PathBuf>);
+
+#[cfg(desktop)]
+impl DirGuard {
+    fn into_path(mut self) -> std::path::PathBuf {
+        self.0.take().expect("dir guard already disarmed")
+    }
+}
+
+#[cfg(desktop)]
+impl Drop for DirGuard {
+    fn drop(&mut self) {
+        if let Some(dir) = self.0.take() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 }
 
@@ -60,12 +215,8 @@ pub(super) struct HeadlessMpv {
     child: super::Process,
     _ipc: EndpointGuard,
     dir: std::path::PathBuf,
-    reader: tokio::io::BufReader<tokio::io::ReadHalf<Stream>>,
-    writer: tokio::io::WriteHalf<Stream>,
-    next: u64,
+    ipc: IpcClient<tokio::io::ReadHalf<Stream>, tokio::io::WriteHalf<Stream>>,
     shots: u64,
-    events: Vec<String>,
-    line_buf: String,
 }
 
 #[cfg(desktop)]
@@ -101,9 +252,10 @@ impl HeadlessMpv {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let bin = super::mpv_binary()?;
-        let pipe = EndpointGuard::new(endpoint(&format!("{tag}-{n}")));
-        let dir = super::shots_dir().join(format!("{tag}-{n}"));
-        std::fs::create_dir_all(&dir).ok()?;
+        let pipe = EndpointGuard::new(endpoint(&format!("{tag}-{n}")).ok()?);
+        let dir = super::shots_dir().ok()?.join(format!("{tag}-{n}"));
+        super::private_dir_builder().create(&dir).ok()?;
+        let dir_guard = DirGuard(Some(dir));
 
         let make_args = |tail: &[&str], no_curl: bool| -> Vec<String> {
             let base = [
@@ -189,84 +341,19 @@ impl HeadlessMpv {
         let (reader, writer) = tokio::io::split(client);
         let child: super::Process = Arc::new(StdMutex::new(child));
         HEADLESS_RUNNING.locked().push((n, child.clone()));
-        Some(Self {
-            n,
-            child,
-            _ipc: pipe,
-            dir,
-            reader: tokio::io::BufReader::new(reader),
-            writer,
-            next: 0,
-            shots: 0,
-            events: Vec::new(),
-            line_buf: String::with_capacity(512),
-        })
+        Some(Self { n, child, _ipc: pipe, dir: dir_guard.into_path(), ipc: IpcClient::new(reader, writer), shots: 0 })
     }
 
     pub(super) async fn command(&mut self, command: serde_json::Value) -> Option<serde_json::Value> {
-        use tokio::io::AsyncWriteExt;
-        self.next += 1;
-        let mut line = serde_json::to_vec(&serde_json::json!({ "command": command, "request_id": self.next })).ok()?;
-        line.push(b'\n');
-        self.writer.write_all(&line).await.ok()?;
-        loop {
-            let msg = self.message().await?;
-            if msg.get("request_id").and_then(serde_json::Value::as_u64) == Some(self.next) {
-                return (msg.get("error").and_then(serde_json::Value::as_str) == Some("success"))
-                    .then(|| msg.get("data").cloned().unwrap_or(serde_json::Value::Null));
-            }
-        }
-    }
-
-    pub(super) async fn event(&mut self, names: &[&str]) -> Option<String> {
-        loop {
-            if let Some(e) = self.events.iter().find(|e| names.contains(&e.as_str())) {
-                return Some(e.clone());
-            }
-            self.message().await?;
-        }
-    }
-
-    pub(super) fn forget(&mut self) {
-        self.events.clear();
-    }
-
-    async fn message(&mut self) -> Option<serde_json::Value> {
-        use tokio::io::AsyncBufReadExt;
-        loop {
-            self.line_buf.clear();
-            if self.reader.read_line(&mut self.line_buf).await.ok()? == 0 {
-                return None;
-            }
-            if let Ok(msg) = serde_json::from_str::<serde_json::Value>(&self.line_buf) {
-                if let Some(e) = msg.get("event").and_then(serde_json::Value::as_str) {
-                    self.events.push(e.to_owned());
-                }
-                return Some(msg);
-            }
-        }
+        self.ipc.command(command).await
     }
 
     pub(super) async fn load_url(&mut self, url: &str, fields: &[String]) -> bool {
-        if self.command(serde_json::json!(["set_property", "http-header-fields", fields])).await.is_none() {
-            return false;
-        }
-        self.forget();
-        if self.command(serde_json::json!(["loadfile", url, "replace"])).await.is_none() {
-            return false;
-        }
-        self.event(&["playback-restart", "end-file"]).await.as_deref() == Some("playback-restart")
+        self.ipc.load_url(url, fields).await
     }
 
     pub(super) async fn seek(&mut self, to: f64, how: &str) -> Result<bool, ()> {
-        self.forget();
-        if self.command(serde_json::json!(["seek", to, how])).await.is_none() {
-            return Ok(false);
-        }
-        match self.event(&["playback-restart", "end-file"]).await.as_deref() {
-            Some("playback-restart") => Ok(true),
-            _ => Err(()),
-        }
+        self.ipc.seek(to, how).await
     }
 
     pub(super) async fn screenshot(&mut self, ext: &str) -> Option<Vec<u8>> {
@@ -276,5 +363,129 @@ impl HeadlessMpv {
         let bytes = tokio::fs::read(&path).await.ok();
         let _ = tokio::fs::remove_file(&path).await;
         bytes.filter(|b| !b.is_empty())
+    }
+}
+
+#[cfg(all(test, desktop))]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    #[tokio::test]
+    async fn headless_message_survives_invalid_utf8_bytes() {
+        let (client_io, server_io) = tokio::io::duplex(4096);
+        let (cr, cw) = tokio::io::split(client_io);
+        let mut ipc = IpcClient::new(cr, cw);
+
+        let server = tokio::spawn(async move {
+            let (sr, mut sw) = tokio::io::split(server_io);
+            let mut sr = BufReader::new(sr);
+            let mut req = String::new();
+            sr.read_line(&mut req).await.unwrap();
+            // Emit an event containing raw invalid UTF-8 bytes before the reply.
+            let mut bad = br#"{"event":"property-change","name":"media-title","data":""#.to_vec();
+            bad.extend_from_slice(&[0xff, 0xfe, b'!']);
+            bad.extend_from_slice(b"\"}\n");
+            sw.write_all(&bad).await.unwrap();
+            sw.write_all(b"{\"request_id\":1,\"error\":\"success\",\"data\":42}\n").await.unwrap();
+        });
+
+        let val = ipc.command(serde_json::json!(["get_property", "time-pos"])).await;
+        assert_eq!(val, Some(serde_json::json!(42)));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn load_url_ignores_stale_end_file_before_start_file() {
+        let (client_io, server_io) = tokio::io::duplex(4096);
+        let (cr, cw) = tokio::io::split(client_io);
+        let mut ipc = IpcClient::new(cr, cw);
+
+        let server = tokio::spawn(async move {
+            let (sr, mut sw) = tokio::io::split(server_io);
+            let mut sr = BufReader::new(sr);
+            let mut line = String::new();
+            // 1. set_property http-header-fields
+            sr.read_line(&mut line).await.unwrap();
+            sw.write_all(b"{\"request_id\":1,\"error\":\"success\"}\n").await.unwrap();
+            line.clear();
+            // 2. loadfile replace
+            sr.read_line(&mut line).await.unwrap();
+            // Trailing end-file from Episode 1 arrives right after loadfile reply.
+            sw.write_all(b"{\"request_id\":2,\"error\":\"success\",\"data\":{\"playlist_entry_id\":2}}\n")
+                .await
+                .unwrap();
+            sw.write_all(b"{\"event\":\"end-file\",\"reason\":\"stop\",\"playlist_entry_id\":1}\n").await.unwrap();
+            sw.write_all(b"{\"event\":\"start-file\",\"playlist_entry_id\":2}\n").await.unwrap();
+            sw.write_all(b"{\"event\":\"playback-restart\"}\n").await.unwrap();
+        });
+
+        assert!(ipc.load_url("https://media.example.invalid/ep2.mkv", &[]).await);
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn load_url_fails_when_new_entry_ends_after_start_file() {
+        let (client_io, server_io) = tokio::io::duplex(4096);
+        let (cr, cw) = tokio::io::split(client_io);
+        let mut ipc = IpcClient::new(cr, cw);
+
+        let server = tokio::spawn(async move {
+            let (sr, mut sw) = tokio::io::split(server_io);
+            let mut sr = BufReader::new(sr);
+            let mut line = String::new();
+            sr.read_line(&mut line).await.unwrap();
+            sw.write_all(b"{\"request_id\":1,\"error\":\"success\"}\n").await.unwrap();
+            line.clear();
+            sr.read_line(&mut line).await.unwrap();
+            // Old end-file arrives even BEFORE the request_id reply, then new entry fails.
+            sw.write_all(b"{\"event\":\"end-file\",\"reason\":\"stop\",\"playlist_entry_id\":1}\n").await.unwrap();
+            sw.write_all(b"{\"request_id\":2,\"error\":\"success\",\"data\":{\"playlist_entry_id\":2}}\n")
+                .await
+                .unwrap();
+            sw.write_all(b"{\"event\":\"start-file\",\"playlist_entry_id\":2}\n").await.unwrap();
+            sw.write_all(b"{\"event\":\"end-file\",\"reason\":\"error\",\"playlist_entry_id\":2}\n").await.unwrap();
+        });
+
+        assert!(!ipc.load_url("https://media.example.invalid/broken.mkv", &[]).await);
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn load_url_works_with_older_mpv_omitting_playlist_entry_id_from_reply() {
+        let (client_io, server_io) = tokio::io::duplex(4096);
+        let (cr, cw) = tokio::io::split(client_io);
+        let mut ipc = IpcClient::new(cr, cw);
+
+        let server = tokio::spawn(async move {
+            let (sr, mut sw) = tokio::io::split(server_io);
+            let mut sr = BufReader::new(sr);
+            let mut line = String::new();
+            sr.read_line(&mut line).await.unwrap();
+            sw.write_all(b"{\"request_id\":1,\"error\":\"success\"}\n").await.unwrap();
+            line.clear();
+            sr.read_line(&mut line).await.unwrap();
+            // Older mpv replies `data: null` (no playlist_entry_id in reply), then emits stale end-file
+            // before start-file and playback-restart.
+            sw.write_all(b"{\"request_id\":2,\"error\":\"success\",\"data\":null}\n").await.unwrap();
+            sw.write_all(b"{\"event\":\"end-file\",\"reason\":\"stop\",\"playlist_entry_id\":1}\n").await.unwrap();
+            sw.write_all(b"{\"event\":\"start-file\",\"playlist_entry_id\":2}\n").await.unwrap();
+            sw.write_all(b"{\"event\":\"playback-restart\"}\n").await.unwrap();
+        });
+
+        assert!(ipc.load_url("https://media.example.invalid/ep2.mkv", &[]).await);
+        server.await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn connect_verifies_same_uid_on_private_unix_socket() {
+        let ep = endpoint("test-uid").expect("private endpoint");
+        let _guard = EndpointGuard::new(ep.clone());
+        let listener = tokio::net::UnixListener::bind(&ep).expect("bind unix socket");
+        let accept = tokio::spawn(async move { listener.accept().await });
+        let client = connect(&ep).await.expect("same-uid connect succeeds");
+        drop(client);
+        let _ = accept.await.unwrap().expect("accept");
     }
 }

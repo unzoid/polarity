@@ -62,6 +62,7 @@ export const useSecretsState = (space: string | null | undefined): "plain" | "se
 const refused = new Map<string, string>();
 const lastError = new Map<string, unknown>();
 const seeded = new Set<string>();
+const incompleteRestore = new Set<string>();
 let notSetUp = false;
 const problem = createStore<{ notSetUp: boolean; tooLarge: ReadonlySet<string> }>({ notSetUp: false, tooLarge: new Set() });
 
@@ -128,19 +129,26 @@ function save(space: string, { doc: { secrets, ...doc }, at, missing, draft }: S
 export function forgetSettings(space: string) {
   localStorage.removeItem(storageKey(space));
   localStorage.removeItem(`polar.secretsPassphrase.${space}`);
+  if (localStorage.getItem(OWNER_KEY) === space) localStorage.removeItem(OWNER_KEY);
   forgetPrivate(space);
   forgetNotices(space);
   seeded.delete(space);
+  incompleteRestore.delete(space);
   lastError.delete(space);
   setLocked(space, false);
   setProblem({ refused: { space, sent: null } });
   secretsListeners.emit();
 }
 
+let applyingCount = 0;
 export let applying = false;
 async function withApplying<T>(fn: () => Promise<T>): Promise<T> {
+  applyingCount++;
   applying = true;
-  try { return await fn(); } finally { applying = false; }
+  try { return await fn(); } finally {
+    applyingCount = Math.max(0, applyingCount - 1);
+    applying = applyingCount > 0;
+  }
 }
 
 let defaults: Promise<Rec> | null = null;
@@ -168,21 +176,28 @@ async function current(saved: Saved | null, missing = saved?.missing ?? []): Pro
   return doc;
 }
 
-const apply = (doc: Doc) =>
+const apply = (doc: Doc, isActive: () => boolean = () => true) =>
   withApplying(async () => {
-    queryClient.setQueryData(["settings"], await saveSynced(doc.settings, doc.secrets));
+    const saved = await saveSynced(doc.settings, doc.secrets, isActive);
+    if (!isActive()) return [];
+    if (saved) queryClient.setQueryData(["settings"], saved);
     applyBindingOverrides(doc.keybinds);
     setPrefs(withDefaults(doc.prefs, syncedPrefsFrom(asRec(PREF_DEFAULTS))), { quiet: true });
-    return doc.secrets ? applyAddons(doc.secrets.addons) : [];
+    return doc.secrets ? applyAddons(doc.secrets.addons, isActive) : [];
   });
 
-async function applyAddons(urls: string[]): Promise<string[]> {
+async function applyAddons(urls: string[], isActive: () => boolean = () => true): Promise<string[]> {
   const [wanted, installed] = [new Set(urls), await api.addons()];
+  if (!isActive()) return [];
   let changed = false;
-  for (const a of installed) if (!wanted.has(a.manifestUrl)) { await api.removeAddon(a.manifest.id); changed = true; }
+  for (const a of installed) {
+    if (!isActive()) break;
+    if (!wanted.has(a.manifestUrl)) { await api.removeAddon(a.manifest.id); changed = true; }
+  }
   const have = new Set(installed.map((a) => a.manifestUrl));
   const missing: string[] = [];
   for (const url of wanted) {
+    if (!isActive()) break;
     if (have.has(url)) continue;
     try { await api.installAddon(url); changed = true; } catch { missing.push(url); }
   }
@@ -190,41 +205,58 @@ async function applyAddons(urls: string[]): Promise<string[]> {
   return missing;
 }
 
-async function saveSynced(changed: Rec, secrets: Secrets | undefined): Promise<Settings> {
+async function saveSynced(changed: Rec, secrets: Secrets | undefined, isActive: () => boolean = () => true): Promise<Settings | null> {
   const [local, base] = await Promise.all([api.settings(), settingsDefaults()]);
+  if (!isActive()) return null;
   const all = withDefaults(changed, base, synced);
   if (secrets) for (const k of SECRET_KEYS) all[k] = secrets.keys[k] ?? null;
   const wanted = Object.entries(likeTemplate(local, all));
   try { return await api.saveSettings({ ...local, ...Object.fromEntries(wanted) }); }
   catch {
     let saved = local;
-    for (const [k, v] of wanted) saved = await api.saveSettings({ ...saved, [k]: v }).catch(() => saved);
+    for (const [k, v] of wanted) {
+      if (!isActive()) return null;
+      saved = await api.saveSettings({ ...saved, [k]: v }).catch(() => saved);
+    }
     return saved;
   }
 }
 
-const resetNonSecretSettings = () =>
+const resetNonSecretSettings = (isActive: () => boolean = () => true) =>
   withApplying(async () => {
-    queryClient.setQueryData(["settings"], await saveSynced({}, undefined));
+    const saved = await saveSynced({}, undefined, isActive);
+    if (!isActive()) return;
+    if (saved) queryClient.setQueryData(["settings"], saved);
     applyBindingOverrides({});
     setPrefs(syncedPrefsFrom(asRec(PREF_DEFAULTS)), { quiet: true });
   });
 
 const restoring = new Map<string, Promise<void>>();
 
-export function restoreSettings(space: string, before: string | null = null): Promise<void> {
+export function restoreSettings(space: string, before: string | null = null, isActive: () => boolean = () => true): Promise<void> {
   const run = (async () => {
     await ready(space);
+    if (!isActive()) return;
     secretsListeners.emit();
     const saved = load(space);
     if (!saved) {
       setLocked(space, false);
-      if (before !== space) await resetNonSecretSettings();
+      if (before !== space) {
+        incompleteRestore.add(space);
+        await resetNonSecretSettings(isActive);
+        if (isActive()) incompleteRestore.delete(space);
+      }
       return;
     }
     const target = saved.draft ?? saved.doc;
     setLocked(space, !!target.unopened);
-    if (before !== space) save(space, { ...saved, missing: await apply(target) });
+    if (before !== space) {
+      incompleteRestore.add(space);
+      const missing = await apply(target, isActive);
+      if (!isActive()) return;
+      incompleteRestore.delete(space);
+      save(space, { ...saved, missing });
+    }
   })().finally(() => restoring.get(space) === run && restoring.delete(space));
   restoring.set(space, run);
   return run;
@@ -233,23 +265,33 @@ export function restoreSettings(space: string, before: string | null = null): Pr
 const [OWNER_KEY, DEVICE] = ["polar.settingsOwner", "local"];
 export const markDeviceSettings = () => localStorage.getItem(OWNER_KEY) === null && storeLocal(OWNER_KEY, DEVICE);
 
-export async function keepDeviceSettings(space: string): Promise<string | null> {
+export async function keepDeviceSettings(space: string, isActive: () => boolean = () => true): Promise<string | null> {
   const before = localStorage.getItem(OWNER_KEY);
+  if (before && before !== space) await restoring.get(before)?.catch(() => {});
+  if (!isActive()) return null;
   const readyIds = before && before !== space ? [DEVICE, space, before] : [DEVICE, space];
   await Promise.all(readyIds.map(ready));
+  if (!isActive()) return null;
   if (before && before !== space) {
-    const prev = load(before);
-    if (before === DEVICE) {
-      const missing = prev?.missing ?? [];
-      save(DEVICE, { doc: await current(null, missing), at: 0, missing });
-    } else if (prev || !seeded.has(before)) {
-      const missing = prev?.missing ?? [];
-      const cur = await current(prev, missing);
-      if (prev) {
-        const draft = sameDoc(cur, prev.doc) ? undefined : cur;
-        save(before, { ...prev, missing, draft });
-      } else {
-        save(before, { doc: { settings: {}, keybinds: {}, prefs: {} }, at: 0, missing, draft: cur });
+    if (incompleteRestore.delete(before)) {
+      // Previous profile's restore was cancelled mid-apply; do not snapshot half-applied state.
+    } else {
+      const prev = load(before);
+      if (before === DEVICE) {
+        const missing = prev?.missing ?? [];
+        const doc = await current(null, missing);
+        if (!isActive()) return null;
+        save(DEVICE, { doc, at: 0, missing });
+      } else if (prev || !seeded.has(before)) {
+        const missing = prev?.missing ?? [];
+        const cur = await current(prev, missing);
+        if (!isActive()) return null;
+        if (prev) {
+          const draft = sameDoc(cur, prev.doc) ? undefined : cur;
+          save(before, { ...prev, missing, draft });
+        } else {
+          save(before, { doc: { settings: {}, keybinds: {}, prefs: {} }, at: 0, missing, draft: cur });
+        }
       }
     }
   }
@@ -257,13 +299,18 @@ export async function keepDeviceSettings(space: string): Promise<string | null> 
   return before;
 }
 
-export async function restoreDeviceSettings() {
-  if (localStorage.getItem(OWNER_KEY) !== DEVICE) await restoreSettings(DEVICE);
+export async function restoreDeviceSettings(isActive: () => boolean = () => true) {
+  const owner = localStorage.getItem(OWNER_KEY);
+  if (owner && owner !== DEVICE) await restoring.get(owner)?.catch(() => {});
+  if (!isActive()) return;
+  if (localStorage.getItem(OWNER_KEY) !== DEVICE) await restoreSettings(DEVICE, owner, isActive);
+  if (!isActive()) return;
   storeLocal(OWNER_KEY, DEVICE);
 }
 
-export async function startProfile(space: string, before: string | null = null, siblings: string[] = []): Promise<boolean> {
+export async function startProfile(space: string, before: string | null = null, siblings: string[] = [], isActive: () => boolean = () => true): Promise<boolean> {
   await ready(space);
+  if (!isActive()) return false;
   const share = getPrefs().shareSetup;
   if (load(space) || share === "device") return false;
   const mine = siblings.filter((id) => id !== space && id !== DEVICE);
@@ -271,24 +318,29 @@ export async function startProfile(space: string, before: string | null = null, 
     seeded.add(space);
     return false;
   }
-  const cleared = await clearSetup();
-  if (share !== "account") return cleared;
+  const cleared = await clearSetup(isActive);
+  if (!isActive() || share !== "account") return cleared;
   await setupSourcesReady(space, mine);
+  if (!isActive()) return cleared;
   const from = setupSources(space, mine).find((s) => s.id !== DEVICE);
   if (!from) return cleared;
-  await copySetup(from.id);
+  await copySetup(from.id, isActive);
+  if (!isActive()) return cleared;
   seeded.add(space);
   return true;
 }
 
-async function clearSetup(): Promise<boolean> {
+async function clearSetup(isActive: () => boolean = () => true): Promise<boolean> {
   const [settings, urls, bundled] = await Promise.all([api.settings(), installedUrls(), api.bundledAddons().catch(() => [] as string[])]);
+  if (!isActive()) return false;
   const keyed = SECRET_KEYS.some((k) => asRec(settings)[k]);
   const keep = urls.filter((u) => bundled.includes(u));
   if (!keyed && keep.length === urls.length) return false;
   await withApplying(async () => {
+    if (!isActive()) return;
     if (keyed) await saveCachedSettings({ ...settings, ...Object.fromEntries(SECRET_KEYS.map((k) => [k, null])) });
-    if (keep.length < urls.length) await applyAddons(keep);
+    if (!isActive()) return;
+    if (keep.length < urls.length) await applyAddons(keep, isActive);
   });
   return true;
 }
@@ -306,15 +358,18 @@ export const setupSources = (space: string, others: string[]): SetupSource[] =>
 export const setupSourcesReady = async (space: string, others: string[]): Promise<true> =>
   (await Promise.all([DEVICE, ...others.filter((id) => id !== space)].map(ready)), true);
 
-export async function copySetup(from: string): Promise<string[]> {
+export async function copySetup(from: string, isActive: () => boolean = () => true): Promise<string[]> {
   await ready(from);
+  if (!isActive()) return [];
   const saved = load(from);
   const secrets = (saved?.draft ?? saved?.doc)?.secrets;
   if (!secrets) return [];
   const settings = await api.settings();
+  if (!isActive()) return [];
   const fill = Object.fromEntries(SECRET_KEYS.flatMap((k) => (!asRec(settings)[k] && secrets.keys[k] ? [[k, secrets.keys[k]]] : [])));
   if (Object.keys(fill).length) await saveCachedSettings({ ...settings, ...fill });
-  return applyAddons([...new Set([...(await installedUrls()), ...secrets.addons])]);
+  if (!isActive()) return [];
+  return applyAddons([...new Set([...(await installedUrls()), ...secrets.addons])], isActive);
 }
 
 export async function syncSettings(space: string, backend: AccountBackend, isActive: () => boolean) {
@@ -338,12 +393,18 @@ export async function syncSettings(space: string, backend: AccountBackend, isAct
     const local = await current(saved);
     if (!isActive()) return;
     let lock = readLock(space);
+    let expectedLock = stable(lock);
+    const lockUnchanged = () => stable(readLock(space)) === expectedLock;
     const resetting = lock.pending === "reset";
     if (resetting) delete local.unopened;
     const theirs = remote && (await fromWire(remote.data, [lock.passphrase, lock.previous].filter((p): p is string => !!p), readDoc));
     if (!isActive()) return;
+    if (!lockUnchanged()) continue;
     const { seal, forget } = sealing(lock, remote?.data ?? null);
-    if (forget) writeLock(space, (lock = {}));
+    if (forget) {
+      writeLock(space, (lock = {}));
+      expectedLock = stable(lock);
+    }
 
     const fromSeed = !saved && seeded.has(space);
     const next = resetting
@@ -362,24 +423,26 @@ export async function syncSettings(space: string, backend: AccountBackend, isAct
     if (!saved && !seal && !next.unopened && secretsExposed(next.secrets)) noteFirstPlainSync(space);
     let missing = saved?.missing ?? [];
     if (theirs && (fromSeed || !sameDoc(next, local))) {
-      if (fromSeed && !next.secrets) await clearSetup();
+      if (fromSeed && !next.secrets) await clearSetup(isActive);
       if (!isActive()) return;
-      missing = await apply(next);
+      missing = await apply(next, isActive);
     }
     if (!isActive()) return;
     setLocked(space, !!next.unopened);
     const finish = (at: number) => {
       seeded.delete(space);
       save(space, { doc: next, at, missing });
-      if (lock.pending) writeLock(space, lock.pending === "set" ? { passphrase: lock.passphrase } : {});
+      if (lock.pending && lockUnchanged()) writeLock(space, lock.pending === "set" ? { passphrase: lock.passphrase } : {});
     };
     const sealsNow = !!next.unopened || (!!next.secrets && !!seal);
     if (remote && theirs && sameDoc(next, theirs) && next.unopened === theirs.unopened && (typeof remote.data.sealed === "string") === sealsNow && !lock.pending) {
+      if (!lockUnchanged()) continue;
       return finish(remote.updatedAt);
     }
 
     const data = await toWire(next, seal);
     if (!isActive()) return;
+    if (!lockUnchanged()) continue;
     const sent = stable(data);
     if (sent === refused.get(space)) return;
     let stored;
@@ -391,6 +454,10 @@ export async function syncSettings(space: string, backend: AccountBackend, isAct
     }
     if (!isActive()) return;
     setProblem({ refused: { space, sent: null } });
-    if (stored !== null) return finish(stored);
+    if (stored !== null) {
+      finish(stored);
+      if (!lockUnchanged()) continue;
+      return;
+    }
   }
 }

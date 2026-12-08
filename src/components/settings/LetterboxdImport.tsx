@@ -1,5 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useOptionalAccount } from "../../lib/account";
 import { api } from "../../lib/api";
 import { errorMessage } from "../../lib/errors";
 import { matchFilm, planLetterboxdImport, readLetterboxdFiles, yearOf, type LetterboxdChoice, type LetterboxdExport, type LetterboxdFilm } from "../../lib/library";
@@ -22,6 +23,8 @@ export const chosenFilms = (films: LetterboxdFilm[], choice: LetterboxdChoice) =
 
 export function LetterboxdImport() {
   const qc = useQueryClient();
+  const account = useOptionalAccount();
+  const currentSpace = account?.status === "ready" && account.profile ? account.profile.id : "local";
   const file = useRef<HTMLInputElement>(null);
   const [loaded, setLoaded] = useState<Preview | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -31,49 +34,90 @@ export function LetterboxdImport() {
   const [toPick, setToPick] = useState<ToPick[]>([]);
   const [shown, setShown] = useState(PAGE);
   const [ran, setRan] = useState<LetterboxdChoice>(choice);
+  const aliveRef = useRef(true);
+  const genRef = useRef(0);
+  const spaceRef = useRef(currentSpace);
+  spaceRef.current = currentSpace;
+  const prevSpaceRef = useRef(currentSpace);
+  const ranSpaceRef = useRef(currentSpace);
+
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+      genRef.current++;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevSpaceRef.current === currentSpace) return;
+    prevSpaceRef.current = currentSpace;
+    genRef.current++;
+    ranSpaceRef.current = currentSpace;
+    setLoaded(null);
+    setToPick([]);
+    setSummary(null);
+    setError(null);
+    setStep(null);
+  }, [currentSpace]);
 
   const read = async (list: FileList | null) => {
     const files = [...(list ?? [])];
     if (!files.length) return;
+    const gen = genRef.current;
+    const isActive = () => aliveRef.current && genRef.current === gen;
     setError(null); setSummary(null); setToPick([]);
     try {
       const exp = await readLetterboxdFiles(files.map((f) => ({ name: f.name, size: f.size, bytes: async () => new Uint8Array(await f.arrayBuffer()) })));
+      if (!isActive()) return;
       setLoaded({
         exp,
         watchlist: exp.films.filter((f) => f.watchlistAt !== undefined).length,
         watched: exp.films.filter((f) => f.watchedAt !== undefined).length,
         ratings: exp.films.filter((f) => f.rating !== undefined).length,
       });
-    } catch (e) { setLoaded(null); setError(errorMessage(e)); }
+    } catch (e) { if (isActive()) { setLoaded(null); setError(errorMessage(e)); } }
   };
 
   const run = async () => {
     if (!loaded) return;
+    const gen = genRef.current;
+    const targetSpace = spaceRef.current;
+    const isActive = () => aliveRef.current && genRef.current === gen && spaceRef.current === targetSpace;
+    const updateStep = (s: string) => { if (isActive()) setStep(s); };
     setError(null);
     try {
       const films = chosenFilms(loaded.exp.films, choice);
       const matched = new Map<string, MetaPreview>();
       const rest: ToPick[] = [];
-      await runConcurrent(films, 2, "Finding films…", setStep, async (film) => {
+      const finished = await runConcurrent(films, 2, "Finding films…", updateStep, async (film) => {
         const m = await matchFilm(film, api.searchMovies).catch(() => ({ choose: [] }));
         if ("found" in m) matched.set(film.key, m.found);
         else rest.push({ film, choices: m.choose });
-      });
-      setStep("Importing…");
+      }, () => !isActive());
+      if (!finished || !isActive()) return;
+      updateStep("Importing…");
       const plan = planLetterboxdImport(films, matched, choice);
-      const added = await api.importLibrary(plan.library, plan.progress);
+      const added = await api.importLibrary(plan.library, plan.progress, targetSpace);
+      if (!isActive()) return;
       invalidateLibrary(qc);
       const order = new Map(films.map((f, i) => [f.key, i]));
+      ranSpaceRef.current = targetSpace;
       setToPick(rest.sort((a, b) => order.get(a.film.key)! - order.get(b.film.key)!));
       setShown(PAGE); setRan(choice);
       setSummary({ ...added, found: matched.size, ratings: loaded.ratings, unreadable: loaded.exp.unreadable });
       setLoaded(null);
-    } catch (e) { setError(errorMessage(e)); } finally { setStep(null); }
+    } catch (e) { if (isActive()) setError(errorMessage(e)); } finally { if (isActive()) setStep(null); }
   };
 
   const pick = async (item: ToPick, film: MetaPreview) => {
+    const gen = genRef.current;
+    const targetSpace = ranSpaceRef.current;
+    const isActive = () => aliveRef.current && genRef.current === gen && spaceRef.current === targetSpace;
+    if (!isActive()) return;
     const plan = planLetterboxdImport([item.film], new Map([[item.film.key, film]]), ran);
-    const added = await api.importLibrary(plan.library, plan.progress);
+    const added = await api.importLibrary(plan.library, plan.progress, targetSpace);
+    if (!isActive()) return;
     invalidateLibrary(qc);
     setSummary((s) => s && { ...s, library: s.library + added.library, progress: s.progress + added.progress });
     setToPick((list) => list.filter((x) => x !== item));

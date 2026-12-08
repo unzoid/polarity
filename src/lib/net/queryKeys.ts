@@ -95,7 +95,7 @@ export const keys = {
     browse: (filters: object) => ["anime", "browse", filters] as const,
     imdb: (anilistId: number) => ["anime", "imdb", anilistId] as const,
     forImdb: (imdbId: string) => ["anime", "for-imdb", imdbId] as const,
-    episodeFlags: (malId: number | null | undefined) => ["anime", "episodeFlags", malId] as const,
+    episodeFlags: (malId: number | null | undefined, slugsKey = "") => ["anime", "episodeFlags", malId, slugsKey] as const,
     episodeFlagsAll: ["anime", "episodeFlags"] as const,
     /** Show-first Rust anime catalog queries (TMDB Discover + Jikan + local Fribb). */
     catalogAll: ["anime", "catalog"] as const,

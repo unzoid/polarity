@@ -4,8 +4,9 @@
  * Endpoints:
  * - `GET  /health`
  * - `GET  /sync/:profile/state?since=<seq>&limit=<n>`
- * - `POST /sync/:profile/deltas`  (monotonic append — zero CAS contention across devices)
- * - `POST /sync/:profile/compact` (writes compacted snapshot + advances base epoch)
+ * - `GET  /sync/:profile/snapshot` (streams raw binary snapshot ciphertext directly from R2)
+ * - `POST /sync/:profile/deltas`   (monotonic append — zero CAS contention across devices)
+ * - `POST /sync/:profile/compact`  (writes compacted snapshot + advances base epoch)
  */
 
 import { verifySupabaseJwt } from "./auth";
@@ -18,6 +19,7 @@ import {
   decodeBase64,
   type D1DatabaseLike,
   type R2BucketLike,
+  type SyncStoreOptions,
 } from "./store";
 
 export { SCHEMA_SQL, SyncStore, SyncStoreError } from "./store";
@@ -32,6 +34,7 @@ export interface Env {
 export interface SyncWorkerDeps {
   fetchFn?: typeof fetch;
   nowMs?: () => number;
+  storeOptions?: SyncStoreOptions;
 }
 
 const PROFILE_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
@@ -51,6 +54,7 @@ async function readBoundedBytes(request: Request, maxBytes: number, errorMessage
   if (clRaw !== null) {
     const trimmed = clRaw.trim();
     if (UNSIGNED_INT_RE.test(trimmed) && Number(trimmed) > maxBytes) {
+      await request.body?.cancel().catch(() => {});
       throw new SyncStoreError(413, "payload_too_large", errorMessage);
     }
   }
@@ -83,6 +87,7 @@ async function readBoundedBytes(request: Request, maxBytes: number, errorMessage
     out.set(chunk, offset);
     offset += chunk.byteLength;
   }
+  chunks.length = 0;
   return out;
 }
 
@@ -108,6 +113,7 @@ const CORS_HEADERS: Record<string, string> = {
   "access-control-allow-origin": "*",
   "access-control-allow-methods": "GET, POST, OPTIONS",
   "access-control-allow-headers": "authorization, content-type, x-polar-base-seq, x-polar-expected-epoch",
+  "access-control-expose-headers": "x-polar-snapshot-epoch, x-polar-snapshot-seq",
   "cache-control": "no-store",
 };
 
@@ -208,7 +214,7 @@ export function createSyncWorker(deps: SyncWorkerDeps = {}) {
         return jsonResponse({ ok: true, service: "polarity-sync-edge" });
       }
 
-      const match = /^\/sync\/([^/]+)\/(state|deltas|compact)$/.exec(url.pathname);
+      const match = /^\/sync\/([^/]+)\/(state|snapshot|deltas|compact)$/.exec(url.pathname);
       if (!match) {
         return errorResponse(404, "not_found", "Unknown sync route.");
       }
@@ -243,7 +249,7 @@ export function createSyncWorker(deps: SyncWorkerDeps = {}) {
         return errorResponse(401, "invalid_token", "Invalid or expired Supabase JWT.");
       }
 
-      const store = new SyncStore(env.SYNC_DB, env.SYNC_BLOBS, nowMs);
+      const store = new SyncStore(env.SYNC_DB, env.SYNC_BLOBS, nowMs, deps.storeOptions);
 
       try {
         if (action === "state" && request.method === "GET") {
@@ -259,6 +265,23 @@ export function createSyncWorker(deps: SyncWorkerDeps = {}) {
           }
           const state = await store.getState(identity.accountId, profileId, since, limit);
           return jsonResponse(state);
+        }
+
+        if (action === "snapshot" && request.method === "GET") {
+          const snap = await store.getSnapshotStream(identity.accountId, profileId);
+          if (!snap) {
+            return errorResponse(404, "snapshot_not_found", "No compacted snapshot exists for this profile.");
+          }
+          const headers: Record<string, string> = {
+            ...CORS_HEADERS,
+            "content-type": "application/octet-stream",
+            "x-polar-snapshot-epoch": String(snap.epoch),
+            "x-polar-snapshot-seq": String(snap.baseSeq),
+          };
+          if (snap.byteLen !== null) {
+            headers["content-length"] = String(snap.byteLen);
+          }
+          return new Response(snap.body as BodyInit, { status: 200, headers });
         }
 
         if (action === "deltas" && request.method === "POST") {

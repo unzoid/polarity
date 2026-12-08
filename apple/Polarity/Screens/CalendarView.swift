@@ -22,9 +22,10 @@ struct CalendarView: View {
     @State private var loadedAll = false
     @State private var loading = true
     @State private var didAutoScroll = false
-    @State private var displayedMonth: Date = Calendar.current.startOfMonth(for: Date())
+    @State private var displayedMonth: Date = CalendarView.gregorianCalendar.startOfMonth(for: Date())
     @State private var selectedDateKey: String? = nil
     @State private var quickPlayRequest: SourceSheetRequest?
+    @State private var openSettingsAfterSourcesDismiss = false
     @State private var quickPlayingVideoId: String?
 
     private struct DayGroup: Identifiable {
@@ -32,6 +33,22 @@ struct CalendarView: View {
         let airDate: String
         let dayOffset: Int32
         let episodes: [CalendarEntryInfo]
+    }
+
+    /// Gregorian calendar preserving the user's timezone and localized first weekday so ISO `YYYY-MM-DD`
+    /// air dates and month grids stay aligned even on Japanese, ROC, Islamic, or Buddhist device calendars.
+    nonisolated static var gregorianCalendar: Calendar {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = .current
+        cal.firstWeekday = Calendar.current.firstWeekday
+        return cal
+    }
+
+    nonisolated static func isoMonthPrefix(for date: Date, calendar: Calendar = gregorianCalendar) -> String {
+        var gregorian = Calendar(identifier: .gregorian)
+        gregorian.timeZone = calendar.timeZone
+        let comps = gregorian.dateComponents([.year, .month], from: date)
+        return String(format: "%04d-%02d-", comps.year ?? 2026, comps.month ?? 1)
     }
 
     // Cached static formatters to avoid per-render allocations.
@@ -45,18 +62,21 @@ struct CalendarView: View {
 
     private static let weekdayDateFormatter: DateFormatter = {
         let df = DateFormatter()
+        df.calendar = Calendar(identifier: .gregorian)
         df.dateFormat = "EEEE, MMM d"
         return df
     }()
 
     private static let shortDateFormatter: DateFormatter = {
         let df = DateFormatter()
+        df.calendar = Calendar(identifier: .gregorian)
         df.dateFormat = "MMM d"
         return df
     }()
 
     private static let monthYearFormatter: DateFormatter = {
         let df = DateFormatter()
+        df.calendar = Calendar(identifier: .gregorian)
         df.dateFormat = "MMMM yyyy"
         return df
     }()
@@ -87,9 +107,7 @@ struct CalendarView: View {
             guard let first = eps.first else { return [] }
             return [DayGroup(id: key, airDate: key, dayOffset: first.dayOffset, episodes: eps)]
         }
-        let cal = Calendar.current
-        let comps = cal.dateComponents([.year, .month], from: displayedMonth)
-        let prefix = String(format: "%04d-%02d-", comps.year ?? 2026, comps.month ?? 1)
+        let prefix = Self.isoMonthPrefix(for: displayedMonth)
         let inMonth = allEntries.filter { $0.airDate.hasPrefix(prefix) }
         return groupByDay(inMonth)
     }
@@ -110,7 +128,7 @@ struct CalendarView: View {
     }
 
     private var isCurrentMonth: Bool {
-        Calendar.current.isDate(displayedMonth, equalTo: Date(), toGranularity: .month)
+        Self.gregorianCalendar.isDate(displayedMonth, equalTo: Date(), toGranularity: .month)
     }
 
     var body: some View {
@@ -137,7 +155,7 @@ struct CalendarView: View {
                 if mode == .month && (!isCurrentMonth || selectedDateKey != nil) {
                     Button("Today") {
                         withAnimation(reduceMotion ? nil : PolarMotion.quick) {
-                            displayedMonth = Calendar.current.startOfMonth(for: Date())
+                            displayedMonth = Self.gregorianCalendar.startOfMonth(for: Date())
                             selectedDateKey = nil
                         }
                     }
@@ -149,8 +167,17 @@ struct CalendarView: View {
         .task(id: mode) {
             await loadForMode(mode, force: false)
         }
-        .fullScreenCover(item: $quickPlayRequest) { request in
-            SourcesOverlayView(request: request, model: model)
+        .fullScreenCover(item: $quickPlayRequest, onDismiss: {
+            if openSettingsAfterSourcesDismiss {
+                openSettingsAfterSourcesDismiss = false
+                model.showingSettings = true
+            }
+        }) { request in
+            SourcesOverlayView(
+                request: request,
+                model: model,
+                onRequestSettings: { openSettingsAfterSourcesDismiss = true }
+            )
         }
     }
 
@@ -313,7 +340,7 @@ struct CalendarView: View {
     }
 
     private var monthGridCard: some View {
-        let cal = Calendar.current
+        let cal = Self.gregorianCalendar
         let days = cal.monthGridDates(for: displayedMonth)
         let symbols = cal.orderedVeryShortWeekdaySymbols
 
@@ -492,9 +519,10 @@ struct CalendarView: View {
     // MARK: Actions & Formatting Helpers
 
     private func shiftMonth(by delta: Int) {
-        if let next = Calendar.current.date(byAdding: .month, value: delta, to: displayedMonth) {
+        let cal = Self.gregorianCalendar
+        if let next = cal.date(byAdding: .month, value: delta, to: displayedMonth) {
             withAnimation(reduceMotion ? nil : PolarMotion.quick) {
-                displayedMonth = Calendar.current.startOfMonth(for: next)
+                displayedMonth = cal.startOfMonth(for: next)
                 selectedDateKey = nil
             }
         }

@@ -27,8 +27,11 @@ export async function watchLink(
   }
   if (!wanted()) return null;
   const media = linkMedia(link.url);
-  if (getParty()?.playback) partyAct({ media, position, paused: false });
-  else startParty(media, position, false, me);
+  const party = getParty();
+  if (party?.knocking) return "You're joining a watch party. Try again once you're in.";
+  if (party?.playback) {
+    if (!partyAct({ media, position, paused: false })) return "Only the host controls playback in this party.";
+  } else startParty(media, position, false, me);
   return null;
 }
 
@@ -42,8 +45,8 @@ export function offerTogether(link: { url: string; at: number; name?: string }, 
   me = profile;
   const party = getParty();
   const error = !profile ? "Sign in to Polarity to watch together."
-    : party && !party.playback ? "You're joining a watch party. Try again once you're in." : undefined;
-  offerStore.set({ id: nextOffer++, ...link, inParty: !!party?.playback, ...(error ? { error } : {}) });
+    : party && (party.knocking || !party.playback) ? "You're joining a watch party. Try again once you're in." : undefined;
+  offerStore.set({ id: nextOffer++, ...link, inParty: !!party && !party.knocking && !!party.playback, ...(error ? { error } : {}) });
 }
 
 export function confirmTogether(ready?: (url: string) => Promise<Readiness>) {

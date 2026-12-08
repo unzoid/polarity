@@ -883,7 +883,9 @@ struct PlayerOptionsPanel: View {
                         if wide {
                             HStack(alignment: .top, spacing: 28) {
                                 VStack(alignment: .leading, spacing: 24) {
-                                    soundSection
+                                    if controller.engineKind == .libmpv {
+                                        soundSection
+                                    }
                                     toolsSection
                                 }
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -895,7 +897,9 @@ struct PlayerOptionsPanel: View {
                             }
                         } else {
                             VStack(alignment: .leading, spacing: 24) {
-                                soundSection
+                                if controller.engineKind == .libmpv {
+                                    soundSection
+                                }
                                 pictureSection
                                 toolsSection
                             }
@@ -1687,7 +1691,7 @@ struct PlayerWatchPartyPanel: View {
                 .onAppear {
                     proxy.scrollTo("party-chat-bottom", anchor: .bottom)
                 }
-                .onChange(of: party.chat.count) { _, _ in
+                .onChange(of: party.chat.last?.id) { _, _ in
                     if reduceMotion {
                         proxy.scrollTo("party-chat-bottom", anchor: .bottom)
                     } else {

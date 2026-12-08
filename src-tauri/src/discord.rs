@@ -196,7 +196,7 @@ mod ipc {
     #[cfg(unix)]
     type Conn = std::os::unix::net::UnixStream;
     #[cfg(windows)]
-    type Conn = std::fs::File;
+    type Conn = win_pipe::WindowsPipe;
 
     /// Discord allows about five updates in twenty seconds.
     const MIN_GAP: Duration = Duration::from_secs(4);
@@ -238,26 +238,345 @@ mod ipc {
     }
 
     #[cfg(windows)]
-    impl Waiting for std::fs::File {
-        fn waiting(&mut self) -> std::io::Result<bool> {
-            use std::os::windows::io::AsRawHandle;
-            use windows_sys::Win32::System::Pipes::PeekNamedPipe;
-            let mut available = 0u32;
-            // SAFETY: the handle is this pipe's, open for the call; only the count is written.
-            let ok = unsafe {
-                PeekNamedPipe(
-                    self.as_raw_handle() as _,
-                    std::ptr::null_mut(),
-                    0,
-                    std::ptr::null_mut(),
-                    &mut available,
-                    std::ptr::null_mut(),
+    mod win_pipe {
+        use std::ffi::c_void;
+        use std::io::{self, Read, Write};
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::os::windows::io::AsRawHandle;
+
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_OVERLAPPED, SECURITY_ANONYMOUS, SECURITY_SQOS_PRESENT,
+        };
+        use windows_sys::Win32::System::Pipes::{GetNamedPipeServerProcessId, PeekNamedPipe};
+
+        use super::Waiting;
+
+        type Handle = *mut c_void;
+        type Bool = i32;
+
+        const IO_TIMEOUT_MS: u32 = 5_000;
+        const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+        const TOKEN_QUERY: u32 = 0x0008;
+        const TOKEN_USER_CLASS: u32 = 1;
+        const WAIT_OBJECT_0: u32 = 0;
+        const ERROR_IO_PENDING: u32 = 997;
+
+        #[repr(C)]
+        struct Overlapped {
+            internal: usize,
+            internal_high: usize,
+            offset: u32,
+            offset_high: u32,
+            h_event: Handle,
+        }
+
+        #[repr(C)]
+        struct SidAndAttributes {
+            sid: *mut c_void,
+            attributes: u32,
+        }
+
+        #[repr(C)]
+        struct TokenUser {
+            user: SidAndAttributes,
+        }
+
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn CloseHandle(h_object: Handle) -> Bool;
+            fn GetCurrentProcess() -> Handle;
+            fn OpenProcess(desired_access: u32, inherit_handle: Bool, process_id: u32) -> Handle;
+            fn CreateEventW(
+                event_attributes: *const c_void,
+                manual_reset: Bool,
+                initial_state: Bool,
+                name: *const u16,
+            ) -> Handle;
+            fn ResetEvent(h_event: Handle) -> Bool;
+            fn WaitForSingleObject(h_handle: Handle, milliseconds: u32) -> u32;
+            fn CancelIoEx(h_file: Handle, overlapped: *const Overlapped) -> Bool;
+            fn GetOverlappedResult(
+                h_file: Handle,
+                overlapped: *const Overlapped,
+                transferred: *mut u32,
+                wait: Bool,
+            ) -> Bool;
+            fn GetLastError() -> u32;
+            fn ReadFile(
+                h_file: Handle,
+                buffer: *mut u8,
+                bytes_to_read: u32,
+                bytes_read: *mut u32,
+                overlapped: *mut Overlapped,
+            ) -> Bool;
+            fn WriteFile(
+                h_file: Handle,
+                buffer: *const u8,
+                bytes_to_write: u32,
+                bytes_written: *mut u32,
+                overlapped: *mut Overlapped,
+            ) -> Bool;
+        }
+
+        #[link(name = "advapi32")]
+        extern "system" {
+            fn OpenProcessToken(process_handle: Handle, desired_access: u32, token_handle: *mut Handle) -> Bool;
+            fn GetTokenInformation(
+                token_handle: Handle,
+                token_information_class: u32,
+                token_information: *mut c_void,
+                token_information_length: u32,
+                return_length: *mut u32,
+            ) -> Bool;
+            fn EqualSid(sid1: *const c_void, sid2: *const c_void) -> Bool;
+        }
+
+        struct OwnedHandle(Handle);
+
+        impl Drop for OwnedHandle {
+            fn drop(&mut self) {
+                if !self.0.is_null() {
+                    // SAFETY: `self.0` is an owned non-null Win32 handle.
+                    unsafe {
+                        CloseHandle(self.0);
+                    }
+                }
+            }
+        }
+
+        fn token_user_buf(process: Handle) -> Option<Vec<usize>> {
+            let mut token: Handle = std::ptr::null_mut();
+            // SAFETY: `process` is a valid process handle and `token` is a valid out-pointer.
+            if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 || token.is_null() {
+                return None;
+            }
+            let _token_guard = OwnedHandle(token);
+            let mut needed: u32 = 0;
+            // SAFETY: querying required buffer size with null buffer.
+            unsafe {
+                GetTokenInformation(token, TOKEN_USER_CLASS, std::ptr::null_mut(), 0, &mut needed);
+            }
+            if (needed as usize) < std::mem::size_of::<TokenUser>() {
+                return None;
+            }
+            let words = (needed as usize).div_ceil(std::mem::size_of::<usize>());
+            let mut buf = vec![0usize; words];
+            let byte_len = u32::try_from(buf.len() * std::mem::size_of::<usize>()).ok()?;
+            // SAFETY: `buf` is pointer-aligned and `byte_len` bytes long.
+            if unsafe { GetTokenInformation(token, TOKEN_USER_CLASS, buf.as_mut_ptr().cast(), byte_len, &mut needed) }
+                == 0
+            {
+                return None;
+            }
+            Some(buf)
+        }
+
+        fn pipe_server_is_current_user(pipe: Handle) -> bool {
+            let mut server_pid: u32 = 0;
+            // SAFETY: `pipe` is an open named-pipe handle and `server_pid` is a valid out-pointer.
+            if unsafe { GetNamedPipeServerProcessId(pipe as _, &mut server_pid) } == 0 || server_pid == 0 {
+                return false;
+            }
+            // SAFETY: `OpenProcess` with `PROCESS_QUERY_LIMITED_INFORMATION` returns null on denial/failure.
+            let server_proc = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, server_pid) };
+            if server_proc.is_null() {
+                return false;
+            }
+            let _proc_guard = OwnedHandle(server_proc);
+            let Some(server_buf) = token_user_buf(server_proc) else { return false };
+            // SAFETY: `GetCurrentProcess` returns the pseudo-handle for the current process.
+            let Some(self_buf) = token_user_buf(unsafe { GetCurrentProcess() }) else { return false };
+            // SAFETY: both buffers are `usize`-aligned and validated to be at least `size_of::<TokenUser>()`.
+            let server_sid = unsafe { (*server_buf.as_ptr().cast::<TokenUser>()).user.sid };
+            let self_sid = unsafe { (*self_buf.as_ptr().cast::<TokenUser>()).user.sid };
+            if server_sid.is_null() || self_sid.is_null() {
+                return false;
+            }
+            // SAFETY: both SID pointers remain valid while `server_buf` and `self_buf` live.
+            unsafe { EqualSid(server_sid, self_sid) != 0 }
+        }
+
+        pub(super) struct WindowsPipe {
+            file: std::fs::File,
+            event: OwnedHandle,
+        }
+
+        // SAFETY: `file` is `Send`, and `event` is a Win32 event handle owned exclusively by this pipe.
+        unsafe impl Send for WindowsPipe {}
+
+        impl WindowsPipe {
+            pub(super) fn open(path: &str) -> Option<Self> {
+                let file = std::fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .custom_flags(FILE_FLAG_OVERLAPPED)
+                    .security_qos_flags(SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS)
+                    .open(path)
+                    .ok()?;
+                if !pipe_server_is_current_user(file.as_raw_handle()) {
+                    tracing::warn!("discord: refusing named pipe owned by another user");
+                    return None;
+                }
+                // SAFETY: creates an unnamed manual-reset event object.
+                let ev = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
+                if ev.is_null() {
+                    return None;
+                }
+                Some(Self { file, event: OwnedHandle(ev) })
+            }
+
+            fn finish_overlapped(&self, started_ok: Bool, ov: &Overlapped) -> io::Result<usize> {
+                let handle = self.file.as_raw_handle();
+                let mut transferred: u32 = 0;
+                if started_ok != 0 {
+                    // SAFETY: `ov` completed synchronously; query transferred count without waiting.
+                    if unsafe { GetOverlappedResult(handle, ov, &mut transferred, 0) } != 0 {
+                        return Ok(transferred as usize);
+                    }
+                    return Err(io::Error::last_os_error());
+                }
+                // SAFETY: `GetLastError` reads the calling thread's last Win32 error code.
+                let err = unsafe { GetLastError() };
+                if err != ERROR_IO_PENDING {
+                    return Err(io::Error::from_raw_os_error(err as i32));
+                }
+                // SAFETY: `self.event.0` is a valid manual-reset event handle.
+                if unsafe { WaitForSingleObject(self.event.0, IO_TIMEOUT_MS) } == WAIT_OBJECT_0 {
+                    // SAFETY: event signaled; retrieve completion result.
+                    if unsafe { GetOverlappedResult(handle, ov, &mut transferred, 0) } != 0 {
+                        return Ok(transferred as usize);
+                    }
+                    return Err(io::Error::last_os_error());
+                }
+                // Timed out or wait failed: cancel and wait for kernel to finish touching `ov`/buffer.
+                // SAFETY: `handle` and `ov` remain valid until `GetOverlappedResult(..., 1)` returns.
+                unsafe {
+                    CancelIoEx(handle, ov);
+                    if GetOverlappedResult(handle, ov, &mut transferred, 1) != 0 {
+                        return Ok(transferred as usize);
+                    }
+                }
+                Err(io::Error::new(io::ErrorKind::TimedOut, "discord pipe timed out"))
+            }
+        }
+
+        impl Waiting for WindowsPipe {
+            fn waiting(&mut self) -> io::Result<bool> {
+                let mut available = 0u32;
+                // SAFETY: the handle is this pipe's, open for the call; only the count is written.
+                let ok = unsafe {
+                    PeekNamedPipe(
+                        self.file.as_raw_handle() as _,
+                        std::ptr::null_mut(),
+                        0,
+                        std::ptr::null_mut(),
+                        &mut available,
+                        std::ptr::null_mut(),
+                    )
+                };
+                if ok == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(available > 0)
+            }
+        }
+
+        impl Read for WindowsPipe {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                if buf.is_empty() {
+                    return Ok(0);
+                }
+                let len = buf.len().min(u32::MAX as usize) as u32;
+                // SAFETY: `self.event.0` is a valid manual-reset event handle.
+                unsafe {
+                    ResetEvent(self.event.0);
+                }
+                let mut ov =
+                    Overlapped { internal: 0, internal_high: 0, offset: 0, offset_high: 0, h_event: self.event.0 };
+                let mut immediate: u32 = 0;
+                // SAFETY: `buf` and `ov` stay pinned on the stack until `finish_overlapped` completes.
+                let ok = unsafe { ReadFile(self.file.as_raw_handle(), buf.as_mut_ptr(), len, &mut immediate, &mut ov) };
+                self.finish_overlapped(ok, &ov)
+            }
+        }
+
+        impl Write for WindowsPipe {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                if buf.is_empty() {
+                    return Ok(0);
+                }
+                let len = buf.len().min(u32::MAX as usize) as u32;
+                // SAFETY: `self.event.0` is a valid manual-reset event handle.
+                unsafe {
+                    ResetEvent(self.event.0);
+                }
+                let mut ov =
+                    Overlapped { internal: 0, internal_high: 0, offset: 0, offset_high: 0, h_event: self.event.0 };
+                let mut immediate: u32 = 0;
+                // SAFETY: `buf` and `ov` stay pinned on the stack until `finish_overlapped` completes.
+                let ok = unsafe { WriteFile(self.file.as_raw_handle(), buf.as_ptr(), len, &mut immediate, &mut ov) };
+                self.finish_overlapped(ok, &ov)
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    pub(super) fn peer_is_current_user(stream: &Conn) -> bool {
+        #[cfg(any(
+            target_os = "macos",
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd",
+            target_os = "dragonfly"
+        ))]
+        {
+            use std::os::fd::AsRawFd;
+            let mut euid: libc::uid_t = 0;
+            let mut egid: libc::gid_t = 0;
+            // SAFETY: `stream` holds an open Unix socket fd; `euid` and `egid` are valid out-pointers.
+            if unsafe { libc::getpeereid(stream.as_raw_fd(), &mut euid, &mut egid) } != 0 {
+                return false;
+            }
+            // SAFETY: `geteuid` has no preconditions and returns the current process's effective UID.
+            euid == unsafe { libc::geteuid() }
+        }
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            use std::os::fd::AsRawFd;
+            let mut cred = libc::ucred { pid: 0, uid: 0, gid: 0 };
+            let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+            // SAFETY: `stream` holds an open Unix socket fd; `cred` is properly aligned and sized.
+            let rc = unsafe {
+                libc::getsockopt(
+                    stream.as_raw_fd(),
+                    libc::SOL_SOCKET,
+                    libc::SO_PEERCRED,
+                    (&mut cred as *mut libc::ucred).cast(),
+                    &mut len,
                 )
             };
-            if ok == 0 {
-                return Err(std::io::Error::last_os_error());
+            if rc != 0 || (len as usize) < std::mem::size_of::<libc::ucred>() {
+                return false;
             }
-            Ok(available > 0)
+            // SAFETY: `geteuid` has no preconditions and returns the current process's effective UID.
+            cred.uid == unsafe { libc::geteuid() }
+        }
+        #[cfg(not(any(
+            target_os = "macos",
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd",
+            target_os = "dragonfly",
+            target_os = "linux",
+            target_os = "android"
+        )))]
+        {
+            let _ = stream;
+            false
         }
     }
 
@@ -276,6 +595,10 @@ mod ipc {
         for dir in dirs {
             for n in 0..10 {
                 if let Ok(c) = Conn::connect(dir.join(format!("discord-ipc-{n}"))) {
+                    if !peer_is_current_user(&c) {
+                        tracing::warn!("discord: refusing ipc socket owned by another user");
+                        continue;
+                    }
                     let _ = c.set_read_timeout(Some(Duration::from_secs(5)));
                     let _ = c.set_write_timeout(Some(Duration::from_secs(5)));
                     return Some(c);
@@ -287,9 +610,7 @@ mod ipc {
 
     #[cfg(windows)]
     fn open() -> Option<Conn> {
-        (0..10).find_map(|n| {
-            std::fs::OpenOptions::new().read(true).write(true).open(format!(r"\\?\pipe\discord-ipc-{n}")).ok()
-        })
+        (0..10).find_map(|n| win_pipe::WindowsPipe::open(&format!(r"\\?\pipe\discord-ipc-{n}")))
     }
 
     /// Reads one frame: its opcode and body.
@@ -386,9 +707,12 @@ mod ipc {
     }
 
     impl<C: Read + Write + Waiting> Link<C> {
-        /// Acts on every frame waiting, without blocking for more.
-        fn hear_waiting(&mut self, ev: &mut Events) -> std::io::Result<()> {
-            while self.c.waiting()? {
+        /// Acts on up to [`MAX_FRAMES`] waiting frames per tick, without blocking for more.
+        pub(super) fn hear_waiting(&mut self, ev: &mut Events) -> std::io::Result<()> {
+            for _ in 0..MAX_FRAMES {
+                if !self.c.waiting()? {
+                    return Ok(());
+                }
                 self.hear(ev)?;
             }
             Ok(())
@@ -1031,6 +1355,52 @@ mod tests {
         let (op, msg) = discord.read();
         assert_eq!((op, msg["cmd"].as_str()), (1, Some("SEND_ACTIVITY_JOIN_INVITE")));
         assert_eq!(msg["args"], serde_json::json!({ "user_id": "1000000000000002" }));
+    }
+
+    #[cfg(all(unix, not(target_os = "android")))]
+    #[test]
+    fn unix_peer_uid_matches_current_user() {
+        let dir = std::env::temp_dir().join(format!("polar-discord-peer-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock_path = dir.join("discord-ipc-0");
+        let listener = std::os::unix::net::UnixListener::bind(&sock_path).unwrap();
+        let client = std::os::unix::net::UnixStream::connect(&sock_path).unwrap();
+        let (_server, _) = listener.accept().unwrap();
+        assert!(ipc::peer_is_current_user(&client));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(all(unix, not(target_os = "android")))]
+    #[test]
+    fn hear_waiting_caps_frames_per_tick() {
+        let (ours, discord) = std::os::unix::net::UnixStream::pair().unwrap();
+        ours.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
+        let mut discord = stand_in::Discord(discord);
+        let handle = std::thread::spawn(move || {
+            discord.greet();
+            // Queue 40 valid ACTIVITY_JOIN frames (> MAX_FRAMES = 32).
+            for _ in 0..40 {
+                discord.dispatch("ACTIVITY_JOIN", serde_json::json!({ "secret": TOKEN }));
+            }
+            discord
+        });
+        let mut link = ipc::handshake(ours, "123").expect("handshake");
+        let _discord = handle.join().unwrap();
+
+        let mut seen = 0usize;
+        {
+            let mut on_join = |_: String| seen += 1;
+            let mut ev = ipc::Events { on_join: &mut on_join, offers_join: false };
+            link.hear_waiting(&mut ev).unwrap();
+        }
+        assert_eq!(seen, 32, "first tick must stop at MAX_FRAMES");
+        {
+            let mut on_join = |_: String| seen += 1;
+            let mut ev = ipc::Events { on_join: &mut on_join, offers_join: false };
+            link.hear_waiting(&mut ev).unwrap();
+        }
+        assert_eq!(seen, 40, "second tick drains remaining queued frames");
     }
 
     #[test]

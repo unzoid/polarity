@@ -73,7 +73,7 @@ pub struct RatingsClient {
     http: reqwest::Client,
     cache: Mutex<HashMap<String, (Instant, Ratings)>>,
     #[cfg(test)]
-    base_override: Mutex<Option<String>>,
+    pub(crate) base_override: Mutex<Option<String>>,
 }
 
 impl Default for RatingsClient {
@@ -112,7 +112,7 @@ impl RatingsClient {
     pub async fn get(&self, imdb_id: &str, ty: &str, mdblist: Option<&str>, omdb: Option<&str>) -> Ratings {
         let mdblist = mdblist.map(str::trim).filter(|s| !s.is_empty());
         let omdb = omdb.map(str::trim).filter(|s| !s.is_empty());
-        if !imdb_id.starts_with("tt") || (mdblist.is_none() && omdb.is_none()) {
+        if !polar_index::is_valid_imdb_id(imdb_id) || (mdblist.is_none() && omdb.is_none()) {
             return Ratings::default();
         }
         let key = ratings_cache_key(imdb_id, ty, mdblist, omdb);
@@ -346,5 +346,31 @@ mod tests {
         let r3 = client.get("tt0000001", "movie", None, Some("omdb_key")).await;
         assert_eq!(r3.imdb, Some(8.4));
         assert_eq!(hits.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn rejects_malformed_imdb_ids_without_network_requests() {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = hits.clone();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                hits_srv.fetch_add(1, Ordering::SeqCst);
+                let mut buf = [0u8; 512];
+                let _ = stream.read(&mut buf).await;
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}").await;
+            }
+        });
+
+        let client = RatingsClient::with_client(reqwest::Client::new());
+        *client.base_override.locked() = Some(base);
+
+        for bad in ["tt", "tt1/../../user?extra=1", "tt12345?foo=bar", "tt12345abc", "tt12345678901234567", "nm0000001"]
+        {
+            let r = client.get(bad, "movie", Some("mdb_key"), Some("omdb_key")).await;
+            assert!(r.imdb.is_none() && r.links.is_empty(), "expected empty ratings for {bad}");
+        }
+        assert_eq!(hits.load(Ordering::SeqCst), 0, "malformed imdb_id must never trigger upstream requests");
     }
 }

@@ -90,7 +90,7 @@ impl Cache {
 impl Indexer {
     /// The orders TMDB lists for a show besides its aired one. Empty without a TMDB key.
     pub async fn episode_orders(&self, imdb_id: &str) -> Result<Vec<EpisodeOrderInfo>> {
-        if !imdb_id.starts_with("tt") {
+        if !crate::is_valid_imdb_id(imdb_id) {
             return Err(IndexError::UnsupportedId(imdb_id.into()));
         }
         let Backend::Tmdb(t) = &self.inner.backend else { return Ok(Vec::new()) };
@@ -116,16 +116,17 @@ impl Indexer {
             .await;
         match res {
             Ok(arc) => Ok((*arc).clone()),
-            Err(IndexError::Upstream(_)) if self.inner.orders.lists.get_stale(imdb_id).is_some() => {
-                Ok((*self.inner.orders.lists.get_stale(imdb_id).unwrap()).clone())
-            }
+            Err(IndexError::Upstream(msg)) => match self.inner.orders.lists.get_stale(imdb_id) {
+                Some(stale) => Ok((*stale).clone()),
+                None => Err(IndexError::Upstream(msg)),
+            },
             Err(e) => Err(e),
         }
     }
 
     /// Order `group_id` of the show `imdb_id`, its episodes as ids of the show's episode list.
     pub async fn episode_order(&self, imdb_id: &str, group_id: &str) -> Result<EpisodeOrder> {
-        if !imdb_id.starts_with("tt") {
+        if !crate::is_valid_imdb_id(imdb_id) {
             return Err(IndexError::UnsupportedId(imdb_id.into()));
         }
         let Backend::Tmdb(t) = &self.inner.backend else { return Err(IndexError::NotFound) };
@@ -149,9 +150,10 @@ impl Indexer {
             .await;
         match res {
             Ok(arc) => Ok((*arc).clone()),
-            Err(IndexError::Upstream(_)) if self.inner.orders.orders.get_stale(&key).is_some() => {
-                Ok((*self.inner.orders.orders.get_stale(&key).unwrap()).clone())
-            }
+            Err(IndexError::Upstream(msg)) => match self.inner.orders.orders.get_stale(&key) {
+                Some(stale) => Ok((*stale).clone()),
+                None => Err(IndexError::Upstream(msg)),
+            },
             Err(e) => Err(e),
         }
     }

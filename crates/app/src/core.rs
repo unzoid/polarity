@@ -49,9 +49,9 @@ const PARTIAL_DEBOUNCE: Duration = Duration::from_millis(60);
 const SUBTITLE_TAIL_CAP: Duration = Duration::from_millis(1_500);
 /// Windows Credential Manager refuses entries over 2,560 bytes; other platforms allow large entries.
 #[cfg(windows)]
-const MAX_SECRET_ENTRY: usize = 2048;
+pub(crate) const MAX_SECRET_ENTRY: usize = 2048;
 #[cfg(not(windows))]
-const MAX_SECRET_ENTRY: usize = 1 << 20;
+pub(crate) const MAX_SECRET_ENTRY: usize = 1 << 20;
 
 fn encode_place(place: Place) -> u8 {
     match place {
@@ -562,7 +562,7 @@ pub async fn fetch_subtitles(
             async move {
                 let _permit = sem.acquire_owned().await.ok();
                 let res = client.subtitles_with_budget(&a.manifest_url, ty, video_id, file, ADDON_TIMEOUT).await;
-                (a.manifest.name.clone(), res)
+                (a.manifest.name.clone(), a.manifest_url.clone(), res)
             }
         })
         .collect();
@@ -576,12 +576,15 @@ pub async fn fetch_subtitles(
             },
             None => pending.next().await,
         };
-        let Some((addon, res)) = next else { break };
+        let Some((addon, manifest_url, res)) = next else { break };
         if let Ok(subs) = res {
             let before = options.len();
             options.extend(
                 subs.into_iter()
-                    .filter(|s| !web_urls_only || polar_player::allow::is_web_url(&s.url))
+                    .filter(|s| {
+                        (!web_urls_only || polar_player::allow::is_web_url(&s.url))
+                            && polar_addon::net_guard::is_allowed_subtitle_url(&s.url, Some(&manifest_url))
+                    })
                     .map(|Subtitle { id, url, lang }| SubtitleOption { id, url, lang, addon: addon.clone() }),
             );
             if options.len() > before && tail_deadline.is_none() {
@@ -615,6 +618,7 @@ pub struct AppCore {
     pub downloads: Arc<DownloadsManager>,
     pub party: PartyService,
     pub trackers: TrackerManager,
+    pictures: std::sync::OnceLock<polar_addon::pictures::Pictures>,
     pub(crate) events: Arc<dyn EventSink>,
 }
 
@@ -710,8 +714,13 @@ impl AppCore {
             downloads,
             party: PartyService::new(),
             trackers: TrackerManager::new(tracker_secrets, http),
+            pictures: std::sync::OnceLock::new(),
             events,
         }))
+    }
+
+    pub fn pictures(&self) -> &polar_addon::pictures::Pictures {
+        self.pictures.get_or_init(polar_addon::pictures::Pictures::default)
     }
 
     pub fn indexer(&self) -> Arc<Indexer> {
@@ -927,15 +936,17 @@ impl AppCore {
     }
 
     pub async fn ratings(&self, imdb_id: &str, kind: &str) -> Ratings {
-        let (enabled, mdblist, omdb) = {
+        let (enabled, mdblist, omdb, providers) = {
             let store = self.store.locked();
             let s = &store.data.settings;
-            (s.ratings_enabled, s.mdblist_key.clone(), s.omdb_key.clone())
+            (s.ratings_enabled, s.mdblist_key.clone(), s.omdb_key.clone(), s.ratings_providers.clone())
         };
-        if !enabled {
+        if !enabled || !providers.any_enabled() {
             return Ratings::default();
         }
-        self.ratings.get(imdb_id, kind, mdblist.as_deref(), omdb.as_deref()).await
+        let mut out = self.ratings.get(imdb_id, kind, mdblist.as_deref(), omdb.as_deref()).await;
+        filter_ratings(&mut out, &providers);
+        out
     }
 
     pub async fn trailer(&self, imdb_id: &str) -> Option<Trailer> {
@@ -1336,12 +1347,21 @@ impl AppCore {
             Place::File => "File",
             Place::Unreadable => "Unreadable",
         };
+        let extra_paths = [
+            self.paths.data_dir.to_string_lossy().into_owned(),
+            self.paths.cache_dir.to_string_lossy().into_owned(),
+            self.paths.downloads_dir.to_string_lossy().into_owned(),
+        ];
+        let storage = self
+            .storage_problem()
+            .map(|p| polar_library::logfile::redact_diagnostics_text(&p, &extra_paths))
+            .unwrap_or_else(|| "OK".into());
         [
             format!("Polarity {}", info.version),
             format!("Platform: {}/{}", info.target_os, info.target_arch),
             format!("Index: {}", self.index_source()),
             format!("Secrets Vault: {secrets}"),
-            format!("Storage: {}", self.storage_problem().as_deref().unwrap_or("OK")),
+            format!("Storage: {storage}"),
             format!("Account Signed In: {}", if acct.signed_in { "Yes" } else { "No" }),
             format!("Profiles: {}", acct.profiles.len()),
             format!(
@@ -1824,5 +1844,82 @@ pub(crate) mod tests {
         let core = AppCore::open(paths.clone(), ArcSecretStore::unavailable(), Arc::new(crate::NoopEventSink))
             .expect("startup should succeed even when downloads_dir cannot be created");
         assert_eq!(core.downloads.dir(), blocker.join("Movies"));
+    }
+
+    #[test]
+    fn redacted_diagnostics_report_redacts_storage_problem_paths() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = PlatformPaths::under(root.path().to_path_buf());
+        // Making `polarity.json` a directory triggers an unreadable `storage_problem()` containing the local path.
+        std::fs::create_dir_all(paths.data_dir.join("polarity.json")).unwrap();
+        let core = AppCore::open(paths.clone(), ArcSecretStore::unavailable(), Arc::new(crate::NoopEventSink)).unwrap();
+        assert!(core.storage_problem().is_some());
+        let report = core.redacted_diagnostics_report();
+        assert!(
+            !report.contains(&paths.data_dir.to_string_lossy().to_string()),
+            "storage_problem path leaked in report: {report}"
+        );
+        assert!(report.contains("Storage: [redacted-path]"), "expected redacted path in report: {report}");
+        let _ = core.pictures();
+    }
+
+    #[tokio::test]
+    async fn ratings_respects_provider_flags_and_short_circuits_when_all_disabled() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = hits.clone();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                hits_srv.fetch_add(1, Ordering::SeqCst);
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf).await;
+                let body = r#"{"Response":"True","imdbRating":"8.6","Metascore":"84"}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = PlatformPaths::under(dir.path().to_path_buf());
+        let core =
+            AppCore::open(paths, ArcSecretStore::new(Arc::new(MemSecrets::default())), Arc::new(crate::NoopEventSink))
+                .unwrap();
+        *core.ratings.base_override.locked() = Some(base);
+
+        // 1. All provider flags false -> must short-circuit with 0 HTTP hits.
+        let mut s = core.settings();
+        s.ratings_enabled = true;
+        s.omdb_key = Some("omdb_test_key".into());
+        s.ratings_providers = crate::store::RatingsProviders {
+            imdb: false,
+            tmdb: false,
+            rotten_tomatoes: false,
+            metacritic: false,
+            trakt: false,
+            letterboxd: false,
+            audience: false,
+            mal: false,
+        };
+        core.update_settings(s.clone()).unwrap();
+        let none = core.ratings("tt0000123", "movie").await;
+        assert!(none.imdb.is_none() && none.metacritic.is_none());
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+
+        // 2. Enable only metacritic -> fetches, keeps metacritic, filters out imdb + imdb link.
+        s.ratings_providers.metacritic = true;
+        core.update_settings(s).unwrap();
+        let filtered = core.ratings("tt0000123", "movie").await;
+        assert_eq!(filtered.metacritic, Some(84));
+        assert_eq!(filtered.imdb, None);
+        assert!(!filtered.links.contains_key("imdb"));
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
     }
 }

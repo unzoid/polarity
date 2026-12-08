@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { AccountError } from "../../lib/account/backend";
 import type { Reauth } from "../../lib/account/unlock";
 import { errorMessage } from "../../lib/errors";
@@ -12,18 +12,26 @@ export function AccountCheck({ reauth, onDone }: { reauth: Reauth; onDone: () =>
   const [busy, setBusy] = useState(false);
   const [captcha, setCaptcha] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  const aliveRef = useRef(true);
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => { aliveRef.current = false; };
+  }, []);
 
   const run = async (fn: () => Promise<void>, after: () => void) => {
+    if (busy) return;
     setBusy(true);
     setError(null);
     try {
       await fn();
+      if (!aliveRef.current) return;
       after();
     } catch (e) {
+      if (!aliveRef.current) return;
       if (e instanceof AccountError && e.code === "captcha_needed") setCaptcha((n) => n + 1);
       else setError(errorMessage(e));
     } finally {
-      setBusy(false);
+      if (aliveRef.current) setBusy(false);
     }
   };
   const send = (token?: string) => run(() => reauth.start(token), () => (setSent(true), setCaptcha(0)));

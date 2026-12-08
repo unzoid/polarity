@@ -27,15 +27,47 @@ struct PlayerScrubber: View {
     let onBegin: () -> Void
     let onChange: (Double) -> Void
     let onEnd: (Double) -> Void
+    var onCancel: (() -> Void)? = nil
 
     @Environment(\.motionReduced) private var reduceMotion
     @Environment(\.polarAccent) private var accentColor
+    @Environment(\.scenePhase) private var scenePhase
+    @GestureState private var isGestureActive = false
     @State private var dragOrigin: Double?
+    @State private var lastTranslationX: CGFloat?
     @State private var active = false
     @State private var edgeBumps = 0
     @State private var atEdge = false
     @State private var scrubbed: Double = 0
     @State private var scrubSpeedLabel: String?
+
+    /// Pure incremental scrubbing step (`APPLE-14`) so changing vertical fine-scrub sensitivity
+    /// never rescales cumulative horizontal travel and snaps the playhead backward.
+    static func nextScrubPosition(
+        current: Double,
+        deltaX: CGFloat,
+        absY: CGFloat,
+        width: CGFloat,
+        duration: Double
+    ) -> (position: Double, hitEdge: Bool, speedLabel: String?) {
+        guard width > 0, duration > 0 else { return (0, false, nil) }
+        let sensitivity: Double
+        let speedLabel: String?
+        if absY > 110 {
+            sensitivity = 0.25
+            speedLabel = "Fine Scrubbing"
+        } else if absY > 52 {
+            sensitivity = 0.5
+            speedLabel = "Half-Speed Scrubbing"
+        } else {
+            sensitivity = 1.0
+            speedLabel = nil
+        }
+        let raw = current + Double(deltaX / width) * duration * sensitivity
+        let next = min(max(raw, 0), duration)
+        let edge = raw <= 0 || raw >= duration
+        return (next, edge, speedLabel)
+    }
 
     private var enabled: Bool { duration > 0 }
     private var fraction: Double { enabled ? min(max(position / duration, 0), 1) : 0 }
@@ -150,6 +182,16 @@ struct PlayerScrubber: View {
             }
         }
         .accessibilityAction(named: "Change what the clock shows", onTrailingTap)
+        .onChange(of: isGestureActive) { _, isActive in
+            if !isActive && active {
+                cancelActiveScrub()
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active && active {
+                cancelActiveScrub()
+            }
+        }
     }
 
     @ViewBuilder
@@ -236,44 +278,59 @@ struct PlayerScrubber: View {
         return nil
     }
 
+    private func cancelActiveScrub() {
+        active = false
+        dragOrigin = nil
+        lastTranslationX = nil
+        atEdge = false
+        scrubSpeedLabel = nil
+        if let onCancel {
+            onCancel()
+        } else {
+            onEnd(scrubbed)
+        }
+    }
+
     private func drag(width: CGFloat) -> some Gesture {
         DragGesture(minimumDistance: 0)
+            .updating($isGestureActive) { _, state, _ in
+                state = true
+            }
             .onChanged { value in
                 if dragOrigin == nil {
                     let initialFrac = min(max(Double(value.startLocation.x / width), 0), 1)
                     let startPos = initialFrac * duration
                     dragOrigin = startPos
+                    lastTranslationX = 0
                     scrubbed = startPos
                     active = true
                     onBegin()
                 }
-                guard let origin = dragOrigin, width > 0 else { return }
-                let absY = abs(value.translation.height)
-                let sensitivity: Double
-                if absY > 110 {
-                    sensitivity = 0.25
-                    scrubSpeedLabel = "Fine Scrubbing"
-                } else if absY > 52 {
-                    sensitivity = 0.5
-                    scrubSpeedLabel = "Half-Speed Scrubbing"
-                } else {
-                    sensitivity = 1.0
-                    scrubSpeedLabel = nil
-                }
-                let raw = origin + Double(value.translation.width / width) * duration * sensitivity
-                let next = min(max(raw, 0), duration)
-                let edge = raw <= 0 || raw >= duration
-                if edge && !atEdge { edgeBumps += 1 }
-                atEdge = edge
-                scrubbed = next
-                onChange(next)
+                guard dragOrigin != nil, width > 0 else { return }
+                let prevX = lastTranslationX ?? 0
+                let deltaX = value.translation.width - prevX
+                lastTranslationX = value.translation.width
+                let stepResult = Self.nextScrubPosition(
+                    current: scrubbed,
+                    deltaX: deltaX,
+                    absY: abs(value.translation.height),
+                    width: width,
+                    duration: duration
+                )
+                scrubSpeedLabel = stepResult.speedLabel
+                if stepResult.hitEdge && !atEdge { edgeBumps += 1 }
+                atEdge = stepResult.hitEdge
+                scrubbed = stepResult.position
+                onChange(stepResult.position)
             }
             .onEnded { _ in
+                let finalPos = scrubbed
                 active = false
                 dragOrigin = nil
+                lastTranslationX = nil
                 atEdge = false
                 scrubSpeedLabel = nil
-                onEnd(scrubbed)
+                onEnd(finalPos)
             }
     }
 }

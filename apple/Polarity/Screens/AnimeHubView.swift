@@ -48,6 +48,7 @@ struct AnimeHubView: View {
     @State private var heroLogos: [String: String] = [:]
     @State private var quickPlayingId: String?
     @State private var quickPlayRequest: SourceSheetRequest?
+    @State private var openSettingsAfterSourcesDismiss = false
 
     // Navigation & sheets
     @State private var showingSchedule = false
@@ -323,8 +324,17 @@ struct AnimeHubView: View {
                 .preferredColorScheme(model.settings.resolvedColorScheme)
                 .tint(PolarColors.ink)
         }
-        .fullScreenCover(item: $quickPlayRequest) { request in
-            SourcesOverlayView(request: request, model: model)
+        .fullScreenCover(item: $quickPlayRequest, onDismiss: {
+            if openSettingsAfterSourcesDismiss {
+                openSettingsAfterSourcesDismiss = false
+                model.showingSettings = true
+            }
+        }) { request in
+            SourcesOverlayView(
+                request: request,
+                model: model,
+                onRequestSettings: { openSettingsAfterSourcesDismiss = true }
+            )
         }
         .refreshable {
             await loadHome(force: true)
@@ -332,15 +342,15 @@ struct AnimeHubView: View {
                 await loadArchiveSeason()
             }
         }
-        .task {
-            if feed == nil {
-                await loadHome(force: false)
-            }
+        .task(id: "\(model.accountStatus.activeProfileId ?? "")|\(ViewingLimit.active(for: model).cacheKey)") {
+            await loadHome(force: feed != nil)
         }
         .task(id: currentHeroItem?.id) {
             guard let item = currentHeroItem else { return }
+            let itemId = item.id
             let artURL = heroArtworkURL(for: item)
             if let extracted = await ArtTintExtractor.shared.tint(for: artURL) {
+                guard !Task.isCancelled, currentHeroItem?.id == itemId else { return }
                 withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.7)) {
                     activeTint = extracted
                 }
@@ -349,7 +359,7 @@ struct AnimeHubView: View {
         .task(id: heroItems.map(\.id) + todaySchedule.prefix(12).map(\.id)) {
             await resolveArtworkLogos()
         }
-        .task(id: "\(seasonalMode.rawValue)|\(archiveSeason.rawValue)|\(archiveYear)") {
+        .task(id: "\(seasonalMode.rawValue)|\(archiveSeason.rawValue)|\(archiveYear)|\(model.accountStatus.activeProfileId ?? "")|\(ViewingLimit.active(for: model).cacheKey)") {
             guard seasonalMode == .archive else { return }
             await loadArchiveSeason()
         }
@@ -889,6 +899,17 @@ struct AnimeHubView: View {
         guard quickPlayingId == nil else { return }
         quickPlayingId = item.id
         defer { quickPlayingId = nil }
+        let viewing = ViewingLimit.active(for: model)
+        if viewing.isRestricted {
+            let allowed = await ViewingLimitCertificationResolver.shared.isCardAllowed(
+                card,
+                anime: item,
+                limit: viewing,
+                client: model.client,
+                allowNetworkRatings: true
+            )
+            guard allowed else { return }
+        }
         if let req = await polarQuickPlayRequest(for: card, model: model) {
             quickPlayRequest = SourceSheetRequest(
                 card: req.card,
@@ -934,6 +955,7 @@ struct AnimeHubView: View {
             errorMessage = "Polarity core is unavailable."
             return
         }
+        let viewing = ViewingLimit.active(for: model)
         if force || feed == nil { loading = true }
         errorMessage = nil
 
@@ -942,9 +964,33 @@ struct AnimeHubView: View {
 
         do {
             let fetchedFeed = try await client.animeHome(includeEvergreen: true)
-            feed = fetchedFeed
+            let fetchedToday = await todayTask
+            guard !Task.isCancelled else { return }
+            let resolvedFeed: AnimeHomeFeed
+            if viewing.isRestricted {
+                let season = await ViewingLimitCertificationResolver.shared.filterAnime(fetchedFeed.season, limit: viewing, client: client)
+                let trending = await ViewingLimitCertificationResolver.shared.filterAnime(fetchedFeed.trending, limit: viewing, client: client)
+                let upcoming = await ViewingLimitCertificationResolver.shared.filterAnime(fetchedFeed.upcoming, limit: viewing, client: client)
+                let top = await ViewingLimitCertificationResolver.shared.filterAnime(fetchedFeed.top, limit: viewing, client: client)
+                let popular = await ViewingLimitCertificationResolver.shared.filterAnime(fetchedFeed.popular, limit: viewing, client: client)
+                let movies = await ViewingLimitCertificationResolver.shared.filterAnime(fetchedFeed.movies, limit: viewing, client: client)
+                guard !Task.isCancelled else { return }
+                resolvedFeed = AnimeHomeFeed(
+                    season: season,
+                    trending: trending,
+                    upcoming: upcoming,
+                    top: top,
+                    popular: popular,
+                    movies: movies
+                )
+            } else {
+                resolvedFeed = fetchedFeed
+            }
+            let allowedToday = await ViewingLimitCertificationResolver.shared.filterAnime(fetchedToday, limit: viewing, client: client)
+            guard !Task.isCancelled else { return }
+            feed = resolvedFeed
             selectedHeroIndex = 0
-            todaySchedule = AnimeCatalogHelpers.deduplicated(await todayTask)
+            todaySchedule = AnimeCatalogHelpers.deduplicated(allowedToday)
         } catch is CancellationError {
             return
         } catch {
@@ -952,8 +998,9 @@ struct AnimeHubView: View {
                 errorMessage = error.localizedDescription
             }
             let fallbackToday = await todayTask
-            if !fallbackToday.isEmpty {
-                todaySchedule = AnimeCatalogHelpers.deduplicated(fallbackToday)
+            let allowedToday = await ViewingLimitCertificationResolver.shared.filterAnime(fallbackToday, limit: viewing, client: client)
+            if !Task.isCancelled, !allowedToday.isEmpty {
+                todaySchedule = AnimeCatalogHelpers.deduplicated(allowedToday)
             }
         }
         loading = false
@@ -981,7 +1028,10 @@ struct AnimeHubView: View {
                 )
             )
             guard token == archiveRequestToken, !Task.isCancelled else { return }
-            archiveItems = AnimeCatalogHelpers.deduplicated(result.items)
+            let viewing = ViewingLimit.active(for: model)
+            let allowed = await ViewingLimitCertificationResolver.shared.filterAnime(result.items, limit: viewing, client: client)
+            guard token == archiveRequestToken, !Task.isCancelled else { return }
+            archiveItems = AnimeCatalogHelpers.deduplicated(allowed)
             archiveError = nil
         } catch is CancellationError {
             return

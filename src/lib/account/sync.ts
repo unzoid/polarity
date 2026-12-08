@@ -12,7 +12,7 @@ import {
 } from "../library/playlists";
 import { setRecentSearchesSpace } from "../catalog/recentSearches";
 import { setPlayQueueSpace } from "../playback/playQueue";
-import { setListSpace } from "../lists/listSync";
+import { pauseList, setListSpace } from "../lists/listSync";
 import { pauseSimkl, setSimklSpace } from "../simkl/simklSync";
 import { pauseTrakt, setTraktSpace } from "../trakt/traktSync";
 import { keys } from "../net/queryKeys";
@@ -37,11 +37,14 @@ let others: string[] = [];
 const onWake = () => void run();
 const onHide = () => document.visibilityState === "hidden" && pending !== undefined && void sync.flush().catch(() => {});
 const setAllSpaces = (id: string | null) => SPACE_SETTERS.forEach((fn) => fn(id));
+const pauseTrackers = (resetSpace = false) => {
+  pauseTrakt(resetSpace);
+  pauseSimkl(resetSpace);
+  pauseList(resetSpace);
+};
 const pauseAllSpaces = () => {
   LOCAL_SPACES.forEach((fn) => fn(null));
-  pauseTrakt();
-  pauseSimkl();
-  setListSpace(null);
+  pauseTrackers(true);
 };
 const bindListeners = (on: boolean) => {
   const m = on ? "addEventListener" : "removeEventListener";
@@ -121,16 +124,25 @@ function later(ms: number) {
 }
 
 export const refreshLocalViews = () => LOCAL_VIEW_KEYS.forEach((queryKey) => queryClient.invalidateQueries({ queryKey }));
+export const clearAccountQueries = () => queryClient.removeQueries({ queryKey: ["account"] });
 
 export const sync = {
   start(profileId: string) {
-    sync.stop();
+    sync.pause();
     active = profileId;
     failures = 0;
     setAllSpaces(profileId);
     interval = window.setInterval(run, PERIOD_MS);
     bindListeners(true);
     return run();
+  },
+  pause() {
+    active = null;
+    pauseTrackers();
+    window.clearInterval(interval);
+    window.clearTimeout(pending);
+    pending = undefined;
+    bindListeners(false);
   },
   stop() {
     active = null;

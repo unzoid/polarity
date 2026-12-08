@@ -31,6 +31,16 @@ func polarParseRuntimeSeconds(_ raw: String?) -> Double? {
 @MainActor
 func polarQuickPlayRequest(for card: Card, model: AppModel) async -> SourceSheetRequest? {
     guard let client = model.client else { return nil }
+    let viewing = ViewingLimit.active(for: model)
+    if viewing.isRestricted {
+        let allowed = await ViewingLimitCertificationResolver.shared.isCardAllowed(
+            card,
+            limit: viewing,
+            client: client,
+            allowNetworkRatings: true
+        )
+        guard allowed else { return nil }
+    }
     if card.kind == "series", let target = try? await client.playTargetForSeries(metaId: card.id) {
         let meta = try? await client.meta(kind: card.kind, id: card.id)
         let episodes = meta?.episodes ?? []
@@ -124,6 +134,7 @@ struct HomeView: View {
     @State private var activeTint: ArtTint?
     @State private var showingCategories = false
     @State private var quickPlayRequest: SourceSheetRequest?
+    @State private var openSettingsAfterSourcesDismiss = false
     @State private var quickPlayingId: String?
     @State private var pageWidth: CGFloat = 393
     @State private var pageHeight: CGFloat = 852
@@ -384,18 +395,21 @@ struct HomeView: View {
             filter = start == "series" ? .shows : .movies
             model.pendingHomeFilter = nil
         }
-        .task(id: "\(model.indexSource)|\(filter.queryKey)") {
+        .task(id: "\(model.indexSource)|\(filter.queryKey)|\(model.accountStatus.activeProfileId ?? "")|\(ViewingLimit.active(for: model).cacheKey)") {
             selectedHeroIndex = 0
             await loadFeatured()
         }
         .task(id: currentHeroCard?.id) {
             guard let card = currentHeroCard else { return }
+            let cardId = card.id
             let artURL = card.background ?? card.poster
             if let extracted = await ArtTintExtractor.shared.tint(for: artURL) {
+                guard !Task.isCancelled, currentHeroCard?.id == cardId else { return }
                 withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.85)) {
                     activeTint = extracted
                 }
             }
+            guard !Task.isCancelled else { return }
             let list = displayedFeatured
             if list.count > 1 {
                 let nextIndex = (selectedHeroIndex + 1) % list.count
@@ -431,8 +445,17 @@ struct HomeView: View {
             )
             .presentationBackground(.clear)
         }
-        .fullScreenCover(item: $quickPlayRequest) { request in
-            SourcesOverlayView(request: request, model: model)
+        .fullScreenCover(item: $quickPlayRequest, onDismiss: {
+            if openSettingsAfterSourcesDismiss {
+                openSettingsAfterSourcesDismiss = false
+                model.showingSettings = true
+            }
+        }) { request in
+            SourcesOverlayView(
+                request: request,
+                model: model,
+                onRequestSettings: { openSettingsAfterSourcesDismiss = true }
+            )
         }
     }
 
@@ -654,6 +677,17 @@ struct HomeView: View {
         quickPlayingId = item.videoId
         defer { quickPlayingId = nil }
 
+        let viewing = ViewingLimit.active(for: model)
+        if viewing.isRestricted {
+            let allowed = await ViewingLimitCertificationResolver.shared.isCardAllowed(
+                item.asCard,
+                limit: viewing,
+                client: model.client,
+                allowNetworkRatings: true
+            )
+            guard allowed else { return }
+        }
+
         let meta: Title?
         if item.kind == "series" || item.duration <= 0, let client = model.client {
             meta = try? await client.meta(kind: item.kind, id: item.metaId)
@@ -686,6 +720,7 @@ struct HomeView: View {
 
     private func loadFeatured() async {
         guard let client = model.client else { return }
+        let viewing = ViewingLimit.active(for: model)
         loadingFeatured = featured.isEmpty
         featuredError = nil
 
@@ -693,7 +728,10 @@ struct HomeView: View {
             if let onlyType {
                 do {
                     let fetched = try await client.catalog(kind: onlyType, id: "popular", skip: 0, genre: genre)
-                    featured = deduplicated(fetched.filter { $0.background != nil || $0.poster != nil }, limit: 6)
+                    let withArt = fetched.filter { $0.background != nil || $0.poster != nil }
+                    let allowed = await ViewingLimitCertificationResolver.shared.filterCards(withArt, limit: viewing, client: client)
+                    guard !Task.isCancelled else { return }
+                    featured = deduplicated(allowed, limit: 6)
                 } catch {
                     if !Task.isCancelled {
                         featured = []
@@ -711,8 +749,11 @@ struct HomeView: View {
                 }()
                 let sRes = await seriesResult
                 let mRes = await moviesResult
-                let sArr = Array(((try? sRes.get()) ?? []).filter { $0.background != nil || $0.poster != nil }.prefix(4))
-                let mArr = Array(((try? mRes.get()) ?? []).filter { $0.background != nil || $0.poster != nil }.prefix(4))
+                let sRaw = ((try? sRes.get()) ?? []).filter { $0.background != nil || $0.poster != nil }
+                let mRaw = ((try? mRes.get()) ?? []).filter { $0.background != nil || $0.poster != nil }
+                let sArr = Array(await ViewingLimitCertificationResolver.shared.filterCards(sRaw, limit: viewing, client: client).prefix(4))
+                let mArr = Array(await ViewingLimitCertificationResolver.shared.filterCards(mRaw, limit: viewing, client: client).prefix(4))
+                guard !Task.isCancelled else { return }
                 let merged = interleave(sArr, mArr, limit: 6)
                 if !merged.isEmpty {
                     featured = merged
@@ -740,13 +781,18 @@ struct HomeView: View {
 
         let sRes = await seriesResult
         let mRes = await moviesResult
-        let sArr = Array(((try? sRes.get()) ?? []).filter { $0.background != nil || $0.poster != nil }.prefix(4))
-        let mArr = Array(((try? mRes.get()) ?? []).filter { $0.background != nil || $0.poster != nil }.prefix(4))
+        let sRaw = ((try? sRes.get()) ?? []).filter { $0.background != nil || $0.poster != nil }
+        let mRaw = ((try? mRes.get()) ?? []).filter { $0.background != nil || $0.poster != nil }
+        let sArr = Array(await ViewingLimitCertificationResolver.shared.filterCards(sRaw, limit: viewing, client: client).prefix(4))
+        let mArr = Array(await ViewingLimitCertificationResolver.shared.filterCards(mRaw, limit: viewing, client: client).prefix(4))
+        guard !Task.isCancelled else { return }
         let merged = interleave(sArr, mArr, limit: 6)
         if !merged.isEmpty {
             featured = merged
         } else if case .failure(let err) = sRes, case .failure = mRes {
             featuredError = err.localizedDescription
+        } else {
+            featured = []
         }
         loadingFeatured = false
     }
@@ -882,6 +928,7 @@ struct NetflixHeroCard: View {
     @State private var hapticCount = 0
     @State private var box = ScreenFrameBox()
     @State private var heroRatings: TitleRatings?
+    @State private var heroRatingsCardId: String?
 
     var body: some View {
         let saved = model.isSaved(card.id)
@@ -945,7 +992,10 @@ struct NetflixHeroCard: View {
                 .foregroundStyle(.white.opacity(0.92))
                 .lineLimit(1)
 
-                if model.settings.ratingsEnabled, model.settings.ratingsOnHero, let heroRatings {
+                if model.settings.ratingsEnabled,
+                   model.settings.ratingsOnHero,
+                   heroRatingsCardId == card.id,
+                   let heroRatings {
                     RatingPillsRow(ratings: heroRatings, settings: model.settings, onArtwork: true)
                         .frame(maxWidth: .infinity)
                 }
@@ -997,9 +1047,20 @@ struct NetflixHeroCard: View {
         .shadow(color: .black.opacity(0.42), radius: 14, y: 8)
         .trackScreenFrame(box)
         .task(id: "\(card.id)|\(model.settings.ratingsOnHero && model.settings.ratingsEnabled)") {
-            guard model.settings.ratingsOnHero, model.settings.ratingsEnabled, heroRatings == nil,
-                  card.id.hasPrefix("tt"), let client = model.client else { return }
-            heroRatings = await client.ratings(imdbId: card.id, kind: card.kind)
+            let targetId = card.id
+            if heroRatingsCardId != targetId {
+                heroRatings = nil
+                heroRatingsCardId = nil
+            }
+            guard model.settings.ratingsOnHero,
+                  model.settings.ratingsEnabled,
+                  heroRatingsCardId != targetId,
+                  targetId.hasPrefix("tt"),
+                  let client = model.client else { return }
+            let fetched = await client.ratings(imdbId: targetId, kind: card.kind)
+            guard !Task.isCancelled, card.id == targetId else { return }
+            heroRatings = fetched
+            heroRatingsCardId = targetId
         }
         .contentShape(RoundedRectangle(cornerRadius: PolarRadii.hero, style: .continuous))
         .onTapGesture {
@@ -1531,8 +1592,9 @@ struct HomeShelfRow: View {
                 }
             }
         }
-        .task(id: "\(shelf.key)|\(refreshNonce)|\(model.indexSource)") {
+        .task(id: "\(shelf.key)|\(refreshNonce)|\(model.indexSource)|\(model.accountStatus.activeProfileId ?? "")|\(ViewingLimit.active(for: model).cacheKey)") {
             guard let client = model.client else { return }
+            let viewing = ViewingLimit.active(for: model)
             do {
                 let fetched: [Card]
                 switch shelf.kind {
@@ -1550,11 +1612,17 @@ struct HomeShelfRow: View {
                         fetched = []
                     }
                 }
+                guard !Task.isCancelled else { return }
                 var seen = Set<String>()
-                cards = fetched.filter { ($0.poster != nil || $0.background != nil) && seen.insert($0.id).inserted }
+                let deduped = fetched.filter { ($0.poster != nil || $0.background != nil) && seen.insert($0.id).inserted }
+                let allowed = await ViewingLimitCertificationResolver.shared.filterCards(deduped, limit: viewing, client: client)
+                guard !Task.isCancelled else { return }
+                cards = allowed
             } catch {
+                guard !Task.isCancelled else { return }
                 cards = []
             }
+            guard !Task.isCancelled else { return }
             withAnimation(reduceMotion ? nil : .smooth(duration: 0.3)) { loaded = true }
         }
     }

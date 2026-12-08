@@ -773,6 +773,12 @@ impl SmartSearch {
         if existing_idx.is_none() && all_cooling {
             return None;
         }
+        // Short-circuit if a preceding waiter already loaded a fresh v2 bundle (or no v2 remote exists).
+        if let Some(existing) = existing_idx.as_ref() {
+            if !existing_stale && (existing.version() >= 2 || self.remote_url.is_none()) {
+                return Some(Arc::clone(existing));
+            }
+        }
 
         // 1. Try primary remote URL (v2 bundle by default) unless recently failed.
         if let Some(url) = self.remote_url.as_deref() {
@@ -789,7 +795,7 @@ impl SmartSearch {
                         let mtime = tokio::fs::metadata(&path_v2).await.ok().and_then(|m| m.modified().ok());
                         let mut st = self.state.write().await;
                         st.index = Some(Arc::clone(&arc));
-                        st.loaded_path = Some(path_v2);
+                        st.loaded_path = mtime.map(|_| path_v2);
                         st.loaded_from = mtime;
                         st.failed_at = None;
                         st.v2_failed_at = None;
@@ -832,7 +838,7 @@ impl SmartSearch {
                         let mtime = tokio::fs::metadata(&path_v1).await.ok().and_then(|m| m.modified().ok());
                         let mut st = self.state.write().await;
                         st.index = Some(Arc::clone(&arc));
-                        st.loaded_path = Some(path_v1);
+                        st.loaded_path = mtime.map(|_| path_v1);
                         st.loaded_from = mtime;
                         st.failed_at = None;
                         return Some(arc);
@@ -852,11 +858,22 @@ impl SmartSearch {
     }
 
     async fn download_bundle(&self, url: &str, dest: &Path) -> Result<SmartSearchIndex, String> {
-        let resp = self.http.get(url).send().await.map_err(|e| e.without_url().to_string())?;
+        const MAX_BUNDLE_BYTES: usize = 64 << 20;
+        let mut resp = self.http.get(url).send().await.map_err(|e| e.without_url().to_string())?;
         if !resp.status().is_success() {
             return Err(format!("HTTP {}", resp.status()));
         }
-        let bytes = resp.bytes().await.map_err(|e| e.without_url().to_string())?;
+        if resp.content_length().is_some_and(|n| n > MAX_BUNDLE_BYTES as u64) {
+            return Err(format!("bundle exceeds {} MiB limit", MAX_BUNDLE_BYTES >> 20));
+        }
+        let init_cap = resp.content_length().map_or(64 << 10, |n| (n as usize).min(4 << 20)).min(MAX_BUNDLE_BYTES);
+        let mut bytes = Vec::with_capacity(init_cap);
+        while let Some(chunk) = resp.chunk().await.map_err(|e| e.without_url().to_string())? {
+            if bytes.len().saturating_add(chunk.len()) > MAX_BUNDLE_BYTES {
+                return Err(format!("bundle exceeds {} MiB limit", MAX_BUNDLE_BYTES >> 20));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
         let parsed = tokio::task::spawn_blocking(move || SmartSearchIndex::from_bytes(&bytes).map(|i| (i, bytes)))
             .await
             .map_err(|e| format!("join: {e}"))??;
@@ -864,17 +881,27 @@ impl SmartSearch {
         if let Some(parent) = dest.parent() {
             let _ = tokio::fs::create_dir_all(parent).await;
         }
-        let tmp = dest.with_extension("bin.tmp");
-        if tokio::fs::write(&tmp, &raw_bytes).await.is_ok() {
-            let _ = tokio::fs::rename(&tmp, dest).await;
+        let tmp = dest.with_extension(format!("bin.tmp.{}", std::process::id()));
+        if tokio::fs::write(&tmp, &raw_bytes).await.is_err() || tokio::fs::rename(&tmp, dest).await.is_err() {
+            let _ = tokio::fs::remove_file(&tmp).await;
         }
         Ok(index)
     }
 }
 
 async fn load_index_blocking(path: PathBuf) -> Result<SmartSearchIndex, String> {
+    const MAX_BUNDLE_BYTES: usize = 64 << 20;
     tokio::task::spawn_blocking(move || {
-        let bytes = std::fs::read(&path).map_err(|e| format!("read: {e}"))?;
+        use std::io::Read;
+        let file = std::fs::File::open(&path).map_err(|e| format!("read: {e}"))?;
+        if file.metadata().ok().is_some_and(|m| m.len() > MAX_BUNDLE_BYTES as u64) {
+            return Err(format!("bundle exceeds {} MiB limit", MAX_BUNDLE_BYTES >> 20));
+        }
+        let mut bytes = Vec::new();
+        file.take((MAX_BUNDLE_BYTES as u64) + 1).read_to_end(&mut bytes).map_err(|e| format!("read: {e}"))?;
+        if bytes.len() > MAX_BUNDLE_BYTES {
+            return Err(format!("bundle exceeds {} MiB limit", MAX_BUNDLE_BYTES >> 20));
+        }
         SmartSearchIndex::from_bytes(&bytes)
     })
     .await
@@ -937,6 +964,10 @@ pub(crate) mod tests {
 
     /// Builds a complete synthetic `PSRC v2` binary (`encoder_kind == 1` or `2`) using synthetic titles.
     pub(crate) fn build_synthetic_v2(encoder_kind: u16) -> SmartSearchIndex {
+        SmartSearchIndex::from_bytes(&build_synthetic_v2_bytes(encoder_kind)).expect("valid synthetic PSRC v2")
+    }
+
+    pub(crate) fn build_synthetic_v2_bytes(encoder_kind: u16) -> Vec<u8> {
         let n_docs = 6usize;
         let why_tags = ["Dream heist", "Cozy holiday", "Time loop", "Studio A24"];
 
@@ -1394,7 +1425,7 @@ pub(crate) mod tests {
             file.extend_from_slice(data);
         }
 
-        SmartSearchIndex::from_bytes(&file).expect("valid synthetic PSRC v2")
+        file
     }
 
     #[test]
@@ -2518,5 +2549,197 @@ pub(crate) mod tests {
         assert!(!should_lead_with_smart("french dispatch", &live_movies, &[]));
         assert!(should_lead_with_smart("cozy 90s sci-fi", &live_movies, &[]));
         assert!(should_lead_with_smart("korean revenge thriller", &live_movies, &[]));
+    }
+
+    #[test]
+    fn core5_profile_constraints_never_dropped_on_pivot_fallback_or_blocked_anchor() {
+        let idx = build_synthetic_v2(1);
+        // Synthetic v2 contains movies/series/anime; find an anime doc and check both:
+        // 1. Direct title search for a blocked title with allow_anime=false or cert_max=1 must NOT leak it into `intent`!
+        let mut req_blocked = SmartSearchRequest::simple("Spiral Castle", 10);
+        req_blocked.allow_anime = false;
+        let out_blocked = idx.search_request(&req_blocked);
+        assert!(
+            out_blocked.hits.iter().all(|h| h.media_type != "anime"),
+            "must not return anime when allow_anime=false"
+        );
+        assert!(
+            !matches!(&out_blocked.intent, SmartIntent::ExactTitle { anchor_title, .. } if anchor_title == "Spiral Castle"),
+            "blocked anchor must not leak into intent: {:?}",
+            out_blocked.intent
+        );
+
+        // 2. Pivot with impossible query filter (year 1901) triggers `cand.is_empty()` fallback;
+        // fallback MUST still enforce `allow_anime = false` and `cert_max = Some(1), hide_unrated = true`!
+        let mut req_pivot = SmartSearchRequest::simple("", 10);
+        req_pivot.allow_anime = false;
+        req_pivot.cert_max = Some(1);
+        req_pivot.hide_unrated = true;
+        req_pivot.pivot = Some(SmartPivot {
+            anchor_id: "tt0000001".into(),
+            anchor_title: Some("Dream Vault".into()),
+            modifier: "from 1901".into(),
+        });
+        let out_pivot = idx.search_request(&req_pivot);
+        for hit in &out_pivot.hits {
+            assert_ne!(hit.media_type, "anime", "pivot fallback leaked anime: {hit:?}");
+            assert!(
+                hit.cert_bucket > 0 && hit.cert_bucket <= 1,
+                "pivot fallback leaked restricted/unrated cert_bucket={}: {hit:?}",
+                hit.cert_bucket
+            );
+        }
+    }
+
+    #[test]
+    fn core8_core9_malformed_psrc_and_qenc_headers_fail_safely() {
+        // 1. Huge vocab ID in WordPiece JSON must return Err, not OOM.
+        let bad_tok = r#"{"model":{"vocab":{"hello":4294967290}}}"#;
+        assert!(crate::smart_search::text::WordPiece::from_json_str(bad_tok).is_err());
+
+        // 2. Degenerate QENC headers: vocab_size == 0
+        let mut q0 = Vec::new();
+        q0.extend_from_slice(&1u16.to_le_bytes()); // kind=1
+        q0.extend_from_slice(&128u16.to_le_bytes()); // out_dim=128
+        q0.extend_from_slice(&0u32.to_le_bytes()); // vocab_size=0 (invalid)
+        q0.extend_from_slice(&[0u8; 8]);
+        assert!(crate::smart_search::qenc::QueryEncoder::from_bytes(&q0).is_err());
+
+        // 3. Tier2B with use_cls_sep=true and max_seq=1 (invalid) or emb_bits=4 with odd hidden (invalid).
+        for (hidden, n_heads, max_seq, emb_bits, use_cls_sep) in [
+            (4u16, 2u16, 1u16, 8u8, 1u8), // use_cls_sep && max_seq < 2
+            (3u16, 1u16, 8u16, 4u8, 0u8), // emb_bits == 4 && odd hidden
+        ] {
+            let mut qb = Vec::new();
+            qb.extend_from_slice(&2u16.to_le_bytes()); // kind=2
+            qb.extend_from_slice(&128u16.to_le_bytes()); // out_dim=128
+            qb.extend_from_slice(&1u32.to_le_bytes()); // vocab_size=1
+            qb.extend_from_slice(&[0u8; 8]); // reserved
+            qb.extend_from_slice(&0u32.to_le_bytes()); // unk
+            qb.extend_from_slice(&0u32.to_le_bytes()); // cls
+            qb.extend_from_slice(&0u32.to_le_bytes()); // sep
+            qb.extend_from_slice(&1u32.to_le_bytes()); // pool_len=1
+            qb.push(b'a');
+            qb.extend_from_slice(&0u32.to_le_bytes());
+            qb.extend_from_slice(&1u32.to_le_bytes());
+            qb.extend_from_slice(&0u16.to_le_bytes()); // n_layers
+            qb.extend_from_slice(&hidden.to_le_bytes());
+            qb.extend_from_slice(&4u16.to_le_bytes()); // ffn_dim
+            qb.extend_from_slice(&n_heads.to_le_bytes());
+            qb.extend_from_slice(&max_seq.to_le_bytes());
+            qb.push(emb_bits);
+            qb.push(use_cls_sep);
+            qb.extend_from_slice(&1e-5f32.to_le_bytes());
+            assert!(crate::smart_search::qenc::QueryEncoder::from_bytes(&qb).is_err());
+        }
+
+        // 4. PSRC v2 directory entry with offset + stored_len wrapping u64::MAX must return Err, not panic.
+        let mut p = Vec::new();
+        p.extend_from_slice(b"PSRC");
+        p.extend_from_slice(&2u32.to_le_bytes()); // version
+        p.extend_from_slice(&0u32.to_le_bytes()); // flags
+        p.extend_from_slice(&0u32.to_le_bytes()); // n_docs
+        p.extend_from_slice(&128u16.to_le_bytes()); // view_dim
+        p.extend_from_slice(&1u16.to_le_bytes()); // n_views
+        p.extend_from_slice(&64u16.to_le_bytes()); // n_tones
+        p.extend_from_slice(&1u16.to_le_bytes()); // encoder_kind
+        p.extend_from_slice(&1u32.to_le_bytes()); // n_sections
+        p.extend_from_slice(&48u32.to_le_bytes()); // dir_offset
+        p.extend_from_slice(&0u64.to_le_bytes()); // build_unix_secs
+        p.extend_from_slice(&[0u8; 8]); // reserved
+        p.extend_from_slice(b"META");
+        p.extend_from_slice(&0u32.to_le_bytes());
+        p.extend_from_slice(&(u64::MAX - 8).to_le_bytes());
+        p.extend_from_slice(&16u64.to_le_bytes());
+        p.extend_from_slice(&16u64.to_le_bytes());
+        assert!(SmartSearchIndex::from_bytes(&p).is_err());
+    }
+
+    #[test]
+    fn core30_simd_matvec_i8_handles_minus_128_and_enforces_runtime_bounds() {
+        use crate::smart_search::simd::matvec_i8_i8;
+        let in_dim = 64;
+        let out_dim = 5; // tests both 4-row AVX2 loop and tail row!
+        let x: Vec<i8> = (0..in_dim).map(|i| if i % 2 == 0 { -128 } else { -17 }).collect();
+        let w: Vec<i8> = (0..out_dim * in_dim).map(|i| if i % 3 == 0 { -128 } else { 127 }).collect();
+        let w_scale = vec![1.0f32; out_dim];
+        let bias = vec![0.5f32; out_dim];
+        let mut out = vec![0.0f32; out_dim];
+        matvec_i8_i8(&x, 1.0, &w, &w_scale, &bias, out_dim, in_dim, &mut out);
+        for r in 0..out_dim {
+            let expected: i32 = (0..in_dim).map(|c| i32::from(x[c]) * i32::from(w[r * in_dim + c])).sum();
+            assert_eq!(out[r], expected as f32 + 0.5, "row {r} mismatch");
+        }
+        let panicked = std::panic::catch_unwind(|| {
+            let mut short_out = vec![0.0f32; 1];
+            matvec_i8_i8(&x[..16], 1.0, &w, &w_scale, &bias, out_dim, in_dim, &mut short_out);
+        });
+        assert!(panicked.is_err(), "short slices must panic via runtime assert!");
+    }
+
+    #[tokio::test]
+    async fn core31_concurrent_warm_downloads_once_and_unwritable_disk_reuses_memory_index() {
+        let v2_bytes = Arc::new(build_synthetic_v2_bytes(1));
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let v2_srv = Arc::clone(&v2_bytes);
+        let hits_srv = Arc::clone(&hits);
+        let srv = tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else { break };
+                let body = Arc::clone(&v2_srv);
+                let hits_c = Arc::clone(&hits_srv);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 1024];
+                    let _ = sock.read(&mut buf).await;
+                    hits_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(30)).await;
+                    let hdr = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                    let _ = sock.write_all(hdr.as_bytes()).await;
+                    let _ = sock.write_all(&body).await;
+                });
+            }
+        });
+
+        let base = std::env::temp_dir().join(format!("polar-ss-core31-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+
+        // 1. Concurrent warm() callers serialize on download_lock and second waiter short-circuits on fresh v2!
+        let dir1 = base.join("ok");
+        let ss1 = SmartSearch::with_urls(
+            dir1.clone(),
+            polar_addon::shared_http_client(),
+            Some(format!("http://{addr}/v2.bin")),
+            None,
+        );
+        tokio::join!(ss1.warm(), ss1.warm());
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1, "second waiter must short-circuit on fresh v2");
+
+        // 2. When cache_dir is actually a regular file (so disk write fails and mtime is None),
+        // loaded_path must stay None so subsequent queries reuse the in-memory index without re-downloading!
+        let blocked_dir = base.join("not-a-dir");
+        std::fs::write(&blocked_dir, b"blocker").unwrap();
+        let ss2 = SmartSearch::with_urls(
+            blocked_dir,
+            polar_addon::shared_http_client(),
+            Some(format!("http://{addr}/v2.bin")),
+            None,
+        );
+        let before = hits.load(std::sync::atomic::Ordering::SeqCst);
+        ss2.warm().await;
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), before + 1);
+        let out = ss2.search_request(&SmartSearchRequest::simple("Dream Vault", 5)).await;
+        assert!(!out.hits.is_empty(), "in-memory index must serve queries even after disk write failure");
+        assert_eq!(
+            hits.load(std::sync::atomic::Ordering::SeqCst),
+            before + 1,
+            "must NOT re-download on subsequent queries when disk write failed"
+        );
+
+        srv.abort();
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

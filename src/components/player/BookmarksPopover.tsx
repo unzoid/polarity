@@ -94,7 +94,7 @@ export function BookmarksPopover({
   return (
     <div
       className={className ? `bm-popover ${className}` : "bm-popover"}
-      role="dialog"
+      role={onClose ? "dialog" : "region"}
       aria-label="Loop and bookmarks"
       onKeyDown={(e) => {
         if (e.key === "Escape" && !editingId && onClose) {

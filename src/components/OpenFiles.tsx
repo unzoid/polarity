@@ -6,7 +6,7 @@ import { useRouter } from "../lib/router";
 import { actionFor, isSettingsOpen } from "../lib/settings";
 import { Close, OpenFile } from "./icons";
 
-export function OpenFilesHost() {
+export function OpenFilesHost({ enabled = canOpenFiles }: { enabled?: boolean } = {}) {
   const open = useOpenFilesOpen();
   const [drag, setDrag] = useState<DragState>({ over: false });
   const [problem, setProblem] = useState<string | null>(null);
@@ -44,15 +44,19 @@ export function OpenFilesHost() {
   useEffect(() => { if (!open) { setProblem(null); byDrag.current = false; } }, [open]);
 
   useEffect(() => {
-    if (!canOpenFiles) return;
+    if (!enabled) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || isSettingsOpen() || actionFor(e, "app") !== "openFile") return;
+      if (e.defaultPrevented || isSettingsOpen()) return;
+      const target = e.target as HTMLElement | null;
+      const hasMod = e.ctrlKey || e.metaKey || e.altKey;
+      if (!hasMod && (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target?.isContentEditable)) return;
+      if (actionFor(e, "app") !== "openFile") return;
       e.preventDefault();
       setOpenFilesOpen(true);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [enabled]);
 
   const browse = async () => {
     setBusy(true);
@@ -67,7 +71,7 @@ export function OpenFilesHost() {
     }
   };
 
-  if (!canOpenFiles) return null;
+  if (!enabled) return null;
   const line = !drag.over ? null
     : drag.videos ? `Release to open ${drag.videos} ${drag.videos === 1 ? "file" : "files"}`
     : drag.folders ? `Release to open ${drag.folders === 1 ? "this folder" : "these folders"}`

@@ -135,6 +135,11 @@ test.each([
 ] as const)("a guest out browsing goes back to the room's video, %s (#387)", async (_kind, media, stream) => {
   const { container } = await at({ name: "home" }, <><PartyMenu party={makeParty(media)} /><Where /></>);
   await click(byText(container, "button", "Go to the Current Stream"));
+  if (stream) {
+    expect(JSON.parse(container.querySelector("output")!.textContent!)).toMatchObject({ name: "home" });
+    expect(container.querySelector("[data-testid=party-link-url]")?.textContent).toBe(stream);
+    await click(byText(container, "button", "Play"));
+  }
   const route = JSON.parse(container.querySelector("output")!.textContent!);
   expect(route).toMatchObject({ name: "player", type: media.type, metaId: media.metaId, videoId: media.videoId });
   expect(route.stream?.url).toBe(stream);

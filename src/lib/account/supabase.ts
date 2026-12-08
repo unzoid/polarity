@@ -84,8 +84,8 @@ export function createSupabaseBackend(url: string, key: string): AccountBackend 
   const pRpc = <T = void,>(fn: string) => (p: string) => call<T>(fn, { p });
   const poRpc = (fn: string) => (p: string, other: string) => call(fn, { p, other });
   const dropCh = (c: RealtimeChannel) => db.removeChannel(c).catch(() => {});
-  const subCh = (ready: Promise<unknown>, c: RealtimeChannel, cb: (status: string, err?: Error) => void, onErr: (e: Error) => void) =>
-    void ready.then(() => c.subscribe(cb)).catch(onErr);
+  const subCh = (ready: Promise<unknown>, c: RealtimeChannel, isLive: () => boolean, cb: (status: string, err?: Error) => void, onErr: (e: Error) => void) =>
+    void subscribeChannel(ready, c, isLive, cb, onErr);
   const totp = async (factorId: string, code: string) => void (await okAuth(mfa.challengeAndVerify({ factorId, code })));
   const verifyOtpUser = async (params: Parameters<typeof db.auth.verifyOtp>[0]) => {
     const { user } = await okAuth(db.auth.verifyOtp(params));
@@ -148,7 +148,7 @@ export function createSupabaseBackend(url: string, key: string): AccountBackend 
             if (message) console.warn("[party] realtime:", message);
             onStatus("error", { setup: /unauthori[sz]ed|permission|policy|not allowed/i.test(message), message });
           };
-          subCh(db.realtime.setAuth(), c, (status, e) => {
+          subCh(db.realtime.setAuth(), c, mine, (status, e) => {
             if (!mine()) return;
             if (status === "SUBSCRIBED") onStatus("joined");
             else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") fail(e);
@@ -206,7 +206,7 @@ export function createSupabaseBackend(url: string, key: string): AccountBackend 
         let followedIds = new Set<string>();
         const ready = db.realtime.setAuth();
         const sub = (c: RealtimeChannel, onJoined?: () => void) =>
-          subCh(ready, c, (status, e) => {
+          subCh(ready, c, () => !closed, (status, e) => {
             if (closed) return;
             if (status === "SUBSCRIBED") onJoined?.();
             else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") console.warn("[friends] realtime:", e?.message ?? status);
@@ -546,7 +546,10 @@ export function toProgressRows(profileId: string, progress: Progress[], everyEpi
         entries = toPack(sent.slice(0, n));
         packed = encodeEntries(metaId, entries);
       }
-      if (!everyEpisode && packed.length > ONE_ENTRY_MAX) continue;
+      if (!everyEpisode && packed.length > ONE_ENTRY_MAX) {
+        unsent.push(metaId);
+        continue;
+      }
       rows.push({ profile_id: profileId, meta_id: metaId, kind: newest.type === "series" ? SERIES : 0, entries: toHex(packed), updated_at: newestAt(entries) });
     } catch (e) {
       warnFailed("sync: packing a title's progress")(e);
@@ -590,8 +593,18 @@ const isMissingColumn = (e: PostgrestError) => e.code === "PGRST204" || e.code =
 const isMissingSchema = (e: PostgrestError) => isMissingColumn(e) || e.code === "PGRST205" || e.code === "42P01";
 const isMissingFunction = (e: { code: string }) => e.code === "PGRST202" || e.code === "42883";
 
+export function subscribeChannel(
+  ready: Promise<unknown>,
+  c: Pick<RealtimeChannel, "subscribe">,
+  isLive: () => boolean,
+  cb: (status: string, err?: Error) => void,
+  onErr: (e: Error) => void,
+): Promise<void> {
+  return ready.then(() => { if (isLive()) c.subscribe(cb); }).catch((e) => { if (isLive()) onErr(e as Error); });
+}
+
 export function serverKeepsEveryEpisode(
-  ask: () => Promise<{ data: unknown; error: { code: string } | null }>,
+  ask: () => Promise<{ data: unknown; error: { code: string; message?: string } | null }>,
   now = Date.now,
   ttl = EVERY_EPISODE_TTL_MS,
 ): () => Promise<boolean> {
@@ -600,6 +613,7 @@ export function serverKeepsEveryEpisode(
     if (now() - askedAt < ttl) return keeps;
     const { data, error } = await ask();
     if (!error || isMissingFunction(error)) { keeps = !error && data === true; askedAt = now(); }
+    else if (askedAt === -Infinity) throw dbError(error as PostgrestError);
     return keeps;
   };
 }

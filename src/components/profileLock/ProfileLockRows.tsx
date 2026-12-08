@@ -30,7 +30,12 @@ export function ProfileLockRows({ profile, variant = "default" }: { profile: Pro
   const lock = profile.lock!;
   const limitDef = settingDef("viewingLimit");
   const unratedDef = settingDef("viewingHideUnrated");
-  const choices = limitDef.control?.kind === "choice" ? choicesOf(limitDef.control, lock.viewingLimit ?? 0) : [];
+  const baseChoices = limitDef.control?.kind === "choice" ? choicesOf(limitDef.control, lock.viewingLimit ?? 0) : [];
+  const activeLimit = lock.viewingLimit;
+  const choices =
+    activeLimit !== null && !baseChoices.some((c) => c.value === activeLimit)
+      ? [...baseChoices, { value: activeLimit, label: String(activeLimit) }].sort((a, b) => Number(a.value) - Number(b.value))
+      : baseChoices;
 
   const run = async (fn: () => Promise<unknown>) => {
     setBusy(true);
@@ -43,7 +48,10 @@ export function ProfileLockRows({ profile, variant = "default" }: { profile: Pro
   const offerPinFor = me && me.id !== profile.id && !isRestricted(me) && !hasPin(me) ? me : null;
   const advise = isRestricted(profile) && needsGuardianAdvice(profile, account.profiles);
   const isKidsPreset = lock.viewingLimit === 10 && lock.hideUnrated;
-  const currentLimitLabel = choices.find((c) => c.value === (lock.viewingLimit ?? 0))?.label ?? "No restrictions";
+  const currentLimitLabel =
+    lock.viewingLimit === null
+      ? "No restrictions"
+      : (choices.find((c) => c.value === lock.viewingLimit)?.label ?? String(lock.viewingLimit));
   const setLimit = (v: string) => { const limit = Number(v) || null; void change(() => account.setProfileLock(profile.id, { viewingLimit: limit, hideUnrated: limit !== null && lock.hideUnrated })); };
   const setKids = (on: boolean) => void change(() => account.setProfileLock(profile.id, on ? { viewingLimit: 10, hideUnrated: true } : { viewingLimit: null, hideUnrated: false }));
   const setUnrated = (v: boolean) => void change(() => account.setProfileLock(profile.id, { hideUnrated: v }));
@@ -96,7 +104,7 @@ export function ProfileLockRows({ profile, variant = "default" }: { profile: Pro
   const limitSub = lock.viewingLimit === null ? currentLimitLabel : `${limitDef.title} ${currentLimitLabel}${lock.hideUnrated ? " · Unrated hidden" : ""}`;
   return (
     <section className="profile-editor-rows" aria-label="Viewing restrictions and PIN">
-      <Dropdown className="profile-editor-row" label={`Viewing Restrictions: ${limitSub}`} value={String(lock.viewingLimit ?? 0)} onChange={setLimit} options={limitOptions}>
+      <Dropdown className="profile-editor-row" label={`Viewing Restrictions: ${limitSub}`} value={String(lock.viewingLimit ?? 0)} onChange={setLimit} options={limitOptions} disabled={busy}>
         <ProfileRowContent icon={<RestrictionsIcon />} title="Viewing Restrictions" sub={limitSub} />
         <ChevronDown size={20} className="profile-editor-row-trail" aria-hidden />
       </Dropdown>

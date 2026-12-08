@@ -167,9 +167,13 @@ export const wakeControls = async (page: Page) => {
   const player = page.locator(".player");
   const box = await player.boundingBox();
   if (!box) return;
-  await page.mouse.move(box.x + box.width * 0.4, box.y + box.height * 0.4);
-  await page.mouse.move(box.x + box.width * 0.45, box.y + box.height * 0.45);
-  await expect(player).not.toHaveAttribute("data-chrome", "false");
+  let attempt = 0;
+  await expect(async () => {
+    const nudge = (attempt++ % 4) * 0.04;
+    await page.mouse.move(box.x + box.width * (0.35 + nudge), box.y + box.height * 0.4);
+    await page.mouse.move(box.x + box.width * (0.4 + nudge), box.y + box.height * 0.45, { steps: 3 });
+    await expect(player).not.toHaveAttribute("data-chrome", "false", { timeout: 1500 });
+  }).toPass();
 };
 
 export const partySurfaces = (page: Page) =>

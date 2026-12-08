@@ -274,6 +274,56 @@ private struct EpisodePalette {
     var tileWatchedFill: Color { isLight ? Color.black.opacity(0.04) : Color.white.opacity(0.06) }
 }
 
+/// Per-episode filler/recap lookup that keeps seasons isolated in `.absolute` and custom TMDB order modes (`APPLE-30`).
+enum EpisodeFlagLookup {
+    static func flagSet(
+        for episode: Episode,
+        absoluteFlags: EpisodeFlagSet,
+        flagsBySeason: [UInt32: EpisodeFlagSet],
+        useAbsoluteFlags: Bool
+    ) -> EpisodeFlagSet {
+        if useAbsoluteFlags {
+            return absoluteFlags
+        }
+        if let perSeason = flagsBySeason[episode.season] {
+            return perSeason
+        }
+        return flagsBySeason.isEmpty ? absoluteFlags : EpisodeFlagSet()
+    }
+
+    static func isFiller(
+        episode: Episode,
+        flagNumber: UInt32,
+        absoluteFlags: EpisodeFlagSet,
+        flagsBySeason: [UInt32: EpisodeFlagSet],
+        useAbsoluteFlags: Bool
+    ) -> Bool {
+        guard episode.season > 0 else { return false }
+        return flagSet(
+            for: episode,
+            absoluteFlags: absoluteFlags,
+            flagsBySeason: flagsBySeason,
+            useAbsoluteFlags: useAbsoluteFlags
+        ).filler.contains(flagNumber)
+    }
+
+    static func isRecap(
+        episode: Episode,
+        flagNumber: UInt32,
+        absoluteFlags: EpisodeFlagSet,
+        flagsBySeason: [UInt32: EpisodeFlagSet],
+        useAbsoluteFlags: Bool
+    ) -> Bool {
+        guard episode.season > 0 else { return false }
+        return flagSet(
+            for: episode,
+            absoluteFlags: absoluteFlags,
+            flagsBySeason: flagsBySeason,
+            useAbsoluteFlags: useAbsoluteFlags
+        ).recap.contains(flagNumber)
+    }
+}
+
 /// A season's episodes in the title sheet (`TitleBody.tsx` Episodes / `AnimeTitle.tsx` AnimeEpisodes): the
 /// season chooser, episode order & filter tools, layout switch, search, and episodes with interactive actions.
 struct TitleEpisodesSection: View {
@@ -283,6 +333,10 @@ struct TitleEpisodesSection: View {
     let episodes: [Episode]
     let progress: [String: Resume]
     let flags: EpisodeFlagSet
+    /// Per-season filler/recap flags for non-continuous multi-season views (`.absolute` & custom TMDB orders).
+    var flagsBySeason: [UInt32: EpisodeFlagSet] = [:]
+    /// Ensures per-season flags are fetched when multi-season order views display additional seasons.
+    var onEnsureSeasonFlags: (([UInt32]) -> Void)? = nil
     /// IMDb's rating per `season:episode`.
     let ratings: [String: Double]
     let runtime: String?
@@ -396,6 +450,43 @@ struct TitleEpisodesSection: View {
         useAbsoluteFlags ? (absoluteNumbers[ep.id] ?? ep.episode) : ep.episode
     }
 
+    private func isFiller(_ ep: Episode) -> Bool {
+        EpisodeFlagLookup.isFiller(
+            episode: ep,
+            flagNumber: flagKey(for: ep),
+            absoluteFlags: flags,
+            flagsBySeason: flagsBySeason,
+            useAbsoluteFlags: useAbsoluteFlags
+        )
+    }
+
+    private func isRecap(_ ep: Episode) -> Bool {
+        EpisodeFlagLookup.isRecap(
+            episode: ep,
+            flagNumber: flagKey(for: ep),
+            absoluteFlags: flags,
+            flagsBySeason: flagsBySeason,
+            useAbsoluteFlags: useAbsoluteFlags
+        )
+    }
+
+    private var hasFillerInPool: Bool {
+        basePool.contains(where: isFiller)
+    }
+
+    private var hasRecapInPool: Bool {
+        basePool.contains(where: isRecap)
+    }
+
+    private var visibleRegularSeasons: [UInt32] {
+        var seen = Set<UInt32>()
+        var out: [UInt32] = []
+        for ep in basePool where ep.season > 0 && seen.insert(ep.season).inserted {
+            out.append(ep.season)
+        }
+        return out
+    }
+
     /// Base episode pool: active TMDB custom order group, continuous chunk, continuous Absolute, or selected Aired season.
     private var basePool: [Episode] {
         if let activeOrderResult, !activeOrderResult.groups.isEmpty {
@@ -426,11 +517,11 @@ struct TitleEpisodesSection: View {
 
     private var shelf: [Episode] {
         var list = basePool
-        if hideRecaps && !flags.recap.isEmpty {
-            list = list.filter { $0.season == 0 || !flags.recap.contains(flagKey(for: $0)) }
+        if hideRecaps {
+            list = list.filter { !isRecap($0) }
         }
-        if hideFiller && !flags.filler.isEmpty {
-            list = list.filter { $0.season == 0 || !flags.filler.contains(flagKey(for: $0)) }
+        if hideFiller {
+            list = list.filter { !isFiller($0) }
         }
         if hideWatched {
             list = list.filter { statesById[$0.id]?.watched != true }
@@ -773,7 +864,7 @@ struct TitleEpisodesSection: View {
                 Label("Sort", systemImage: "arrow.up.arrow.down")
             }
 
-            if watchedInPool > 0 || !flags.filler.isEmpty || !flags.recap.isEmpty {
+            if watchedInPool > 0 || hasFillerInPool || hasRecapInPool {
                 Menu {
                     if watchedInPool > 0 {
                         Button {
@@ -786,7 +877,7 @@ struct TitleEpisodesSection: View {
                             }
                         }
                     }
-                    if !flags.filler.isEmpty {
+                    if hasFillerInPool {
                         Button {
                             withAnimation(reduceMotion ? nil : PolarMotion.snappy) { hideFiller.toggle() }
                         } label: {
@@ -797,7 +888,7 @@ struct TitleEpisodesSection: View {
                             }
                         }
                     }
-                    if !flags.recap.isEmpty {
+                    if hasRecapInPool {
                         Button {
                             withAnimation(reduceMotion ? nil : PolarMotion.snappy) { hideRecaps.toggle() }
                         } label: {
@@ -895,6 +986,8 @@ struct TitleEpisodesSection: View {
                 showSeasonPrefix: showPrefix,
                 progress: progress,
                 flags: flags,
+                flagsBySeason: flagsBySeason,
+                useAbsoluteFlags: useAbsoluteFlags,
                 ratings: effectiveRatings,
                 runtime: runtime,
                 upNextId: upNextId,
@@ -915,7 +1008,12 @@ struct TitleEpisodesSection: View {
                         flagNumber: flagKey(for: ep),
                         showSeasonPrefix: showPrefix,
                         progress: progress[ep.id],
-                        flags: flags,
+                        flags: EpisodeFlagLookup.flagSet(
+                            for: ep,
+                            absoluteFlags: flags,
+                            flagsBySeason: flagsBySeason,
+                            useAbsoluteFlags: useAbsoluteFlags
+                        ),
                         rating: effectiveRatings["\(ep.season):\(ep.episode)"],
                         runtime: runtime,
                         isUpNext: ep.id == upNextId,
@@ -942,6 +1040,8 @@ struct TitleEpisodesSection: View {
                 watchedTotal: gridWatched,
                 progress: progress,
                 flags: flags,
+                flagsBySeason: flagsBySeason,
+                useAbsoluteFlags: useAbsoluteFlags,
                 ratings: effectiveRatings,
                 upNextId: upNextId,
                 model: model,
@@ -951,6 +1051,12 @@ struct TitleEpisodesSection: View {
                 onToggleWatched: onToggleWatched
             )
         }
+        Color.clear
+            .frame(height: 0)
+            .task(id: "\(useAbsoluteFlags)|\(visibleRegularSeasons.map(String.init).joined(separator: ","))") {
+                guard !useAbsoluteFlags, visibleRegularSeasons.count > 1 else { return }
+                onEnsureSeasonFlags?(visibleRegularSeasons)
+            }
     }
 
     @ViewBuilder
@@ -1610,6 +1716,8 @@ struct EpisodeStrip: View {
     var showSeasonPrefix: Bool = false
     let progress: [String: Resume]
     let flags: EpisodeFlagSet
+    var flagsBySeason: [UInt32: EpisodeFlagSet] = [:]
+    var useAbsoluteFlags: Bool = false
     let ratings: [String: Double]
     let runtime: String?
     let upNextId: String?
@@ -1709,8 +1817,20 @@ struct EpisodeStrip: View {
                 if let rating { EpisodeRatingTag(rating: rating) }
                 let flagNum = flagNumbers?[ep.id] ?? ep.episode
                 EpisodeBadges(
-                    filler: ep.season > 0 && flags.filler.contains(flagNum),
-                    recap: ep.season > 0 && flags.recap.contains(flagNum)
+                    filler: EpisodeFlagLookup.isFiller(
+                        episode: ep,
+                        flagNumber: flagNum,
+                        absoluteFlags: flags,
+                        flagsBySeason: flagsBySeason,
+                        useAbsoluteFlags: useAbsoluteFlags
+                    ),
+                    recap: EpisodeFlagLookup.isRecap(
+                        episode: ep,
+                        flagNumber: flagNum,
+                        absoluteFlags: flags,
+                        flagsBySeason: flagsBySeason,
+                        useAbsoluteFlags: useAbsoluteFlags
+                    )
                 )
             }
             if let overview = ep.overview, !overview.isEmpty, !(spoilers.hideOverviews && !state.watched) {
@@ -1746,6 +1866,8 @@ struct EpisodeNumberGrid: View {
     var watchedTotal: Int? = nil
     let progress: [String: Resume]
     let flags: EpisodeFlagSet
+    var flagsBySeason: [UInt32: EpisodeFlagSet] = [:]
+    var useAbsoluteFlags: Bool = false
     let ratings: [String: Double]
     let upNextId: String?
     @Bindable var model: AppModel
@@ -1761,8 +1883,26 @@ struct EpisodeNumberGrid: View {
     var body: some View {
         let states = Dictionary(episodes.map { ($0.id, EpisodeState($0, progress: progress[$0.id])) }, uniquingKeysWith: { first, _ in first })
         let watched = watchedTotal ?? episodes.filter { states[$0.id]?.watched == true }.count
-        let fillerCount = episodes.filter { $0.season > 0 && flags.filler.contains(flagNumbers?[$0.id] ?? $0.episode) }.count
-        let recapCount = episodes.filter { $0.season > 0 && flags.recap.contains(flagNumbers?[$0.id] ?? $0.episode) }.count
+        let fillerCount = episodes.filter { ep in
+            let flagNum = flagNumbers?[ep.id] ?? ep.episode
+            return EpisodeFlagLookup.isFiller(
+                episode: ep,
+                flagNumber: flagNum,
+                absoluteFlags: flags,
+                flagsBySeason: flagsBySeason,
+                useAbsoluteFlags: useAbsoluteFlags
+            )
+        }.count
+        let recapCount = episodes.filter { ep in
+            let flagNum = flagNumbers?[ep.id] ?? ep.episode
+            return EpisodeFlagLookup.isRecap(
+                episode: ep,
+                flagNumber: flagNum,
+                absoluteFlags: flags,
+                flagsBySeason: flagsBySeason,
+                useAbsoluteFlags: useAbsoluteFlags
+            )
+        }.count
         let upcoming = episodes.filter { states[$0.id]?.unreleased == true }.count
 
         return VStack(alignment: .leading, spacing: 12) {
@@ -1806,8 +1946,20 @@ struct EpisodeNumberGrid: View {
     private func tile(_ ep: Episode, state: EpisodeState) -> some View {
         let isUpNext = ep.id == upNextId
         let flagNum = flagNumbers?[ep.id] ?? ep.episode
-        let filler = ep.season > 0 && flags.filler.contains(flagNum)
-        let recap = ep.season > 0 && flags.recap.contains(flagNum)
+        let filler = EpisodeFlagLookup.isFiller(
+            episode: ep,
+            flagNumber: flagNum,
+            absoluteFlags: flags,
+            flagsBySeason: flagsBySeason,
+            useAbsoluteFlags: useAbsoluteFlags
+        )
+        let recap = EpisodeFlagLookup.isRecap(
+            episode: ep,
+            flagNumber: flagNum,
+            absoluteFlags: flags,
+            flagsBySeason: flagsBySeason,
+            useAbsoluteFlags: useAbsoluteFlags
+        )
         let num = displayNumbers?[ep.id] ?? ep.episode
         let fill: Color = isUpNext ? PolarColors.pillLight : state.watched ? palette.tileWatchedFill : palette.tileFill
         let textColor: Color = isUpNext ? PolarColors.pillInk : (state.watched ? palette.inkTertiary : palette.ink)

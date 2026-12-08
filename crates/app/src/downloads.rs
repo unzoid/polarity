@@ -28,6 +28,7 @@ use crate::store::now;
 const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_REDIRECTS: usize = 10;
 const MAX_RETRIES: usize = 3;
+const MAX_ERROR_BODY_BYTES: usize = 4096;
 const PROGRESS_RESET_BYTES: u64 = 1024 * 1024;
 const PLACEHOLDER_MAX_BYTES: u64 = 2 * 1024 * 1024;
 
@@ -273,6 +274,77 @@ const ERR_HLS: &str =
     "This source is a segmented stream (HLS/DASH) and can't be saved as a single file. Choose a direct video source.";
 const ERR_WEB_PAGE: &str = "The source returned a web page instead of a video file. Choose another source.";
 
+fn sniff_reject_reason(buf: &[u8]) -> Option<&'static str> {
+    match probe::sniff_container(buf) {
+        Some(SniffedContainer::Hls | SniffedContainer::Dash) => Some(ERR_HLS),
+        Some(SniffedContainer::ErrorPage(_)) => Some(ERR_WEB_PAGE),
+        _ => None,
+    }
+}
+
+async fn read_error_snippet(mut res: reqwest::Response, stop: &StopSignal) -> Option<String> {
+    let mut buf = Vec::with_capacity(512);
+    let deadline = tokio::time::Instant::now() + IDLE_TIMEOUT;
+    while buf.len() < MAX_ERROR_BODY_BYTES {
+        if stop.is_stopped() {
+            return None;
+        }
+        let next = tokio::select! {
+            biased;
+            _ = stop.cancelled() => return None,
+            chunk = tokio::time::timeout_at(deadline, res.chunk()) => chunk,
+        };
+        match next {
+            Ok(Ok(Some(bytes))) => {
+                let take = (MAX_ERROR_BODY_BYTES - buf.len()).min(bytes.len());
+                buf.extend_from_slice(&bytes[..take]);
+                if buf.len() >= MAX_ERROR_BODY_BYTES {
+                    break;
+                }
+            }
+            _ => break,
+        }
+    }
+    let body = String::from_utf8_lossy(&buf);
+    Some(body.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(140).collect())
+}
+
+struct WriterEntryGuard {
+    mgr: Arc<DownloadsManager>,
+    file: String,
+    writer: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl Drop for WriterEntryGuard {
+    fn drop(&mut self) {
+        let should_clean_files = {
+            let mut inner = self.mgr.inner.locked();
+            let is_last_holder = inner
+                .writers
+                .get(&self.file)
+                .is_some_and(|w| Arc::ptr_eq(w, &self.writer) && Arc::strong_count(w) == 2);
+            if !is_last_holder {
+                return;
+            }
+            let in_use_by_item = inner.items.iter().any(|d| d.file == self.file);
+            if !in_use_by_item {
+                true
+            } else {
+                inner.writers.remove(&self.file);
+                false
+            }
+        };
+        if should_clean_files {
+            remove_files(&self.file);
+            let mut inner = self.mgr.inner.locked();
+            if inner.writers.get(&self.file).is_some_and(|w| Arc::ptr_eq(w, &self.writer) && Arc::strong_count(w) == 2)
+            {
+                inner.writers.remove(&self.file);
+            }
+        }
+    }
+}
+
 fn write_err(e: impl std::fmt::Display) -> String {
     format!("Couldn't write the file: {e}")
 }
@@ -498,43 +570,44 @@ impl DownloadsManager {
         std::fs::create_dir_all(&dir)
             .map_err(|e| AppError::Storage(format!("Couldn't create the downloads folder: {e}")))?;
 
-        let others: Vec<String> = self.inner.locked().items.iter().map(|d| d.file.clone()).collect();
-        let file = file_for(&dir, &req, &others);
-
-        let item = DownloadItem {
-            id: req.video_id.clone(),
-            meta_id: req.meta_id,
-            ty: req.ty,
-            name: req.name,
-            poster: req.poster,
-            background: req.background,
-            logo: req.logo,
-            season: req.season,
-            episode: req.episode,
-            episode_title: req.episode_title,
-            thumbnail: req.thumbnail,
-            quality: req.quality,
-            url: req.url,
-            file: file.to_string_lossy().into_owned(),
-            received: 0,
-            total: None,
-            state: DownloadState::Downloading,
-            error: None,
-            added_at: now(),
-            headers: req.headers,
-        };
-
-        let old_file = {
+        let (item, old_file_to_remove) = {
             let mut inner = self.inner.locked();
+            let others: Vec<String> =
+                inner.items.iter().map(|d| d.file.clone()).chain(inner.writers.keys().cloned()).collect();
+            let file = file_for(&dir, &req, &others);
+
+            let item = DownloadItem {
+                id: req.video_id.clone(),
+                meta_id: req.meta_id,
+                ty: req.ty,
+                name: req.name,
+                poster: req.poster,
+                background: req.background,
+                logo: req.logo,
+                season: req.season,
+                episode: req.episode,
+                episode_title: req.episode_title,
+                thumbnail: req.thumbnail,
+                quality: req.quality,
+                url: req.url,
+                file: file.to_string_lossy().into_owned(),
+                received: 0,
+                total: None,
+                state: DownloadState::Downloading,
+                error: None,
+                added_at: now(),
+                headers: req.headers,
+            };
+
             let old = inner.items.iter().find(|x| x.id == item.id).map(|x| x.file.clone());
-            if let Some(old_path) = &old {
-                inner.writers.remove(old_path);
-            }
             inner.items.retain(|x| x.id != item.id);
             inner.items.push(item.clone());
-            old
+            // Keep any active `writers` entry alive until its exiting task drops `_writing` and
+            // cleans up the old path; only remove files immediately when no writer holds the path.
+            let old_unowned = old.filter(|old_path| !inner.writers.contains_key(old_path));
+            (item, old_unowned)
         };
-        if let Some(old_path) = old_file {
+        if let Some(old_path) = old_file_to_remove {
             remove_files(&old_path);
         }
         self.persist_state();
@@ -567,18 +640,24 @@ impl DownloadsManager {
 
     pub fn delete(&self, video_id: &str) -> bool {
         self.stop(video_id);
-        let removed_file = {
+        let (removed, file_to_remove_now) = {
             let mut inner = self.inner.locked();
             let file = inner.items.iter().find(|d| d.id == video_id).map(|d| d.file.clone());
-            if let Some(f) = &file {
+            if let Some(f) = file {
                 inner.items.retain(|d| d.id != video_id);
-                inner.writers.remove(f);
+                // Keep `writers` entry alive while an active task still holds `_writing`; the
+                // exiting task removes the files and prunes `writers` once `_writing` drops.
+                let unowned = (!inner.writers.contains_key(&f)).then_some(f);
+                (true, unowned)
+            } else {
+                (false, None)
             }
-            file
         };
-        if let Some(f) = removed_file {
+        if removed {
             self.persist_state();
-            remove_files(&f);
+            if let Some(f) = file_to_remove_now {
+                remove_files(&f);
+            }
             self.events.emit(AppEvent::DownloadsChanged);
             true
         } else {
@@ -668,36 +747,44 @@ impl DownloadsManager {
         self.persist_state();
         let me = self.clone();
         tokio::spawn(async move {
-            let _writing = writer.lock().await;
-            let outcome = if signal.is_stopped() { Ok(false) } else { me.transfer(&file, &signal).await };
+            // Declared before `_writing` so `_writing` always unlocks BEFORE `WriterEntryGuard::drop`
+            // inspects `strong_count` and removes the `writers` entry.
+            let entry_guard = WriterEntryGuard { mgr: me.clone(), file: file.clone(), writer };
             let should_remove = {
-                let mut inner = me.inner.locked();
-                let current = inner.running.get(&id).is_some_and(|s| Arc::ptr_eq(s, &signal));
-                if current {
-                    inner.running.remove(&id);
-                }
-                if !inner.items.iter().any(|d| d.file == file) {
-                    inner.writers.remove(&file);
-                    true
-                } else {
-                    if let Some(d) = inner.items.iter_mut().find(|d| d.file == file).filter(|_| current) {
-                        match outcome {
-                            Ok(true) => {
-                                d.state = DownloadState::Done;
-                                d.total = Some(d.received);
-                            }
-                            Ok(false) => {}
-                            Err(e) => {
-                                d.state = DownloadState::Failed;
-                                d.error = Some(e);
+                let _writing = entry_guard.writer.lock().await;
+                let outcome = if signal.is_stopped() { Ok(false) } else { me.transfer(&file, &signal).await };
+                let removed = {
+                    let mut inner = me.inner.locked();
+                    let current = inner.running.get(&id).is_some_and(|s| Arc::ptr_eq(s, &signal));
+                    if current {
+                        inner.running.remove(&id);
+                    }
+                    if !inner.items.iter().any(|d| d.file == file) {
+                        true
+                    } else {
+                        if let Some(d) = inner.items.iter_mut().find(|d| d.file == file).filter(|_| current) {
+                            match outcome {
+                                Ok(true) => {
+                                    d.state = DownloadState::Done;
+                                    d.total = Some(d.received);
+                                }
+                                Ok(false) => {}
+                                Err(e) => {
+                                    d.state = DownloadState::Failed;
+                                    d.error = Some(e);
+                                }
                             }
                         }
+                        false
                     }
-                    false
+                };
+                if removed {
+                    remove_files(&file);
                 }
+                removed
             };
+            drop(entry_guard);
             if should_remove {
-                remove_files(&file);
                 return;
             }
             me.persist_state_async().await;
@@ -807,6 +894,7 @@ impl DownloadsManager {
 
             let status = res.status();
             if status == StatusCode::RANGE_NOT_SATISFIABLE && have > 0 && known_total == Some(have) {
+                self.update_file_async(file, |item| (item.received, item.total) = (have, Some(have)), true).await;
                 return finish(&path, file).await;
             }
             if have == 0
@@ -832,8 +920,9 @@ impl DownloadsManager {
                 } {
                     return Err(msg.into());
                 }
-                let body = res.text().await.unwrap_or_default();
-                let said: String = body.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(140).collect();
+                let Some(said) = read_error_snippet(res, stop).await else {
+                    return Ok(false);
+                };
                 if is_retryable_status(status) && should_retry(&mut retries, stop).await {
                     continue;
                 }
@@ -871,7 +960,7 @@ impl DownloadsManager {
                 _ => 0,
             };
             let resumed = start > 0;
-            let total = range.and_then(|(_, t)| t).or_else(|| res.content_length().map(|n| n + start));
+            let total = range.and_then(|(_, t)| t).or_else(|| res.content_length().and_then(|n| n.checked_add(start)));
             if total.is_some() {
                 known_total = total;
             }
@@ -929,12 +1018,7 @@ impl DownloadsManager {
                             sniff_buf.extend_from_slice(&bytes[..take]);
                             if sniff_buf.len() >= 64 || total.is_some_and(|t| (sniff_buf.len() as u64) >= t) {
                                 sniffed_ok = true;
-                                let bad = match probe::sniff_container(&sniff_buf) {
-                                    Some(SniffedContainer::Hls | SniffedContainer::Dash) => Some(ERR_HLS),
-                                    Some(SniffedContainer::ErrorPage(_)) => Some(ERR_WEB_PAGE),
-                                    _ => None,
-                                };
-                                if let Some(msg) = bad {
+                                if let Some(msg) = sniff_reject_reason(&sniff_buf) {
                                     drop(out);
                                     let _ = std::fs::remove_file(&path);
                                     return Err(msg.into());
@@ -942,8 +1026,8 @@ impl DownloadsManager {
                             }
                         }
                         out.write_all(&bytes).await.map_err(write_err)?;
-                        received += bytes.len() as u64;
-                        bytes_this_attempt += bytes.len() as u64;
+                        received = received.saturating_add(bytes.len() as u64);
+                        bytes_this_attempt = bytes_this_attempt.saturating_add(bytes.len() as u64);
                         if bytes_this_attempt >= PROGRESS_RESET_BYTES {
                             retries = 0;
                         }
@@ -974,6 +1058,13 @@ impl DownloadsManager {
             out.flush().await.map_err(write_err)?;
             drop(out);
             self.update_file_async(file, |item| item.received = received, true).await;
+
+            if drop_error.is_none() && !sniffed_ok && !sniff_buf.is_empty() {
+                if let Some(msg) = sniff_reject_reason(&sniff_buf) {
+                    let _ = std::fs::remove_file(&path);
+                    return Err(msg.into());
+                }
+            }
 
             if let Some(err) =
                 drop_error.or_else(|| total.is_some_and(|t| received < t).then(|| "The download ended early.".into()))
@@ -1263,5 +1354,149 @@ mod tests {
         let reloaded = DownloadsManager::open(&state, default, Arc::new(NoopEventSink));
         assert!(reloaded.get("tt0:1:1").is_none());
         assert!(reloaded.get("tt0:1:2").is_some());
+    }
+
+    #[tokio::test]
+    async fn error_body_is_bounded_and_cancellable_and_416_and_short_chunked_sniff_work() {
+        // 1. CORE-13: A stalled 503 error body MUST cancel promptly when stop is triggered.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let stalled_url = format!("http://{}/stalled.mkv", listener.local_addr().unwrap());
+        let sent_head = Arc::new(Notify::new());
+        let sent_head_srv = sent_head.clone();
+        tokio::spawn(async move {
+            if let Ok((mut sock, _)) = listener.accept().await {
+                let mut req = [0u8; 1024];
+                let _ = sock.read(&mut req).await;
+                let _ = sock
+                    .write_all(b"HTTP/1.1 503 Busy\r\nContent-Length: 1000000000\r\nConnection: close\r\n\r\npart")
+                    .await;
+                sent_head_srv.notify_waiters();
+                // Hold socket open indefinitely without finishing the 1 GB error body.
+                tokio::time::sleep(Duration::from_secs(30)).await;
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let dl_dir = dir.path().join("downloads");
+        std::fs::create_dir_all(&dl_dir).unwrap();
+        let mgr = DownloadsManager::open(&dl_dir, dl_dir.clone(), Arc::new(NoopEventSink));
+        let file = dl_dir.join("stalled.mkv").to_string_lossy().into_owned();
+        mgr.inner.locked().items.push(record("s1", stalled_url, file.clone(), 0, None, DownloadState::Downloading));
+        let stop = Arc::new(StopSignal::new());
+        let stop_bg = stop.clone();
+        let mgr_bg = mgr.clone();
+        let file_bg = file.clone();
+        let task = tokio::spawn(async move { mgr_bg.transfer(&file_bg, &stop_bg).await });
+        sent_head.notified().await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        stop.trigger();
+        let outcome = tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .expect("stalled error body must abort promptly on stop")
+            .unwrap();
+        assert_eq!(outcome, Ok(false));
+
+        // 2. CORE-23 (416): stale `item.received` MUST be updated to `have` before finish() so
+        //    `d.total = Some(d.received)` never clobbers total with a stale count.
+        let url_416 = format!("{}/film.mp4", serve(Answer::PastEnd).await);
+        let file_416 = dl_dir.join("past-end.mp4").to_string_lossy().into_owned();
+        std::fs::write(part_path(&file_416), FILE).unwrap();
+        mgr.inner.locked().items.push(record(
+            "s416",
+            url_416,
+            file_416.clone(),
+            5, // stale persisted received < actual on-disk FILE.len()
+            Some(FILE.len() as u64),
+            DownloadState::Paused,
+        ));
+        assert_eq!(mgr.transfer(&file_416, &StopSignal::new()).await, Ok(true));
+        let done_416 = mgr.get("s416").unwrap();
+        assert_eq!(done_416.received, FILE.len() as u64);
+        assert_eq!(done_416.total, Some(FILE.len() as u64));
+
+        // 3. CORE-23 (short <64B chunked response): HTML and HLS bodies < 64 bytes with no
+        //    Content-Length MUST still be sniffed post-loop and rejected.
+        for (tag, payload, expect_err) in [
+            ("hls", b"#EXTM3U\n#EXT-X-VERSION:3\n".as_slice(), "HLS/DASH"),
+            ("html", b"<html><body>Denied</body></html>".as_slice(), "web page"),
+        ] {
+            let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let u = format!("http://{}/short.mkv", l.local_addr().unwrap());
+            let body_bytes = payload.to_vec();
+            tokio::spawn(async move {
+                if let Ok((mut sock, _)) = l.accept().await {
+                    let mut req = [0u8; 1024];
+                    let _ = sock.read(&mut req).await;
+                    let chunk_hex = format!("{:x}\r\n", body_bytes.len());
+                    let _ = sock
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+                        )
+                        .await;
+                    let _ = sock.write_all(chunk_hex.as_bytes()).await;
+                    let _ = sock.write_all(&body_bytes).await;
+                    let _ = sock.write_all(b"\r\n0\r\n\r\n").await;
+                    let _ = sock.shutdown().await;
+                }
+            });
+            let f = dl_dir.join(format!("chunked-{tag}.mkv")).to_string_lossy().into_owned();
+            mgr.inner.locked().items.push(record("sc", u, f.clone(), 0, None, DownloadState::Downloading));
+            let err = mgr.transfer(&f, &StopSignal::new()).await.unwrap_err();
+            assert!(err.contains(expect_err), "expected {expect_err}, got: {err}");
+            assert!(!Path::new(&f).exists() && !part_path(&f).exists());
+            mgr.inner.locked().items.retain(|i| i.id != "sc");
+        }
+    }
+
+    #[tokio::test]
+    async fn delete_and_immediate_start_does_not_reuse_active_writer_path() {
+        // CORE-14: While Task 1 holds `_writing`, delete() + immediate start() must exclude Task 1's
+        // path via `writers` so Task 2 writes to a distinct path and Task 1 never corrupts/deletes it.
+        let l1 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let slow_url = format!("http://{}/slow.mkv", l1.local_addr().unwrap());
+        let first_connected = Arc::new(Notify::new());
+        let first_connected_srv = first_connected.clone();
+        tokio::spawn(async move {
+            if let Ok((mut sock, _)) = l1.accept().await {
+                let mut req = [0u8; 1024];
+                let _ = sock.read(&mut req).await;
+                let _ = sock
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100000\r\nConnection: close\r\n\r\npartialdata")
+                    .await;
+                first_connected_srv.notify_waiters();
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+        });
+        let fast_url = format!("{}/fast.mkv", serve(Answer::Whole).await);
+
+        let dir = tempfile::tempdir().unwrap();
+        let mgr = DownloadsManager::open(dir.path(), dir.path().join("downloads"), Arc::new(NoopEventSink));
+        let req1 = StartDownloadRequest {
+            meta_id: "tt0000777".into(),
+            ty: "movie".into(),
+            video_id: "tt0000777".into(),
+            name: "Race Film".into(),
+            quality: "1080p".into(),
+            url: slow_url,
+            ..StartDownloadRequest::default()
+        };
+        let item1 = mgr.start(req1.clone()).unwrap();
+        first_connected.notified().await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        // Delete item1 while Task 1 still owns `_writing`, then immediately start item2 with the same title.
+        assert!(mgr.delete(&item1.id));
+        let item2 = mgr.start(StartDownloadRequest { url: fast_url, ..req1 }).unwrap();
+        assert_ne!(item1.file, item2.file, "start() must not reuse path held by active writer");
+
+        for _ in 0..50 {
+            if mgr.get(&item2.id).is_some_and(|d| d.state == DownloadState::Done) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let done2 = mgr.get(&item2.id).unwrap();
+        assert_eq!(done2.state, DownloadState::Done);
+        assert_eq!(std::fs::read(&done2.file).unwrap(), FILE);
+        assert!(!Path::new(&item1.file).exists() && !part_path(&item1.file).exists());
     }
 }

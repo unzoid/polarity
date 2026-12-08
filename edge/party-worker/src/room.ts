@@ -8,12 +8,15 @@
 import { sanitizeDisplayName } from "./auth";
 import {
   ANCHOR_WIRE_LEN,
+  MAX_ANCHOR_POS_S,
+  MAX_PLAYBACK_RATE,
+  MIN_PLAYBACK_RATE,
   NTP_WIRE_LEN,
   decodeNtpPacket,
   decodeTimelineAnchor,
   encodeNtpPacket,
   encodeTimelineAnchor,
-  isSupersededBy,
+  nextAuthoritativeRevision,
   type TimelineAnchor,
 } from "./protocol";
 
@@ -23,6 +26,7 @@ export interface PeerAttachment {
   isGuest: boolean;
   isHost: boolean;
   buffering: boolean;
+  replaced?: boolean;
 }
 
 export interface RoomSocket {
@@ -46,10 +50,21 @@ export interface RoomContext {
 
 const MAX_ROOM_PEERS = 24;
 const MAX_CHAT_LEN = 400;
+const MAX_REACTION_LEN = 16;
 const MAX_TEXT_FRAME_BYTES = 2048;
 const RATE_LIMIT_BURST = 20;
 const RATE_LIMIT_PER_SEC = 10;
 const textEnc = new TextEncoder();
+
+function sanitizeCodePoints(raw: string, maxCodePoints: number, controlReplacement: string): string {
+  const cleaned = raw.replace(/[\u0000-\u001f\u007f-\u009f]+/g, controlReplacement).trim();
+  const chars = Array.from(cleaned).filter((c) => {
+    if (c.length !== 1) return true;
+    const code = c.charCodeAt(0);
+    return code < 0xd800 || code > 0xdfff;
+  });
+  return chars.slice(0, maxCodePoints).join("").trim();
+}
 
 export class PartyRoomCore {
   private anchor: TimelineAnchor | null = null;
@@ -82,9 +97,21 @@ export class PartyRoomCore {
     for (const ws of this.ctx.getWebSockets()) {
       if (this.replacedSockets.has(ws)) continue;
       const att = ws.deserializeAttachment();
-      if (att) out.push({ ws, att });
+      if (att && !att.replaced) out.push({ ws, att });
     }
     return out;
+  }
+
+  private markSocketInactive(ws: RoomSocket, att: PeerAttachment | null): void {
+    this.replacedSockets.add(ws);
+    this.rateLimits.delete(ws);
+    if (att && (!att.replaced || att.isHost || att.buffering)) {
+      try {
+        ws.serializeAttachment({ ...att, isHost: false, buffering: false, replaced: true });
+      } catch {
+        // Socket may already be closed.
+      }
+    }
   }
 
   private consumeRateToken(ws: RoomSocket): boolean {
@@ -133,29 +160,28 @@ export class PartyRoomCore {
     return otherPeers.length < MAX_ROOM_PEERS;
   }
 
-  async attachPeer(ws: RoomSocket, peer: Omit<PeerAttachment, "isHost" | "buffering">): Promise<boolean> {
+  async attachPeer(ws: RoomSocket, peer: Omit<PeerAttachment, "isHost" | "buffering" | "replaced">): Promise<boolean> {
     await this.ensureLoaded();
-    const staleSockets: RoomSocket[] = [];
+    const staleSockets: Array<{ ws: RoomSocket; att: PeerAttachment }> = [];
     let inheritedHost = false;
     for (const prevWs of this.ctx.getWebSockets(peer.id)) {
       if (prevWs === ws || this.replacedSockets.has(prevWs)) continue;
       const prevAtt = prevWs.deserializeAttachment();
-      if (!prevAtt || prevAtt.id !== peer.id) continue;
+      if (!prevAtt || prevAtt.replaced || prevAtt.id !== peer.id) continue;
       if (prevAtt.isHost) inheritedHost = true;
-      staleSockets.push(prevWs);
+      staleSockets.push({ ws: prevWs, att: prevAtt });
     }
-    const staleSet = new Set(staleSockets);
+    const staleSet = new Set(staleSockets.map((s) => s.ws));
     const otherPeers = this.peers().filter((p) => !staleSet.has(p.ws) && p.att.id !== peer.id);
     if (otherPeers.length >= MAX_ROOM_PEERS) {
       return false;
     }
     const isHost = inheritedHost || otherPeers.length === 0 || !otherPeers.some((p) => p.att.isHost);
-    const att: PeerAttachment = { ...peer, isHost, buffering: false };
+    const att: PeerAttachment = { ...peer, isHost, buffering: false, replaced: false };
     this.ctx.acceptWebSocket(ws, [peer.id]);
     ws.serializeAttachment(att);
-    for (const stale of staleSockets) {
-      this.replacedSockets.add(stale);
-      this.rateLimits.delete(stale);
+    for (const { ws: stale, att: staleAtt } of staleSockets) {
+      this.markSocketInactive(stale, staleAtt);
       try {
         stale.close(4000, "replaced");
       } catch {
@@ -173,7 +199,7 @@ export class PartyRoomCore {
     await this.ensureLoaded();
     if (this.replacedSockets.has(ws)) return;
     const att = ws.deserializeAttachment();
-    if (!att) return;
+    if (!att || att.replaced) return;
     if (!this.consumeRateToken(ws)) return;
 
     if (typeof msg !== "string") {
@@ -185,13 +211,22 @@ export class PartyRoomCore {
         if (req) ws.send(encodeNtpPacket(req.t1, t2, this.nowMs()));
         return;
       }
-      // 2. 48-byte binary TimelineAnchor LWW update -> validate permission & epoch, persist, fan out.
+      // 2. 48-byte binary TimelineAnchor LWW update -> validate permission & bounds, assign authoritative (epoch, seq), persist, fan out.
       if (bytes.byteLength === ANCHOR_WIRE_LEN) {
         if (this.control === "host" && !att.isHost) return;
         const cand = decodeTimelineAnchor(bytes);
-        if (!cand || !isSupersededBy(this.anchor, cand)) return;
-        // Re-stamp anchorWallMs with authoritative edge server clock to eliminate sender skew.
-        const stamped: TimelineAnchor = { ...cand, anchorWallMs: this.nowMs() };
+        if (!cand) return;
+        const rev = nextAuthoritativeRevision(this.anchor, cand);
+        if (!rev) return;
+        // Re-stamp (epoch, seq) and anchorWallMs authoritatively on the edge server.
+        const stamped: TimelineAnchor = {
+          ...cand,
+          rate: Math.min(MAX_PLAYBACK_RATE, Math.max(MIN_PLAYBACK_RATE, cand.rate)),
+          anchorPosS: Math.min(MAX_ANCHOR_POS_S, Math.max(0, cand.anchorPosS)),
+          epoch: rev.epoch,
+          seq: rev.seq,
+          anchorWallMs: this.nowMs(),
+        };
         this.anchor = stamped;
         const wire = encodeTimelineAnchor(stamped);
         await this.ctx.storage.put("anchor", wire);
@@ -227,10 +262,10 @@ export class PartyRoomCore {
       ws.serializeAttachment(att);
       this.broadcastRoster();
     } else if (parsed.type === "chat" && typeof parsed.text === "string") {
-      const text = parsed.text.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, MAX_CHAT_LEN);
+      const text = sanitizeCodePoints(parsed.text, MAX_CHAT_LEN, " ");
       if (text) this.broadcast(JSON.stringify({ type: "chat", from: att.id, name: att.name, text, at: this.nowMs() }));
     } else if (parsed.type === "reaction" && typeof parsed.emoji === "string") {
-      const emoji = parsed.emoji.trim().slice(0, 16);
+      const emoji = sanitizeCodePoints(parsed.emoji, MAX_REACTION_LEN, "");
       if (emoji) this.broadcast(JSON.stringify({ type: "reaction", from: att.id, emoji, at: this.nowMs() }));
     }
   }
@@ -238,10 +273,11 @@ export class PartyRoomCore {
   async onClose(ws: RoomSocket): Promise<void> {
     await this.ensureLoaded();
     this.rateLimits.delete(ws);
-    if (this.replacedSockets.has(ws)) {
+    const departing = ws.deserializeAttachment();
+    if (this.replacedSockets.has(ws) || departing?.replaced) {
       return;
     }
-    const departing = ws.deserializeAttachment();
+    this.markSocketInactive(ws, departing);
     const remaining = this.peers().filter((p) => p.ws !== ws);
     if (remaining.length === 0) {
       this.anchor = null;
@@ -310,5 +346,10 @@ export class PartyRoomDO {
 
   async webSocketError(ws: RoomSocket): Promise<void> {
     await this.core.onClose(ws);
+    try {
+      ws.close(1011, "websocket_error");
+    } catch {
+      // Socket may already be closed.
+    }
   }
 }

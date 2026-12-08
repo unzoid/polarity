@@ -1,4 +1,5 @@
 import { num, str } from "../parse";
+import { createListeners } from "../store";
 import { createKeychainLinkStore, createRefreshLock, resolveRefreshableLink } from "../syncCore/link";
 import { changedSince, deleteEntry, entryFor, saveEntry, viewer, wholeList } from "./anilistList";
 import { SignedOut, type Caller, type EntryChange, type ListEntry, type ListStatus, type Viewer } from "./entry";
@@ -48,19 +49,25 @@ const CLIENTS: Record<ListService, ListClient> = {
 
 export const listClient = (service: ListService): ListClient => CLIENTS[service];
 
+const linkListeners = createListeners();
+export const onLinkChange = linkListeners.subscribe;
+export const listLinkChanged = linkListeners.emit;
+
 export interface LiveLinkDeps {
   now: () => number; getLink: (service: ListService, space: string | null) => Promise<Link | undefined>;
   saveLink: (service: ListService, space: string | null, link: Link) => Promise<void>; client: (service: ListService) => ListClient;
+  onRefused?: () => void;
 }
 
 const lock = createRefreshLock<Link | undefined>();
-export const liveLink = (service: ListService, space: string | null, renew = false, deps: LiveLinkDeps = { now: Date.now, getLink, saveLink, client: listClient }): Promise<Link | undefined> =>
+export const liveLink = (service: ListService, space: string | null, renew = false, deps: LiveLinkDeps = { now: Date.now, getLink, saveLink, client: listClient, onRefused: listLinkChanged }): Promise<Link | undefined> =>
   lock(`${service}.${space ?? "local"}`, () => {
     const { refresh } = deps.client(service);
     return resolveRefreshableLink({
       now: deps.now(), renew, refreshAhead: 2 * 24 * 60 * 60_000,
       getLink: () => deps.getLink(service, space), saveLink: (next) => deps.saveLink(service, space, next),
       refresh: (link, now) => refresh!(link, now), isSignedOut: (e) => e instanceof SignedOut,
+      onRefused: deps.onRefused ?? listLinkChanged,
       canUse: renewable, canRefresh: (link) => !!refresh && !!link.refreshToken,
     });
   });

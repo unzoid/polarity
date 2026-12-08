@@ -151,8 +151,8 @@ static void on_mpv_update(void *layer) {
 
 typedef struct {
     mpv_handle *mpv;
-    PolarMpvView *view;   // strong refs held through CFBridgingRetain
-    PolarMpvLayer *layer;
+    CFTypeRef view;   // retained via CFBridgingRetain, released in polar_mpv_destroy
+    CFTypeRef layer;  // retained via CFBridgingRetain, released in polar_mpv_destroy
 } Player;
 
 /// Create mpv in-process with `keys[i]=vals[i]` options and put its video
@@ -218,8 +218,8 @@ void *polar_mpv_create(const char *libpath, void *nswindow, const char *const *k
         NSWindow *window = (__bridge NSWindow *)nswindow;
         NSView *content = window.contentView;
         PolarMpvView *view = [[PolarMpvView alloc] initWithFrame:content.bounds];
+        view.layer = layer; // layer-hosting: setLayer: must precede wantsLayer = YES
         view.wantsLayer = YES;
-        view.layer = layer; // layer-hosting: we own the layer's drawing
         layer.contentsScale = window.backingScaleFactor ?: 2.0;
         view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
         view.hidden = YES;
@@ -227,9 +227,16 @@ void *polar_mpv_create(const char *libpath, void *nswindow, const char *const *k
         [content addSubview:view positioned:NSWindowBelow relativeTo:nil];
 
         Player *p = calloc(1, sizeof(Player));
+        if (!p) {
+            snprintf(err, errlen, "out of memory");
+            [layer invalidate];
+            [view removeFromSuperview];
+            mpv.terminate_destroy(h);
+            return;
+        }
         p->mpv = h;
-        p->view = (__bridge PolarMpvView *)CFBridgingRetain(view);
-        p->layer = (__bridge PolarMpvLayer *)CFBridgingRetain(layer);
+        p->view = CFBridgingRetain(view);
+        p->layer = CFBridgingRetain(layer);
         result = p;
     });
     return result;
@@ -241,8 +248,10 @@ void polar_mpv_set_visible(void *player, int visible) {
     Player *p = player;
     if (!p) return;
     on_main(^{
-        p->view.hidden = !visible;
-        if (visible) [p->layer setNeedsDisplay];
+        PolarMpvView *view = (__bridge PolarMpvView *)p->view;
+        PolarMpvLayer *layer = (__bridge PolarMpvLayer *)p->layer;
+        view.hidden = !visible;
+        if (visible) [layer setNeedsDisplay];
     });
 }
 
@@ -251,8 +260,10 @@ void polar_mpv_destroy(void *player) {
     Player *p = player;
     if (!p) return;
     on_main(^{
-        PolarMpvLayer *layer = CFBridgingRelease((__bridge CFTypeRef)p->layer);
-        PolarMpvView *view = CFBridgingRelease((__bridge CFTypeRef)p->view);
+        PolarMpvLayer *layer = CFBridgingRelease(p->layer);
+        PolarMpvView *view = CFBridgingRelease(p->view);
+        p->layer = NULL;
+        p->view = NULL;
         [layer invalidate]; // the render context must go before the core
         [view removeFromSuperview];
     });

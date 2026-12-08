@@ -14,7 +14,7 @@ import PlusIcon from "@heroicons/react/24/outline/PlusIcon";
 import QueueListIcon from "@heroicons/react/24/outline/QueueListIcon";
 import SparklesIcon from "@heroicons/react/24/outline/SparklesIcon";
 import XMarkIcon from "@heroicons/react/24/outline/XMarkIcon";
-import { memo, useMemo, useRef, type ComponentType, type MouseEvent as ReactMouseEvent, type SVGProps } from "react";
+import { memo, useEffect, useMemo, useRef, type ComponentType, type MouseEvent as ReactMouseEvent, type SVGProps } from "react";
 import "../styles/ui/card-menu.css";
 import { api } from "../lib/api";
 import { launchSimilarSearch } from "../lib/catalog";
@@ -45,6 +45,14 @@ interface Target {
 
 const targetStore = createStore<Target | null>(null);
 let opened = 0;
+
+/** Reserves a monotonic token for async callers (e.g. AnimeCard) so stale resolutions cannot overwrite newer menus or fire after teardown. */
+export const claimCardMenuToken = () => ++opened;
+export const isCardMenuTokenCurrent = (token: number) => token === opened;
+export const cancelCardMenu = () => {
+  opened++;
+  targetStore.set(null);
+};
 
 export function menuPoint(e: ReactMouseEvent<HTMLElement>) {
   let { clientX: x, clientY: y } = e;
@@ -107,6 +115,7 @@ export function useCardMenu(
 
 export const CardMenuHost = memo(function CardMenuHost() {
   const target = targetStore.use();
+  useEffect(() => () => cancelCardMenu(), []);
   if (!target) return null;
   return target.linked === false ? <UnlinkedMenu key={target.key} target={target} /> : <OpenMenu key={target.key} target={target} />;
 });

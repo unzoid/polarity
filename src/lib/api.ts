@@ -29,6 +29,7 @@ const call = <T = unknown>(command: string, args?: Record<string, unknown>) =>
  * calls share one native invocation and clear immediately on settle so sequential calls stay fresh.
  */
 const inFlight = new Map<string, Promise<unknown>>();
+let activeSpaceKey = "local";
 function dedupe<T>(key: string, run: () => Promise<T>): Promise<T> {
   const existing = inFlight.get(key);
   if (existing) return existing as Promise<T>;
@@ -38,6 +39,13 @@ function dedupe<T>(key: string, run: () => Promise<T>): Promise<T> {
   inFlight.set(key, p);
   return p;
 }
+const spaceDedupe = <T>(key: string, run: () => Promise<T>) => dedupe(`space\0${activeSpaceKey}\0${key}`, run);
+function dropInFlight(...prefixes: string[]) {
+  for (const k of inFlight.keys()) {
+    const base = k.startsWith("space\0") ? k.slice(k.indexOf("\0", 6) + 1) : k;
+    if (prefixes.some((p) => base === p || base.startsWith(`${p}\0`))) inFlight.delete(k);
+  }
+}
 
 interface InFlightStream {
   promise: Promise<StreamsResult>;
@@ -46,8 +54,15 @@ interface InFlightStream {
 }
 const inFlightStreams = new Map<string, InFlightStream>();
 
-const changed = <T>(value: T): T => { inFlightStreams.clear(); settingsChanged(); return value; };
-const clearInFlight = <T>(value: T): T => { inFlightStreams.clear(); return value; };
+const SETTINGS_KEYS = ["settings_get", "ratings", "catalog", "meta", "meta_display", "search", "subtitles"];
+const ADDON_KEYS = ["addons_list", "addon_catalog", "meta", "meta_display", "catalog", "subtitles"];
+const SPACE_DATA_KEYS = ["library_list", "continue_watching", "watch_history", "progress_for", "anime_links"];
+const PROGRESS_KEYS = ["progress_for", "continue_watching", "watch_history"];
+const ANIME_CACHE_KEYS = ["anime_cache", "anime_home", "anime_shelf", "anime_schedule", "anime_browse", "anime_show_info", "is_anime", "anime_characters", "anime_details"];
+
+const changed = (prefixes: string[]) => <T>(value: T): T => { dropInFlight(...prefixes); inFlightStreams.clear(); settingsChanged(); return value; };
+const clearInFlight = (prefixes: string[]) => <T>(value: T): T => { dropInFlight(...prefixes); inFlightStreams.clear(); return value; };
+const clearKeys = (...prefixes: string[]) => <T>(value: T): T => { dropInFlight(...prefixes); return value; };
 export const clearInFlightStreams = () => inFlightStreams.clear();
 const metaCall = (cmd: string, type: ContentType, id: string) =>
   dedupe(`${cmd}\0${type}\0${id}`, () =>
@@ -61,7 +76,7 @@ export const api = {
     call<string>("passkey_handoff", { baseUrl, mode, optionsJson }),
   passkeyHandoffCancel: () => call<void>("passkey_handoff_cancel"),
   animeCache: () => dedupe("anime_cache", () => call<CacheInfo>("anime_cache")),
-  animeCacheClear: () => call<void>("anime_cache_clear"),
+  animeCacheClear: () => { dropInFlight(...ANIME_CACHE_KEYS); return call<void>("anime_cache_clear").then(clearKeys(...ANIME_CACHE_KEYS)); },
   animeHome: () => dedupe("anime_home", () => call<AnimeHomeCatalog>("anime_home")),
   animeShelf: (shelf: string, genre?: string, page = 1) =>
     dedupe(`anime_shelf\0${shelf}\0${genre ?? ""}\0${page}`, () => call<AnimeBrowsePage>("anime_shelf", { shelf, genre: genre ?? null, page })),
@@ -173,44 +188,57 @@ export const api = {
   ratings: (type: ContentType, id: string) => dedupe(`ratings\0${type}\0${id}`, () => call<ExternalRatings>("ratings", { ty: type, id })),
   episodeRatings: (imdbId: string) => dedupe(`episode_ratings\0${imdbId}`, () => call<EpisodeRating[]>("episode_ratings", { imdbId })),
   letterboxdList: (url: string) => call<LetterboxdList>("letterboxd_list", { url }),
-  addons: () => dedupe("addons_list", () => call<InstalledAddon[]>("addons_list")),
+  addons: () => spaceDedupe("addons_list", () => call<InstalledAddon[]>("addons_list")),
   bundledAddons: () => dedupe("addons_bundled", () => call<string[]>("addons_bundled")),
   addonCatalog: (addon: string, type: ContentType, id: string, extra: [string, string][] = []) =>
     dedupe(`addon_catalog\0${addon}\0${type}\0${id}\0${extra.length ? JSON.stringify(extra) : ""}`, () =>
       call<MetaPreview[]>("addon_catalog", { addon, ty: type, id, extra }),
     ),
   previewAddon: (url: string) => dedupe(`addon_preview\0${url}`, () => call<Manifest>("addon_preview", { url })),
-  installAddon: (url: string) => call<InstalledAddon>("addon_install", { url }).then(changed),
-  removeAddon: (id: string) => call<void>("addon_remove", { id }).then(changed),
-  setAddonEnabled: (id: string, enabled: boolean) => call<void>("addon_set_enabled", { id, enabled }).then(clearInFlight),
-  reorderAddons: (ids: string[]) => call<void>("addon_reorder", { ids }).then(clearInFlight),
-  library: () => dedupe("library_list", () => call<LibraryItem[]>("library_list")),
-  toggleLibrary: (item: MetaPreview) => call<boolean>("library_toggle", { item }),
-  progressFor: (metaId: string) => dedupe(`progress_for\0${metaId}`, () => call<Progress[]>("progress_for", { metaId })),
-  saveProgress: (progress: Progress) => call<void>("progress_save", { progress }),
-  saveProgressMany: (progress: Progress[]) => call<void>("progress_save_many", { progress }),
-  importLibrary: (library: LibraryItem[], progress: Progress[], space?: string) =>
-    call<Imported>("library_import", space === undefined ? { library, progress } : { library, progress, space }),
+  installAddon: (url: string) => { dropInFlight(...ADDON_KEYS); return call<InstalledAddon>("addon_install", { url }).then(changed(ADDON_KEYS)); },
+  removeAddon: (id: string) => { dropInFlight(...ADDON_KEYS); return call<void>("addon_remove", { id }).then(changed(ADDON_KEYS)); },
+  setAddonEnabled: (id: string, enabled: boolean) => { dropInFlight(...ADDON_KEYS); return call<void>("addon_set_enabled", { id, enabled }).then(clearInFlight(ADDON_KEYS)); },
+  reorderAddons: (ids: string[]) => { dropInFlight(...ADDON_KEYS); return call<void>("addon_reorder", { ids }).then(clearInFlight(ADDON_KEYS)); },
+  library: () => spaceDedupe("library_list", () => call<LibraryItem[]>("library_list")),
+  toggleLibrary: (item: MetaPreview) => { dropInFlight("library_list"); return call<boolean>("library_toggle", { item }).then(clearKeys("library_list")); },
+  progressFor: (metaId: string) => spaceDedupe(`progress_for\0${metaId}`, () => call<Progress[]>("progress_for", { metaId })),
+  saveProgress: (progress: Progress) => { dropInFlight(...PROGRESS_KEYS); return call<void>("progress_save", { progress }).then(clearKeys(...PROGRESS_KEYS)); },
+  saveProgressMany: (progress: Progress[]) => { dropInFlight(...PROGRESS_KEYS); return call<void>("progress_save_many", { progress }).then(clearKeys(...PROGRESS_KEYS)); },
+  importLibrary: (library: LibraryItem[], progress: Progress[], space?: string) => {
+    dropInFlight(...SPACE_DATA_KEYS);
+    return call<Imported>("library_import", space === undefined ? { library, progress } : { library, progress, space }).then(clearKeys(...SPACE_DATA_KEYS));
+  },
   exportLibrary: (format: "json" | "csv", playlists: ExportPlaylist[]) => call<string | null>("library_export", { format, playlists }),
-  importAnimeLinks: (links: AnimeLink[]) => call<number>("anime_links_import", { links }),
-  continueWatching: () => dedupe("continue_watching", () => call<Progress[]>("continue_watching")),
-  watchHistory: () => dedupe("watch_history", () => call<Progress[]>("watch_history")),
-  linkAnime: (link: Omit<AnimeLink, "updatedAt">) => call<boolean>("link_anime", { link: { ...link, updatedAt: 0 } }),
-  unlinkAnime: (anilist: number) => call<boolean>("unlink_anime", { anilist }),
-  animeLinks: () => dedupe("anime_links", () => call<AnimeLink[]>("anime_links")),
-  activateSpace: (space: string | null) => call<void>("space_activate", { space }),
-  importLocalInto: (space: string) => call<void>("space_import_local", { space }),
-  forgetSpace: (space: string | null) => call<void>("space_forget", { space }),
+  importAnimeLinks: (links: AnimeLink[]) => { dropInFlight("anime_links"); return call<number>("anime_links_import", { links }).then(clearKeys("anime_links")); },
+  continueWatching: () => spaceDedupe("continue_watching", () => call<Progress[]>("continue_watching")),
+  watchHistory: () => spaceDedupe("watch_history", () => call<Progress[]>("watch_history")),
+  linkAnime: (link: Omit<AnimeLink, "updatedAt">) => { dropInFlight("anime_links"); return call<boolean>("link_anime", { link: { ...link, updatedAt: 0 } }).then(clearKeys("anime_links")); },
+  unlinkAnime: (anilist: number) => { dropInFlight("anime_links"); return call<boolean>("unlink_anime", { anilist }).then(clearKeys("anime_links")); },
+  animeLinks: () => spaceDedupe("anime_links", () => call<AnimeLink[]>("anime_links")),
+  activateSpace: (space: string | null) => {
+    activeSpaceKey = space ?? "local";
+    inFlight.clear();
+    inFlightStreams.clear();
+    return call<void>("space_activate", { space }).then((v) => { inFlight.clear(); inFlightStreams.clear(); return v; });
+  },
+  importLocalInto: (space: string) => { dropInFlight(...SPACE_DATA_KEYS); return call<void>("space_import_local", { space }).then(clearKeys(...SPACE_DATA_KEYS)); },
+  forgetSpace: (space: string | null) => {
+    dropInFlight(...SPACE_DATA_KEYS, ...SETTINGS_KEYS, ...ADDON_KEYS);
+    inFlightStreams.clear();
+    return call<void>("space_forget", { space }).then((v) => { dropInFlight(...SPACE_DATA_KEYS, ...SETTINGS_KEYS, ...ADDON_KEYS); inFlightStreams.clear(); return v; });
+  },
   syncChanges: (space: string) => call<LocalChanges>("sync_changes", { space }),
   syncMarkPushed: (space: string, pushed: Pushed) => call<void>("sync_mark_pushed", { space, pushed }),
-  syncApply: (space: string, remote: { library: SyncLibraryItem[]; progress: Progress[]; links: AnimeLink[] | null }, pulledAt: string | null) =>
-    call<boolean>("sync_apply", { space, ...remote, pulledAt }),
+  syncApply: (space: string, remote: { library: SyncLibraryItem[]; progress: Progress[]; links: AnimeLink[] | null }, pulledAt: string | null) => {
+    dropInFlight(...SPACE_DATA_KEYS);
+    return call<boolean>("sync_apply", { space, ...remote, pulledAt }).then(clearKeys(...SPACE_DATA_KEYS));
+  },
   untitled: (space: string) => call<TitleRef[]>("space_untitled", { space }),
-  fillDisplay: (space: string, found: TitleDisplay[]) => call<boolean>("space_fill_display", { space, found }),
-  settings: () => dedupe("settings_get", () => call<Settings>("settings_get")),
-  saveSettings: (settings: Settings) => call<Settings>("settings_set", { settings }).then(changed),
+  fillDisplay: (space: string, found: TitleDisplay[]) => call<boolean>("space_fill_display", { space, found }).then(clearKeys("library_list", ...PROGRESS_KEYS)),
+  settings: () => spaceDedupe("settings_get", () => call<Settings>("settings_get")),
+  saveSettings: (settings: Settings) => { dropInFlight(...SETTINGS_KEYS); return call<Settings>("settings_set", { settings }).then(changed(SETTINGS_KEYS)); },
   settingsDefaults: () => dedupe("settings_defaults", () => call<Settings>("settings_defaults")),
-  resetSettings: () => call<Settings>("settings_reset").then(changed),
+  resetSettings: () => { dropInFlight(...SETTINGS_KEYS); return call<Settings>("settings_reset").then(changed(SETTINGS_KEYS)); },
   mpvAvailable: () => dedupe("mpv_available", () => call<boolean>("mpv_available")),
   mpvWarm: (userConfig?: boolean) => call<void>("mpv_warm", { userConfig: userConfig ?? false }).catch(() => {}),
   mpvThumbsAvailable: () => dedupe("mpv_thumbs_available", () => call<boolean>("mpv_thumbs_available").catch(() => false)),

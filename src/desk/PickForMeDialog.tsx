@@ -24,6 +24,7 @@ import {
 } from "../lib/library/picker";
 import { keys, useLibrary, useWatchHistory } from "../lib/net";
 import { useNavigation } from "../lib/router";
+import { isSettingsOpen } from "../lib/settings";
 import type { Meta, MetaPreview } from "../lib/types";
 import { sizedArt, useLayer } from "../lib/ui";
 import { IconClose, IconTrailer } from "../phone/icons";
@@ -274,10 +275,15 @@ function PickForMeContent({
   // Keyboard shortcuts while open: Space / R cycles to next pick.
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.isComposing || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.defaultPrevented || e.isComposing || e.metaKey || e.ctrlKey || e.altKey || isSettingsOpen()) return;
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target?.isContentEditable) return;
+      const layers = document.querySelectorAll("[data-layer]");
+      const topLayer = layers[layers.length - 1];
+      if (topLayer && rootRef.current && !topLayer.contains(rootRef.current)) return;
+      const openDialog = document.querySelector(".t3s, .dk-cmd-panel, .shud-dialog, .party-dialog, .party-link-confirm");
+      if (openDialog && rootRef.current && !openDialog.contains(rootRef.current)) return;
 
       const isR = e.key === "r" || e.key === "R";
       const isSpace = e.key === " " || e.code === "Space";

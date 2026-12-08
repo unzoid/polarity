@@ -784,7 +784,7 @@ impl<'a> FastParser<'a> {
 
     /// Parses one Fribb JSON object directly into `(CompactEntry, is_movie)` with zero heap allocations.
     #[inline]
-    fn parse_entry_object(&mut self) -> Result<(CompactEntry, bool), FastErr> {
+    fn parse_entry_object(&mut self) -> Result<(CompactEntry, Option<u32>, Option<u32>), FastErr> {
         if self.peek() != Some(b'{') {
             return Err(FastErr::Fallback);
         }
@@ -815,7 +815,7 @@ impl<'a> FastParser<'a> {
                 season,
                 episode_offset,
             };
-            return Ok((entry, false));
+            return Ok((entry, None, None));
         }
 
         loop {
@@ -877,8 +877,8 @@ impl<'a> FastParser<'a> {
                 Some(b',') => self.i += 1,
                 Some(b'}') => {
                     self.i += 1;
-                    let is_movie = ty.is_movie() || tmdb.is_some_and(|(tv, movie)| tv.is_none() && movie.is_some());
-                    let themoviedb_id = tmdb.and_then(|(tv, movie)| tv.or(movie));
+                    let (tmdb_tv, tmdb_movie) = tmdb.unwrap_or((None, None));
+                    let themoviedb_id = if ty.is_movie() { tmdb_movie.or(tmdb_tv) } else { tmdb_tv.or(tmdb_movie) };
                     let entry = CompactEntry {
                         ty,
                         anilist_id,
@@ -891,7 +891,7 @@ impl<'a> FastParser<'a> {
                         season,
                         episode_offset,
                     };
-                    return Ok((entry, is_movie));
+                    return Ok((entry, tmdb_tv, tmdb_movie));
                 }
                 _ => return Err(FastErr::Fallback),
             }
@@ -901,7 +901,7 @@ impl<'a> FastParser<'a> {
 
 impl Index {
     #[inline]
-    fn push_entry(&mut self, entry: CompactEntry, is_movie: bool) -> Option<()> {
+    fn push_entry(&mut self, entry: CompactEntry, tmdb_tv: Option<u32>, tmdb_movie: Option<u32>) -> Option<()> {
         let i = u32::try_from(self.entries.len()).ok()?;
         if let Some(id) = entry.anilist_id {
             self.anilist.entry(id).or_insert(i);
@@ -919,12 +919,19 @@ impl Index {
                 self.imdb_all.insert(imdb.clone(), IndexList::one(i));
             }
         }
-        if let Some(tmdb) = entry.themoviedb_id {
-            let map = if is_movie { &mut self.tmdb_movie_all } else { &mut self.tmdb_tv_all };
-            match map.get_mut(&tmdb) {
+        if let Some(tv_id) = tmdb_tv {
+            match self.tmdb_tv_all.get_mut(&tv_id) {
                 Some(group) => group.push(i),
                 None => {
-                    map.insert(tmdb, IndexList::one(i));
+                    self.tmdb_tv_all.insert(tv_id, IndexList::one(i));
+                }
+            }
+        }
+        if let Some(movie_id) = tmdb_movie {
+            match self.tmdb_movie_all.get_mut(&movie_id) {
+                Some(group) => group.push(i),
+                None => {
+                    self.tmdb_movie_all.insert(movie_id, IndexList::one(i));
                 }
             }
         }
@@ -960,8 +967,8 @@ impl Index {
             p.skip_ws();
             let elem_start = p.i;
             match p.parse_entry_object() {
-                Ok((entry, is_movie)) => {
-                    index.push_entry(entry, is_movie)?;
+                Ok((entry, tmdb_tv, tmdb_movie)) => {
+                    index.push_entry(entry, tmdb_tv, tmdb_movie)?;
                 }
                 Err(FastErr::Fallback) => {
                     p.i = elem_start;
@@ -969,9 +976,10 @@ impl Index {
                     let elem = inner[elem_start..p.i].trim_ascii();
                     match serde_json::from_slice::<Raw>(elem) {
                         Ok(raw) => {
-                            let is_movie = raw.ty.is_movie()
-                                || raw.themoviedb_id.as_ref().is_some_and(|t| t.tv.is_none() && t.movie.is_some());
-                            let themoviedb_id = raw.themoviedb_id.and_then(|t| t.tv.or(t.movie));
+                            let (tmdb_tv, tmdb_movie) =
+                                raw.themoviedb_id.as_ref().map_or((None, None), |t| (t.tv, t.movie));
+                            let themoviedb_id =
+                                if raw.ty.is_movie() { tmdb_movie.or(tmdb_tv) } else { tmdb_tv.or(tmdb_movie) };
                             let entry = CompactEntry {
                                 ty: raw.ty,
                                 anilist_id: raw.anilist_id,
@@ -984,7 +992,7 @@ impl Index {
                                 season: raw.season,
                                 episode_offset: raw.episode_offset,
                             };
-                            index.push_entry(entry, is_movie)?;
+                            index.push_entry(entry, tmdb_tv, tmdb_movie)?;
                         }
                         Err(_) => {
                             serde_json::from_slice::<IgnoredAny>(elem).ok()?;
@@ -1263,6 +1271,7 @@ impl AnimeLists {
             .timeout(DOWNLOAD_TIMEOUT)
             .http2_adaptive_window(true)
             .pool_idle_timeout(Duration::from_secs(90))
+            .redirect(reqwest::redirect::Policy::limited(5))
             .user_agent(concat!("polarity/", env!("CARGO_PKG_VERSION")))
             .build()
             .unwrap_or_default();
@@ -1558,20 +1567,14 @@ impl Inner {
     }
 
     /// Reads and parses the kept file + optional sidecar HTTP metadata in ONE `spawn_blocking` call
-    /// (eliminating chunked `tokio::fs` thread-pool hops).
+    /// (eliminating chunked `tokio::fs` thread-pool hops), bounded to [`MAX_ANIME_LIST_BYTES`].
     async fn load_from_disk(&self) -> Option<(Arc<Index>, Option<SystemTime>, HttpMeta)> {
         let path = self.path.clone();
         tokio::task::spawn_blocking(move || {
-            use std::io::Read;
-            let mut file = std::fs::File::open(&path).ok()?;
-            let meta_fs = file.metadata().ok();
-            let modified = meta_fs.as_ref().and_then(|m| m.modified().ok());
-            let cap = meta_fs.as_ref().map(|m| m.len() as usize).unwrap_or(0);
-            let mut bytes = Vec::with_capacity(cap);
-            file.read_to_end(&mut bytes).ok()?;
+            let modified = std::fs::metadata(&path).ok().and_then(|m| m.modified().ok());
+            let bytes = crate::read_file_capped(&path, MAX_ANIME_LIST_BYTES)?;
             let index = Index::parse(&bytes)?;
-            let http_meta = std::fs::read(meta_path(&path))
-                .ok()
+            let http_meta = crate::read_file_capped(&meta_path(&path), MAX_HTTP_META_BYTES)
                 .and_then(|b| serde_json::from_slice::<HttpMeta>(&b).ok())
                 .unwrap_or_default();
             let meta_fetched = http_meta.fetched_epoch_secs.map(|s| UNIX_EPOCH + Duration::from_secs(s));
@@ -1616,14 +1619,16 @@ impl Inner {
             last_modified: res.headers().get("last-modified").and_then(|v| v.to_str().ok()).map(str::to_owned),
             fetched_epoch_secs: epoch_secs(now),
         };
-        let Ok(bytes) = res.bytes().await else { return DownloadOutcome::Failed };
+        let Ok(bytes) = crate::read_response_capped(res, MAX_ANIME_LIST_BYTES).await else {
+            return DownloadOutcome::Failed;
+        };
         let Some((index, bytes)) = parse_keep(bytes).await else { return DownloadOutcome::Failed };
         if let Some(dir) = self.path.parent() {
             let _ = tokio::fs::create_dir_all(dir).await;
         }
         let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
         let tmp = self.path.with_extension(format!("json.tmp.{}.{seq}", std::process::id()));
-        if tokio::fs::write(&tmp, bytes.as_ref()).await.is_err() || tokio::fs::rename(&tmp, &self.path).await.is_err() {
+        if tokio::fs::write(&tmp, &bytes).await.is_err() || tokio::fs::rename(&tmp, &self.path).await.is_err() {
             let _ = tokio::fs::remove_file(&tmp).await;
         }
         self.write_http_meta(&meta).await;
@@ -1649,6 +1654,9 @@ fn epoch_secs(t: SystemTime) -> Option<u64> {
 fn age(now: SystemTime, then: SystemTime) -> Duration {
     now.duration_since(then).unwrap_or_default()
 }
+
+const MAX_ANIME_LIST_BYTES: usize = 32 << 20;
+const MAX_HTTP_META_BYTES: usize = 64 << 10;
 
 /// Parses `bytes` directly without copying into a `Vec<u8>` and returns the buffer for disk persistence.
 async fn parse_keep<B: AsRef<[u8]> + Send + 'static>(bytes: B) -> Option<(Index, B)> {
@@ -1842,8 +1850,12 @@ mod tests {
         assert!(stale_hit.is_some());
         assert!(start.elapsed() < Duration::from_millis(120), "SWR blocked reader: {:?}", start.elapsed());
 
-        // Wait for background refresh to complete and verify conditional ETag 304 was sent.
-        tokio::time::sleep(Duration::from_millis(350)).await;
+        // Wait for background refresh (including sidecar meta persistence) to complete and verify ETag 304.
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while lists.inner.refreshing.load(Ordering::Acquire) && std::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(!lists.inner.refreshing.load(Ordering::Acquire), "background SWR refresh did not finish in time");
         assert_eq!(hits.load(Ordering::SeqCst), 2);
         assert_eq!(got_if_none_match.load(Ordering::SeqCst), 1);
 
@@ -1996,6 +2008,63 @@ mod tests {
             warm_p50,
             lbl_p50
         );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn movie_prefers_movie_tmdb_id_and_indexes_both_namespaces_in_fast_and_serde_paths() {
+        // Both FastParser (first entry) and serde fallback (second entry, triggered by unicode escape in type).
+        let json = br#"[
+            {"type":"MOVIE","anilist_id":1001,"mal_id":2001,"themoviedb_id":{"tv":85937,"movie":[635302]}},
+            {"type":"M\u004fVIE","anilist_id":1002,"mal_id":2002,"themoviedb_id":{"tv":85938,"movie":[635303]}},
+            {"type":"MOVIE","anilist_id":1003,"mal_id":2003,"themoviedb_id":{"tv":99001}},
+            {"type":"TV","anilist_id":1004,"mal_id":2004,"themoviedb_id":{"tv":77001,"movie":[77002]}}
+        ]"#;
+        let idx = Index::parse(json).expect("valid index");
+
+        // Entry 1 (FastParser MOVIE with both tv and movie): prefers movie ID 635302, indexes both namespaces properly.
+        assert_eq!(idx.find(&AnimeKey::Anilist(1001)).unwrap().themoviedb_id, Some(635302));
+        assert_eq!(idx.find_all_for_tmdb("movie", 635302).len(), 1);
+        assert_eq!(idx.find_all_for_tmdb("movie", 635302)[0].anilist_id, Some(1001));
+        assert!(idx.find_all_for_tmdb("movie", 85937).is_empty(), "tv id must never be indexed in tmdb_movie_all");
+        assert_eq!(idx.find_all_for_tmdb("tv", 85937).len(), 1);
+        assert_eq!(idx.find_all_for_tmdb("tv", 85937)[0].anilist_id, Some(1001));
+
+        // Entry 2 (serde fallback MOVIE with both tv and movie): identical behavior.
+        assert_eq!(idx.find(&AnimeKey::Anilist(1002)).unwrap().themoviedb_id, Some(635303));
+        assert_eq!(idx.find_all_for_tmdb("movie", 635303).len(), 1);
+        assert!(idx.find_all_for_tmdb("movie", 85938).is_empty());
+        assert_eq!(idx.find_all_for_tmdb("tv", 85938).len(), 1);
+
+        // Entry 3 (MOVIE with only tv): indexed under tv namespace, NOT movie.
+        assert_eq!(idx.find(&AnimeKey::Anilist(1003)).unwrap().themoviedb_id, Some(99001));
+        assert!(idx.find_all_for_tmdb("movie", 99001).is_empty());
+        assert_eq!(idx.find_all_for_tmdb("tv", 99001).len(), 1);
+
+        // Entry 4 (TV with both): prefers tv ID 77001, indexes both namespaces.
+        assert_eq!(idx.find(&AnimeKey::Anilist(1004)).unwrap().themoviedb_id, Some(77001));
+        assert_eq!(idx.find_all_for_tmdb("tv", 77001).len(), 1);
+        assert_eq!(idx.find_all_for_tmdb("movie", 77002).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn capped_readers_reject_oversized_http_and_disk_payloads() {
+        let d = crate::test_support::temp_dir("capped-readers");
+        std::fs::create_dir_all(&d).unwrap();
+        let file = d.join("big.bin");
+        std::fs::write(&file, vec![b'x'; 1025]).unwrap();
+        assert!(crate::read_file_capped(&file, 1024).is_none());
+        assert_eq!(crate::read_file_capped(&file, 1025).unwrap().len(), 1025);
+        assert!(crate::read_file_capped_async(&file, 1024).await.is_none());
+        assert_eq!(crate::read_file_capped_async(&file, 1025).await.unwrap().len(), 1025);
+
+        let (base, _) = crate::test_support::serve(|_| (200, "a".repeat(2048))).await;
+        let client = reqwest::Client::new();
+        let res = client.get(format!("{base}/oversized")).send().await.unwrap();
+        assert!(crate::read_response_capped(res, 1024).await.is_err());
+        let res_ok = client.get(format!("{base}/ok")).send().await.unwrap();
+        assert_eq!(crate::read_response_capped(res_ok, 2048).await.unwrap().len(), 2048);
+
         let _ = std::fs::remove_dir_all(&d);
     }
 }

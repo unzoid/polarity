@@ -9,6 +9,7 @@ import { handleTvSignIn, hasRequiredAal } from "./handler.ts";
 
 const url = Deno.env.get("SUPABASE_URL") ?? "";
 const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
+const trustedIpHeader = Deno.env.get("TV_SIGN_IN_IP_HEADER")?.trim() || undefined;
 const admin = createClient(url, serviceKey, { auth: { persistSession: false, autoRefreshToken: false } });
 
 /** A database function's result, or its error message thrown (`rate_limited` stays recognisable). */
@@ -18,8 +19,9 @@ async function rpc<T>(name: string, args: Record<string, unknown>): Promise<T> {
   return data as T;
 }
 
-Deno.serve((req) =>
-  handleTvSignIn(req, {
+Deno.serve((req, info) => {
+  const remoteAddr = info?.remoteAddr && "hostname" in info.remoteAddr ? info.remoteAddr.hostname : undefined;
+  return handleTvSignIn(req, {
     start: (codeHash, pollHash, device, ipHash) =>
       rpc<string>("tv_sign_in_start", { p_code_hash: codeHash, p_poll_hash: pollHash, p_device: device, p_ip_hash: ipHash }),
     look: (userId, codeHash) => rpc<string | null>("tv_sign_in_look", { p_user: userId, p_code_hash: codeHash }),
@@ -50,7 +52,9 @@ Deno.serve((req) =>
       return data.properties?.hashed_token ?? null;
     },
     secret: serviceKey,
+    trustedIpHeader,
+    remoteAddr,
     random: (n) => crypto.getRandomValues(new Uint8Array(n)),
     now: Date.now,
-  }),
-);
+  });
+});

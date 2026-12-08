@@ -86,7 +86,7 @@ struct TitleView: View {
                 HStack(spacing: 24) {
                     if title.episodes.isEmpty {
                         NavigationLink(value: moviePlaying) {
-                            Label(resumeLabel(for: progress[card.id]), systemImage: "play.fill")
+                            Label(resumeLabel(for: progress[shown.id]), systemImage: "play.fill")
                         }
                     } else if let target = upNextTarget(in: title, progress: progress) {
                         NavigationLink(value: target.playing) {
@@ -151,7 +151,8 @@ struct TitleView: View {
     }
 
     private var moviePlaying: Playing {
-        Playing(card: title?.card ?? card, videoId: card.id, episode: nil, resumeAt: resumeAt(progress[card.id]))
+        let resolved = title?.card ?? card
+        return Playing(card: resolved, videoId: resolved.id, episode: nil, resumeAt: resumeAt(progress[resolved.id]))
     }
 
     @ViewBuilder
@@ -196,7 +197,8 @@ struct TitleView: View {
 
     private func reloadProgress() {
         guard let client = library.client else { return }
-        let updated = Dictionary(client.progressFor(metaId: card.id).map { ($0.videoId, $0) }, uniquingKeysWith: { a, _ in a })
+        let resolvedId = (title?.card ?? card).id
+        let updated = Dictionary(client.progressFor(metaId: resolvedId).map { ($0.videoId, $0) }, uniquingKeysWith: { a, _ in a })
         progress = updated
         if !userPickedSeason, let title, let target = upNextTarget(in: title, progress: updated) {
             season = target.episode.season

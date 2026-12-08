@@ -880,4 +880,139 @@ mod tests {
         assert_eq!(next.video_id, "tt0000010:2:1");
         assert_eq!(next.label, "Play S2E1");
     }
+
+    #[test]
+    fn best_match_corpus_matches_contract_and_remux_multiplier() {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Corpus {
+            scenarios: Vec<Scenario>,
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Scenario {
+            name: String,
+            runtime_sec: Option<f64>,
+            connection_mbps: Option<f64>,
+            device: CorpusDevice,
+            candidates: Vec<CorpusCandidate>,
+            expected_winner: String,
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct CorpusDevice {
+            screen: u16,
+            prefer_screen: bool,
+            hdr: Option<bool>,
+            dolby_vision: Option<bool>,
+            hevc: Option<bool>,
+            av1: Option<bool>,
+            hevc_4k: Option<bool>,
+            av1_4k: Option<bool>,
+            form: String,
+        }
+        #[derive(serde::Deserialize, Default)]
+        #[serde(rename_all = "camelCase", default)]
+        struct CorpusQuality {
+            resolution: Option<u16>,
+            codec: Option<String>,
+            tags: Vec<String>,
+            hdr: bool,
+            hdr10_plus: bool,
+            dolby_vision: bool,
+            low_quality_source: bool,
+            size_bytes: Option<u64>,
+            direct: bool,
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct CorpusCandidate {
+            id: String,
+            url: String,
+            quality: CorpusQuality,
+        }
+
+        let corpus: Corpus = serde_json::from_str(include_str!("../../../contract/best_match_corpus.json")).unwrap();
+        assert!(!corpus.scenarios.is_empty());
+
+        let static_codec = |s: &str| -> Option<&'static str> {
+            match s {
+                "H.264" => Some("H.264"),
+                "HEVC" => Some("HEVC"),
+                "AV1" => Some("AV1"),
+                _ => None,
+            }
+        };
+        let static_tag = |s: &str| -> &'static str {
+            match s {
+                "Remux" => "Remux",
+                "WEB-DL" => "WEB-DL",
+                "BluRay" => "BluRay",
+                _ => panic!("unexpected corpus tag: {s}"),
+            }
+        };
+
+        let to_stream = |c: &CorpusCandidate| RankedStream {
+            addon: c.id.clone(),
+            stream: Stream { url: Some(c.url.clone()), ..Stream::default() },
+            quality: StreamQuality {
+                resolution: c.quality.resolution,
+                codec: c.quality.codec.as_deref().and_then(static_codec),
+                tags: c.quality.tags.iter().map(|t| static_tag(t)).collect(),
+                hdr: c.quality.hdr,
+                hdr10_plus: c.quality.hdr10_plus,
+                dolby_vision: c.quality.dolby_vision,
+                low_quality_source: c.quality.low_quality_source,
+                size_bytes: c.quality.size_bytes,
+                direct: c.quality.direct,
+                ..StreamQuality::default()
+            },
+            label: String::new(),
+            request_id: None,
+            other_episode: false,
+            file_episode: None,
+        };
+
+        for sc in &corpus.scenarios {
+            let form = match sc.device.form.as_str() {
+                "phone" => DeviceForm::Phone,
+                "tablet" => DeviceForm::Tablet,
+                "tv" => DeviceForm::Tv,
+                _ => DeviceForm::Desktop,
+            };
+            let ctx = MatchContext {
+                runtime_sec: sc.runtime_sec,
+                connection_mbps: sc.connection_mbps,
+                device: DeviceProfile {
+                    screen: sc.device.screen,
+                    prefer_screen: sc.device.prefer_screen,
+                    hdr: sc.device.hdr,
+                    dolby_vision: sc.device.dolby_vision,
+                    hevc: sc.device.hevc,
+                    av1: sc.device.av1,
+                    hevc_4k: sc.device.hevc_4k,
+                    av1_4k: sc.device.av1_4k,
+                    form,
+                },
+                ..MatchContext::default()
+            };
+            let streams: Vec<RankedStream> = sc.candidates.iter().map(to_stream).collect();
+            let scored = score_sources(streams, &ctx);
+            assert_eq!(scored[0].stream.addon, sc.expected_winner, "scenario '{}' picked wrong winner", sc.name);
+
+            // Verify CORE-33: the Remux scenario must genuinely discriminate the 1.5x Remux burst
+            // multiplier from the 1.3x 4K HDR multiplier (removing "Remux" from tags flips the winner).
+            if sc.name == "remux-burst-yields-to-fit-encode-on-50mbps" {
+                let mut mutated: Vec<RankedStream> = sc.candidates.iter().map(to_stream).collect();
+                for st in &mut mutated {
+                    st.quality.tags.retain(|t| !t.eq_ignore_ascii_case("remux"));
+                }
+                let flipped = score_sources(mutated, &ctx);
+                assert_eq!(
+                    flipped[0].stream.addon, "remux-22mbps-avg",
+                    "without Remux tag, 22 Mbps 4K HDR10+ fits 1.3x on 50 Mbps and must beat webdl"
+                );
+            }
+        }
+    }
 }

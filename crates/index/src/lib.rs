@@ -42,6 +42,14 @@ use cache::{CacheHit, SingleFlight, TtlCache};
 
 /// Titles per page of a TMDB catalog (`skip` counts titles, not pages).
 pub const PAGE_SIZE: u32 = 20;
+/// Maximum catalog `skip` offset accepted across TMDB/Cinemeta/HTTP server to prevent deep-pagination DoS.
+pub const MAX_SKIP: u32 = 1000;
+
+/// Returns `true` iff `id` strictly matches `^tt[0-9]{1,16}$`.
+pub fn is_valid_imdb_id(id: &str) -> bool {
+    let Some(digits) = id.strip_prefix("tt") else { return false };
+    (1..=16).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit())
+}
 
 /// The catalogs every source must provide. Ids are stable; names are UI copy.
 pub const CATALOGS: &[(&str, &str)] = &[
@@ -276,9 +284,10 @@ impl Indexer {
         }
         match fetch_anime_discover(&self.inner, key.clone(), shelf, genre, page).await {
             Ok(arc) => Ok((*arc).clone()),
-            Err(IndexError::Upstream(_)) if self.inner.anime_catalogs.get_stale(&key).is_some() => {
-                Ok((*self.inner.anime_catalogs.get_stale(&key).unwrap()).clone())
-            }
+            Err(IndexError::Upstream(msg)) => match self.inner.anime_catalogs.get_stale(&key) {
+                Some(stale) => Ok((*stale).clone()),
+                None => Err(IndexError::Upstream(msg)),
+            },
             Err(e) => Err(e),
         }
     }
@@ -286,6 +295,10 @@ impl Indexer {
     /// Cached TMDB 16:9 fanart, logos, IMDb id and certification for an anime title.
     pub async fn anime_art(&self, ty: &str, tmdb_id: Option<u64>, imdb_id: Option<&str>) -> Option<TmdbArt> {
         if !self.inner.modules.artwork {
+            return None;
+        }
+        let imdb_id = imdb_id.filter(|id| is_valid_imdb_id(id));
+        if tmdb_id.is_none() && imdb_id.is_none() {
             return None;
         }
         let Backend::Tmdb(t) = &self.inner.backend else { return None };
@@ -308,6 +321,9 @@ impl Indexer {
         bound: Option<(&str, &str)>,
     ) -> Result<Vec<MetaPreview>> {
         check_type(ty)?;
+        if skip > MAX_SKIP {
+            return Ok(Vec::new());
+        }
         let genre = genre.map(str::trim).filter(|g| !g.is_empty());
         if let Backend::Tmdb(t) = &self.inner.backend {
             // Its own cache: one growing list per catalog, sliced by `skip`.
@@ -333,9 +349,10 @@ impl Indexer {
         }
         match fetch_cinemeta_catalog(&self.inner, key.clone(), ty, id, skip, genre).await {
             Ok(arc) => Ok((*arc).clone()),
-            Err(IndexError::Upstream(_)) if self.inner.catalogs.get_stale(&key).is_some() => {
-                Ok((*self.inner.catalogs.get_stale(&key).unwrap()).clone())
-            }
+            Err(IndexError::Upstream(msg)) => match self.inner.catalogs.get_stale(&key) {
+                Some(stale) => Ok((*stale).clone()),
+                None => Err(IndexError::Upstream(msg)),
+            },
             Err(e) => Err(e),
         }
     }
@@ -343,6 +360,9 @@ impl Indexer {
     /// Titles like `id`, for "Because you watched …" shelves. Coalesced via single-flight with SWR + LKG.
     pub async fn recommend(&self, ty: &str, id: &str) -> Result<Vec<MetaPreview>> {
         check_type(ty)?;
+        if !is_valid_imdb_id(id) {
+            return Err(IndexError::UnsupportedId(id.into()));
+        }
         let key = format!("{ty}/recommend/{id}");
         match self.inner.catalogs.get_with_freshness(&key) {
             CacheHit::Fresh(hit) => return Ok((*hit).clone()),
@@ -362,9 +382,10 @@ impl Indexer {
         }
         match fetch_recommend(&self.inner, key.clone(), ty, id).await {
             Ok(arc) => Ok((*arc).clone()),
-            Err(IndexError::Upstream(_)) if self.inner.catalogs.get_stale(&key).is_some() => {
-                Ok((*self.inner.catalogs.get_stale(&key).unwrap()).clone())
-            }
+            Err(IndexError::Upstream(msg)) => match self.inner.catalogs.get_stale(&key) {
+                Some(stale) => Ok((*stale).clone()),
+                None => Err(IndexError::Upstream(msg)),
+            },
             Err(e) => Err(e),
         }
     }
@@ -412,9 +433,10 @@ impl Indexer {
             .await;
         match res {
             Ok(arc) => Ok((*arc).clone()),
-            Err(IndexError::Upstream(_)) if self.inner.catalogs.get_stale(&key).is_some() => {
-                Ok((*self.inner.catalogs.get_stale(&key).unwrap()).clone())
-            }
+            Err(IndexError::Upstream(msg)) => match self.inner.catalogs.get_stale(&key) {
+                Some(stale) => Ok((*stale).clone()),
+                None => Err(IndexError::Upstream(msg)),
+            },
             Err(e) => Err(e),
         }
     }
@@ -443,9 +465,10 @@ impl Indexer {
             .await;
         match res {
             Ok(arc) => Ok((*arc).clone()),
-            Err(IndexError::Upstream(_)) if self.inner.people_search.get_stale(&key).is_some() => {
-                Ok((*self.inner.people_search.get_stale(&key).unwrap()).clone())
-            }
+            Err(IndexError::Upstream(msg)) => match self.inner.people_search.get_stale(&key) {
+                Some(stale) => Ok((*stale).clone()),
+                None => Err(IndexError::Upstream(msg)),
+            },
             Err(e) => Err(e),
         }
     }
@@ -494,9 +517,10 @@ impl Indexer {
             .await;
         match res {
             Ok(arc) => Ok((*arc).clone()),
-            Err(IndexError::Upstream(_)) if self.inner.catalogs.get_stale(&key).is_some() => {
-                Ok((*self.inner.catalogs.get_stale(&key).unwrap()).clone())
-            }
+            Err(IndexError::Upstream(msg)) => match self.inner.catalogs.get_stale(&key) {
+                Some(stale) => Ok((*stale).clone()),
+                None => Err(IndexError::Upstream(msg)),
+            },
             Err(e) => Err(e),
         }
     }
@@ -522,7 +546,7 @@ impl Indexer {
     /// coalesces concurrent misses, supports SWR + LKG fallback, and negatively caches 404s.
     pub async fn meta_with(&self, ty: &str, id: &str, mask: MetaMask) -> Result<Meta> {
         check_type(ty)?;
-        if !id.starts_with("tt") {
+        if !is_valid_imdb_id(id) {
             return Err(IndexError::UnsupportedId(id.into()));
         }
         let key = format!("{ty}/{id}");
@@ -972,12 +996,17 @@ fn apply_tmdb_modules(mut meta: Meta, fallback: Option<Meta>, m: &TmdbModules) -
                 c.preview.logo.clone(),
                 c.preview.logos.clone(),
             );
-        } else {
+        } else if is_valid_imdb_id(&p.id) {
             let id = &p.id;
             p.poster = Some(format!("https://images.metahub.space/poster/medium/{id}/img"));
             p.background = Some(format!("https://images.metahub.space/background/medium/{id}/img"));
             p.logo = Some(format!("https://images.metahub.space/logo/medium/{id}/img"));
             p.logos = p.logo.clone().into_iter().collect();
+        } else {
+            p.poster = None;
+            p.background = None;
+            p.logo = None;
+            p.logos.clear();
         }
     }
     if !m.basic_info {
@@ -1141,6 +1170,39 @@ mod tests {
         assert!(
             !catalog_valid(&pop, &[]) && !catalog_valid(&pop, &[preview("movie")]) && catalog_valid(&pop, &pop[..5])
         );
+    }
+
+    #[tokio::test]
+    async fn rejects_invalid_imdb_ids_and_caps_skip() {
+        assert!(is_valid_imdb_id("tt1"));
+        assert!(is_valid_imdb_id("tt0121955"));
+        assert!(is_valid_imdb_id("tt1234567890123456"));
+        for bad in [
+            "",
+            "tt",
+            "tt12345678901234567",
+            "tt/../account",
+            "tt1/../../user?extra=1",
+            "tt123abc",
+            "tt123?api_key=x",
+            "nm0000001",
+            "TT1234567",
+        ] {
+            assert!(!is_valid_imdb_id(bad), "must reject {bad}");
+        }
+
+        let ix = Indexer::new(IndexConfig::default());
+        for bad in ["tt/../account", "tt1?foo=bar", "tt", "ttabc"] {
+            assert!(matches!(ix.meta("movie", bad).await, Err(IndexError::UnsupportedId(_))));
+            assert!(matches!(ix.recommend("movie", bad).await, Err(IndexError::UnsupportedId(_))));
+            assert!(matches!(ix.episode_orders(bad).await, Err(IndexError::UnsupportedId(_))));
+            assert!(matches!(ix.episode_order(bad, "g1").await, Err(IndexError::UnsupportedId(_))));
+            assert!(ix.anime_art("series", None, Some(bad)).await.is_none());
+        }
+
+        // CORE-32: skip past MAX_SKIP or near u32::MAX returns empty without overflowing or fetching.
+        assert!(ix.catalog("movie", "popular", MAX_SKIP + 1, None).await.unwrap().is_empty());
+        assert!(ix.catalog("movie", "popular", u32::MAX, None).await.unwrap().is_empty());
     }
 
     /// Prints the keyless (Cinemeta) row for each seed, for tuning by eye:

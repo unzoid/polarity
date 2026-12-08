@@ -26,11 +26,12 @@ impl<'a> BinReader<'a> {
     }
 
     pub fn read_bytes(&mut self, n: usize) -> Result<&'a [u8], String> {
-        if self.pos + n > self.data.len() {
+        let end = self.pos.checked_add(n).ok_or_else(|| format!("length overflow: need {n} bytes"))?;
+        if end > self.data.len() {
             return Err(format!("unexpected EOF: need {n} bytes, have {}", self.remaining()));
         }
-        let slice = &self.data[self.pos..self.pos + n];
-        self.pos += n;
+        let slice = &self.data[self.pos..end];
+        self.pos = end;
         Ok(slice)
     }
 
@@ -59,7 +60,8 @@ impl<'a> BinReader<'a> {
     }
 
     pub fn read_u32_vec(&mut self, n: usize) -> Result<Vec<u32>, String> {
-        let b = self.read_bytes(n * 4)?;
+        let bytes = n.checked_mul(4).ok_or("u32 vec length overflow")?;
+        let b = self.read_bytes(bytes)?;
         let mut out = Vec::with_capacity(n);
         for &chunk in b.as_chunks::<4>().0 {
             out.push(u32::from_le_bytes(chunk));
@@ -68,7 +70,8 @@ impl<'a> BinReader<'a> {
     }
 
     pub fn read_u16_vec(&mut self, n: usize) -> Result<Vec<u16>, String> {
-        let b = self.read_bytes(n * 2)?;
+        let bytes = n.checked_mul(2).ok_or("u16 vec length overflow")?;
+        let b = self.read_bytes(bytes)?;
         let mut out = Vec::with_capacity(n);
         for &chunk in b.as_chunks::<2>().0 {
             out.push(u16::from_le_bytes(chunk));
@@ -77,7 +80,8 @@ impl<'a> BinReader<'a> {
     }
 
     pub fn read_f32_vec(&mut self, n: usize) -> Result<Vec<f32>, String> {
-        let b = self.read_bytes(n * 4)?;
+        let bytes = n.checked_mul(4).ok_or("f32 vec length overflow")?;
+        let b = self.read_bytes(bytes)?;
         let mut out = Vec::with_capacity(n);
         for &chunk in b.as_chunks::<4>().0 {
             out.push(f32::from_le_bytes(chunk));
@@ -105,6 +109,10 @@ impl QueryEncoder {
             return Err(format!("QENC unsupported out_dim={out_dim} (expected 128)"));
         }
         let vocab_size = r.read_u32()? as usize;
+        if vocab_size == 0 || vocab_size > 1_000_000 {
+            return Err(format!("QENC invalid vocab_size={vocab_size}"));
+        }
+        let vocab_offsets_len = vocab_size.checked_add(1).ok_or("QENC vocab_size overflow")?;
         let _reserved = r.read_bytes(8)?;
 
         let unk_id = r.read_u32()?;
@@ -112,7 +120,7 @@ impl QueryEncoder {
         let sep_id = r.read_u32()?;
         let vocab_pool_len = r.read_u32()? as usize;
         let vocab_pool = r.read_bytes(vocab_pool_len)?;
-        let vocab_offsets = r.read_u32_vec(vocab_size + 1)?;
+        let vocab_offsets = r.read_u32_vec(vocab_offsets_len)?;
         let tokenizer = WordPiece::from_binary_pool(vocab_pool, &vocab_offsets, unk_id, cls_id, sep_id)?;
 
         match encoder_kind {
@@ -163,12 +171,16 @@ pub struct StaticPhraseEncoder {
 impl StaticPhraseEncoder {
     fn parse(r: &mut BinReader<'_>, tokenizer: WordPiece, vocab_size: usize, out_dim: usize) -> Result<Self, String> {
         let n_phrases = r.read_u32()? as usize;
-        let mut phrases = HashMap::with_capacity(n_phrases);
+        if n_phrases > 1_000_000 {
+            return Err(format!("QENC invalid n_phrases={n_phrases}"));
+        }
         let mut max_phrase_words = 0usize;
-        if n_phrases > 0 {
+        let phrases = if n_phrases > 0 {
             let pool_len = r.read_u32()? as usize;
             let pool = r.read_bytes(pool_len)?;
-            let offsets = r.read_u32_vec(n_phrases + 1)?;
+            let offsets_len = n_phrases.checked_add(1).ok_or("QENC n_phrases overflow")?;
+            let offsets = r.read_u32_vec(offsets_len)?;
+            let mut map = HashMap::with_capacity(n_phrases);
             for i in 0..n_phrases {
                 let s = offsets[i] as usize;
                 let e = offsets[i + 1] as usize;
@@ -180,8 +192,9 @@ impl StaticPhraseEncoder {
                 if wc > max_phrase_words {
                     max_phrase_words = wc;
                 }
-                phrases.insert(p.to_string(), vocab_size + i);
+                map.insert(p.to_string(), vocab_size + i);
             }
+            map
         } else {
             // Still consume empty pool_len + offsets[0] if written by builder when n_phrases == 0?
             // SPEC §3.9 Branch A says: n_phrases: u32 (extra phrase IDs stored as phrase_pool_len, phrase_pool, phrase_offsets[n_phrases+1]).
@@ -189,16 +202,18 @@ impl StaticPhraseEncoder {
             let pool_len = r.read_u32()? as usize;
             let _pool = r.read_bytes(pool_len)?;
             let _offsets = r.read_u32_vec(1)?;
-        }
+            HashMap::new()
+        };
 
-        let n_total = vocab_size + n_phrases;
+        let n_total = vocab_size.checked_add(n_phrases).ok_or("QENC n_total overflow")?;
         let emb_bits = r.read_u8()?;
         let _pad = r.read_bytes(3)?;
         if emb_bits != 4 && emb_bits != 8 {
             return Err(format!("QENC Tier2A unsupported emb_bits={emb_bits}"));
         }
         let sif_weights = r.read_f32_vec(n_total)?;
-        let w_len = if emb_bits == 4 { n_total * (out_dim / 2) } else { n_total * out_dim };
+        let row_bytes = if emb_bits == 4 { out_dim / 2 } else { out_dim };
+        let w_len = n_total.checked_mul(row_bytes).ok_or("QENC weights length overflow")?;
         let weights_u8 = r.read_bytes(w_len)?.to_vec();
         let scales = r.read_f32_vec(n_total)?;
 
@@ -313,7 +328,8 @@ struct Int8Linear {
 
 impl Int8Linear {
     fn parse(r: &mut BinReader<'_>, out_dim: usize, in_dim: usize) -> Result<Self, String> {
-        let w_i8 = r.read_i8_vec(out_dim * in_dim)?;
+        let w_len = out_dim.checked_mul(in_dim).ok_or("Int8Linear dim overflow")?;
+        let w_i8 = r.read_i8_vec(w_len)?;
         let w_scale = r.read_f32_vec(out_dim)?;
         let bias = r.read_f32_vec(out_dim)?;
         Ok(Self { out_dim, in_dim, w_i8, w_scale, bias })
@@ -379,17 +395,40 @@ impl TransformerEncoder {
         let use_cls_sep = r.read_u8()? != 0;
         let ln_eps = r.read_f32()?;
 
-        if hidden == 0 || n_heads == 0 || !hidden.is_multiple_of(n_heads) || max_seq == 0 {
-            return Err(format!("QENC invalid transformer dims H={hidden} heads={n_heads} max_seq={max_seq}"));
+        if vocab_size == 0 {
+            return Err("QENC Tier2B invalid vocab_size=0".into());
+        }
+        if hidden == 0
+            || hidden > 4096
+            || ffn_dim == 0
+            || ffn_dim > 16384
+            || n_heads == 0
+            || !hidden.is_multiple_of(n_heads)
+            || n_layers > 64
+            || max_seq == 0
+            || max_seq > 1024
+            || (use_cls_sep && max_seq < 2)
+        {
+            return Err(format!(
+                "QENC invalid transformer dims L={n_layers} H={hidden} ffn={ffn_dim} heads={n_heads} max_seq={max_seq} cls_sep={use_cls_sep}"
+            ));
         }
         if emb_bits != 4 && emb_bits != 8 {
             return Err(format!("QENC Tier2B unsupported emb_bits={emb_bits}"));
         }
+        if emb_bits == 4 && !hidden.is_multiple_of(2) {
+            return Err(format!("QENC Tier2B odd hidden={hidden} incompatible with emb_bits=4"));
+        }
+        if !ln_eps.is_finite() || ln_eps <= 0.0 {
+            return Err(format!("QENC Tier2B invalid ln_eps={ln_eps}"));
+        }
 
-        let emb_bytes = if emb_bits == 4 { vocab_size * (hidden / 2) } else { vocab_size * hidden };
+        let row_bytes = if emb_bits == 4 { hidden / 2 } else { hidden };
+        let emb_bytes = vocab_size.checked_mul(row_bytes).ok_or("QENC Tier2B emb overflow")?;
         let tok_emb = r.read_bytes(emb_bytes)?.to_vec();
         let tok_scale = r.read_f32_vec(vocab_size)?;
-        let pos_emb = r.read_f32_vec(max_seq * hidden)?;
+        let pos_len = max_seq.checked_mul(hidden).ok_or("QENC Tier2B pos_emb overflow")?;
+        let pos_emb = r.read_f32_vec(pos_len)?;
         let emb_ln_w = r.read_f32_vec(hidden)?;
         let emb_ln_b = r.read_f32_vec(hidden)?;
 
@@ -410,7 +449,8 @@ impl TransformerEncoder {
 
         let final_ln_w = r.read_f32_vec(hidden)?;
         let final_ln_b = r.read_f32_vec(hidden)?;
-        let proj_w = r.read_f32_vec(out_dim * hidden)?;
+        let proj_len = out_dim.checked_mul(hidden).ok_or("QENC Tier2B proj_w overflow")?;
+        let proj_w = r.read_f32_vec(proj_len)?;
         let proj_b = r.read_f32_vec(out_dim)?;
 
         Ok(Self {

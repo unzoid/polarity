@@ -30,8 +30,10 @@ const BROWSE_IDLE: Duration = Duration::from_secs(10 * 60);
 pub struct Cast {
     /// Active mDNS browser daemon, started lazily off the main thread and stopped when idle.
     daemon: Mutex<Option<discovery::ServiceDaemon>>,
-    /// Bumped each time `cast_devices` is called; idle timer only stops browsing if unchanged.
+    /// Bumped each time `cast_devices` is called or a cast ends; idle timer stops browsing if unchanged.
     browse_gen: AtomicU64,
+    /// Handle of the currently scheduled idle-teardown task so rescheduling replaces it cleanly.
+    idle_task: StdMutex<Option<tauri::async_runtime::JoinHandle<()>>>,
     /// Bumped whenever the mDNS browser is torn down or restarted so stale event loops stop
     /// mutating `devices` or emitting outdated lists.
     daemon_gen: AtomicU64,
@@ -154,63 +156,114 @@ pub async fn cast_devices(app: AppHandle, cast: State<'_, Cast>) -> Result<Vec<D
         }
     }
     drop(daemon);
-    // Schedule bounded idle teardown so mDNS multicast stops when the player is no longer used.
-    let idle_app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(BROWSE_IDLE).await;
-        let cast = idle_app.state::<Cast>();
-        if cast.browse_gen.load(Ordering::SeqCst) != gen {
-            return;
-        }
-        if cast.session.lock().await.is_some() {
-            return;
-        }
-        let (stale, cleared) = {
-            let mut daemon = cast.daemon.lock().await;
-            if cast.browse_gen.load(Ordering::SeqCst) != gen {
-                return;
-            }
-            let taken = daemon.take();
-            let cleared = if taken.is_some() {
-                // Clear cached receivers when mDNS stops so offline TVs never persist until restart.
-                let (cleared_gen, had) = cast.reset_devices();
-                had.then_some(cleared_gen)
-            } else {
-                None
-            };
-            (taken, cleared)
-        };
-        if cleared.is_some_and(|g| cast.daemon_gen.load(Ordering::SeqCst) == g) {
-            let _ = idle_app.emit("cast://devices", Vec::<Device>::new());
-        }
-        if let Some(d) = stale {
-            let _ = tokio::task::spawn_blocking(move || {
-                let _ = d.shutdown();
-            })
-            .await;
-        }
-    });
+    schedule_browse_idle(&app, &cast, gen);
     Ok(list(&cast))
 }
 
-/// A link the TV could fetch itself: http(s), not this computer's own address.
-fn reachable(url: &str) -> bool {
+/// Schedules (or replaces) bounded idle teardown for the mDNS `ServiceDaemon`. If a cast session
+/// is still running when `BROWSE_IDLE` elapses, the timer continues waiting until idle so the
+/// daemon never leaks after long casts.
+fn schedule_browse_idle(app: &AppHandle, cast: &Cast, gen: u64) {
+    let idle_app = app.clone();
+    let handle = tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(BROWSE_IDLE).await;
+            let cast = idle_app.state::<Cast>();
+            if cast.browse_gen.load(Ordering::SeqCst) != gen {
+                return;
+            }
+            if cast.session.lock().await.is_some() {
+                continue;
+            }
+            let (stale, cleared) = {
+                let mut daemon = cast.daemon.lock().await;
+                if cast.browse_gen.load(Ordering::SeqCst) != gen {
+                    return;
+                }
+                if cast.session.lock().await.is_some() {
+                    continue;
+                }
+                let taken = daemon.take();
+                let cleared = if taken.is_some() {
+                    // Clear cached receivers when mDNS stops so offline TVs never persist until restart.
+                    let (cleared_gen, had) = cast.reset_devices();
+                    had.then_some(cleared_gen)
+                } else {
+                    None
+                };
+                (taken, cleared)
+            };
+            if cleared.is_some_and(|g| cast.daemon_gen.load(Ordering::SeqCst) == g) {
+                let _ = idle_app.emit("cast://devices", Vec::<Device>::new());
+            }
+            if let Some(d) = stale {
+                let _ = tokio::task::spawn_blocking(move || {
+                    let _ = d.shutdown();
+                })
+                .await;
+            }
+            return;
+        }
+    });
+    if let Some(prev) = cast.idle_task.locked().replace(handle) {
+        prev.abort();
+    }
+}
+
+/// When a cast ends while mDNS browsing is still running, start a fresh `BROWSE_IDLE` window.
+async fn reschedule_browse_idle_if_running(app: &AppHandle, cast: &Cast) {
+    let has_daemon = cast.daemon.lock().await.is_some();
+    if has_daemon {
+        let gen = cast.browse_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        schedule_browse_idle(app, cast, gen);
+    }
+}
+
+/// A link the TV could fetch itself: canonical `http(s)`, no credentials, not this computer's own
+/// loopback address (including IPv4-mapped IPv6, non-canonical IPv4, or `localhost.`), and not an
+/// always-blocked metadata/link-local/unspecified address.
+fn parse_reachable_url(url: &str) -> Option<reqwest::Url> {
     if !polar_player::allow::is_web_url(url) {
-        return false;
+        return None;
     }
-    let rest = url.split_once("://").map(|(_, r)| r).unwrap_or("");
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    let host = authority.rsplit_once('@').map(|(_, h)| h).unwrap_or(authority);
-    let host = if let Some(v6) = host.strip_prefix('[') {
-        v6.split(']').next().unwrap_or("")
-    } else {
-        host.split(':').next().unwrap_or("")
-    };
-    let host = host.to_ascii_lowercase();
-    if host.is_empty() || host == "localhost" || host.ends_with(".localhost") {
-        return false;
+    let parsed = reqwest::Url::parse(url.trim()).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
     }
-    !host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified())
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return None;
+    }
+    let host = parsed.host_str()?;
+    let norm = polar_addon::net_guard::normalize_host(host);
+    if norm.is_empty() {
+        return None;
+    }
+    if polar_addon::net_guard::is_this_machine(&parsed) || polar_addon::net_guard::is_always_blocked_url(&parsed) {
+        return None;
+    }
+    if let Ok(IpAddr::V6(v6)) = norm.parse::<IpAddr>() {
+        if let Some(v4) = v6.to_ipv4_mapped() {
+            if v4.is_loopback() || polar_addon::net_guard::is_always_blocked_ip(IpAddr::V4(v4)) {
+                return None;
+            }
+        }
+    }
+    Some(parsed)
+}
+
+#[cfg(test)]
+fn reachable(url: &str) -> bool {
+    parse_reachable_url(url).is_some()
+}
+
+/// Cast artwork must be a public `https` URL (never loopback, LAN, metadata, or credentialed).
+fn parse_artwork_url(url: &str) -> Option<String> {
+    let trimmed = url.trim();
+    if trimmed.len() >= 2048 {
+        return None;
+    }
+    let parsed = reqwest::Url::parse(trimmed).ok()?;
+    polar_addon::pictures::allowed(&parsed, false).then(|| parsed.to_string())
 }
 
 /// Play `url` on the receiver `device` (its id), from `start` seconds. Any cast already running stops.
@@ -226,38 +279,39 @@ pub async fn cast_play(
     artwork: Option<String>,
     start: f64,
 ) -> Result<u64, CmdError> {
-    if !reachable(&url) {
-        return Err(CmdError::Unsupported("the TV can only play links from the web".into()));
-    }
+    let parsed_url = parse_reachable_url(&url)
+        .ok_or_else(|| CmdError::Unsupported("the TV can only play links from the web".into()))?;
     let to = list(&cast)
         .into_iter()
         .find(|d| d.id == device)
         .ok_or_else(|| CmdError::NotFound("that TV isn't on the network any more".into()))?;
     let cut = |s: &str| s.chars().filter(|c| !c.is_control()).take(200).collect::<String>();
     let load = Load {
-        url,
+        url: parsed_url.to_string(),
         title: cut(&title),
         subtitle: cut(subtitle.as_deref().unwrap_or("")),
-        image: artwork.filter(|a| polar_player::allow::is_web_url(a)),
+        image: artwork.as_deref().and_then(parse_artwork_url),
         start: if start.is_finite() { start.max(0.0) } else { 0.0 },
     };
     let id = cast.casts.fetch_add(1, Ordering::SeqCst) + 1;
-    // Stop any previous cast before connecting, then release `cast.session` so `cast_stop` /
-    // `cast_control` never block or deadlock on network/TLS handshakes.
+    // Tear down any previous cast cleanly before connecting, while `cast.session` is unlocked so
+    // `cast_stop` / `cast_control` never block or deadlock on network/TLS handshakes.
     let previous = cast.session.lock().await.take();
-    if previous.is_some() {
-        drop(previous);
-        // Give the previous session's task a turn to begin sending STOP before opening a new one.
-        tokio::task::yield_now().await;
+    if let Some((_, prev_session)) = previous {
+        prev_session.stop().await;
+    }
+    if cast.casts.load(Ordering::SeqCst) != id {
+        return Err(CmdError::Player("cast cancelled".into()));
     }
     let (tx, mut rx) = mpsc::unbounded_channel();
     let session = Session::start(to.addr, load, tx).await.map_err(CmdError::Player)?;
     {
         let mut slot = cast.session.lock().await;
         if cast.casts.load(Ordering::SeqCst) != id {
-            // Stopped or superseded by a newer cast while connecting: tear this one down immediately.
-            drop(session);
-            return Ok(id);
+            // Stopped or superseded by a newer cast while connecting: tear this one down cleanly.
+            drop(slot);
+            session.stop().await;
+            return Err(CmdError::Player("cast cancelled".into()));
         }
         *slot = Some((id, session));
     }
@@ -274,9 +328,17 @@ pub async fn cast_play(
             }
         }
         let cast = app.state::<Cast>();
-        let mut slot = cast.session.lock().await;
-        if slot.as_ref().is_some_and(|(n, _)| *n == id) {
-            slot.take();
+        let ended_active = {
+            let mut slot = cast.session.lock().await;
+            if slot.as_ref().is_some_and(|(n, _)| *n == id) {
+                slot.take();
+                true
+            } else {
+                false
+            }
+        };
+        if ended_active {
+            reschedule_browse_idle_if_running(&app, &cast).await;
         }
     });
     Ok(id)
@@ -304,11 +366,14 @@ pub async fn cast_control(cast: State<'_, Cast>, action: String, value: Option<f
 
 /// Stop casting: the app on the TV closes.
 #[tauri::command]
-pub async fn cast_stop(cast: State<'_, Cast>) -> Result<(), CmdError> {
+pub async fn cast_stop(app: AppHandle, cast: State<'_, Cast>) -> Result<(), CmdError> {
     // Bump generation so any in-flight `cast_play` still connecting tears down on completion.
     cast.casts.fetch_add(1, Ordering::SeqCst);
     let previous = cast.session.lock().await.take();
-    drop(previous);
+    if let Some((_, prev_session)) = previous {
+        prev_session.stop().await;
+    }
+    reschedule_browse_idle_if_running(&app, &cast).await;
     Ok(())
 }
 
@@ -316,7 +381,7 @@ pub async fn cast_stop(cast: State<'_, Cast>) -> Result<(), CmdError> {
 mod tests {
     use std::net::SocketAddr;
 
-    use super::{list, reachable, Cast, Device};
+    use super::{list, parse_artwork_url, reachable, Cast, Device};
     use crate::locks::Locked;
 
     #[test]
@@ -325,14 +390,44 @@ mod tests {
         assert!(reachable("http://192.168.1.20:8096/film.mkv"));
         for local in [
             "http://127.0.0.1:47630/torrent/0",
+            "http://127.1:8008/setup/eureka_info",
+            "http://2130706433:8008/setup/eureka_info",
+            "http://0x7f000001:8008/setup/eureka_info",
             "http://localhost/film.mp4",
+            "http://localhost.:8008/setup",
+            "http://sub.localhost./a",
             "http://[::1]:8000/a",
+            "http://[::ffff:127.0.0.1]:8008/setup",
+            "http://[::ffff:0.0.0.0]/a",
             "http://0.0.0.0/a",
+            "http://0.1.2.3/a",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://[fd00:ec2::254]/latest/meta-data/",
+            "http://metadata.goog/computeMetadata/v1/",
             "http://user@127.0.0.1/a",
+            "https://user:pass@media.example.com/film.mp4",
             "file:///C:/film.mkv",
             "C:\\film.mkv",
         ] {
             assert!(!reachable(local), "{local}");
+        }
+    }
+
+    #[test]
+    fn cast_artwork_allows_only_public_https() {
+        assert!(parse_artwork_url("https://images.example.com/poster.jpg").is_some());
+        for bad in [
+            "http://127.0.0.1:8008/setup/reboot",
+            "http://[::ffff:127.0.0.1]:8008/setup/reboot",
+            "http://127.1:8008/setup/reboot",
+            "http://localhost.:8008/setup/reboot",
+            "http://192.168.1.20:8096/poster.jpg",
+            "https://192.168.1.20/poster.jpg",
+            "https://169.254.169.254/latest/meta-data/",
+            "http://images.example.com/poster.jpg",
+            "https://user:pass@images.example.com/poster.jpg",
+        ] {
+            assert!(parse_artwork_url(bad).is_none(), "artwork must reject {bad}");
         }
     }
 

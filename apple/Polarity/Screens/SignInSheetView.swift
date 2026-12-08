@@ -443,6 +443,7 @@ struct SignInSheetView: View {
                 isLight: isLight,
                 ringGradient: accentGradient,
                 onChanged: {
+                    guard !code.isEmpty else { return }
                     errorMessage = nil
                     if wrongCode { wrongCode = false }
                 },
@@ -748,21 +749,34 @@ struct SignInSheetView: View {
         pollTask = Task {
             do {
                 let req = try await model.startTvSignIn()
+                guard !Task.isCancelled else {
+                    busy = false
+                    return
+                }
                 tvRequest = req
                 startDeviceExpiryTimer(expiresAtMs: req.expiresAtMs)
                 busy = false
 
                 while !Task.isCancelled {
-                    try? await Task.sleep(for: .seconds(3))
-                    if Task.isCancelled { return }
-                    let nowMs = UInt64(Date().timeIntervalSince1970 * 1000)
-                    if nowMs > req.expiresAtMs + 6000 {
+                    let preSleepNowMs = UInt64(max(0, Date().timeIntervalSince1970 * 1000))
+                    if preSleepNowMs >= req.expiresAtMs {
                         errorMessage = "That code has expired."
                         tvRequest = nil
                         deviceTimerTask?.cancel()
                         return
                     }
-                    guard let claim = try? await model.claimTvSignIn(poll: req.poll) else { continue }
+                    try? await Task.sleep(for: .seconds(3))
+                    if Task.isCancelled { return }
+                    let nowMs = UInt64(max(0, Date().timeIntervalSince1970 * 1000))
+                    if nowMs >= req.expiresAtMs {
+                        errorMessage = "That code has expired."
+                        tvRequest = nil
+                        deviceTimerTask?.cancel()
+                        return
+                    }
+                    let claim = try? await model.claimTvSignIn(poll: req.poll)
+                    if Task.isCancelled { return }
+                    guard let claim else { continue }
                     switch claim {
                     case .pending:
                         continue
@@ -891,7 +905,10 @@ private struct PolarCodeInput: View {
                         return
                     }
                     previousLength = oldValue.count
-                    onChanged()
+                    // Skip `onChanged()` on programmatic clear-to-empty (`APPLE-11`) so wrong-code feedback stays visible.
+                    if !filtered.isEmpty {
+                        onChanged()
+                    }
                     if filtered.count == cellCount && oldValue.count < cellCount {
                         onComplete(filtered)
                     }

@@ -107,8 +107,12 @@ async fn catalog(State(ix): State<Arc<Indexer>>, Path((ty, rest)): Path<(String,
     let result = match get("search") {
         Some(q) => ix.search(&ty, q).await,
         None => {
-            let skip = get("skip").and_then(|s| s.parse().ok()).unwrap_or(0);
-            ix.catalog(&ty, &id, skip - skip % PAGE_SIZE, get("genre")).await
+            let skip: u32 = get("skip").and_then(|s| s.parse().ok()).unwrap_or(0);
+            if skip > polar_index::MAX_SKIP {
+                Ok(Vec::new())
+            } else {
+                ix.catalog(&ty, &id, skip - skip % PAGE_SIZE, get("genre")).await
+            }
         }
     };
     match result {
@@ -123,6 +127,9 @@ async fn catalog(State(ix): State<Arc<Indexer>>, Path((ty, rest)): Path<(String,
 
 async fn meta(State(ix): State<Arc<Indexer>>, Path((ty, rest)): Path<(String, String)>) -> Response {
     let (id, _) = parse_rest(&rest);
+    if !polar_index::is_valid_imdb_id(&id) {
+        return error(IndexError::UnsupportedId(id));
+    }
     match ix.meta(&ty, &id).await {
         Ok(meta) => (
             [(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=1800, stale-while-revalidate=21600"))],

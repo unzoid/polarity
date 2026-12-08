@@ -41,20 +41,26 @@ export function useNotifications() {
 
   useEffect(() => {
     const options = { episodes: notifyEpisodes, seasons: notifySeasons, scope: notifyScope, pacing: notifyPacing };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let last = 0, stopped = false;
+    const isCancelled = () => stopped;
     const deps: CheckDeps = {
       library: api.library,
       started: async () => [...(await api.continueWatching()), ...(await api.watchHistory())],
       meta: cachedLookup(queryClient).meta,
       show,
       plan: systemPlansNotes ? planNotes : null,
+      isCancelled,
     };
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let last = 0, stopped = false;
+    if (!options.episodes && !options.seasons) {
+      void runCheck(profileId, options, deps, Date.now(), isCancelled).catch(() => undefined);
+      return () => { stopped = true; };
+    }
     const check = async () => {
       clearTimeout(timer);
       last = Date.now();
-      const due = await runCheck(profileId, options, deps).catch(() => undefined);
-      if (stopped || (!options.episodes && !options.seasons)) return;
+      const due = await runCheck(profileId, options, deps, Date.now(), isCancelled).catch(() => undefined);
+      if (stopped) return;
       timer = setTimeout(check, due ? Math.min(CHECK_EVERY, Math.max(60_000, due - Date.now() + 1000)) : CHECK_EVERY);
     };
     const back = () => document.visibilityState === "visible" && Date.now() - last > CHECK_EVERY && void check();

@@ -66,7 +66,7 @@ test("Continue Watching: Select All picks every card, Deselect All clears, Done 
   expect(boxes()).toHaveLength(0);
   await click(button("Edit"));
   expect(boxes().some((b) => b.getAttribute("aria-checked") === "true")).toBe(false);
-  boxes()[0].focus();
+  await act(async () => void boxes()[0].focus());
   await press("Escape");
   expect(boxes()).toHaveLength(0);
   expect(removed).toHaveLength(1);
