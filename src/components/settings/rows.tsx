@@ -212,10 +212,28 @@ export function LinkRow({ icon: Icon, title, caption, onClick }: { icon?: IconT;
   );
 }
 
+/** `section` for a page shown whole: every section in turn under its own heading (the computer's window). */
+export const ALL_SECTIONS = "*";
+
+/** `section`: one section's id (the phone's pushed view), `ALL_SECTIONS`, or null for the list of sections. */
 export type SectionProps = { section: string | null; openSection: (id: string) => void };
 
 export function SectionList({ page, openSection }: { page: PageId; openSection: (id: string) => void }) {
   return <Card>{(PAGE_SECTIONS[page] ?? []).map((s) => <LinkRow key={s.id} icon={SECTION_ICONS[s.id]} title={s.label} caption={s.caption} onClick={() => openSection(s.id)} />)}</Card>;
+}
+
+/** A sectioned page: the list of its sections, one of them, or all of them one after another. */
+export function Sections({ page, section, openSection, render }: SectionProps & { page: PageId; render: (id: string) => ReactNode }) {
+  if (section === ALL_SECTIONS) {
+    return (PAGE_SECTIONS[page] ?? []).map((s) => (
+      <section key={s.id} className="settings-section" data-section={s.id} aria-labelledby={`settings-section-${s.id}`}>
+        <h2 className="settings-section-title" id={`settings-section-${s.id}`}>{s.label}</h2>
+        {render(s.id)}
+      </section>
+    ));
+  }
+  if (section) return render(section);
+  return <SectionList page={page} openSection={openSection} />;
 }
 
 export function useExpanded(initial: () => string | null = () => null) {

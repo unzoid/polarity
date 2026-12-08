@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useAccount, useSecretsLocked } from "../lib/account";
+import { Lock } from "./icons";
 import { showWhereStored } from "./settings/secretsNote";
 import { NoticeToast, SAVE_FAILURE_MS } from "./shared/notice";
 
@@ -26,6 +27,7 @@ export function LockedKeysToast({ tv }: { tv: boolean }) {
       lines
       className="store-toast"
       dataKind="secrets-locked"
+      icon={<Lock className="toast-icon" />}
       action={() => ({
         label: "Unlock",
         variant: "primary",
@@ -37,10 +39,9 @@ export function LockedKeysToast({ tv }: { tv: boolean }) {
     >
       {() => (
         <>
-          <strong>Your add-ons are locked on this device</strong>
+          <strong>Add-ons are locked on this device</strong>
           <span>
-            Your account's API keys and add-ons are encrypted with your passphrase, and they can't be used here until you type it
-            {tv ? " in Settings → Account" : ""}.
+            Your API keys and add-ons are encrypted with your passphrase. Enter it{tv ? " in Settings → Account" : ""} to use them here.
           </span>
         </>
       )}

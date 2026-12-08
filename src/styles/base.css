@@ -321,6 +321,7 @@ img[data-logo-look="halo-dark"] { filter: drop-shadow(0 0 1px rgb(0 0 0 / 0.7)) 
   transition: opacity 120ms var(--ease-out), transform 140ms var(--ease-out);
   &[data-starting-style], &[data-ending-style] { opacity: 0; transform: scale(0.97) translateY(-2px); }
   &[data-ending-style] { transition-duration: 90ms; }
+  &[data-fit="content"] { min-width: 10rem; }
 }
 .select-list {
   max-height: min(var(--available-height), 22rem);

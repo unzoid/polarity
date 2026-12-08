@@ -33,6 +33,7 @@ const withAccount = (actor: Profile | null, profiles: Profile[], node: React.Rea
   } as unknown as Account;
   return render(<AccountContext.Provider value={acc}>{node}</AccountContext.Provider>);
 };
+const SET_PIN_ROW = "Profile LockAdd a 4-digit PIN to this profile";
 const digits = async (root: ParentNode, pin: string) => { for (const d of pin) await click(byText(root, "button", d)); };
 
 afterEach(() => {
@@ -92,8 +93,8 @@ test("new PIN: typed twice; a mismatch starts again", async () => {
 test("edit sheet: warns without parent PIN, hashes new PIN, and handles server without PINs", async () => {
   const other = p("other", "Sam");
   const a = await withAccount(other, [other, kid], <ProfileLockRows profile={kid} />);
-  expect(byText(a.container, "button", "Set PIN")).toBeTruthy();
-  for (const s of ["Viewing limit", "Hide titles rated above", "Also hide titles without a rating", "Without a PIN on your own profile, anyone can switch away from this profile and change its limit."])
+  expect(byText(a.container, "button", SET_PIN_ROW)).toBeTruthy();
+  for (const s of ["Viewing Restrictions", "Hide titles rated above 9", "Also hide titles without a rating", "Without a PIN on your own profile, anyone can switch away from this profile and change its limit."])
     expect(a.container.textContent).toContain(s);
   expect(byText(a.container, "button", "Set a PIN for Sam")).toBeTruthy();
   await a.unmount();
@@ -103,7 +104,7 @@ test("edit sheet: warns without parent PIN, hashes new PIN, and handles server w
   const undo = setPinAsker(async (r) => (asked.push(r), { pin: "9753" }));
   try {
     const b = await withAccount(parent, [parent, kid], <ProfileLockRows profile={kid} />, calls);
-    await click(byText(b.container, "button", "Set PIN"));
+    await click(byText(b.container, "button", SET_PIN_ROW));
     await waitFor(() => calls.length > 0);
     expect(asked.map((r) => r.kind)).toEqual(["new"]);
     expect(calls[0]).toStartWith("lock kid ");

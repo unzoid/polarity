@@ -15,10 +15,23 @@ const ROW_LABELS = ".settings-row-title, .settings-group-title, .sub-setting-lab
 const ROW_BOXES = ".settings-row, .settings-group-title, .sub-setting, .shortcut-row";
 const hitTimers = new WeakMap<HTMLElement, ReturnType<typeof setTimeout>>();
 
-export function revealSetting(root: HTMLElement, entry: SettingEntry) {
+/** Scrolls to the row (or section) for `entry`; a row that isn't shown falls back to its section's heading. False when neither is in `root` yet. */
+export function revealSetting(root: HTMLElement, entry: SettingEntry): boolean {
+  const sectionEl = (id: string) => root.querySelector<HTMLElement>(`[data-section="${CSS.escape(id)}"]`);
+  const section = sectionEl(entry.id);
+  if (section) {
+    section.scrollIntoView({ block: "start" });
+    return true;
+  }
   const marked = root.querySelector<HTMLElement>(`[data-setting="${CSS.escape(entry.id)}"]`);
   const label = marked ?? [...root.querySelectorAll<HTMLElement>(ROW_LABELS)].find((el) => el.textContent?.trim() === entry.title);
-  if (!label) return;
+  if (!label) {
+    const home = sectionOf(entry.page, entry.id);
+    const heading = home && sectionEl(home.id);
+    if (!heading) return false;
+    heading.scrollIntoView({ block: "start" });
+    return true;
+  }
   const box = marked ?? label.closest<HTMLElement>(ROW_BOXES) ?? label;
   const expand = box.classList.contains("settings-expand") ? box : box.closest<HTMLElement>(".settings-expand");
   if (expand?.dataset.open === "false") expand.querySelector<HTMLButtonElement>('.settings-row-button[aria-expanded="false"]')?.click();
@@ -36,6 +49,7 @@ export function revealSetting(root: HTMLElement, entry: SettingEntry) {
   box.addEventListener("animationend", unmark);
   box.addEventListener("animationcancel", unmark);
   hitTimers.set(box, setTimeout(unmark, 1400));
+  return true;
 }
 
 const TV_ONLY = new Set(["tvMode", "showTvButton"]);

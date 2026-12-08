@@ -6,9 +6,8 @@ import { hasPin, isRestricted, locksAvailable, needsGuardianAdvice } from "../..
 import { errorMessage } from "../../lib/errors";
 import { choicesOf, settingDef } from "../../lib/settings/catalog";
 import { Dropdown } from "../Dropdown";
-import { ChevronRight, Lock, Star } from "../icons";
+import { ChevronDown, ChevronRight, Lock, Star } from "../icons";
 import { FamilyPickerTray, FamilyTray } from "../settings/FamilyTray";
-import { Button } from "../ui/Button";
 import { Switch } from "../ui/Switch";
 
 const RestrictionsIcon = ({ size = 22 }: { size?: number }) => (
@@ -26,7 +25,7 @@ export function ProfileLockRows({ profile, variant = "default" }: { profile: Pro
   const [limitTrayOpen, setLimitTrayOpen] = useState(false);
   const [pinTrayOpen, setPinTrayOpen] = useState(false);
 
-  if (!locksAvailable(profile)) return <p className="profile-lock-note">A PIN and a viewing limit aren't available on this account server yet.</p>;
+  if (!locksAvailable(profile)) return <p className="profile-editor-note">A PIN and a viewing limit aren't available on this account server yet.</p>;
 
   const lock = profile.lock!;
   const limitDef = settingDef("viewingLimit");
@@ -102,43 +101,58 @@ export function ProfileLockRows({ profile, variant = "default" }: { profile: Pro
     );
   }
 
+  const limitSub = lock.viewingLimit === null ? currentLimitLabel : `${limitDef.title} ${currentLimitLabel}${lock.hideUnrated ? " · Unrated hidden" : ""}`;
   return (
-    <section className="profile-lock" aria-label="PIN and viewing limit">
-      <label className="profile-lock-row">
-        <span className="profile-lock-text"><span className="profile-lock-title">Kids profile</span><span className="profile-lock-caption">Family-friendly titles (up to 10+) and hides unrated titles</span></span>
+    <section className="profile-editor-rows" aria-label="Viewing restrictions and PIN">
+      <Dropdown className="profile-editor-row" label={`Viewing Restrictions: ${limitSub}`} value={String(lock.viewingLimit ?? 0)} onChange={setLimit} options={limitOptions} disabled={busy}>
+        <ProfileRowContent icon={<RestrictionsIcon />} title="Viewing Restrictions" sub={limitSub} />
+        <ChevronDown size={20} className="profile-editor-row-trail" aria-hidden />
+      </Dropdown>
+      {hasPin(profile) ? (
+        <div className="profile-editor-row">
+          <ProfileRowContent icon={<Lock size={22} />} title="Profile Lock" sub="PIN required to open this profile" />
+          <span className="profile-editor-pills">
+            <button type="button" className="profile-editor-pill" disabled={busy} onClick={changePin}>Change</button>
+            <button type="button" className="profile-editor-pill" disabled={busy} onClick={removePin}>Remove</button>
+          </span>
+        </div>
+      ) : (
+        <button type="button" className="profile-editor-row" disabled={busy} onClick={changePin}>
+          <ProfileRowContent icon={<Lock size={22} />} title="Profile Lock" sub="Add a 4-digit PIN to this profile" />
+          <ChevronRight size={20} className="profile-editor-row-trail" aria-hidden />
+        </button>
+      )}
+      <label className="profile-editor-row">
+        <ProfileRowContent icon={<Star size={22} />} title="Kids Profile" sub="Up to 10+ and hides unrated titles" />
         <Switch checked={isKidsPreset} disabled={busy} onChange={setKids} />
       </label>
-      <div className="profile-lock-row">
-        <span className="profile-lock-text"><span className="profile-lock-title">PIN</span><span className="profile-lock-caption">{hasPin(profile) ? "Asked before this profile opens" : "Off"}</span></span>
-        <span className="profile-lock-actions">
-          {hasPin(profile) ? (
-            <>
-              <Button size="sm" variant="outline" disabled={busy} onClick={changePin}>Change PIN</Button>
-              <Button size="sm" variant="outline" disabled={busy} onClick={removePin}>Remove PIN</Button>
-            </>
-          ) : <Button size="sm" variant="outline" disabled={busy} onClick={changePin}>Set PIN</Button>}
-        </span>
-      </div>
-      <div className="profile-lock-row">
-        <span className="profile-lock-text"><span className="profile-lock-title">Viewing limit</span><span className="profile-lock-caption">{limitDef.title}</span></span>
-        <Dropdown label="Viewing limit" value={String(lock.viewingLimit ?? 0)} onChange={setLimit} options={limitOptions} disabled={busy} />
-      </div>
       {lock.viewingLimit !== null && (
-        <>
-          <label className="profile-lock-row">
-            <span className="profile-lock-text"><span className="profile-lock-title">{unratedDef.title}</span><span className="profile-lock-caption">{unratedDef.caption}</span></span>
-            <Switch checked={lock.hideUnrated} disabled={busy} onChange={setUnrated} />
-          </label>
-          <p className="profile-lock-note">{profile.name} can't change this limit, other profiles or the account without {advise ? "the account's email." : "the PIN of a profile without a limit."}</p>
-        </>
+        <label className="profile-editor-row">
+          <ProfileRowContent icon={<RestrictionsIcon />} title={unratedDef.title} sub={unratedDef.caption} />
+          <Switch checked={lock.hideUnrated} disabled={busy} onChange={setUnrated} />
+        </label>
       )}
+      {lock.viewingLimit !== null && <p className="profile-editor-note">{profile.name} can't change this limit, other profiles or the account without {advise ? "the account's email." : "the PIN of a profile without a limit."}</p>}
       {advise && (
-        <div className="profile-lock-advice" role="note">
+        <div className="profile-editor-advice" role="note">
           <p>Without a PIN on your own profile, anyone can switch away from this profile and change its limit.</p>
-          {offerPinFor && <Button size="sm" variant="primary" disabled={busy} onClick={() => void run(() => setNewPin(offerPinFor, account.guardContext()))}>Set a PIN for {offerPinFor.name}</Button>}
+          {offerPinFor && <button type="button" className="profile-editor-pill" data-tone="primary" disabled={busy} onClick={() => void run(() => setNewPin(offerPinFor, account.guardContext()))}>Set a PIN for {offerPinFor.name}</button>}
         </div>
       )}
       {error && <p className="auth-error" role="alert">{error}</p>}
     </section>
+  );
+}
+
+/** The icon, title and caption inside a profile editor row; the row element itself owns the interaction. */
+export function ProfileRowContent({ icon, title, sub }: { icon: ReactNode; title: ReactNode; sub?: ReactNode }) {
+  return (
+    <>
+      <span className="profile-editor-row-ico" aria-hidden>{icon}</span>
+      <span className="profile-editor-row-text">
+        <span className="profile-editor-row-title">{title}</span>
+        {sub && <span className="profile-editor-row-sub">{sub}</span>}
+      </span>
+    </>
   );
 }

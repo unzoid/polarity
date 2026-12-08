@@ -66,12 +66,25 @@ body:has(.downloads-selectbar) .toast-stack { transform: translateY(-4rem); }
 }
 .toast[data-kind="disconnected"] .toast-icon { color: var(--text-3); }
 .toast-lines {
-  align-items: flex-start;
-  width: max-content; max-width: min(36rem, calc(100vw - 2rem));
-  padding: 0.75rem 0.5rem 0.75rem 1.25rem;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: "text close" "act act";
+  align-items: start; gap: 0 0.75rem;
+  width: max-content; max-width: min(25rem, calc(100vw - 2rem));
+  &:has(> .btn) { width: min(25rem, calc(100vw - 2rem)); }
+  &.toast-tv { max-width: min(36rem, calc(100vw - 2rem)); }
+  padding: 1rem 0.75rem 1rem 1.125rem;
   border-radius: var(--r-lg);
-  & .toast-text { min-width: 0; gap: 0.2rem; }
-  &:not(:has(.btn)) { padding-right: 1.25rem; }
+  &:has(> .toast-icon) {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas: "icon text close" ". act act";
+  }
+  & > .toast-icon { grid-area: icon; width: 20px; height: 20px; margin-top: 0.0625rem; color: var(--text-2); }
+  & > .toast-text { grid-area: text; gap: 0.25rem; padding-block: 0; line-height: 1.4; }
+  & > .toast-text strong { line-height: 1.35; }
+  & > .btn-icon { grid-area: close; --pill-h: 28px; width: 28px; height: 28px; margin: -0.25rem 0 -0.25rem; color: var(--text-2); }
+  & > .btn:not(.btn-icon) { grid-area: act; justify-self: start; --pill-h: 32px; --pill-px: 0.875rem; margin-top: 0.75rem; font-size: var(--fs-md); }
+  &:not(:has(> .btn-icon)) { padding-right: 1.125rem; }
 }
 .toast-detail { font-size: var(--fs-sm); overflow-wrap: anywhere; }
 .toast-tv {

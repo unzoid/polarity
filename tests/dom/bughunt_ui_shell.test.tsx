@@ -665,7 +665,7 @@ describe("UI shell bug-hunt regressions", () => {
       </AccountContext.Provider>,
     );
     await click(tvView.container.querySelector(".profile-tile"));
-    await click(byText(tvView.container, "button", "Change Icon"));
+    await click(tvView.container.querySelector('button[aria-label="Change profile icon"]'));
     const tvRadios = [...tvView.container.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
     expect(tvRadios.length).toBeGreaterThan(2);
     expect(tvRadios.every((r) => r.tabIndex === 0)).toBe(true);
@@ -678,7 +678,7 @@ describe("UI shell bug-hunt regressions", () => {
       </AccountContext.Provider>,
     );
     await click(deskView.container.querySelector(".profile-tile"));
-    await click(byText(deskView.container, "button", "Change Icon"));
+    await click(deskView.container.querySelector('button[aria-label="Change profile icon"]'));
     const deskRadios = [...deskView.container.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
     expect(deskRadios.length).toBeGreaterThan(2);
     expect(deskRadios.filter((r) => r.tabIndex === 0).length).toBeLessThan(deskRadios.length);
@@ -889,8 +889,13 @@ describe("UI shell bug-hunt regressions", () => {
         <ProfileLockRows profile={kid10} />
       </AccountContext.Provider>,
     );
-    const trigger = desk.container.querySelector<HTMLButtonElement>(".select-trigger")!;
-    expect(trigger.textContent?.trim()).toBe("10");
+    const trigger = desk.container.querySelector<HTMLButtonElement>('button[aria-label^="Viewing Restrictions:"]')!;
+    expect(trigger).toBeTruthy();
+    expect(trigger.textContent).toContain("10 · Unrated hidden");
+    expect(trigger.textContent).not.toContain("No restrictions");
+    await click(trigger);
+    const optionLabels = [...document.querySelectorAll(".select-item-text")].map((el) => el.textContent?.trim());
+    expect(optionLabels).toContain("10");
   });
 
   test("UI-35: SettingRow forwards disabled to Dropdown and NumberRow/SliderField", async () => {
