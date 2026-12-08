@@ -113,7 +113,7 @@ jobs:
           test -f "$app/Polarity"
           rm -rf build/ipa-stage && mkdir -p build/ipa-stage/Payload ../out
           cp -R "$app" build/ipa-stage/Payload/Polarity.app
-          (cd build/ipa-stage && zip -qry ../../out/Polarity.ipa Payload)
+          (cd build/ipa-stage && zip -qry "$GITHUB_WORKSPACE/out/Polarity.ipa" Payload)
           cp "$RUNNER_TEMP/ios-libmpv/out/polarity-ios-mpv-sources.tar.xz" ../out/
           ls -la ../out
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
