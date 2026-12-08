@@ -4,11 +4,12 @@
  * (SettingsSection, SettingsRow), SettingsGroup and its ui/ switch, select, button and input. Their Tailwind
  * classes are written out here as plain CSS, with their theme's values (apps/web/src/index.css): a black page,
  * neutral-950 + 3% white for the sidebar, cards at 40% of that, 8% white borders, neutral-400 secondary text.
- * The one change: the colour of switches, sliders and focus rings is the user's accent (Appearance), not
- * T3 Code's fixed blue.
+ * The changes: the colour of switches, sliders and focus rings is the user's accent (Appearance), not T3 Code's
+ * fixed blue, and the sidebar is frosted glass over the app behind the window.
  *
  * Only the computer's window (`data-t3`, SettingsOverlay.tsx); a phone keeps its own (PhoneFamilySettings).
- * Sizes are px so the window scales with the rest of the app (vite.config's pointScale).
+ * Px are points (vite.config's pointScale). The window's point (`--ui-pt`) is 1px up to a 1400px-wide window and
+ * grows gently to 1.2px, about where T3 Code sits at the same window size.
  */
 .t3s {
   --t3-bg: var(--tone-sunk);
@@ -210,17 +211,6 @@
   font-size: 14.5px; font-weight: 600; letter-spacing: -0.012em; white-space: nowrap;
 }
 .t3s-crumb-root, .t3s-crumb-sep { color: var(--t3-muted-fg); font-weight: 450; }
-.t3s-crumb-link {
-  padding: 0;
-  border: 0;
-  background: none;
-  font: inherit; font-weight: 450;
-  color: var(--t3-muted-fg);
-  cursor: default;
-}
-@media (hover: hover) and (pointer: fine) {
-  .t3s-crumb-link:hover { color: var(--t3-fg); }
-}
 .t3s-header-actions { display: flex; align-items: center; gap: 0.25rem; }
 .t3s-ghost {
   --pill-h: 28px;
@@ -258,16 +248,6 @@
   display: flex; flex-direction: column; gap: 1.5rem;
   max-width: 780px;
   margin: 0 auto; padding: 1.5rem 1.75rem 2.5rem;
-}
-:root:not([data-form="phone"]) .t3s-page:not([data-move]) { animation: t3s-page-in 140ms var(--ease-out); }
-@keyframes t3s-page-in {
-  from { opacity: 0; transform: translateY(3px); }
-}
-.t3s-page[data-move] { transition: opacity var(--dur-base) var(--ease-out), transform var(--dur-base) var(--ease-out); }
-@starting-style {
-  .t3s-page[data-move] { opacity: 0; }
-  .t3s-page[data-move="in"] { transform: translateX(24px); }
-  .t3s-page[data-move="out"] { transform: translateX(-24px); }
 }
 .t3s {
   & .settings-group { display: flex; flex-direction: column; gap: 0.4375rem; }
@@ -433,7 +413,7 @@
   }
   .t3s-sidebar { padding: 0.5rem 0.25rem; }
   .t3s-header { height: 52px; padding: 0 0.5rem 0 1rem; }
-  .t3s-crumb-root, .t3s-crumb-link, .t3s-crumb-sep, .t3s-ghost-label { display: none; }
+  .t3s-crumb-root, .t3s-crumb-sep, .t3s-ghost-label { display: none; }
   .t3s-crumbs { overflow: hidden; text-overflow: ellipsis; }
   .t3s-scroll { scrollbar-gutter: auto; }
   .t3s-page { gap: 2rem; padding: 1.25rem 0.75rem 3rem; }
@@ -482,6 +462,7 @@
   &[data-lg-on] { background-color: var(--lg-switch-on, #8e8e93); }
 }
 :root .t3s[data-t3][data-t3], :root .t3s-alert[data-t3][data-t3], .select-popup[data-look="t3"] {
+  --ui-pt: clamp(1px, calc(100vw / 1400), 1.2px);
   --t3-background: #000;
   --t3-foreground: #f5f5f5;
   --t3-card: #111;
@@ -497,6 +478,8 @@
   --t3-destructive: color-mix(in srgb, #fb2c36 90%, #fff);
   --t3-destructive-fg: #ff6467;
   --t3-sidebar: var(--t3-card);
+  --t3-sidebar-glass: color-mix(in srgb, var(--t3-sidebar) 78%, transparent);
+  --t3-sidebar-saturate: 1.5;
   --t3-row-hover: var(--t3-accent);
   --t3-row-active: var(--t3-accent);
   --t3-row-selected: var(--t3-muted);
@@ -521,23 +504,27 @@
   --t3-destructive: #fb2c36;
   --t3-destructive-fg: #c10007;
   --t3-sidebar: #fafafa;
-  --t3-row-hover: #fcfcfc;
-  --t3-row-active: #fff;
-  --t3-row-selected: #fff;
+  --t3-sidebar-glass: color-mix(in srgb, var(--t3-sidebar) 72%, transparent);
+  --t3-sidebar-saturate: 1.3;
+  --t3-row-hover: rgb(0 0 0 / 0.035);
+  --t3-row-active: rgb(0 0 0 / 0.05);
+  --t3-row-selected: rgb(255 255 255 / 0.85);
   --t3-glass-blur: 12px;
   --t3-glass-saturation: 1.14;
   --t3-control-surface: var(--t3-background);
   --t3-control-hover: color-mix(in srgb, var(--t3-accent) 50%, var(--t3-background));
   --t3-control-edge: 0 1px rgb(0 0 0 / 0.04);
 }
+/* The window: most of the screen, a small margin round it, capped on a big display. Its background stays clear so
+   the sidebar's glass shows the app behind; the page pane is opaque. */
 :root .t3s[data-t3][data-t3] {
   position: fixed; z-index: var(--z-modal); inset: 0;
   margin: auto;
-  width: min(1280px, calc(100vw - 48px)); height: min(960px, calc(100dvh - 48px));
+  width: min(1440px, calc(100vw - 48px)); height: min(1080px, calc(100dvh - 48px));
   display: grid; grid-template-columns: 240px minmax(0, 1fr);
   overflow: hidden;
   border: 1px solid var(--t3-border); border-radius: 16px; corner-shape: round;
-  background: var(--t3-background); color: var(--t3-foreground);
+  background: transparent; color: var(--t3-foreground);
   font-size: 14px; letter-spacing: normal;
   box-shadow: 0 25px 50px -12px rgb(0 0 0 / 0.4);
   -webkit-mask-image: none;
@@ -555,10 +542,10 @@
   --lg-slider-thumb-height: 16px;
   --lg-slider-track: color-mix(in srgb, var(--t3-muted-fg) 22%, transparent);
 }
-@media (min-width: 1024px) {
-  :root .t3s[data-t3][data-t3] { width: min(1280px, calc(100vw - 80px)); height: min(960px, calc(100dvh - 80px)); }
+@media (max-width: 1000px) {
+  :root .t3s[data-t3][data-t3] { grid-template-columns: 216px minmax(0, 1fr); }
 }
-html[data-os="mac"]:not([data-fullscreen]) .t3s[data-t3][data-t3] { height: min(960px, calc(100dvh - var(--mac-row, 0px) - 32px)); }
+html[data-os="mac"]:not([data-fullscreen]) .t3s[data-t3][data-t3] { height: min(1080px, calc(100dvh - var(--mac-row, 0px) - 32px)); }
 :root .t3s[data-t3][data-t3][data-starting-style], :root .t3s[data-t3][data-t3][data-ending-style] {
   opacity: 0;
   transform: scale(0.985);
@@ -569,19 +556,24 @@ html[data-os="mac"]:not([data-fullscreen]) .t3s[data-t3][data-t3] { height: min(
 }
 :root[data-scheme="light"] .t3s-backdrop[data-t3][data-t3] { background: rgb(252 252 252 / 0.6); }
 :root {
+  /* Frosted glass: the app behind, blurred hard through a lightly tinted pane. The one
+     backdrop-filter in the window; nothing above it sets opacity, filter or a mask, which would blank it. */
   & .t3s[data-t3][data-t3] .t3s-sidebar {
     display: flex; flex-direction: column;
     min-width: 0; min-height: 0;
     margin: 0; padding: 0;
     overflow: hidden;
     border: 0; border-right: 1px solid var(--t3-border); border-radius: 0;
-    background: var(--t3-sidebar); color: var(--t3-foreground);
+    background-color: var(--t3-sidebar-glass);
+    -webkit-backdrop-filter: blur(48px) saturate(var(--t3-sidebar-saturate));
+    backdrop-filter: blur(48px) saturate(var(--t3-sidebar-saturate));
+    color: var(--t3-foreground);
   }
   & .t3s[data-t3][data-t3] .t3s-nav-scroll {
     flex: 1;
     min-height: 0;
     display: flex; flex-direction: column; gap: 8px;
-    padding: 8px;
+    padding: 8px 8px 12px;
     overflow: hidden auto;
     overflow-anchor: none;
     scrollbar-width: none;
@@ -718,43 +710,6 @@ html[data-os="mac"]:not([data-fullscreen]) .t3s[data-t3][data-t3] { height: min(
     text-align: center; font-size: 12px;
     color: var(--t3-muted-fg);
   }
-  & .t3s[data-t3][data-t3] .t3s-subnav-clip { flex: none; margin-top: -4px; overflow: hidden; }
-  & .t3s[data-t3][data-t3] .t3s-subnav {
-    position: relative;
-    display: flex; flex-direction: column;
-    margin: 4px 0 4px 18px; padding: 2px 0;
-    border-left: 1px solid var(--t3-border);
-  }
-  & .t3s[data-t3][data-t3] .t3s-subnav-mark {
-    position: absolute; top: 10px; left: -1.5px;
-    width: 2px; height: 14px;
-    border-radius: 1px;
-    background: var(--t3-foreground);
-    transform: translateY(calc(var(--i, 0) * 30px)); transition: transform 260ms cubic-bezier(0.2, 0, 0, 1);
-    pointer-events: none;
-    &[data-on="false"] { transform: translateY(calc(var(--i, 0) * 30px)) scaleY(0); }
-  }
-}
-:root {
-  & .t3s[data-t3][data-t3] .t3s-subnav-item {
-    position: relative;
-    display: flex; align-items: center;
-    width: calc(100% - 4px); height: 30px;
-    margin: 0 0 0 4px; padding: 0 10px;
-    border: 0; border-radius: 6px;
-    background: none; color: color-mix(in srgb, var(--t3-muted-fg) 80%, transparent);
-    font-size: 13px; font-weight: 500; line-height: 18px; letter-spacing: normal; text-align: left;
-    cursor: pointer;
-    outline: none;
-    & > span {
-      min-width: 0;
-      overflow: hidden;
-      white-space: nowrap; text-overflow: ellipsis;
-    }
-    &:hover { background: var(--t3-row-hover); color: var(--t3-foreground); }
-    &[data-active="true"] { color: var(--t3-foreground); }
-    &:focus-visible { box-shadow: inset 0 0 0 2px var(--t3-ring); }
-  }
   & .t3s[data-t3][data-t3] .t3s-sidebar-foot {
     flex: none; display: flex; flex-direction: column; align-items: flex-start; gap: 8px;
     margin: 0; padding: 4px 8px 8px;
@@ -798,17 +753,6 @@ html[data-os="mac"]:not([data-fullscreen]) .t3s[data-t3][data-t3] { height: min(
     flex: none;
     color: var(--t3-muted-fg);
     font-weight: 500;
-  }
-  & .t3s[data-t3][data-t3] .t3s-crumb-link {
-    flex: none;
-    margin: 0; padding: 0;
-    border: 0;
-    background: none;
-    font: inherit; font-weight: 500;
-    color: var(--t3-muted-fg);
-    cursor: pointer;
-    &:hover { color: var(--t3-foreground); }
-    &:focus-visible { outline: none; border-radius: 4px; box-shadow: 0 0 0 2px var(--t3-ring); }
   }
   & .t3s[data-t3][data-t3] .t3s-crumb-page {
     min-width: 0;
@@ -873,10 +817,23 @@ html[data-os="mac"]:not([data-fullscreen]) .t3s[data-t3][data-t3] { height: min(
   }
   & .t3s[data-t3][data-t3] .t3s-page {
     display: flex; flex-direction: column; gap: 32px;
-    width: 100%; max-width: 896px;
+    width: 100%; max-width: 976px;
     margin: 0 auto; padding: 24px 24px 48px;
     animation: none; transform: none; transition: none;
   }
+  & .t3s[data-t3][data-t3] .settings-section {
+    display: flex; flex-direction: column; gap: 10px;
+    margin: 0;
+    scroll-margin-top: 16px;
+  }
+  & .t3s[data-t3][data-t3] .settings-section-title {
+    display: flex; align-items: center; gap: 8px;
+    min-height: 28px;
+    margin: 0; padding: 0 16px;
+    font-size: 16px; font-weight: 600; line-height: 24px; letter-spacing: normal; text-transform: none;
+    color: var(--t3-foreground);
+  }
+  & .t3s[data-t3][data-t3] .settings-section > .settings-group + .settings-group { margin-top: 10px; }
   & .t3s[data-t3][data-t3] .settings-group {
     display: flex; flex-direction: column; gap: 10px;
     margin: 0;
@@ -887,6 +844,11 @@ html[data-os="mac"]:not([data-fullscreen]) .t3s[data-t3][data-t3] { height: min(
     margin: 0; padding: 0 16px;
     font-size: 16px; font-weight: 600; line-height: 24px; letter-spacing: normal; text-transform: none;
     color: var(--t3-foreground);
+  }
+  & .t3s[data-t3][data-t3] .settings-section .settings-group-title {
+    min-height: 20px;
+    font-size: 13px; font-weight: 500; line-height: 20px;
+    color: var(--t3-muted-fg);
   }
   & .t3s[data-t3][data-t3] .settings-footer {
     margin: 0; padding: 0 16px;
@@ -910,8 +872,12 @@ html[data-os="mac"]:not([data-fullscreen]) .t3s[data-t3][data-t3] { height: min(
     & > :last-child { border-bottom-left-radius: 11px; border-bottom-right-radius: 11px; }
   }
   & .t3s[data-t3][data-t3] .settings-card-pad { padding: 12px 16px; }
-  & .t3s[data-t3][data-t3] .settings-row { gap: 32px; min-height: 0; padding: 12px 16px; }
-  & .t3s[data-t3][data-t3] .settings-row-text { gap: 4px; }
+  /* A row keeps its control at the right; when the words and the control don't fit side by side, the control drops
+     under the words instead of squashing. */
+  & .t3s[data-t3][data-t3] .settings-row { gap: 12px 32px; min-height: 0; padding: 12px 16px; }
+  & .t3s[data-t3][data-t3] .settings-row:not(.settings-row-button) { flex-wrap: wrap; }
+  & .t3s[data-t3][data-t3] .settings-row-text { flex: 1 1 240px; gap: 4px; }
+  & .t3s[data-t3][data-t3] .settings-row > :is(.switch, [data-lg-switch], .btn, .slider-field) { flex: none; }
   & .t3s[data-t3][data-t3] .settings-row-title {
     font-size: 14px; font-weight: 500; line-height: 20px; letter-spacing: normal;
     color: var(--t3-foreground);
@@ -1182,6 +1148,7 @@ html[data-os="mac"]:not([data-fullscreen]) .t3s[data-t3][data-t3] { height: min(
     &::placeholder { color: var(--t3-muted-fg); }
     &:focus { border-color: var(--t3-ring); box-shadow: inset 0 0 0 3px color-mix(in srgb, var(--t3-ring) 24%, transparent); }
   }
+  & .t3s[data-t3][data-t3] .slider-field { gap: 14px; width: 256px; }
   & .t3s[data-t3][data-t3] .slider-field .srcf-slider-control { height: 24px; }
   & .t3s[data-t3][data-t3] .slider-field .srcf-slider-track {
     height: 6px;
@@ -1200,7 +1167,8 @@ html[data-os="mac"]:not([data-fullscreen]) .t3s[data-t3][data-t3] { height: min(
     &:has(:focus-visible) { box-shadow: inset 0 0 0 1px var(--t3-background), inset 0 0 0 3px var(--t3-ring); }
   }
   & .t3s[data-t3][data-t3] .slider-field-box {
-    height: 30px;
+    min-width: 72px; height: 30px;
+    padding: 0 8px;
     border: 1px solid var(--t3-input); border-radius: 8px; corner-shape: round;
     -webkit-mask-image: none;
     mask-image: none;
@@ -1228,10 +1196,9 @@ html[data-os="mac"]:not([data-fullscreen]) .t3s[data-t3][data-t3] { height: min(
   :root .t3s[data-t3][data-t3][data-ending-style] {
     transform: none;
   }
-  :root:not([data-form="phone"]) .t3s-page:not([data-move]), :root .t3s[data-t3][data-t3] [data-search-hit] { animation: none; }
-  .t3s-page[data-move] { transition: opacity var(--dur-fast) var(--ease-out); }
+  :root .t3s[data-t3][data-t3] [data-search-hit] { animation: none; }
   :root:not([data-reduce-motion="off"]) .t3s .switch::after,
-  :root:not([data-reduce-motion="off"]) .t3s .settings-chevron, :root .t3s[data-t3][data-t3] .t3s-subnav-mark {
+  :root:not([data-reduce-motion="off"]) .t3s .settings-chevron {
     transition: none;
   }
   :root .t3s-alert[data-t3][data-t3]:is([data-starting-style], [data-ending-style]) { scale: none; }

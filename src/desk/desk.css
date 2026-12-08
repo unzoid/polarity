@@ -2471,42 +2471,7 @@ html[data-player="mpv"] .app[data-player-leaving="true"] .dk-main { visibility: 
   padding: 0 4px;
 }
 
-/* --- Desk-scaled Settings overlay, Watch Party popover, and Profile Switch veil --- */
-:root[data-desk-ui]:not([data-form="phone"]) {
-  & .t3s-backdrop { background: rgb(0 0 0 / 0.54); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); }
-  & .t3s {
-    --t3-pt: clamp(1px, calc(100vw / 1280), 1.28px);
-    width: min(calc(980 * var(--t3-pt)), calc(100vw - 56px));
-    height: min(calc(700 * var(--t3-pt)), calc(100dvh - 56px));
-    grid-template-columns: calc(236 * var(--t3-pt)) minmax(0, 1fr);
-    font-size: calc(14 * var(--t3-pt));
-    border-radius: calc(20 * var(--t3-pt));
-  }
-  & .t3s-sidebar { padding: calc(12 * var(--t3-pt)) calc(10 * var(--t3-pt)); gap: calc(10 * var(--t3-pt)); }
-  & .t3s-search { height: calc(34 * var(--t3-pt)); padding: 0 calc(11 * var(--t3-pt)); font-size: calc(13.5 * var(--t3-pt)); }
-  & .t3s-search input, & .t3s .settings-group-title { font-size: calc(13.5 * var(--t3-pt)); }
-  & .t3s-group-heading { font-size: calc(12 * var(--t3-pt)); padding: 0 calc(12 * var(--t3-pt)) calc(4 * var(--t3-pt)); }
-  & .t3s-nav-item {
-    height: calc(34 * var(--t3-pt));
-    padding: 0 calc(11 * var(--t3-pt));
-    gap: calc(10 * var(--t3-pt));
-    font-size: calc(13.5 * var(--t3-pt));
-    & > svg { width: calc(16 * var(--t3-pt)); height: calc(16 * var(--t3-pt)); }
-  }
-  & .t3s-header { height: calc(54 * var(--t3-pt)); padding: 0 calc(16 * var(--t3-pt)) 0 calc(24 * var(--t3-pt)); }
-  & .t3s-crumbs { font-size: calc(15.5 * var(--t3-pt)); }
-  & .t3s-ghost { height: calc(32 * var(--t3-pt)); font-size: calc(13 * var(--t3-pt)); }
-  & .t3s-icon-btn { width: calc(32 * var(--t3-pt)); height: calc(32 * var(--t3-pt)); }
-  & .t3s-page {
-    max-width: calc(760 * var(--t3-pt));
-    padding: calc(22 * var(--t3-pt)) calc(28 * var(--t3-pt)) calc(38 * var(--t3-pt));
-    gap: calc(22 * var(--t3-pt));
-  }
-  & .t3s .settings-row { padding: calc(13 * var(--t3-pt)) calc(18 * var(--t3-pt)); gap: calc(16 * var(--t3-pt)); }
-  & .t3s .settings-row-title { font-size: calc(14.5 * var(--t3-pt)); line-height: 1.35; }
-  & .t3s .settings-row-caption { font-size: calc(12.5 * var(--t3-pt)); }
-  & .t3s .settings-row-icon { width: calc(19 * var(--t3-pt)); height: calc(19 * var(--t3-pt)); }
-}
+/* --- Watch Party popover and Profile Switch veil --- */
 .dk-pswitch {
   position: fixed; inset: 0; z-index: var(--z-overlay);
   display: grid; place-items: center;
