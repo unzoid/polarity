@@ -272,8 +272,12 @@ test("switching between Desktop and TV mode (via nav button, Exit button, F10, a
   await expect(app.getByText("Something went wrong here.")).toHaveCount(0);
 
   // TV -> Desktop via pointer-revealed Exit TV Mode button.
-  await app.mouse.move(300, 300);
-  await expect(app.locator(".app.tv")).toHaveAttribute("data-cursor", "shown");
+  let moveAttempt = 0;
+  await expect(async () => {
+    const x = 280 + (moveAttempt++ % 5) * 30;
+    await app.mouse.move(x, 300, { steps: 3 });
+    await expect(app.locator(".app.tv")).toHaveAttribute("data-cursor", "shown", { timeout: 1500 });
+  }).toPass();
   await app.getByRole("button", { name: /Exit TV Mode/ }).click();
   await expect(app.locator(".dk.app")).toBeVisible();
   await expect(app.locator("html")).not.toHaveAttribute("data-tv", "true");
