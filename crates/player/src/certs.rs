@@ -1,6 +1,7 @@
 //! Builds a single PEM bundle from Android certificate directories, stripping expired roots
 //! whose ASN.1 DER `notAfter` can be parsed (prevents mbedTLS chain validation failures).
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -14,8 +15,25 @@ pub fn macos_ca_file() -> Option<PathBuf> {
     resolve_ca_file(env.as_deref(), &fallbacks)
 }
 
-pub fn resolve_ca_file(_env_override: Option<&Path>, _fallbacks: &[&Path]) -> Option<PathBuf> {
-    None
+/// Returns a `--tls-ca-file` path for mpv on macOS, or `None` when `SSL_CERT_DIR` points at an
+/// existing directory so FFmpeg keeps OpenSSL's default lookup (which honors both `SSL_CERT_FILE`
+/// and `SSL_CERT_DIR`).
+pub fn macos_mpv_ca_file() -> Option<PathBuf> {
+    let env_file = std::env::var_os("SSL_CERT_FILE").filter(|v| !v.is_empty()).map(PathBuf::from);
+    let env_dir = std::env::var_os("SSL_CERT_DIR");
+    let fallbacks: Vec<&Path> = MACOS_CA_FILES.iter().map(Path::new).collect();
+    resolve_mpv_ca_file(env_file.as_deref(), env_dir.as_deref(), &fallbacks)
+}
+
+pub fn resolve_ca_file(env_override: Option<&Path>, fallbacks: &[&Path]) -> Option<PathBuf> {
+    env_override.into_iter().chain(fallbacks.iter().copied()).find(|p| p.is_file()).map(Path::to_path_buf)
+}
+
+pub fn resolve_mpv_ca_file(env_file: Option<&Path>, env_dir: Option<&OsStr>, fallbacks: &[&Path]) -> Option<PathBuf> {
+    if env_dir.filter(|v| !v.is_empty()).is_some_and(|v| std::env::split_paths(v).any(|p| p.is_dir())) {
+        return None;
+    }
+    resolve_ca_file(env_file, fallbacks)
 }
 
 pub fn pem_bundle_from_first(dirs: &[&Path]) -> std::io::Result<String> {
@@ -243,6 +261,13 @@ mod tests {
         assert_eq!(resolve_ca_file(Some(&base), &[&second]), Some(second.clone()));
         assert_eq!(resolve_ca_file(None, &[&base, &missing]), None);
         assert_eq!(resolve_ca_file(None, &[]), None);
+
+        let joined_dirs = std::env::join_paths([missing.as_path(), base.as_path()]).unwrap();
+        assert_eq!(resolve_mpv_ca_file(Some(&env_ca), Some(base.as_os_str()), &[&first]), None);
+        assert_eq!(resolve_mpv_ca_file(None, Some(joined_dirs.as_os_str()), &[&first]), None);
+        assert_eq!(resolve_mpv_ca_file(None, Some(OsStr::new("")), &[&first]), Some(first.clone()));
+        assert_eq!(resolve_mpv_ca_file(None, Some(missing.as_os_str()), &[&first]), Some(first.clone()));
+        assert_eq!(resolve_mpv_ca_file(None, Some(env_ca.as_os_str()), &[&first]), Some(first.clone()));
         let _ = std::fs::remove_dir_all(&base);
     }
 

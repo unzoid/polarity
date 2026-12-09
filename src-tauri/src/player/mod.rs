@@ -1262,8 +1262,10 @@ fn parse_mpv_options<'a>(
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn macos_extra_args(_ca_file: Option<&std::path::Path>) -> Vec<String> {
-    vec!["--vo=libmpv".into(), "--curl-enabled=no".into()]
+fn macos_extra_args(ca_file: Option<&std::path::Path>) -> Vec<String> {
+    let mut args = vec!["--vo=libmpv".to_owned(), "--curl-enabled=no".to_owned()];
+    args.extend(ca_file.map(|ca| format!("--tls-ca-file={}", ca.display())));
+    args
 }
 
 /// macOS: libmpv in-process, drawing through its render API (`vo=libmpv`).
@@ -1276,7 +1278,7 @@ async fn start_engine(
 ) -> Result<(Engine, IpcStream, bool), String> {
     let lib = mpv_library().ok_or("mpv isn't installed")?;
     let nswindow = window.ns_window().map_err(|e| e.to_string())? as usize;
-    let extra = macos_extra_args(polar_player::certs::macos_ca_file().as_deref());
+    let extra = macos_extra_args(polar_player::certs::macos_mpv_ca_file().as_deref());
     let extra: Vec<&str> = extra.iter().map(String::as_str).collect();
     let options = parse_mpv_options(&base, modern_extra, false, &extra);
     let player = tokio::task::spawn_blocking(move || apple::Player::start(&lib, nswindow, &options))

@@ -241,7 +241,7 @@ impl Drop for HeadlessMpv {
 }
 
 #[cfg(desktop)]
-fn headless_mpv_args(pipe: &str, tail: &[&str], no_curl: bool, _ca_file: Option<&std::path::Path>) -> Vec<String> {
+fn headless_mpv_args(pipe: &str, tail: &[&str], no_curl: bool, ca_file: Option<&std::path::Path>) -> Vec<String> {
     let base = [
         "--config=no",
         "--idle=yes",
@@ -272,6 +272,7 @@ fn headless_mpv_args(pipe: &str, tail: &[&str], no_curl: bool, _ca_file: Option<
     if no_curl {
         args.push("--curl-enabled=no".into());
     }
+    args.extend(ca_file.map(|ca| format!("--tls-ca-file={}", ca.display())));
     args.extend(tail.iter().copied().map(str::to_owned));
     args
 }
@@ -294,7 +295,7 @@ impl HeadlessMpv {
         let dir_guard = DirGuard(Some(dir));
 
         #[cfg(target_os = "macos")]
-        let ca_file = polar_player::certs::macos_ca_file();
+        let ca_file = polar_player::certs::macos_mpv_ca_file();
         #[cfg(not(target_os = "macos"))]
         let ca_file: Option<std::path::PathBuf> = None;
         let make_args =
