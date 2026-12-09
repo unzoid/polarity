@@ -382,6 +382,14 @@ struct TitleDetailView: View {
     }
 
     var body: some View {
+        applyPresentationLifecycleModifiers(
+            applyDataLifecycleModifiers(
+                applyModalPresentations(detailStage)
+            )
+        )
+    }
+
+    private var detailStage: some View {
         GeometryReader { geo in
             let headerHeight = computedHeaderHeight(for: geo.size)
 
@@ -434,237 +442,254 @@ struct TitleDetailView: View {
             }
         }
         .navigationBarTitleDisplayMode(.inline)
-        .fullScreenCover(item: $sourceSheet, onDismiss: {
-            sourceSheetDownloadOnly = false
-            if openSettingsAfterSourcesDismiss {
-                openSettingsAfterSourcesDismiss = false
-                model.showingSettings = true
-            }
-            Task { await refreshProgressAndPlayTarget() }
-        }) { request in
-            SourcesOverlayView(
-                request: request,
-                model: model,
-                downloadOnly: sourceSheetDownloadOnly,
-                onRequestSettings: { openSettingsAfterSourcesDismiss = true }
-            )
-            .polarPreferences(model.settings)
-            .environment(\.polarToast, polarToast)
-            .preferredColorScheme(model.settings.resolvedColorScheme)
-        }
-        .fullScreenCover(isPresented: $showingRatings, onDismiss: {
-            if let ep = pendingRatingsEpisode {
-                pendingRatingsEpisode = nil
-                openEpisode(ep)
-            }
-        }) {
-            EpisodeRatingsOverlay(
-                showName: displayedTitle,
-                grid: cachedRatingGrid,
-                deferOpenToPresenter: true,
-                onOpen: { ep in pendingRatingsEpisode = ep }
-            )
-            .polarPreferences(model.settings)
-            .environment(\.polarToast, polarToast)
-            .preferredColorScheme(model.settings.resolvedColorScheme)
-        }
-        .fullScreenCover(item: $fullTrailerSheet) { item in
-            TrailerPlayerSheet(
-                title: displayedTitle,
-                trailer: item.trailer,
-                youtubeFallbackKey: richInfo?.trailerYtId
-            )
-            .polarPreferences(model.settings)
-            .environment(\.polarToast, polarToast)
-        }
-        .sheet(isPresented: $showingPlaylistPicker) {
-            PlaylistPickerSheet(card: activeCard, model: model)
+    }
+
+    private func applyModalPresentations<Content: View>(_ content: Content) -> some View {
+        content
+            .fullScreenCover(item: $sourceSheet, onDismiss: {
+                sourceSheetDownloadOnly = false
+                if openSettingsAfterSourcesDismiss {
+                    openSettingsAfterSourcesDismiss = false
+                    model.showingSettings = true
+                }
+                Task { await refreshProgressAndPlayTarget() }
+            }) { request in
+                SourcesOverlayView(
+                    request: request,
+                    model: model,
+                    downloadOnly: sourceSheetDownloadOnly,
+                    onRequestSettings: { openSettingsAfterSourcesDismiss = true }
+                )
                 .polarPreferences(model.settings)
                 .environment(\.polarToast, polarToast)
                 .preferredColorScheme(model.settings.resolvedColorScheme)
-        }
-        .sheet(isPresented: $showingRateSheet) {
-            TitleRateSheet(
-                titleName: displayedTitle,
-                kind: activeCard.kind,
-                metaId: card.id,
-                model: model
-            ) { message, succeeded in
-                if let polarToast {
-                    polarToast.show(message, tone: succeeded ? .success : .warning)
-                } else {
-                    inlineNotice = message
+            }
+            .fullScreenCover(isPresented: $showingRatings, onDismiss: {
+                if let ep = pendingRatingsEpisode {
+                    pendingRatingsEpisode = nil
+                    openEpisode(ep)
+                }
+            }) {
+                EpisodeRatingsOverlay(
+                    showName: displayedTitle,
+                    grid: cachedRatingGrid,
+                    deferOpenToPresenter: true,
+                    onOpen: { ep in pendingRatingsEpisode = ep }
+                )
+                .polarPreferences(model.settings)
+                .environment(\.polarToast, polarToast)
+                .preferredColorScheme(model.settings.resolvedColorScheme)
+            }
+            .fullScreenCover(item: $fullTrailerSheet) { item in
+                TrailerPlayerSheet(
+                    title: displayedTitle,
+                    trailer: item.trailer,
+                    youtubeFallbackKey: richInfo?.trailerYtId
+                )
+                .polarPreferences(model.settings)
+                .environment(\.polarToast, polarToast)
+            }
+            .sheet(isPresented: $showingPlaylistPicker) {
+                PlaylistPickerSheet(card: activeCard, model: model)
+                    .polarPreferences(model.settings)
+                    .environment(\.polarToast, polarToast)
+                    .preferredColorScheme(model.settings.resolvedColorScheme)
+            }
+            .sheet(isPresented: $showingRateSheet) {
+                TitleRateSheet(
+                    titleName: displayedTitle,
+                    kind: activeCard.kind,
+                    metaId: card.id,
+                    model: model
+                ) { message, succeeded in
+                    if let polarToast {
+                        polarToast.show(message, tone: succeeded ? .success : .warning)
+                    } else {
+                        inlineNotice = message
+                    }
+                }
+                .polarPreferences(model.settings)
+                .environment(\.polarToast, polarToast)
+                .preferredColorScheme(model.settings.resolvedColorScheme)
+            }
+            .sheet(isPresented: $showingWatchParty) {
+                WatchPartySheetView(
+                    model: model,
+                    currentMedia: currentPartyMedia,
+                    currentPosition: primaryResumeAt,
+                    currentPaused: true
+                )
+                .polarPreferences(model.settings)
+                .environment(\.polarToast, polarToast)
+                .preferredColorScheme(model.settings.resolvedColorScheme)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                .presentationBackground(PolarColors.sheet)
+            }
+            .sheet(item: $selectedPersonRef) { personRef in
+                PersonDetailSheet(
+                    tmdbId: personRef.tmdbId,
+                    fallbackName: personRef.name,
+                    model: model
+                ) { tappedCard in
+                    selectedPersonRef = nil
+                    if inDrawer {
+                        drawer?.push(card: tappedCard)
+                    } else {
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .milliseconds(180))
+                            drawer?.open(card: tappedCard)
+                        }
+                    }
+                }
+                .polarPreferences(model.settings)
+                .environment(\.polarToast, polarToast)
+                .preferredColorScheme(model.settings.resolvedColorScheme)
+                .presentationBackground(PolarColors.sheet)
+            }
+            .fullScreenCover(item: $offlinePlayback, onDismiss: {
+                Task { await refreshProgressAndPlayTarget() }
+            }) { playback in
+                PlayerView(request: playback, model: model)
+                    .polarPreferences(model.settings)
+                    .environment(\.polarToast, polarToast)
+            }
+            .confirmationDialog(
+                PolarL10n.string("apple_detail.deleteOfflineDownloadConfirmTitle", defaultValue: "Delete Offline Download?"),
+                isPresented: $confirmingPrimaryDownloadDelete,
+                titleVisibility: .visible
+            ) {
+                Button(PolarL10n.string("apple_detail.deleteDownload", defaultValue: "Delete Download"), role: .destructive) {
+                    model.deleteDownload(id: primaryVideoId)
+                }
+                Button(L10n.Common.cancel, role: .cancel) {}
+            }
+    }
+
+    private func applyDataLifecycleModifiers<Content: View>(_ content: Content) -> some View {
+        content
+            .task(id: "\(card.id)|\(model.accountStatus.activeProfileId ?? "")|\(activeViewingLimit.cacheKey)") {
+                detailLoadTask?.cancel()
+                let task = Task {
+                    await loadDetails()
+                }
+                detailLoadTask = task
+                await withTaskCancellationHandler {
+                    await task.value
+                } onCancel: {
+                    task.cancel()
                 }
             }
-            .polarPreferences(model.settings)
-            .environment(\.polarToast, polarToast)
-            .preferredColorScheme(model.settings.resolvedColorScheme)
-        }
-        .sheet(isPresented: $showingWatchParty) {
-            WatchPartySheetView(
-                model: model,
-                currentMedia: currentPartyMedia,
-                currentPosition: primaryResumeAt,
-                currentPaused: true
-            )
-            .polarPreferences(model.settings)
-            .environment(\.polarToast, polarToast)
-            .preferredColorScheme(model.settings.resolvedColorScheme)
-            .presentationDetents([.medium, .large])
-            .presentationDragIndicator(.visible)
-            .presentationBackground(PolarColors.sheet)
-        }
-        .sheet(item: $selectedPersonRef) { personRef in
-            PersonDetailSheet(
-                tmdbId: personRef.tmdbId,
-                fallbackName: personRef.name,
-                model: model
-            ) { tappedCard in
-                selectedPersonRef = nil
-                if inDrawer {
-                    drawer?.push(card: tappedCard)
+            .task(id: headerArt ?? "") {
+                let extracted = await ArtTintExtractor.shared.tint(for: headerArt)
+                guard !Task.isCancelled, !isClosing, !isDisappeared else { return }
+                if motionReduced {
+                    artTint = extracted
                 } else {
-                    Task { @MainActor in
-                        try? await Task.sleep(for: .milliseconds(180))
-                        drawer?.open(card: tappedCard)
+                    withAnimation(PolarMotion.imageFade) {
+                        artTint = extracted
                     }
                 }
             }
-            .polarPreferences(model.settings)
-            .environment(\.polarToast, polarToast)
-            .preferredColorScheme(model.settings.resolvedColorScheme)
-            .presentationBackground(PolarColors.sheet)
-        }
-        .fullScreenCover(item: $offlinePlayback, onDismiss: {
-            Task { await refreshProgressAndPlayTarget() }
-        }) { playback in
-            PlayerView(request: playback, model: model)
-                .polarPreferences(model.settings)
-                .environment(\.polarToast, polarToast)
-        }
-        .confirmationDialog(
-            PolarL10n.string("apple_detail.deleteOfflineDownloadConfirmTitle", defaultValue: "Delete Offline Download?"),
-            isPresented: $confirmingPrimaryDownloadDelete,
-            titleVisibility: .visible
-        ) {
-            Button(PolarL10n.string("apple_detail.deleteDownload", defaultValue: "Delete Download"), role: .destructive) {
-                model.deleteDownload(id: primaryVideoId)
+            .task(id: "\(activeCard.id)|\(ratings?.rated ?? "")|\(model.accountStatus.activeProfileId ?? "")|\(activeViewingLimit.cacheKey)") {
+                await evaluateViewingLimit()
             }
-            Button(L10n.Common.cancel, role: .cancel) {}
-        }
-        .task(id: "\(card.id)|\(model.accountStatus.activeProfileId ?? "")|\(activeViewingLimit.cacheKey)") {
-            detailLoadTask?.cancel()
-            let task = Task {
-                await loadDetails()
+            .task(id: "\(card.id)|\(selectedSeason)|\(cachedIsContinuousAnime)|\(animeIdentity?.malId ?? 0)") {
+                await loadFlags(for: selectedSeason)
             }
-            detailLoadTask = task
-            await withTaskCancellationHandler {
-                await task.value
-            } onCancel: {
-                task.cancel()
-            }
-        }
-        .task(id: headerArt ?? "") {
-            let extracted = await ArtTintExtractor.shared.tint(for: headerArt)
-            guard !Task.isCancelled, !isClosing, !isDisappeared else { return }
-            if motionReduced {
-                artTint = extracted
-            } else {
-                withAnimation(PolarMotion.imageFade) {
-                    artTint = extracted
-                }
-            }
-        }
-        .task(id: "\(activeCard.id)|\(ratings?.rated ?? "")|\(model.accountStatus.activeProfileId ?? "")|\(activeViewingLimit.cacheKey)") {
-            await evaluateViewingLimit()
-        }
-        .task(id: "\(card.id)|\(selectedSeason)|\(cachedIsContinuousAnime)|\(animeIdentity?.malId ?? 0)") {
-            await loadFlags(for: selectedSeason)
-        }
-        .onChange(of: episodesRevision) { _, newRev in
-            guard newRev != computedEpisodesRevision else { return }
-            recomputeDerivedEpisodeCaches()
-        }
-        .onChange(of: episodeRatingsRevision) { _, _ in
-            recomputeRatingGrid()
-        }
-        .onChange(of: animeIdentity) { _, newIdentity in
-            guard title != nil, newIdentity != computedAnimeIdentity else { return }
-            recomputeContinuousChunks()
-        }
-        .onChange(of: drawer?.isClosing ?? false) { _, closing in
-            if closing {
-                beginClosingCleanup()
-            }
-        }
-        .onChange(of: model.continueWatching) { _, _ in
-            guard isTop, !isClosing, !isDisappeared else { return }
-            Task { await refreshProgressAndPlayTarget() }
-        }
-        .onChange(of: model.watchHistory) { _, _ in
-            guard isTop, !isClosing, !isDisappeared else { return }
-            Task { await refreshProgressAndPlayTarget() }
-        }
-        .onChange(of: scrollDragLive) { _, active in
-            if !active && isDraggingSheet {
-                isDraggingSheet = false
-                onDragEnded?(0, 0)
-            }
-        }
-        .onChange(of: headerDragLive) { _, active in
-            if !active && headerDragActive {
-                headerDragActive = false
-                onDragEnded?(0, 0)
-            }
-        }
-        .onAppear {
-            isDisappeared = false
-            isClosing = false
-            if title != nil && computedEpisodesRevision != episodesRevision {
+            .onChange(of: episodesRevision) { _, newRev in
+                guard newRev != computedEpisodesRevision else { return }
                 recomputeDerivedEpisodeCaches()
-            } else if title != nil && !episodeRatings.isEmpty && cachedRatingGrid.rows.isEmpty && ratingGridTask == nil {
+            }
+            .onChange(of: episodeRatingsRevision) { _, _ in
                 recomputeRatingGrid()
             }
-        }
-        .onChange(of: scenePhase) { _, phase in
-            if phase != .active {
-                isScrubbingTrailer = false
-                trailerWasPlayingBeforeScrub = false
-                backdropPlayer?.pause()
-            } else {
-                resumeBackdropTrailerIfEligible()
+            .onChange(of: animeIdentity) { _, newIdentity in
+                guard title != nil, newIdentity != computedAnimeIdentity else { return }
+                recomputeContinuousChunks()
             }
-        }
-        .onChange(of: isTop) { _, nowTop in
-            if !nowTop {
-                teardownBackdropTrailer()
-            } else {
-                resumeBackdropTrailerIfEligible()
+            .onChange(of: model.continueWatching) { _, _ in
+                guard isTop, !isClosing, !isDisappeared else { return }
+                Task { await refreshProgressAndPlayTarget() }
             }
-        }
-        .onChange(of: anyModalPresented) { _, modalOpen in
-            if modalOpen {
-                isScrubbingTrailer = false
-                trailerWasPlayingBeforeScrub = false
-                backdropPlayer?.pause()
-            } else {
-                resumeBackdropTrailerIfEligible()
+            .onChange(of: model.watchHistory) { _, _ in
+                guard isTop, !isClosing, !isDisappeared else { return }
+                Task { await refreshProgressAndPlayTarget() }
             }
+    }
+
+    private func applyPresentationLifecycleModifiers<Content: View>(_ content: Content) -> some View {
+        content
+            .onChange(of: drawer?.isClosing ?? false) { _, closing in
+                if closing {
+                    beginClosingCleanup()
+                }
+            }
+            .onChange(of: scrollDragLive) { _, active in
+                if !active && isDraggingSheet {
+                    isDraggingSheet = false
+                    onDragEnded?(0, 0)
+                }
+            }
+            .onChange(of: headerDragLive) { _, active in
+                if !active && headerDragActive {
+                    headerDragActive = false
+                    onDragEnded?(0, 0)
+                }
+            }
+            .onAppear(perform: handleViewAppear)
+            .onChange(of: scenePhase) { _, phase in
+                if phase != .active {
+                    isScrubbingTrailer = false
+                    trailerWasPlayingBeforeScrub = false
+                    backdropPlayer?.pause()
+                } else {
+                    resumeBackdropTrailerIfEligible()
+                }
+            }
+            .onChange(of: isTop) { _, nowTop in
+                if !nowTop {
+                    teardownBackdropTrailer()
+                } else {
+                    resumeBackdropTrailerIfEligible()
+                }
+            }
+            .onChange(of: anyModalPresented) { _, modalOpen in
+                if modalOpen {
+                    isScrubbingTrailer = false
+                    trailerWasPlayingBeforeScrub = false
+                    backdropPlayer?.pause()
+                } else {
+                    resumeBackdropTrailerIfEligible()
+                }
+            }
+            .onDisappear(perform: handleViewDisappear)
+    }
+
+    private func handleViewAppear() {
+        isDisappeared = false
+        isClosing = false
+        let hasTitle = title != nil
+        if hasTitle && computedEpisodesRevision != episodesRevision {
+            recomputeDerivedEpisodeCaches()
+        } else if hasTitle && !episodeRatings.isEmpty && cachedRatingGrid.rows.isEmpty && ratingGridTask == nil {
+            recomputeRatingGrid()
         }
-        .onDisappear {
-            isDisappeared = true
-            detailLoadTask?.cancel()
-            detailLoadTask = nil
-            ratingGridTask?.cancel()
-            ratingGridTask = nil
-            ratingGridGeneration &+= 1
-            trailerLoadTask?.cancel()
-            trailerLoadTask = nil
-            seasonDownloadTask?.cancel()
-            seasonDownloadTask = nil
-            batchDownloading = false
-            teardownBackdropTrailer()
-        }
+    }
+
+    private func handleViewDisappear() {
+        isDisappeared = true
+        detailLoadTask?.cancel()
+        detailLoadTask = nil
+        ratingGridTask?.cancel()
+        ratingGridTask = nil
+        ratingGridGeneration &+= 1
+        trailerLoadTask?.cancel()
+        trailerLoadTask = nil
+        seasonDownloadTask?.cancel()
+        seasonDownloadTask = nil
+        batchDownloading = false
+        teardownBackdropTrailer()
     }
 
     private struct DerivedEpisodeCaches: Sendable {
