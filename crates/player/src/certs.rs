@@ -1,10 +1,22 @@
 //! Builds a single PEM bundle from Android certificate directories, stripping expired roots
 //! whose ASN.1 DER `notAfter` can be parsed (prevents mbedTLS chain validation failures).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const ANDROID_CERT_DIRS: &[&str] = &["/apex/com.android.conscrypt/cacerts", "/system/etc/security/cacerts"];
+
+pub const MACOS_CA_FILES: &[&str] = &["/etc/ssl/cert.pem", "/private/etc/ssl/cert.pem"];
+
+pub fn macos_ca_file() -> Option<PathBuf> {
+    let env = std::env::var_os("SSL_CERT_FILE").filter(|v| !v.is_empty()).map(PathBuf::from);
+    let fallbacks: Vec<&Path> = MACOS_CA_FILES.iter().map(Path::new).collect();
+    resolve_ca_file(env.as_deref(), &fallbacks)
+}
+
+pub fn resolve_ca_file(_env_override: Option<&Path>, _fallbacks: &[&Path]) -> Option<PathBuf> {
+    None
+}
 
 pub fn pem_bundle_from_first(dirs: &[&Path]) -> std::io::Result<String> {
     let mut last_err = None;
@@ -213,6 +225,24 @@ mod tests {
         let from_apex = pem_bundle_from_first(&[&missing, &apex, &legacy]).unwrap();
         assert!(from_apex.contains(&valid) && !from_apex.contains("LEGACY"));
         assert!(pem_bundle_from_first(&[&missing, &legacy]).unwrap().contains("LEGACY"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn resolve_ca_file_prefers_existing_override_then_first_existing_fallback() {
+        let base = std::env::temp_dir().join(format!("polar-ca-file-{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        let (env_ca, first, second) = (base.join("env.pem"), base.join("first.pem"), base.join("second.pem"));
+        let missing = base.join("missing.pem");
+        for file in [&env_ca, &first, &second] {
+            std::fs::write(file, block("CA")).unwrap();
+        }
+
+        assert_eq!(resolve_ca_file(Some(&env_ca), &[&first, &second]), Some(env_ca.clone()));
+        assert_eq!(resolve_ca_file(Some(&missing), &[&missing, &first, &second]), Some(first.clone()));
+        assert_eq!(resolve_ca_file(Some(&base), &[&second]), Some(second.clone()));
+        assert_eq!(resolve_ca_file(None, &[&base, &missing]), None);
+        assert_eq!(resolve_ca_file(None, &[]), None);
         let _ = std::fs::remove_dir_all(&base);
     }
 
