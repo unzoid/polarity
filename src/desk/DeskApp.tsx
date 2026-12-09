@@ -16,6 +16,7 @@ import { ErrorBoundary } from "../components/ui/ErrorBoundary";
 import { Tip } from "../components/ui/Tooltip";
 import { animeLinks } from "../lib/anime";
 import { clearEpisodeBatchUndo } from "../lib/anime/bingePlan";
+import { useT } from "../lib/i18n";
 import { clearDismissedContinue } from "../lib/library/continuePrefs";
 import { keys, queryClient, useSettings } from "../lib/net";
 import { rootTab, useRouter, type Entry, type Route } from "../lib/router";
@@ -54,6 +55,7 @@ const NOOP_HOME_VIEW = () => {};
 export { openAppShortcuts };
 
 export function DeskApp({ Screen, Settings }: { Screen: ComponentType<{ route: Route }>; Settings: ComponentType }) {
+  const t = useT();
   const { stack, kept, current, back, backTo, tab } = useRouter();
   const { playing, player, leaving: playerLeaving } = usePlayerLayer(current);
   const { data: settings } = useSettings();
@@ -312,7 +314,7 @@ export function DeskApp({ Screen, Settings }: { Screen: ComponentType<{ route: R
           const z = 20 + i * 2;
           if (r.kind === "dialog") {
             return (
-              <ErrorBoundary key={r.key} where="title dialog" action={{ label: "Close", onClick: () => closeRun(r.key) }}>
+              <ErrorBoundary key={r.key} where="title dialog" action={{ label: t("common.close"), onClick: () => closeRun(r.key) }}>
                 <Suspense fallback={null}>
                   <TitleDialog
                     entries={r.entries}
@@ -355,6 +357,7 @@ const TabPage = memo(function TabPage({ route, active, homeView, onHomeView, Scr
 });
 
 function ScreenTab({ route, Screen, chrome }: { route: Route; Screen: ComponentType<{ route: Route }>; chrome: Chrome }) {
+  useT();
   const page = useRef<HTMLDivElement>(null);
   const none = useRef<HTMLElement>(null);
   const barRef = useRef<HTMLElement | null>(null);
@@ -413,6 +416,7 @@ const PushedPage = memo(function PushedPage({
   Screen: ComponentType<{ route: Route }>;
   chrome: Chrome;
 }) {
+  const t = useT();
   const el = useRef<HTMLElement>(null);
   const scrollRaf = useRef(0);
   const scrollEl = useRef<HTMLElement | null>(null);
@@ -487,8 +491,8 @@ const PushedPage = memo(function PushedPage({
                     {!ownHead && (
                       <header className="dk-bar dk-pagebar" data-tauri-drag-region>
                         <div className="dk-bar-lead" data-tauri-drag-region>
-                          <Tip content="Back" shortcut="Esc" side="bottom">
-                            <button type="button" className="dk-round dk-back" aria-label="Back" onClick={onBack}><IconBack size={22} stroke={2.2} /></button>
+                          <Tip content={t("nav.back")} shortcut="Esc" side="bottom">
+                            <button type="button" className="dk-round dk-back" aria-label={t("nav.back")} onClick={onBack}><IconBack size={22} stroke={2.2} /></button>
                           </Tip>
                           <h1 className="dk-bar-title">{routeTitle(r)}</h1>
                         </div>

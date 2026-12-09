@@ -2,6 +2,7 @@ import { memo, useMemo } from "react";
 import { encode } from "uqr";
 import { formatTvCode } from "../../lib/account";
 import { tvSignInLink } from "../../lib/deepLink";
+import { useT } from "../../lib/i18n";
 
 /** Light modules around the code, as the QR standard asks, so a camera finds its edges on any background. */
 export const QR_QUIET = 4;
@@ -33,6 +34,7 @@ function qrPath(modules: boolean[][]) {
  * every theme, quiet zone included; redrawn for each new code.
  */
 export const TvSignInQr = memo(function TvSignInQr({ code }: { code: string }) {
+  const t = useT();
   const link = tvSignInLink(code);
   const { size, path } = useMemo(() => {
     const modules = qrModules(link);
@@ -43,14 +45,14 @@ export const TvSignInQr = memo(function TvSignInQr({ code }: { code: string }) {
       <svg
         viewBox={`0 0 ${size} ${size}`}
         role="img"
-        aria-label={`QR code for the code ${formatTvCode(code)}`}
+        aria-label={t("account.auth.qrAria", { code: formatTvCode(code) })}
         shapeRendering="crispEdges"
         data-link={link}
       >
         <rect width={size} height={size} fill="#fff" />
         <path d={path} fill="#000" />
       </svg>
-      <figcaption className="auth-fine">On an Android phone with Polarity, you can scan this with the camera instead.</figcaption>
+      <figcaption className="auth-fine">{t("account.auth.qrCameraHint")}</figcaption>
     </figure>
   );
 });

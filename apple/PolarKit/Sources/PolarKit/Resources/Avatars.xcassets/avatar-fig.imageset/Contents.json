@@ -1,0 +1,12 @@
+{
+  "images" : [
+    {
+      "filename" : "avatar-fig.png",
+      "idiom" : "universal"
+    }
+  ],
+  "info" : {
+    "author" : "xcode",
+    "version" : 1
+  }
+}

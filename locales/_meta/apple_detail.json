@@ -1,0 +1,1743 @@
+{
+  "apple_detail.addToMyList": {
+    "desc": "Context menu action to save a title to My List",
+    "platforms": ["apple"]
+  },
+  "apple_detail.addon": {
+    "desc": "Heading or field label for a stream add-on",
+    "platforms": ["apple"]
+  },
+  "apple_detail.addonSelectedAccessibility": {
+    "desc": "VoiceOver label for the add-on filter pill when a specific add-on is selected",
+    "params": {
+      "addon": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.addonsDidntRespondTitle": {
+    "desc": "Error state title when installed stream add-ons fail to respond",
+    "platforms": ["apple"]
+  },
+  "apple_detail.airingSpanDaysHours": {
+    "desc": "Compact countdown duration in days and hours until the next airing anime episode",
+    "params": {
+      "days": "int",
+      "hours": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.airingSpanHoursMinutes": {
+    "desc": "Compact countdown duration in hours and minutes until the next airing anime episode",
+    "params": {
+      "hours": "int",
+      "minutes": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.airingSpanMinutes": {
+    "desc": "Compact countdown duration in minutes until the next airing anime episode",
+    "params": {
+      "minutes": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.allAddons": {
+    "desc": "Filter option selecting sources from all installed add-ons",
+    "platforms": ["apple"]
+  },
+  "apple_detail.allEpisodes": {
+    "desc": "Season picker label when viewing all episodes in continuous order",
+    "platforms": ["apple"]
+  },
+  "apple_detail.allEpisodesSwitchBackAccessibility": {
+    "desc": "VoiceOver label for the active All Episodes pill that switches back to season view",
+    "platforms": ["apple"]
+  },
+  "apple_detail.allSources": {
+    "desc": "Section header above the full list of available playback sources",
+    "platforms": ["apple"]
+  },
+  "apple_detail.allSourcesFilteredMessage": {
+    "desc": "Empty state body explaining all returned sources are hidden by Settings -> Sources",
+    "params": {
+      "count": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.allSourcesFilteredTitle": {
+    "desc": "Empty state heading when source settings filter out every stream",
+    "platforms": ["apple"]
+  },
+  "apple_detail.alreadyDownloadedMessage": {
+    "desc": "Status banner shown when selecting a source that is already downloaded offline",
+    "platforms": ["apple"]
+  },
+  "apple_detail.alreadyDownloadingMessage": {
+    "desc": "Status banner shown when selecting a source that is already downloading",
+    "platforms": ["apple"]
+  },
+  "apple_detail.anime4kHiddenShow": {
+    "desc": "Button showing how many 4K anime upscale sources are hidden and allowing the user to reveal them",
+    "params": {
+      "count": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.animeSeasonYear": {
+    "desc": "Anime broadcast season and year combined in the Details fact list",
+    "params": {
+      "season": "string",
+      "year": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.animeSourceLightNovel": {
+    "desc": "Anime source material label for light novels",
+    "platforms": ["apple"]
+  },
+  "apple_detail.animeSourceManga": {
+    "desc": "Anime source material label for manga",
+    "platforms": ["apple"]
+  },
+  "apple_detail.animeSourceNovel": {
+    "desc": "Anime source material label for novels",
+    "platforms": ["apple"]
+  },
+  "apple_detail.animeSourceOriginal": {
+    "desc": "Anime source material label for original works",
+    "platforms": ["apple"]
+  },
+  "apple_detail.animeSourceOther": {
+    "desc": "Anime source material label for other source types",
+    "platforms": ["apple"]
+  },
+  "apple_detail.animeSourceVideoGame": {
+    "desc": "Anime source material label for video games",
+    "platforms": ["apple"]
+  },
+  "apple_detail.animeSourceVisualNovel": {
+    "desc": "Anime source material label for visual novels",
+    "platforms": ["apple"]
+  },
+  "apple_detail.animeSourceWebNovel": {
+    "desc": "Anime source material label for web novels",
+    "platforms": ["apple"]
+  },
+  "apple_detail.askingAddons": {
+    "desc": "Loading status indicating which stream add-ons are being queried",
+    "params": {
+      "addons": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.askingAddonsAndMore": {
+    "desc": "Loading status listing the first three add-ons plus count of remaining add-ons being queried",
+    "params": {
+      "addons": "string",
+      "count": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.averageColumnHeader": {
+    "desc": "Abbreviated column/row header for season rating averages in the Episode Ratings grid",
+    "platforms": ["apple"]
+  },
+  "apple_detail.averageShort": {
+    "desc": "Short label next to an average rating pill in Episode Ratings",
+    "platforms": ["apple"]
+  },
+  "apple_detail.backToSources": {
+    "desc": "VoiceOver label for navigating back from a filter subview to the sources list",
+    "platforms": ["apple"]
+  },
+  "apple_detail.bestEpisodeCompact": {
+    "desc": "Summary pill label highlighting the highest-rated episode by season and episode code",
+    "params": {
+      "episode": "int",
+      "season": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.blurUnwatchedStills": {
+    "desc": "Spoiler control menu toggle to blur thumbnails of unwatched episodes",
+    "platforms": ["apple"]
+  },
+  "apple_detail.characterRoleBackground": {
+    "desc": "Anime character role label for background characters",
+    "platforms": ["apple"]
+  },
+  "apple_detail.characterRoleMain": {
+    "desc": "Anime character role label for main characters",
+    "platforms": ["apple"]
+  },
+  "apple_detail.characterRoleSupporting": {
+    "desc": "Anime character role label for supporting characters",
+    "platforms": ["apple"]
+  },
+  "apple_detail.charactersAndVoiceActors": {
+    "desc": "Section heading for anime characters and their voice actors",
+    "platforms": ["apple"]
+  },
+  "apple_detail.checkingStreamReadiness": {
+    "desc": "Footer status while probing whether top stream URLs are ready to play",
+    "platforms": ["apple"]
+  },
+  "apple_detail.chooseSource": {
+    "desc": "Menu action to open the source picker manually",
+    "platforms": ["apple"]
+  },
+  "apple_detail.chooseSourceEllipsis": {
+    "desc": "Episode context menu action to open the source picker manually",
+    "platforms": ["apple"]
+  },
+  "apple_detail.clearFilters": {
+    "desc": "Button to clear all active source filters",
+    "platforms": ["apple"]
+  },
+  "apple_detail.clearSearch": {
+    "desc": "Button to clear the active episode search query",
+    "platforms": ["apple"]
+  },
+  "apple_detail.clearSearchAccessibility": {
+    "desc": "VoiceOver label for the clear button inside the episode search field",
+    "platforms": ["apple"]
+  },
+  "apple_detail.clearWatchProgress": {
+    "desc": "Destructive confirmation button to clear watch progress for a season",
+    "platforms": ["apple"]
+  },
+  "apple_detail.closeEpisodeSearch": {
+    "desc": "VoiceOver label for closing the inline episode search bar",
+    "platforms": ["apple"]
+  },
+  "apple_detail.copyDetails": {
+    "desc": "Toolbar button to copy redacted source info to the clipboard",
+    "platforms": ["apple"]
+  },
+  "apple_detail.couldntLoadDetailsTitle": {
+    "desc": "Error card title when full title metadata fails to load",
+    "platforms": ["apple"]
+  },
+  "apple_detail.couldntLoadPersonTitle": {
+    "desc": "Error state title when a person's filmography fails to load",
+    "platforms": ["apple"]
+  },
+  "apple_detail.couldntPlayTrailerMessage": {
+    "desc": "Error body shown when an inline trailer video fails to play",
+    "platforms": ["apple"]
+  },
+  "apple_detail.couldntPlayTrailerTitle": {
+    "desc": "Error heading shown when an inline trailer video fails to play",
+    "platforms": ["apple"]
+  },
+  "apple_detail.couldntSubmitRating": {
+    "desc": "Toast message when submitting a rating to linked trackers fails",
+    "platforms": ["apple"]
+  },
+  "apple_detail.creditCast": {
+    "desc": "Compact credits line listing cast members",
+    "params": {
+      "names": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.creditRoleLabel": {
+    "desc": "Role prefix label with trailing colon before clickable crew names",
+    "params": {
+      "role": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.creditRoleValue": {
+    "desc": "Credits line pairing a crew role label with names",
+    "params": {
+      "names": "string",
+      "role": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.creditStudio": {
+    "desc": "Compact credits line listing production studios",
+    "params": {
+      "studios": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.creditWriters": {
+    "desc": "Compact credits line listing writers",
+    "params": {
+      "writers": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.deleteDownload": {
+    "desc": "Destructive action to delete a downloaded offline file",
+    "platforms": ["apple"]
+  },
+  "apple_detail.deleteOfflineDownloadConfirmTitle": {
+    "desc": "Confirmation dialog heading before deleting a title's offline download",
+    "platforms": ["apple"]
+  },
+  "apple_detail.deleteOfflineEpisodeConfirmTitle": {
+    "desc": "Confirmation dialog heading before deleting a downloaded offline episode",
+    "platforms": ["apple"]
+  },
+  "apple_detail.departmentActing": {
+    "desc": "Person filmography department filter and section heading for acting credits",
+    "platforms": ["apple"]
+  },
+  "apple_detail.departmentDirecting": {
+    "desc": "Person filmography department filter and section heading for directing credits",
+    "platforms": ["apple"]
+  },
+  "apple_detail.departmentProduction": {
+    "desc": "Person known-for department label for production",
+    "platforms": ["apple"]
+  },
+  "apple_detail.departmentWriting": {
+    "desc": "Person filmography department filter and section heading for writing credits",
+    "platforms": ["apple"]
+  },
+  "apple_detail.download": {
+    "desc": "Primary download button label for a title",
+    "platforms": ["apple"]
+  },
+  "apple_detail.downloadEpisode": {
+    "desc": "Episode context menu action to download an episode",
+    "platforms": ["apple"]
+  },
+  "apple_detail.downloadEpisodeNumberAccessibility": {
+    "desc": "VoiceOver label for an episode row download button",
+    "params": {
+      "episode": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.downloadFailedRetry": {
+    "desc": "Primary download button state when a download failed and can be retried",
+    "platforms": ["apple"]
+  },
+  "apple_detail.downloadPausedMessage": {
+    "desc": "Status banner shown when tapping a source whose download is paused",
+    "platforms": ["apple"]
+  },
+  "apple_detail.downloadPausedOptionsAccessibility": {
+    "desc": "VoiceOver label for source row menu when download is paused",
+    "platforms": ["apple"]
+  },
+  "apple_detail.downloadSource": {
+    "desc": "Header title or action label for downloading a specific media source",
+    "platforms": ["apple"]
+  },
+  "apple_detail.downloadTarget": {
+    "desc": "Button label to download a specific episode code or season label",
+    "params": {
+      "target": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.downloadThisSource": {
+    "desc": "Context menu action to download the selected source",
+    "platforms": ["apple"]
+  },
+  "apple_detail.downloaded": {
+    "desc": "Status label indicating a title or source is downloaded offline",
+    "platforms": ["apple"]
+  },
+  "apple_detail.downloadedManageAccessibility": {
+    "desc": "VoiceOver label for an episode download button when offline copy exists",
+    "platforms": ["apple"]
+  },
+  "apple_detail.downloadedOptionsAccessibility": {
+    "desc": "VoiceOver label for source row menu when the source is already downloaded",
+    "platforms": ["apple"]
+  },
+  "apple_detail.downloadingOptionsAccessibility": {
+    "desc": "VoiceOver label for source row menu while downloading",
+    "platforms": ["apple"]
+  },
+  "apple_detail.downloadingPercent": {
+    "desc": "Primary download button label showing active download percentage",
+    "params": {
+      "percent": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.ellipsisMore": {
+    "desc": "Inline toggle button to expand a truncated synopsis or biography",
+    "platforms": ["apple"]
+  },
+  "apple_detail.episode": {
+    "desc": "Singular Episode section label or sort mode label",
+    "platforms": ["apple"]
+  },
+  "apple_detail.episodeCodeTitleAccessibility": {
+    "desc": "VoiceOver label for an unreleased episode card with code and title",
+    "params": {
+      "code": "string",
+      "title": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.episodeCountLower": {
+    "desc": "Pluralized lowercase episode count shown above the episode number grid",
+    "params": {
+      "count": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.episodeCountShort": {
+    "desc": "Compact pluralized episode count shown on a person's series credit card",
+    "params": {
+      "count": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.episodeInSpan": {
+    "desc": "Airing anime countdown line showing next episode number and time remaining",
+    "params": {
+      "episode": "int",
+      "span": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.episodeOptionsAccessibility": {
+    "desc": "VoiceOver label for the episode options overflow menu button",
+    "platforms": ["apple"]
+  },
+  "apple_detail.episodeOrder": {
+    "desc": "Submenu label for switching episode ordering (Aired, Continuous, TMDB orders)",
+    "platforms": ["apple"]
+  },
+  "apple_detail.episodeRatingCellAccessibility": {
+    "desc": "VoiceOver label for a cell in Episode Ratings with season, episode, title, and rating status",
+    "params": {
+      "episode": "int",
+      "rating": "string",
+      "season": "int",
+      "title": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.episodeRatingCellVotesAccessibility": {
+    "desc": "VoiceOver label for a row in Episode Ratings list including vote count",
+    "params": {
+      "episode": "int",
+      "rating": "string",
+      "season": "int",
+      "title": "string",
+      "votes": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.episodeRatings": {
+    "desc": "Title and menu action for the Episode Ratings overlay",
+    "platforms": ["apple"]
+  },
+  "apple_detail.episodesRange": {
+    "desc": "Range label for a 100-episode chunk in long-running series",
+    "params": {
+      "end": "int",
+      "start": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.extraKindBehindTheScenes": {
+    "desc": "Extra video category badge for Behind the Scenes clips",
+    "platforms": ["apple"]
+  },
+  "apple_detail.extraKindBloopers": {
+    "desc": "Extra video category badge for Bloopers clips",
+    "platforms": ["apple"]
+  },
+  "apple_detail.extraKindClip": {
+    "desc": "Extra video category badge for short Clips",
+    "platforms": ["apple"]
+  },
+  "apple_detail.extraKindFeaturette": {
+    "desc": "Extra video category badge for Featurettes",
+    "platforms": ["apple"]
+  },
+  "apple_detail.extraKindTeaser": {
+    "desc": "Extra video category badge for Teasers",
+    "platforms": ["apple"]
+  },
+  "apple_detail.fillerCountLabel": {
+    "desc": "Episode number grid legend item showing filler episode count",
+    "params": {
+      "count": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.filterAll": {
+    "desc": "Filter chip option showing all items without narrowing",
+    "platforms": ["apple"]
+  },
+  "apple_detail.filterAny": {
+    "desc": "Filter chip option matching any value for a facet",
+    "platforms": ["apple"]
+  },
+  "apple_detail.filters": {
+    "desc": "Button, heading, or submenu label for Filters",
+    "platforms": ["apple"]
+  },
+  "apple_detail.filtersActiveAccessibility": {
+    "desc": "VoiceOver label for the Filters button when one or more filters are active",
+    "params": {
+      "count": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.formatMusic": {
+    "desc": "Anime format label for music videos",
+    "platforms": ["apple"]
+  },
+  "apple_detail.formatSpecial": {
+    "desc": "Anime format label for special releases",
+    "platforms": ["apple"]
+  },
+  "apple_detail.formatTvShort": {
+    "desc": "Anime format label for short TV series",
+    "platforms": ["apple"]
+  },
+  "apple_detail.groupedByAddon": {
+    "desc": "Active filter chip label indicating sources are grouped by add-on",
+    "platforms": ["apple"]
+  },
+  "apple_detail.hideFiller": {
+    "desc": "Episode filter toggle to hide filler episodes",
+    "platforms": ["apple"]
+  },
+  "apple_detail.hideRecaps": {
+    "desc": "Episode filter toggle to hide recap episodes",
+    "platforms": ["apple"]
+  },
+  "apple_detail.hideUnwatchedDescriptions": {
+    "desc": "Spoiler control menu toggle to hide descriptions of unwatched episodes",
+    "platforms": ["apple"]
+  },
+  "apple_detail.hideWatchedCount": {
+    "desc": "Episode filter toggle to hide watched episodes with count in parentheses",
+    "params": {
+      "count": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.imdbScoreAccessibility": {
+    "desc": "VoiceOver label reading an IMDb score",
+    "params": {
+      "score": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.jumpToHighestRatedAccessibility": {
+    "desc": "VoiceOver label for the Best Episode summary button in Episode Ratings",
+    "params": {
+      "episode": "int",
+      "score": "string",
+      "season": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.layout": {
+    "desc": "Submenu label for switching episode list layout style",
+    "platforms": ["apple"]
+  },
+  "apple_detail.layoutGrid": {
+    "desc": "Layout choice label for compact Grid view",
+    "platforms": ["apple"]
+  },
+  "apple_detail.layoutList": {
+    "desc": "Layout choice label for vertical List view",
+    "platforms": ["apple"]
+  },
+  "apple_detail.layoutRow": {
+    "desc": "Layout choice label for horizontal Row view",
+    "platforms": ["apple"]
+  },
+  "apple_detail.less": {
+    "desc": "Inline toggle button to collapse an expanded synopsis or biography",
+    "platforms": ["apple"]
+  },
+  "apple_detail.lessThanMinuteLeft": {
+    "desc": "Remaining playback time indicator when less than one minute remains",
+    "platforms": ["apple"]
+  },
+  "apple_detail.linkTrackersToRateMessage": {
+    "desc": "Helper text in the Rate Title sheet when no external trackers are linked",
+    "platforms": ["apple"]
+  },
+  "apple_detail.manageAddons": {
+    "desc": "Button opening Settings to manage installed stream add-ons",
+    "platforms": ["apple"]
+  },
+  "apple_detail.markEpisodesWatchedAction": {
+    "desc": "Confirmation dialog action button to mark multiple episodes as watched",
+    "params": {
+      "count": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.markSeasonUnwatchedAction": {
+    "desc": "Menu action to mark a season or episode range as unwatched",
+    "params": {
+      "season": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.markSeasonUnwatchedConfirmTitle": {
+    "desc": "Confirmation dialog title asking to mark a season or range as unwatched",
+    "params": {
+      "season": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.markSeasonWatchedAction": {
+    "desc": "Menu action to mark a season or episode range as watched",
+    "params": {
+      "season": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.markSeasonWatchedConfirmTitle": {
+    "desc": "Confirmation dialog title asking to mark a season or range as watched",
+    "params": {
+      "season": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.markUpToEpisodeWatched": {
+    "desc": "Episode context menu action marking all prior episodes up to the selected episode as watched",
+    "params": {
+      "episode": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.markedCodeUnwatched": {
+    "desc": "Undo toast message after marking a specific episode code as unwatched",
+    "params": {
+      "code": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.markedCodeWatched": {
+    "desc": "Undo toast message after marking a specific episode code as watched",
+    "params": {
+      "code": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.markedEpisodesUnwatched": {
+    "desc": "Undo toast message after marking one or more episodes as unwatched",
+    "params": {
+      "count": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.markedEpisodesWatched": {
+    "desc": "Undo toast message after marking one or more episodes as watched",
+    "params": {
+      "count": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.markedUnwatched": {
+    "desc": "Undo toast message after marking a movie as unwatched",
+    "platforms": ["apple"]
+  },
+  "apple_detail.markedWatched": {
+    "desc": "Undo toast message after marking a movie as watched",
+    "platforms": ["apple"]
+  },
+  "apple_detail.matchingCountCompact": {
+    "desc": "Compact landscape header subtitle showing how many sources match active filters",
+    "params": {
+      "count": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.matchingSourcesCount": {
+    "desc": "Portrait filters header subtitle showing how many sources match active filters",
+    "params": {
+      "count": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.metaAniListScore": {
+    "desc": "Anime details fact row label for AniList average score",
+    "platforms": ["apple"]
+  },
+  "apple_detail.metaEpisodeLength": {
+    "desc": "Anime details fact row label for average episode duration",
+    "platforms": ["apple"]
+  },
+  "apple_detail.metaFavourites": {
+    "desc": "Anime details fact row label for AniList favourites count",
+    "platforms": ["apple"]
+  },
+  "apple_detail.metaFirstAired": {
+    "desc": "Metadata fact label for a series' first air date",
+    "platforms": ["apple"]
+  },
+  "apple_detail.metaFormat": {
+    "desc": "Anime details fact row label for release format",
+    "platforms": ["apple"]
+  },
+  "apple_detail.metaLanguage": {
+    "desc": "Metadata fact label for original language",
+    "platforms": ["apple"]
+  },
+  "apple_detail.metaOriginalTitle": {
+    "desc": "Metadata fact label for original title",
+    "platforms": ["apple"]
+  },
+  "apple_detail.metaReleased": {
+    "desc": "Metadata fact label or status for release date / released state",
+    "platforms": ["apple"]
+  },
+  "apple_detail.metaSeason": {
+    "desc": "Anime details fact row label for broadcast season",
+    "platforms": ["apple"]
+  },
+  "apple_detail.metaStatus": {
+    "desc": "Metadata fact label for release or airing status",
+    "platforms": ["apple"]
+  },
+  "apple_detail.metaWriters": {
+    "desc": "Metadata fact label for screenwriters",
+    "platforms": ["apple"]
+  },
+  "apple_detail.metaYear": {
+    "desc": "Anime details fact row label for release year",
+    "platforms": ["apple"]
+  },
+  "apple_detail.minutesLeft": {
+    "desc": "Compact remaining minutes indicator on resume bars and episode stills",
+    "params": {
+      "minutes": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.more": {
+    "desc": "Short label under the overflow action menu icon on Title Detail",
+    "platforms": ["apple"]
+  },
+  "apple_detail.moreActionsAccessibility": {
+    "desc": "VoiceOver label for the More overflow menu button on Title Detail",
+    "platforms": ["apple"]
+  },
+  "apple_detail.moreActionsWatchPartyActiveAccessibility": {
+    "desc": "VoiceOver label for the More overflow menu button when a Watch Party is active",
+    "platforms": ["apple"]
+  },
+  "apple_detail.moreHiddenBySourceSettings": {
+    "desc": "Footer note showing how many additional sources are hidden by source settings",
+    "params": {
+      "count": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.moreSources": {
+    "desc": "Section header for remaining sources below the Best Match row",
+    "platforms": ["apple"]
+  },
+  "apple_detail.muteTrailerAccessibility": {
+    "desc": "VoiceOver label for muting the inline backdrop trailer preview",
+    "platforms": ["apple"]
+  },
+  "apple_detail.myList": {
+    "desc": "Action bar button label to add or remove a title from the user's list",
+    "platforms": ["apple"]
+  },
+  "apple_detail.nextCode": {
+    "desc": "Primary CTA button label to play the next episode by display code",
+    "params": {
+      "code": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.nextEpisodeNumber": {
+    "desc": "Primary CTA button label to play the next episode in continuous numbering",
+    "params": {
+      "episode": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.noDetailsKnownYet": {
+    "desc": "Empty state copy in the anime Details tab when no metadata is available",
+    "platforms": ["apple"]
+  },
+  "apple_detail.noDownloadableRemainingSources": {
+    "desc": "Notice shown when a season batch download finds no downloadable streams",
+    "platforms": ["apple"]
+  },
+  "apple_detail.noEpisodesMatchFilters": {
+    "desc": "Empty state copy when active episode filters hide every episode in the season",
+    "platforms": ["apple"]
+  },
+  "apple_detail.noEpisodesMatchQuery": {
+    "desc": "Empty state copy when episode search returns no matches for the query",
+    "params": {
+      "query": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.noEpisodesYet": {
+    "desc": "Empty state copy when a season has no playable episodes yet",
+    "platforms": ["apple"]
+  },
+  "apple_detail.noMatchingCreditsMessage": {
+    "desc": "Empty state body in Person Detail when filters exclude all credits",
+    "platforms": ["apple"]
+  },
+  "apple_detail.noMatchingCreditsTitle": {
+    "desc": "Empty state heading in Person Detail when filters exclude all credits",
+    "platforms": ["apple"]
+  },
+  "apple_detail.noMatchingSourcesMessage": {
+    "desc": "Empty state body when active source filters exclude all available sources",
+    "params": {
+      "count": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.noMatchingSourcesTitle": {
+    "desc": "Empty state heading when active source filters exclude all available sources",
+    "platforms": ["apple"]
+  },
+  "apple_detail.noOtherCollectionTitlesMessage": {
+    "desc": "Empty state body in the Collection tab when no other collection titles are available",
+    "platforms": ["apple"]
+  },
+  "apple_detail.noOtherCollectionTitlesTitle": {
+    "desc": "Empty state heading in the Collection tab when no other collection titles are available",
+    "platforms": ["apple"]
+  },
+  "apple_detail.noRatedEpisodesChart": {
+    "desc": "Empty state message in the Episode Ratings timeline chart",
+    "platforms": ["apple"]
+  },
+  "apple_detail.noRating": {
+    "desc": "Label indicating a released episode has no IMDb rating",
+    "platforms": ["apple"]
+  },
+  "apple_detail.noRatingLower": {
+    "desc": "Lowercase spoken phrase for VoiceOver when a released episode has no rating",
+    "platforms": ["apple"]
+  },
+  "apple_detail.noResponseFromAddons": {
+    "desc": "Error message naming add-ons that failed to respond with trailing period",
+    "params": {
+      "addons": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.noResponseFromAddonsCompact": {
+    "desc": "Compact footer warning naming add-ons that failed to respond",
+    "params": {
+      "addons": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.noSeasonAverageAccessibility": {
+    "desc": "VoiceOver label when a season has no average rating",
+    "platforms": ["apple"]
+  },
+  "apple_detail.noSourcesFoundMessage": {
+    "desc": "Empty state body when stream add-ons return zero streams",
+    "platforms": ["apple"]
+  },
+  "apple_detail.noSourcesFoundTitle": {
+    "desc": "Empty state heading when stream add-ons return zero streams",
+    "platforms": ["apple"]
+  },
+  "apple_detail.noSourcesMatchEveryFilter": {
+    "desc": "Notice above fallback sources when no source matches every soft filter",
+    "platforms": ["apple"]
+  },
+  "apple_detail.noStreamAddonsMessage": {
+    "desc": "Empty state body explaining Polarity is a media player and how to connect stream add-ons",
+    "platforms": ["apple"]
+  },
+  "apple_detail.noStreamAddonsTitle": {
+    "desc": "Empty state heading when no stream add-ons are installed",
+    "platforms": ["apple"]
+  },
+  "apple_detail.notOutYet": {
+    "desc": "Label indicating an episode has not been released yet",
+    "platforms": ["apple"]
+  },
+  "apple_detail.notOutYetLower": {
+    "desc": "Lowercase spoken phrase for VoiceOver when an episode has not been released yet",
+    "platforms": ["apple"]
+  },
+  "apple_detail.notYetReleased": {
+    "desc": "Metadata line for an unreleased episode without a known air date",
+    "platforms": ["apple"]
+  },
+  "apple_detail.nothingSimilarMessage": {
+    "desc": "Empty state body in More Like This when no recommendations are available",
+    "platforms": ["apple"]
+  },
+  "apple_detail.nothingSimilarTitle": {
+    "desc": "Empty state heading in More Like This when no recommendations are available",
+    "platforms": ["apple"]
+  },
+  "apple_detail.openOnYouTube": {
+    "desc": "Fallback button to open a trailer on YouTube when inline playback fails",
+    "platforms": ["apple"]
+  },
+  "apple_detail.openTitle": {
+    "desc": "Context menu action to open a related title",
+    "platforms": ["apple"]
+  },
+  "apple_detail.opensProviderHint": {
+    "desc": "VoiceOver hint indicating tapping a rating opens the provider's web page",
+    "params": {
+      "provider": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.orderAired": {
+    "desc": "Episode ordering option for standard broadcast aired order",
+    "platforms": ["apple"]
+  },
+  "apple_detail.orderContinuousDefault": {
+    "desc": "Episode ordering option for continuous 100-episode anime chunks (default)",
+    "platforms": ["apple"]
+  },
+  "apple_detail.orderContinuousNumbering": {
+    "desc": "Episode ordering option for flat continuous numbering across seasons",
+    "platforms": ["apple"]
+  },
+  "apple_detail.orderImdbSeasonsAired": {
+    "desc": "Episode ordering option grouping a continuous anime into IMDb aired seasons",
+    "platforms": ["apple"]
+  },
+  "apple_detail.otherEpisodes": {
+    "desc": "Section header for sources that appear to belong to another episode",
+    "platforms": ["apple"]
+  },
+  "apple_detail.otherSources": {
+    "desc": "Section header for non-matching fallback sources when soft filtering is enabled",
+    "platforms": ["apple"]
+  },
+  "apple_detail.pauseDownload": {
+    "desc": "Context menu action to pause an active download",
+    "platforms": ["apple"]
+  },
+  "apple_detail.pauseDownloadPercentAccessibility": {
+    "desc": "VoiceOver label for pausing an episode download showing percent complete",
+    "params": {
+      "percent": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.personAsCharacterAccessibility": {
+    "desc": "VoiceOver label pairing an actor's name with their character role",
+    "params": {
+      "character": "string",
+      "name": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.personBorn": {
+    "desc": "Birth date line in Person Detail when the person is living",
+    "params": {
+      "date": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.personDied": {
+    "desc": "Death date line in Person Detail when birth date is unavailable",
+    "params": {
+      "date": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.playAgain": {
+    "desc": "Primary CTA button label to rewatch a completed movie",
+    "platforms": ["apple"]
+  },
+  "apple_detail.playCode": {
+    "desc": "Primary CTA button label to play a specific episode code",
+    "params": {
+      "code": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.playEpisodeCodeTitleAccessibility": {
+    "desc": "VoiceOver label to play an episode card with its code and title",
+    "params": {
+      "code": "string",
+      "title": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.playEpisodeNumber": {
+    "desc": "Button or menu label to play an episode by number",
+    "params": {
+      "episode": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.playOffline": {
+    "desc": "Button or menu label to play a downloaded offline copy",
+    "platforms": ["apple"]
+  },
+  "apple_detail.playSeasonEpisode": {
+    "desc": "Context menu action in Episode Ratings to play a season and episode",
+    "params": {
+      "episode": "int",
+      "season": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.playStream": {
+    "desc": "Context menu action to stream a source online instead of playing offline",
+    "platforms": ["apple"]
+  },
+  "apple_detail.playThisSource": {
+    "desc": "Context menu action to play the selected source",
+    "platforms": ["apple"]
+  },
+  "apple_detail.playTitleAccessibility": {
+    "desc": "VoiceOver label to play a titled episode row",
+    "params": {
+      "title": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.playlist": {
+    "desc": "Action bar button label to add a title to a playlist",
+    "platforms": ["apple"]
+  },
+  "apple_detail.queuedEpisodesForDownload": {
+    "desc": "Toast confirmation after queueing episodes from a season for offline download",
+    "params": {
+      "count": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.rate": {
+    "desc": "Action bar button label to rate a title",
+    "platforms": ["apple"]
+  },
+  "apple_detail.rateTitle": {
+    "desc": "Navigation title of the 1-10 title rating sheet",
+    "platforms": ["apple"]
+  },
+  "apple_detail.ratedAccessibility": {
+    "desc": "VoiceOver label for an age certification chip (e.g. PG-13)",
+    "params": {
+      "rating": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.ratedAcrossTrackers": {
+    "desc": "Toast confirmation after submitting a score out of 10 to linked trackers",
+    "params": {
+      "count": "int",
+      "score": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.ratedOutOfTen": {
+    "desc": "VoiceOver phrase describing an episode's rating out of 10",
+    "params": {
+      "score": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.ratingRottenTomatoesAudience": {
+    "desc": "VoiceOver name for the Rotten Tomatoes audience score",
+    "platforms": ["apple"]
+  },
+  "apple_detail.ratingRottenTomatoesFresh": {
+    "desc": "VoiceOver name for a Fresh Rotten Tomatoes critic score",
+    "platforms": ["apple"]
+  },
+  "apple_detail.ratingRottenTomatoesRotten": {
+    "desc": "VoiceOver name for a Rotten Rotten Tomatoes critic score",
+    "platforms": ["apple"]
+  },
+  "apple_detail.ratingTierBad": {
+    "desc": "Episode rating scale legend tier for scores under 5",
+    "platforms": ["apple"]
+  },
+  "apple_detail.ratingTierExcellent": {
+    "desc": "Episode rating scale legend tier for scores 9.0 to 9.7",
+    "platforms": ["apple"]
+  },
+  "apple_detail.ratingTierGood": {
+    "desc": "Episode rating scale legend tier for scores 7.0 to 8.0",
+    "platforms": ["apple"]
+  },
+  "apple_detail.ratingTierGreat": {
+    "desc": "Episode rating scale legend tier for scores 8.0 to 9.0",
+    "platforms": ["apple"]
+  },
+  "apple_detail.ratingTierMasterpiece": {
+    "desc": "Episode rating scale legend tier for scores 9.7 and above",
+    "platforms": ["apple"]
+  },
+  "apple_detail.ratingTierMixed": {
+    "desc": "Episode rating scale legend tier for scores 6.0 to 7.0",
+    "platforms": ["apple"]
+  },
+  "apple_detail.ratingTierPoor": {
+    "desc": "Episode rating scale legend tier for scores 5.0 to 6.0",
+    "platforms": ["apple"]
+  },
+  "apple_detail.ratingUnder5": {
+    "desc": "Episode rating scale legend range label for scores below 5",
+    "platforms": ["apple"]
+  },
+  "apple_detail.ratingsChartPicker": {
+    "desc": "Accessibility label for the Episode Ratings view mode segmented picker",
+    "platforms": ["apple"]
+  },
+  "apple_detail.ratingsViewTimeline": {
+    "desc": "Segmented control label for the Episode Ratings timeline chart view",
+    "platforms": ["apple"]
+  },
+  "apple_detail.ratingsViewWrapped": {
+    "desc": "Segmented control label for the Episode Ratings wrapped tiles view",
+    "platforms": ["apple"]
+  },
+  "apple_detail.readinessMayBuffer": {
+    "desc": "Short source status indicating slow stream response that may buffer",
+    "platforms": ["apple"]
+  },
+  "apple_detail.readinessReadyInstant": {
+    "desc": "Source Info value indicating the stream responded ready for instant start",
+    "platforms": ["apple"]
+  },
+  "apple_detail.readinessSlowResponse": {
+    "desc": "Source Info value indicating the stream responded slowly and may buffer",
+    "platforms": ["apple"]
+  },
+  "apple_detail.readinessUnchecked": {
+    "desc": "Source Info value indicating stream readiness has not been probed",
+    "platforms": ["apple"]
+  },
+  "apple_detail.recapCountLabel": {
+    "desc": "Episode number grid legend item showing recap episode count",
+    "params": {
+      "count": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.refreshSources": {
+    "desc": "VoiceOver label for the Refresh sources toolbar button",
+    "platforms": ["apple"]
+  },
+  "apple_detail.refreshingSources": {
+    "desc": "Footer progress text while refreshing playback sources",
+    "platforms": ["apple"]
+  },
+  "apple_detail.removeDownload": {
+    "desc": "Episode context menu destructive action to remove a download",
+    "platforms": ["apple"]
+  },
+  "apple_detail.removeFilterAccessibility": {
+    "desc": "VoiceOver label for dismissing an active source filter chip",
+    "params": {
+      "filter": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.removeFromMyList": {
+    "desc": "Context menu action to remove a title from My List",
+    "platforms": ["apple"]
+  },
+  "apple_detail.replayTrailerAccessibility": {
+    "desc": "VoiceOver label for replaying the inline backdrop trailer",
+    "platforms": ["apple"]
+  },
+  "apple_detail.resetEpisodeFilters": {
+    "desc": "Button to clear active episode filters when no episodes match",
+    "platforms": ["apple"]
+  },
+  "apple_detail.resumeCode": {
+    "desc": "Primary CTA button label to resume a specific episode code",
+    "params": {
+      "code": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.resumeDownload": {
+    "desc": "Context menu action to resume a paused download",
+    "platforms": ["apple"]
+  },
+  "apple_detail.resumeDownloadAccessibility": {
+    "desc": "VoiceOver label for resuming a paused episode download",
+    "platforms": ["apple"]
+  },
+  "apple_detail.resumeDownloadPercent": {
+    "desc": "Primary download button label for a paused download showing percentage",
+    "params": {
+      "percent": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.resumeEpisodeNumber": {
+    "desc": "Button or menu label to resume an episode by number",
+    "params": {
+      "episode": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.retryFailedDownloadAccessibility": {
+    "desc": "VoiceOver label for retrying a failed episode download",
+    "platforms": ["apple"]
+  },
+  "apple_detail.roleCreator": {
+    "desc": "Singular credits label for a series creator",
+    "platforms": ["apple"]
+  },
+  "apple_detail.roleCreators": {
+    "desc": "Plural credits label for multiple series creators",
+    "platforms": ["apple"]
+  },
+  "apple_detail.roleDirector": {
+    "desc": "Singular credits label for a film director",
+    "platforms": ["apple"]
+  },
+  "apple_detail.roleDirectors": {
+    "desc": "Plural credits label for multiple film directors",
+    "platforms": ["apple"]
+  },
+  "apple_detail.scoreOutOfTenAccessibility": {
+    "desc": "VoiceOver label for each star button in the 1-10 rating sheet",
+    "params": {
+      "score": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.scoreOutOfTenDisplay": {
+    "desc": "Large numeric readout showing the chosen score out of 10",
+    "params": {
+      "score": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.searchEpisodes": {
+    "desc": "Placeholder and VoiceOver label for inline episode search",
+    "platforms": ["apple"]
+  },
+  "apple_detail.seasonAverageAccessibility": {
+    "desc": "VoiceOver label reading a season's average rating out of 10",
+    "params": {
+      "score": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.seasonAverageTimelineLabel": {
+    "desc": "Selected point readout in the Episode Ratings timeline when viewing by seasons",
+    "params": {
+      "score": "string",
+      "season": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.seasonFall": {
+    "desc": "Anime broadcast season name for Fall",
+    "platforms": ["apple"]
+  },
+  "apple_detail.seasonSpring": {
+    "desc": "Anime broadcast season name for Spring",
+    "platforms": ["apple"]
+  },
+  "apple_detail.seasonSummer": {
+    "desc": "Anime broadcast season name for Summer",
+    "platforms": ["apple"]
+  },
+  "apple_detail.seasonWinter": {
+    "desc": "Anime broadcast season name for Winter",
+    "platforms": ["apple"]
+  },
+  "apple_detail.seasonsAsColumns": {
+    "desc": "VoiceOver label for displaying seasons as vertical columns in the ratings grid",
+    "platforms": ["apple"]
+  },
+  "apple_detail.seasonsAsRows": {
+    "desc": "VoiceOver label for displaying seasons as horizontal rows in the ratings grid",
+    "platforms": ["apple"]
+  },
+  "apple_detail.seasonsTab": {
+    "desc": "Segmented picker label for viewing season averages in the ratings timeline",
+    "platforms": ["apple"]
+  },
+  "apple_detail.sectionCountHeader": {
+    "desc": "Filmography section heading with localized item count in parentheses",
+    "params": {
+      "count": "string",
+      "heading": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.selectSeasonAccessibility": {
+    "desc": "VoiceOver label for the season selector menu in Episode Ratings list",
+    "params": {
+      "season": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.share": {
+    "desc": "Menu action to share a title via the system share sheet",
+    "platforms": ["apple"]
+  },
+  "apple_detail.showAll": {
+    "desc": "Button to clear filters and show all credits in Person Detail",
+    "platforms": ["apple"]
+  },
+  "apple_detail.showAllCount": {
+    "desc": "Button expanding folded filter chips to show all options",
+    "params": {
+      "count": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.showAllLowerParensCount": {
+    "desc": "Button expanding anime tags list with total count in parentheses",
+    "params": {
+      "count": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.showAllParensCount": {
+    "desc": "Button expanding a person's filmography section with total count in parentheses",
+    "params": {
+      "count": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.showAverageAccessibility": {
+    "desc": "VoiceOver label reading the show's overall average rating out of 10",
+    "params": {
+      "score": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.showFewer": {
+    "desc": "Button collapsing an expanded filmography section",
+    "platforms": ["apple"]
+  },
+  "apple_detail.showFewerLower": {
+    "desc": "Button collapsing an expanded anime tags list",
+    "platforms": ["apple"]
+  },
+  "apple_detail.showFullCast": {
+    "desc": "Button expanding the text cast list on Title Detail",
+    "platforms": ["apple"]
+  },
+  "apple_detail.soon": {
+    "desc": "Fallback pill label on an unreleased episode still without a release date",
+    "platforms": ["apple"]
+  },
+  "apple_detail.sort": {
+    "desc": "Section heading or submenu label for sorting",
+    "platforms": ["apple"]
+  },
+  "apple_detail.sortEpisodesAccessibility": {
+    "desc": "VoiceOver label for the episode sort menu in Episode Ratings list",
+    "params": {
+      "mode": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.sortHighest": {
+    "desc": "Sort option ordering rated episodes from highest to lowest rating",
+    "platforms": ["apple"]
+  },
+  "apple_detail.sortLowest": {
+    "desc": "Sort option ordering rated episodes from lowest to highest rating",
+    "platforms": ["apple"]
+  },
+  "apple_detail.sortNewestFirst": {
+    "desc": "Episode sort option showing newest episodes first",
+    "platforms": ["apple"]
+  },
+  "apple_detail.sortOldestFirst": {
+    "desc": "Episode sort option showing oldest episodes first",
+    "platforms": ["apple"]
+  },
+  "apple_detail.sourceAnySize": {
+    "desc": "Filter chip option matching any file size",
+    "platforms": ["apple"]
+  },
+  "apple_detail.sourceFeatures": {
+    "desc": "Filter section heading for technical features (HDR, Atmos, Remux, etc.)",
+    "platforms": ["apple"]
+  },
+  "apple_detail.sourceGrouping": {
+    "desc": "Filter section heading for choosing flat vs add-on grouped source lists",
+    "platforms": ["apple"]
+  },
+  "apple_detail.sourceGroupingByAddon": {
+    "desc": "Grouping option separating sources by add-on",
+    "platforms": ["apple"]
+  },
+  "apple_detail.sourceGroupingCombined": {
+    "desc": "Grouping option showing all sources in one combined list",
+    "platforms": ["apple"]
+  },
+  "apple_detail.sourceInfo": {
+    "desc": "Sheet title and menu action for inspecting redacted source metadata",
+    "platforms": ["apple"]
+  },
+  "apple_detail.sourceInfoAnotherEpisode": {
+    "desc": "Source Info field label noting the file appears to name another episode",
+    "platforms": ["apple"]
+  },
+  "apple_detail.sourceInfoAnotherEpisodeValue": {
+    "desc": "Source Info value explaining other-episode files are listed last",
+    "platforms": ["apple"]
+  },
+  "apple_detail.sourceInfoAudioLanguages": {
+    "desc": "Source Info field label for parsed audio languages",
+    "platforms": ["apple"]
+  },
+  "apple_detail.sourceInfoCam": {
+    "desc": "Source Info field label for low-quality CAM/Telesync releases",
+    "platforms": ["apple"]
+  },
+  "apple_detail.sourceInfoCamValue": {
+    "desc": "Source Info value explaining CAM/Telesync streams are never auto-picked",
+    "platforms": ["apple"]
+  },
+  "apple_detail.sourceInfoCodec": {
+    "desc": "Source Info field label for parsed video codec",
+    "platforms": ["apple"]
+  },
+  "apple_detail.sourceInfoDescription": {
+    "desc": "Source Info field label for the redacted add-on description text",
+    "platforms": ["apple"]
+  },
+  "apple_detail.sourceInfoEstBitrate": {
+    "desc": "Source Info field label for estimated stream bitrate",
+    "platforms": ["apple"]
+  },
+  "apple_detail.sourceInfoFromAddon": {
+    "desc": "Source Info section heading for raw redacted fields reported by the add-on",
+    "platforms": ["apple"]
+  },
+  "apple_detail.sourceInfoLabel": {
+    "desc": "Source Info field label for the redacted source title/label",
+    "platforms": ["apple"]
+  },
+  "apple_detail.sourceInfoLastPlayedValue": {
+    "desc": "Source Info value explaining this was the last played source for this video",
+    "platforms": ["apple"]
+  },
+  "apple_detail.sourceInfoMatchReasons": {
+    "desc": "Source Info field label for ranker match reasons",
+    "platforms": ["apple"]
+  },
+  "apple_detail.sourceInfoOffline": {
+    "desc": "Source Info field label for offline download status",
+    "platforms": ["apple"]
+  },
+  "apple_detail.sourceInfoOfflineValue": {
+    "desc": "Source Info value indicating the source is downloaded and ready offline",
+    "platforms": ["apple"]
+  },
+  "apple_detail.sourceInfoRank": {
+    "desc": "Source Info field label for the source's rank position",
+    "platforms": ["apple"]
+  },
+  "apple_detail.sourceInfoReadiness": {
+    "desc": "Source Info field label for stream readiness probe result",
+    "platforms": ["apple"]
+  },
+  "apple_detail.sourceInfoReleaseOrigin": {
+    "desc": "Source Info field label for release origin (e.g. BluRay, WEB-DL)",
+    "platforms": ["apple"]
+  },
+  "apple_detail.sourceInfoRequestHeader": {
+    "desc": "Source Info field label for a redacted HTTP request header name",
+    "params": {
+      "name": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.sourceInfoRequestedVideo": {
+    "desc": "Source Info field label for the requested video ID",
+    "platforms": ["apple"]
+  },
+  "apple_detail.sourceInfoResolution": {
+    "desc": "Source Info field label for parsed video resolution",
+    "platforms": ["apple"]
+  },
+  "apple_detail.sourceInfoScore": {
+    "desc": "Source Info field label for numeric ranker score",
+    "platforms": ["apple"]
+  },
+  "apple_detail.sourceInfoWhatPolarityRead": {
+    "desc": "Source Info section heading for attributes parsed by Polarity",
+    "platforms": ["apple"]
+  },
+  "apple_detail.sourceLastPlayed": {
+    "desc": "Badge and field label marking the last played source for a video",
+    "platforms": ["apple"]
+  },
+  "apple_detail.sourceMultiAudio": {
+    "desc": "Language filter label for multi-audio stream tracks",
+    "platforms": ["apple"]
+  },
+  "apple_detail.sourceOrigin": {
+    "desc": "Filter section or fact row label for release source / anime source material",
+    "platforms": ["apple"]
+  },
+  "apple_detail.sourcePlaying": {
+    "desc": "Inline status label on the currently playing source row",
+    "platforms": ["apple"]
+  },
+  "apple_detail.sourceSettings": {
+    "desc": "Button opening Settings -> Sources",
+    "platforms": ["apple"]
+  },
+  "apple_detail.sourceSize": {
+    "desc": "Filter section and Source Info label for file size",
+    "platforms": ["apple"]
+  },
+  "apple_detail.sourceSize2To8GB": {
+    "desc": "File size filter preset for sources between 2 and 8 GB",
+    "platforms": ["apple"]
+  },
+  "apple_detail.sourceSize8To20GB": {
+    "desc": "File size filter preset for sources between 8 and 20 GB",
+    "platforms": ["apple"]
+  },
+  "apple_detail.sourceSizeOver20GB": {
+    "desc": "File size filter preset for sources over 20 GB",
+    "platforms": ["apple"]
+  },
+  "apple_detail.sourceSizeUnder2GB": {
+    "desc": "File size filter preset for sources under 2 GB",
+    "platforms": ["apple"]
+  },
+  "apple_detail.sourceSortBestMatch": {
+    "desc": "Source sort mode and section header for Best Match ranking",
+    "platforms": ["apple"]
+  },
+  "apple_detail.sourceSortHighestQuality": {
+    "desc": "Source sort mode ordering by highest resolution and size",
+    "platforms": ["apple"]
+  },
+  "apple_detail.sourceSortLargestFile": {
+    "desc": "Source sort mode ordering by largest file size first",
+    "platforms": ["apple"]
+  },
+  "apple_detail.sourceSortSmallestFile": {
+    "desc": "Source sort mode ordering by smallest file size first",
+    "platforms": ["apple"]
+  },
+  "apple_detail.sourcesUnavailableMessage": {
+    "desc": "Error state message when the media engine is not ready to load sources",
+    "platforms": ["apple"]
+  },
+  "apple_detail.sourcesUnavailableTitle": {
+    "desc": "Error state heading when sources cannot be loaded",
+    "platforms": ["apple"]
+  },
+  "apple_detail.specialNumber": {
+    "desc": "Episode display code for Season 0 specials",
+    "params": {
+      "episode": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.spoilers": {
+    "desc": "Submenu label for episode spoiler protection toggles",
+    "platforms": ["apple"]
+  },
+  "apple_detail.startedDownloadMessage": {
+    "desc": "Status banner shown right after starting a source download",
+    "platforms": ["apple"]
+  },
+  "apple_detail.statusAiring": {
+    "desc": "Anime status label for currently airing shows",
+    "platforms": ["apple"]
+  },
+  "apple_detail.statusCancelled": {
+    "desc": "Release status label for cancelled shows",
+    "platforms": ["apple"]
+  },
+  "apple_detail.statusEnded": {
+    "desc": "Series status label for ended shows",
+    "platforms": ["apple"]
+  },
+  "apple_detail.statusFinished": {
+    "desc": "Anime status label for finished shows",
+    "platforms": ["apple"]
+  },
+  "apple_detail.statusInProduction": {
+    "desc": "Title status label for titles currently in production",
+    "platforms": ["apple"]
+  },
+  "apple_detail.statusOnHiatus": {
+    "desc": "Anime status label for shows currently on hiatus",
+    "platforms": ["apple"]
+  },
+  "apple_detail.statusPilot": {
+    "desc": "Series status label for pilot episodes",
+    "platforms": ["apple"]
+  },
+  "apple_detail.statusPlanned": {
+    "desc": "Title status label for planned upcoming releases",
+    "platforms": ["apple"]
+  },
+  "apple_detail.statusReturningSeries": {
+    "desc": "Series status label for ongoing returning series",
+    "platforms": ["apple"]
+  },
+  "apple_detail.stopDownloadingTarget": {
+    "desc": "Menu action to stop an active season batch download",
+    "params": {
+      "target": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.submitRating": {
+    "desc": "Primary button in Rate Title sheet to submit the selected rating",
+    "platforms": ["apple"]
+  },
+  "apple_detail.submitting": {
+    "desc": "Button state text while submitting a title rating",
+    "platforms": ["apple"]
+  },
+  "apple_detail.syncsToTrackers": {
+    "desc": "Helper text listing which linked trackers will receive the rating",
+    "params": {
+      "trackers": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.tabCollection": {
+    "desc": "Title Detail tab label for movie/series collections",
+    "platforms": ["apple"]
+  },
+  "apple_detail.tabTrailersAndMore": {
+    "desc": "Title Detail tab label for trailers and bonus videos",
+    "platforms": ["apple"]
+  },
+  "apple_detail.tags": {
+    "desc": "Section heading or field label for content tags",
+    "platforms": ["apple"]
+  },
+  "apple_detail.thisEpisodeOnly": {
+    "desc": "Filter toggle hiding streams that appear to belong to other episodes",
+    "platforms": ["apple"]
+  },
+  "apple_detail.timelinePointsPicker": {
+    "desc": "Accessibility label for the Episodes vs Seasons picker in the ratings timeline",
+    "platforms": ["apple"]
+  },
+  "apple_detail.touchOrDragChartHint": {
+    "desc": "Hint beneath the ratings timeline chart instructing the user to touch or drag",
+    "platforms": ["apple"]
+  },
+  "apple_detail.trailerForTitle": {
+    "desc": "Fallback card title for a title's trailer when no clip name is provided",
+    "params": {
+      "title": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.trailerTimelineAccessibility": {
+    "desc": "VoiceOver label for the scrubbable backdrop trailer seek bar",
+    "platforms": ["apple"]
+  },
+  "apple_detail.trailerTimelineValueAccessibility": {
+    "desc": "VoiceOver value reading elapsed, total, and remaining time for the trailer seek bar",
+    "params": {
+      "duration": "string",
+      "elapsed": "string",
+      "remaining": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.trendline": {
+    "desc": "Toggle label to show or hide the moving-average trendline on the ratings timeline",
+    "platforms": ["apple"]
+  },
+  "apple_detail.tryAgain": {
+    "desc": "Retry button label in source and detail error states",
+    "platforms": ["apple"]
+  },
+  "apple_detail.unavailable": {
+    "desc": "Status label when a title or stream source is unavailable",
+    "platforms": ["apple"]
+  },
+  "apple_detail.undo": {
+    "desc": "Undo button label on watched-state toast notifications",
+    "platforms": ["apple"]
+  },
+  "apple_detail.unknownAddon": {
+    "desc": "Fallback label when a source has an empty add-on name",
+    "platforms": ["apple"]
+  },
+  "apple_detail.unmuteTrailerAccessibility": {
+    "desc": "VoiceOver label for unmuting the inline backdrop trailer preview",
+    "platforms": ["apple"]
+  },
+  "apple_detail.view": {
+    "desc": "Compact banner button to open Downloads in Library",
+    "platforms": ["apple"]
+  },
+  "apple_detail.viewInDownloads": {
+    "desc": "Context menu action to jump to Downloads in Library",
+    "platforms": ["apple"]
+  },
+  "apple_detail.viewingLimitRestrictedMessage": {
+    "desc": "Empty state body shown when a title exceeds the active profile's viewing limit",
+    "platforms": ["apple"]
+  },
+  "apple_detail.votesCompact": {
+    "desc": "Compact formatted vote count label (e.g. 1.2K votes) in Episode Ratings",
+    "params": {
+      "count": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.votesCount": {
+    "desc": "Pluralized exact vote count label (under 1,000) in Episode Ratings",
+    "params": {
+      "count": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.watchPartyActive": {
+    "desc": "Menu label for Watch Party when a session is currently active",
+    "platforms": ["apple"]
+  },
+  "apple_detail.watchTrailer": {
+    "desc": "Menu action to watch the title's trailer",
+    "platforms": ["apple"]
+  },
+  "apple_detail.watchTrailerAccessibility": {
+    "desc": "VoiceOver label for the floating trailer play button",
+    "platforms": ["apple"]
+  },
+  "apple_detail.watched": {
+    "desc": "Status label or action bar label indicating a title or episode is watched",
+    "platforms": ["apple"]
+  },
+  "apple_detail.watchedProgressCount": {
+    "desc": "Progress summary above the episode number grid showing watched out of total episodes",
+    "params": {
+      "total": "string",
+      "watched": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_detail.watchedWithRuntime": {
+    "desc": "Episode metadata line showing watched status paired with runtime",
+    "params": {
+      "runtime": "string"
+    },
+    "platforms": ["apple"]
+  }
+}

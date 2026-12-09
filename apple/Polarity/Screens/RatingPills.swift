@@ -1,16 +1,104 @@
+import CoreGraphics
 import PolarFFI
 import PolarKit
 import SwiftUI
 
-/// Desktop-style borderless score row (`ScoreRow` in `src/components/title/TitleDetails.tsx` +
-/// `src/components/BrandIcon.tsx` + `src/styles/detail.css`): each enabled provider's crisp vector mark
-/// paired directly with its bold tabular score — zero bulky pill boxes and clean multi-line wrapping.
-struct RatingPillsRow: View {
-    let ratings: TitleRatings
-    let settings: PolarSettingsDocument
+/// Certification / age rating chip (`#20` Sec 5: `1.5pt` border, `PolarRadii.ageChip` r4, `12pt SemiBold`).
+struct PolarAgeChip: View {
+    let rated: String
     var onArtwork: Bool = false
 
+    var body: some View {
+        Text(rated)
+            .font(.polar(12, weight: .semibold))
+            .foregroundStyle(onArtwork ? PolarColors.onArtworkInk.opacity(0.92) : PolarColors.ink.opacity(0.88))
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .overlay(
+                RoundedRectangle(cornerRadius: PolarRadii.ageChip, style: .continuous)
+                    .strokeBorder(
+                        onArtwork ? PolarColors.onArtworkInk.opacity(0.55) : PolarColors.ink.opacity(0.45),
+                        lineWidth: 1.5
+                    )
+            )
+            .fixedSize()
+            .accessibilityLabel(PolarL10n.format("apple_detail.ratedAccessibility", defaultValue: "Rated %1$@", rated))
+    }
+}
+
+/// Quiet monochrome inline IMDb score (`IMDb 8.5`) shown inside the Title Detail metadata row
+/// when no secondary rating providers (MDBList / OMDb) are returned — zero yellow accent.
+struct MonochromeImdbInlineBadge: View {
+    let score: String
+
+    var body: some View {
+        HStack(spacing: 4) {
+            AspectFitSVGShape(cached: DesktopBrandPaths.imdbPath, viewBox: CGSize(width: 24, height: 24))
+                .fill(PolarColors.inkSecondary)
+                .frame(width: 15, height: 15)
+                .environment(\.layoutDirection, .leftToRight)
+                .accessibilityHidden(true)
+
+            Text(score)
+                .font(.polar(14.5, weight: .regular).monospacedDigit())
+                .foregroundStyle(PolarColors.inkSecondary)
+        }
+        .fixedSize()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(PolarL10n.format("apple_detail.imdbScoreAccessibility", defaultValue: "IMDb %1$@", score))
+    }
+}
+
+/// Desktop-style borderless score row (`ScoreRow` in `src/components/title/TitleDetails.tsx` +
+/// `src/components/BrandIcon.tsx` + `src/styles/detail.css`): each enabled provider's crisp vector mark
+/// paired directly with its tabular score — clean multi-line wrapping, WCAG Light Mode contrast, uniform
+/// aspect-fit vector marks, merged IMDb fallback, and tappable provider page links on detail screens.
+struct RatingPillsRow: View {
+    let ratings: TitleRatings?
+    let settings: PolarSettingsDocument
+    var onArtwork: Bool = false
+    /// Fallback IMDb rating string from `Card.rating` before full `TitleRatings` finishes loading
+    /// (prevents layout jump when full multi-provider scores arrive).
+    var fallbackImdbRating: String? = nil
+    /// Metadata used to open official provider pages when scores are tapped on Title Detail.
+    var titleName: String? = nil
+    var kind: String = "movie"
+    var imdbId: String? = nil
+    var tmdbId: UInt64? = nil
+    var malId: UInt32? = nil
+
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.openURL) private var openURL
+
+    /// Returns `true` when any non-IMDb score is both enabled in settings and present on `ratings`.
+    static func hasNonImdbScores(ratings: TitleRatings?, settings: PolarSettingsDocument) -> Bool {
+        guard settings.ratingsEnabled, let r = ratings else { return false }
+        return (settings.ratingsTmdb && r.tmdb != nil)
+            || (settings.ratingsTrakt && r.trakt != nil)
+            || (settings.ratingsLetterboxd && r.letterboxd != nil)
+            || (settings.ratingsRottenTomatoes && r.rottenTomatoes != nil)
+            || (settings.ratingsAudience && r.audience != nil)
+            || (settings.ratingsMetacritic && r.metacritic != nil)
+            || (settings.ratingsMal && r.mal != nil)
+    }
+
+    /// Formats the single IMDb score from `TitleRatings` or `Card.rating` fallback.
+    static func formattedImdbScore(ratings: TitleRatings?, fallbackImdbRating: String?) -> String? {
+        if let imdb = ratings?.imdb {
+            return String(format: "%.1f", imdb)
+        }
+        guard let raw = fallbackImdbRating?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return nil
+        }
+        if let parsed = ImdbRatingBadge.parsedScore(raw) {
+            return String(format: "%.1f", parsed)
+        }
+        return raw
+    }
+
+    private var isLightSurface: Bool {
+        !onArtwork && colorScheme == .light
+    }
 
     private enum ProviderMark {
         case imdb
@@ -30,45 +118,60 @@ struct RatingPillsRow: View {
         let mark: ProviderMark
     }
 
+    private var resolvedImdbText: String? {
+        if let imdb = ratings?.imdb {
+            return String(format: "%.1f", imdb)
+        }
+        guard let raw = fallbackImdbRating?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return nil
+        }
+        if let parsed = ImdbRatingBadge.parsedScore(raw) {
+            return String(format: "%.1f", parsed)
+        }
+        return raw
+    }
+
     private var items: [ScoreItem] {
         guard settings.ratingsEnabled else { return [] }
-        let r = ratings
         let s = settings
+        let r = ratings
         return [
-            s.ratingsImdb ? r.imdb.map {
-                ScoreItem(id: "imdb", spokenName: "IMDb", value: String(format: "%.1f", $0), mark: .imdb)
+            s.ratingsImdb ? resolvedImdbText.map {
+                ScoreItem(id: "imdb", spokenName: "IMDb", value: $0, mark: .imdb)
             } : nil,
-            s.ratingsTmdb ? r.tmdb.map {
+            s.ratingsTmdb ? r?.tmdb.map {
                 ScoreItem(id: "tmdb", spokenName: "TMDB", value: "\($0)%", mark: .tmdb)
             } : nil,
-            s.ratingsTrakt ? r.trakt.map {
+            s.ratingsTrakt ? r?.trakt.map {
                 ScoreItem(id: "trakt", spokenName: "Trakt", value: "\($0)%", mark: .trakt)
             } : nil,
-            s.ratingsLetterboxd ? r.letterboxd.map {
+            s.ratingsLetterboxd ? r?.letterboxd.map {
                 ScoreItem(id: "letterboxd", spokenName: "Letterboxd", value: String(format: "%.1f", $0), mark: .letterboxd)
             } : nil,
-            s.ratingsRottenTomatoes ? r.rottenTomatoes.map { score in
+            s.ratingsRottenTomatoes ? r?.rottenTomatoes.map { score in
                 let fresh = score >= 60
                 return ScoreItem(
                     id: "rt",
-                    spokenName: "Rotten Tomatoes \(fresh ? "Fresh" : "Rotten")",
+                    spokenName: fresh
+                        ? PolarL10n.string("apple_detail.ratingRottenTomatoesFresh", defaultValue: "Rotten Tomatoes Fresh")
+                        : PolarL10n.string("apple_detail.ratingRottenTomatoesRotten", defaultValue: "Rotten Tomatoes Rotten"),
                     value: "\(score)%",
                     mark: .rottenTomatoes(fresh: fresh)
                 )
             } : nil,
-            s.ratingsAudience ? r.audience.map { score in
+            s.ratingsAudience ? r?.audience.map { score in
                 let fresh = score >= 60
                 return ScoreItem(
                     id: "audience",
-                    spokenName: "Rotten Tomatoes Audience",
+                    spokenName: PolarL10n.string("apple_detail.ratingRottenTomatoesAudience", defaultValue: "Rotten Tomatoes Audience"),
                     value: "\(score)%",
                     mark: .audience(fresh: fresh)
                 )
             } : nil,
-            s.ratingsMetacritic ? r.metacritic.map { score in
+            s.ratingsMetacritic ? r?.metacritic.map { score in
                 ScoreItem(id: "metacritic", spokenName: "Metacritic", value: "\(score)", mark: .metacritic(score: Int(score)))
             } : nil,
-            s.ratingsMal ? r.mal.map {
+            s.ratingsMal ? r?.mal.map {
                 ScoreItem(id: "mal", spokenName: "MyAnimeList", value: String(format: "%.1f", $0), mark: .mal)
             } : nil,
         ].compactMap { $0 }
@@ -77,16 +180,44 @@ struct RatingPillsRow: View {
     var body: some View {
         let scores = items
         if !scores.isEmpty {
-            ScoreRowFlowLayout(
-                horizontalSpacing: 14,
-                verticalSpacing: 8,
+            let flow = ScoreRowFlowLayout(
+                horizontalSpacing: onArtwork ? 14 : 16,
+                verticalSpacing: onArtwork ? 6 : 8,
                 centered: onArtwork
             ) {
                 ForEach(scores) { item in
-                    scoreCell(item)
+                    scoreItemView(item)
                 }
             }
             .accessibilityElement(children: .contain)
+
+            if onArtwork {
+                flow.dynamicTypeSize(...DynamicTypeSize.accessibility2)
+            } else {
+                flow
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func scoreItemView(_ item: ScoreItem) -> some View {
+        if !onArtwork, let url = providerURL(for: item.mark) {
+            Button {
+                openURL(url)
+            } label: {
+                scoreCell(item)
+                    .padding(.vertical, 4)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(PolarPressStyle(scale: 0.96, pressedOpacity: 0.72))
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(item.spokenName) \(item.value)")
+            .accessibilityHint(PolarL10n.format("apple_detail.opensProviderHint", defaultValue: "Opens %1$@", item.spokenName))
+            .accessibilityAddTraits(.isLink)
+        } else {
+            scoreCell(item)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("\(item.spokenName) \(item.value)")
         }
     }
 
@@ -95,84 +226,196 @@ struct RatingPillsRow: View {
             markView(item.mark)
                 .accessibilityHidden(true)
             Text(item.value)
-                .font(.polar(.callout, weight: .bold).monospacedDigit())
+                .font(.polar(13.5, weight: .semibold).monospacedDigit())
                 .foregroundStyle(scoreColor(for: item.mark))
                 .shadow(color: onArtwork ? .black.opacity(0.45) : .clear, radius: 3, y: 1)
         }
         .fixedSize()
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(item.spokenName) \(item.value)")
+    }
+
+    private func providerURL(for mark: ProviderMark) -> URL? {
+        let cleanImdb = imdbId.flatMap { $0.hasPrefix("tt") ? $0 : nil }
+        let encodedName = titleName?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed)
+        let encodedPathName = titleName?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .addingPercentEncoding(withAllowedCharacters: .urlPathAllowed)
+        let isSeries = kind == "series"
+
+        let raw: String?
+        switch mark {
+        case .imdb:
+            if let cleanImdb {
+                raw = "https://www.imdb.com/title/\(cleanImdb)/"
+            } else if let encodedName, !encodedName.isEmpty {
+                raw = "https://www.imdb.com/find/?q=\(encodedName)"
+            } else {
+                raw = nil
+            }
+        case .tmdb:
+            if let tmdbId {
+                raw = "https://www.themoviedb.org/\(isSeries ? "tv" : "movie")/\(tmdbId)"
+            } else if let encodedName, !encodedName.isEmpty {
+                raw = "https://www.themoviedb.org/search?query=\(encodedName)"
+            } else {
+                raw = nil
+            }
+        case .trakt:
+            if let cleanImdb {
+                raw = "https://app.trakt.tv/\(isSeries ? "shows" : "movies")/\(cleanImdb)"
+            } else if let encodedName, !encodedName.isEmpty {
+                raw = "https://trakt.tv/search?query=\(encodedName)"
+            } else {
+                raw = nil
+            }
+        case .letterboxd:
+            if let cleanImdb, !isSeries {
+                raw = "https://letterboxd.com/imdb/\(cleanImdb)/"
+            } else if let encodedPathName, !encodedPathName.isEmpty {
+                raw = "https://letterboxd.com/search/\(encodedPathName)/"
+            } else {
+                raw = nil
+            }
+        case .rottenTomatoes, .audience:
+            if let encodedName, !encodedName.isEmpty {
+                raw = "https://www.rottentomatoes.com/search?search=\(encodedName)"
+            } else {
+                raw = nil
+            }
+        case .metacritic:
+            if let encodedPathName, !encodedPathName.isEmpty {
+                raw = "https://www.metacritic.com/search/\(encodedPathName)/"
+            } else {
+                raw = nil
+            }
+        case .mal:
+            if let malId {
+                raw = "https://myanimelist.net/anime/\(malId)"
+            } else if let encodedName, !encodedName.isEmpty {
+                raw = "https://myanimelist.net/search/all?q=\(encodedName)"
+            } else {
+                raw = nil
+            }
+        }
+        return raw.flatMap(URL.init(string:))
     }
 
     private func scoreColor(for mark: ProviderMark) -> Color {
         switch mark {
         case .imdb:
-            return PolarColors.imdbGold
+            return isLightSurface ? Color(polarHex: "#8F6B00") : PolarColors.imdbGold
         case .tmdb:
-            return Color(polarHex: "#01B4E4")
+            return isLightSurface ? Color(polarHex: "#007699") : Color(polarHex: "#01B4E4")
         case .trakt:
-            return Color(polarHex: "#ED1C24")
+            return isLightSurface ? Color(polarHex: "#C6121A") : Color(polarHex: "#ED1C24")
         case .letterboxd:
             return onArtwork ? PolarColors.onArtworkInk : PolarColors.ink
         case let .rottenTomatoes(fresh), let .audience(fresh):
+            if isLightSurface {
+                return fresh ? Color(polarHex: "#C92405") : Color(polarHex: "#157A3C")
+            }
             return fresh ? Color(polarHex: "#FA320A") : Color(polarHex: "#0AC855")
         case let .metacritic(score):
-            if score >= 61 { return Color(polarHex: "#66CC33") }
-            if score >= 40 { return Color(polarHex: "#FFCC33") }
-            return Color(polarHex: "#FF4D4D")
+            if score >= 61 {
+                return isLightSurface ? Color(polarHex: "#2B7A14") : Color(polarHex: "#66CC33")
+            }
+            if score >= 40 {
+                return isLightSurface ? Color(polarHex: "#8F6500") : Color(polarHex: "#FFCC33")
+            }
+            return isLightSurface ? Color(polarHex: "#C62828") : Color(polarHex: "#FF4D4D")
         case .mal:
-            return (onArtwork || colorScheme == .dark)
-                ? Color(polarHex: "#6B96FF")
-                : Color(polarHex: "#2E51A2")
+            return isLightSurface ? Color(polarHex: "#2E51A2") : Color(polarHex: "#6B96FF")
         }
     }
 
-    @ViewBuilder
-    private func markView(_ mark: ProviderMark) -> some View {
+    private func markTint(for mark: ProviderMark) -> Color {
         switch mark {
         case .imdb:
-            PolarSVGShape(d: DesktopBrandPaths.imdb)
-                .fill(PolarColors.imdbGold)
-                .frame(width: 18, height: 18)
-
+            return isLightSurface ? Color(polarHex: "#B58500") : PolarColors.imdbGold
         case .tmdb:
-            PolarSVGShape(d: DesktopBrandPaths.tmdb)
-                .fill(Color(polarHex: "#01B4E4"))
-                .frame(width: 22, height: 18)
-
+            return isLightSurface ? Color(polarHex: "#0082A8") : Color(polarHex: "#01B4E4")
         case .trakt:
-            PolarSVGShape(d: DesktopBrandPaths.trakt)
-                .fill(Color(polarHex: "#ED1C24"))
-                .frame(width: 18, height: 18)
-
-        case .letterboxd:
-            LetterboxdDotsMark()
-                .frame(width: 20, height: 18)
-
-        case let .rottenTomatoes(fresh):
-            if fresh {
-                TomatoMark()
-                    .frame(width: 18, height: 18)
-            } else {
-                PolarSVGShape(d: DesktopBrandPaths.splat, viewBox: CGSize(width: 16, height: 16))
-                    .fill(Color(polarHex: "#0AC855"))
-                    .frame(width: 18, height: 18)
-            }
-
-        case let .audience(fresh):
-            PopcornMark(spilled: !fresh)
-                .frame(width: 18, height: 18)
-
+            return isLightSurface ? Color(polarHex: "#C6121A") : Color(polarHex: "#ED1C24")
         case .metacritic:
-            PolarSVGShape(d: DesktopBrandPaths.metacritic)
-                .fill(Color(polarHex: "#FFCC34"))
-                .frame(width: 18, height: 18)
-
+            return isLightSurface ? Color(polarHex: "#B07D00") : Color(polarHex: "#FFCC34")
         case .mal:
-            PolarSVGShape(d: DesktopBrandPaths.myanimelist)
-                .fill((onArtwork || colorScheme == .dark) ? Color(polarHex: "#6B96FF") : Color(polarHex: "#2E51A2"))
-                .frame(width: 19, height: 18)
+            return isLightSurface ? Color(polarHex: "#2E51A2") : Color(polarHex: "#6B96FF")
+        case let .rottenTomatoes(fresh), let .audience(fresh):
+            if isLightSurface {
+                return fresh ? Color(polarHex: "#C92405") : Color(polarHex: "#157A3C")
+            }
+            return fresh ? Color(polarHex: "#FA320A") : Color(polarHex: "#0AC855")
+        case .letterboxd:
+            return onArtwork ? PolarColors.onArtworkInk : PolarColors.ink
         }
+    }
+
+    private func markView(_ mark: ProviderMark) -> some View {
+        Group {
+            switch mark {
+            case .imdb:
+                AspectFitSVGShape(cached: DesktopBrandPaths.imdbPath, viewBox: CGSize(width: 24, height: 24))
+                    .fill(markTint(for: mark))
+                    .frame(width: 17, height: 17)
+
+            case .tmdb:
+                AspectFitSVGShape(cached: DesktopBrandPaths.tmdbPath, viewBox: CGSize(width: 24, height: 24))
+                    .fill(markTint(for: mark))
+                    .frame(width: 17, height: 17)
+
+            case .trakt:
+                AspectFitSVGShape(cached: DesktopBrandPaths.traktPath, viewBox: CGSize(width: 24, height: 24))
+                    .fill(markTint(for: mark))
+                    .frame(width: 17, height: 17)
+
+            case .letterboxd:
+                LetterboxdDotsMark()
+                    .frame(width: 19, height: 17)
+
+            case let .rottenTomatoes(fresh):
+                if fresh {
+                    TomatoMark()
+                        .frame(width: 17, height: 17)
+                } else {
+                    AspectFitSVGShape(cached: DesktopBrandPaths.splatPath, viewBox: CGSize(width: 16, height: 16))
+                        .fill(markTint(for: mark))
+                        .frame(width: 17, height: 17)
+                }
+
+            case let .audience(fresh):
+                PopcornMark(spilled: !fresh, lightMode: isLightSurface)
+                    .frame(width: 17, height: 17)
+
+            case .metacritic:
+                AspectFitSVGShape(cached: DesktopBrandPaths.metacriticPath, viewBox: CGSize(width: 24, height: 24))
+                    .fill(markTint(for: mark))
+                    .frame(width: 17, height: 17)
+
+            case .mal:
+                AspectFitSVGShape(cached: DesktopBrandPaths.myanimelistPath, viewBox: CGSize(width: 24, height: 24))
+                    .fill(markTint(for: mark))
+                    .frame(width: 17, height: 17)
+            }
+        }
+        .environment(\.layoutDirection, .leftToRight)
+    }
+}
+
+// MARK: - Aspect-Fit Pre-Parsed Vector Shape
+
+private struct CachedSVGPath: @unchecked Sendable {
+    let cgPath: CGPath
+}
+
+private struct AspectFitSVGShape: Shape {
+    let cached: CachedSVGPath
+    let viewBox: CGSize
+
+    var layoutDirectionBehavior: LayoutDirectionBehavior { .fixed }
+
+    func path(in rect: CGRect) -> Path {
+        PolarSVGPath.aspectFitPath(from: cached.cgPath, in: rect, viewBox: viewBox)
     }
 }
 
@@ -209,7 +452,11 @@ private struct TomatoMark: View {
             context.fill(Path(ellipseIn: bodyRect), with: .color(Color(polarHex: "#FA320A")))
 
             let boxRect = CGRect(x: dx, y: dy, width: 16.0 * s, height: 16.0 * s)
-            let stem = PolarSVGPath.path(from: DesktopBrandPaths.tomatoStem, in: boxRect, viewBox: CGSize(width: 16, height: 16))
+            let stem = PolarSVGPath.aspectFitPath(
+                from: DesktopBrandPaths.tomatoStemPath.cgPath,
+                in: boxRect,
+                viewBox: CGSize(width: 16, height: 16)
+            )
             context.fill(stem, with: .color(Color(polarHex: "#00912D")))
         }
     }
@@ -217,6 +464,7 @@ private struct TomatoMark: View {
 
 private struct PopcornMark: View {
     let spilled: Bool
+    var lightMode: Bool = false
 
     var body: some View {
         Canvas { context, size in
@@ -231,13 +479,27 @@ private struct PopcornMark: View {
                 context.translateBy(x: -8 * s, y: -9 * s)
             }
 
-            let kernel1 = spilled ? Color(polarHex: "#0AC855") : Color(polarHex: "#FFD65C")
-            let kernelMid = spilled ? Color(polarHex: "#0AC855") : Color(polarHex: "#FFE9A3")
-            let stripeColor = spilled ? Color(polarHex: "#0AC855") : Color(polarHex: "#FA320A")
+            let kernel1: Color = spilled
+                ? (lightMode ? Color(polarHex: "#157A3C") : Color(polarHex: "#0AC855"))
+                : (lightMode ? Color(polarHex: "#D99B00") : Color(polarHex: "#FFD65C"))
+            let kernelMid: Color = spilled
+                ? (lightMode ? Color(polarHex: "#157A3C") : Color(polarHex: "#0AC855"))
+                : (lightMode ? Color(polarHex: "#E8B923") : Color(polarHex: "#FFE9A3"))
+            let stripeColor: Color = spilled
+                ? (lightMode ? Color(polarHex: "#157A3C") : Color(polarHex: "#0AC855"))
+                : (lightMode ? Color(polarHex: "#C92405") : Color(polarHex: "#FA320A"))
+            let bucketFill: Color = lightMode ? Color(polarHex: "#ECECF0") : .white
 
             func fillCircle(cx: CGFloat, cy: CGFloat, r: CGFloat, color: Color) {
                 let rect = CGRect(x: (cx - r) * s, y: (cy - r) * s, width: r * 2 * s, height: r * 2 * s)
                 context.fill(Path(ellipseIn: rect), with: .color(color))
+                if lightMode && !spilled {
+                    context.stroke(
+                        Path(ellipseIn: rect),
+                        with: .color(Color(polarHex: "#1D1D1F").opacity(0.18)),
+                        lineWidth: max(0.5, 0.55 * s)
+                    )
+                }
             }
 
             fillCircle(cx: 4.6, cy: 5.6, r: 2.1, color: kernel1)
@@ -245,11 +507,27 @@ private struct PopcornMark: View {
             fillCircle(cx: 11.4, cy: 5.6, r: 2.1, color: kernel1)
 
             let boxRect = CGRect(x: 0, y: 0, width: 16 * s, height: 16 * s)
-            let bucket = PolarSVGPath.path(from: "M2.8 6.6h10.4l-1.4 8.4H4.2z", in: boxRect, viewBox: CGSize(width: 16, height: 16))
-            context.fill(bucket, with: .color(.white))
+            let bucket = PolarSVGPath.aspectFitPath(
+                from: DesktopBrandPaths.popcornBucketPath.cgPath,
+                in: boxRect,
+                viewBox: CGSize(width: 16, height: 16)
+            )
+            context.fill(bucket, with: .color(bucketFill))
 
-            let stripes = PolarSVGPath.path(from: "M5 6.6h1.7l.4 8.4H5.6zM9.3 6.6H11l-.6 8.4H8.9z", in: boxRect, viewBox: CGSize(width: 16, height: 16))
+            let stripes = PolarSVGPath.aspectFitPath(
+                from: DesktopBrandPaths.popcornStripesPath.cgPath,
+                in: boxRect,
+                viewBox: CGSize(width: 16, height: 16)
+            )
             context.fill(stripes, with: .color(stripeColor))
+
+            if lightMode {
+                context.stroke(
+                    bucket,
+                    with: .color(Color(polarHex: "#1D1D1F").opacity(0.32)),
+                    lineWidth: max(0.65, 0.85 * s)
+                )
+            }
         }
     }
 }
@@ -311,7 +589,7 @@ private struct ScoreRowFlowLayout: Layout {
 }
 
 /// Simple Icons (CC0) & desktop TitleDetails paths copied verbatim from `src/components/BrandIcon.tsx`
-/// and `src/components/title/TitleDetails.tsx`.
+/// and `src/components/title/TitleDetails.tsx`, pre-parsed once into `CGPath`.
 private enum DesktopBrandPaths {
     static let imdb = "M22.3781 0H1.6218C.7411.0583.0587.7437.0018 1.5953l-.001 20.783c.0585.8761.7125 1.543 1.5559 1.6191A.337.337 0 0 0 1.6016 24h20.7971a.4579.4579 0 0 0 .0437-.002c.8727-.0768 1.5568-.8271 1.5568-1.7085V1.7098c0-.8914-.696-1.6416-1.584-1.7078A.3294.3294 0 0 0 22.3781 0zm0 .496a1.2144 1.2144 0 0 1 1.1252 1.2139v20.5797c0 .6377-.4875 1.1602-1.1045 1.2145H1.6016c-.5967-.0543-1.0645-.5297-1.1053-1.1258V1.6284C.5371 1.0185 1.0184.5364 1.6217.496h20.7564zM4.7954 8.2603v7.3636H2.8899V8.2603h1.9055zm6.5367 0v7.3636H9.6707v-4.9704l-.6711 4.9704H7.813l-.6986-4.8618-.0066 4.8618h-1.668V8.2603h2.468c.0748.4476.1492.9694.2307 1.5734l.2712 1.8713.4407-3.4447h2.4817zm2.9772 1.3289c.0742.0404.122.108.1417.2034.0279.0953.0345.3118.0345.6442v2.8548c0 .4881-.0345.7867-.0955.8954-.0609.1152-.2304.1695-.5018.1695V9.5211c.204 0 .3457.0205.4211.0681zm-.0211 6.0347c.4543 0 .8006-.0265 1.0245-.0742.2304-.0477.4204-.1357.5694-.2648.1556-.1218.2642-.298.3251-.5219.0611-.2238.1021-.6648.1021-1.3224v-2.5832c0-.6986-.0271-1.1668-.0742-1.4039-.041-.237-.1431-.4543-.3126-.6437-.1695-.1973-.4198-.3324-.7456-.421-.3191-.0808-.8542-.1285-1.7694-.1285h-1.4244v7.3636h2.3051zm5.14-1.7827c0 .3523-.0199.5762-.0544.6708-.033.0947-.1894.1424-.3046.1424-.1086 0-.19-.0477-.2238-.1351-.041-.0887-.0609-.2986-.0609-.6238v-1.9469c0-.3324.0199-.5423.0543-.6237.0338-.0808.1086-.122.2171-.122.1153 0 .2709.0412.3114.1425.041.0947.0609.2986.0609.6032v1.8926zm-2.4747-5.5809v7.3636h1.7157l.1152-.4675c.1556.1894.3251.3324.5152.4271.1828.0881.4608.1357.678.1357.3047 0 .5629-.0748.7802-.237.2165-.1562.3589-.3462.4198-.5628.0543-.2173.0887-.543.0887-.9841v-2.0675c0-.4409-.0139-.7324-.0344-.8681-.0199-.1357-.0742-.2781-.1695-.4204-.1021-.1425-.2437-.251-.4272-.3325-.1834-.0742-.3999-.1152-.6576-.1152-.2172 0-.4952.0477-.6846.1285-.1835.0887-.353.2238-.5086.4007V8.2603h-1.8309z"
 
@@ -326,4 +604,14 @@ private enum DesktopBrandPaths {
     static let tomatoStem = "M8 3.6c-.9-1.3-2.4-1.6-3.4-1.1 1 .3 1.6.9 1.9 1.6-1.2-.2-2.2.2-2.8 1 1.3-.2 2.4.1 3.1.8.3-.6.7-.9 1.2-1 .5.1.9.4 1.2 1 .7-.7 1.8-1 3.1-.8-.6-.8-1.6-1.2-2.8-1 .4-.8 1-1.3 1.9-1.6-1-.5-2.5-.2-3.4 1.1Z"
 
     static let splat = "M8.2 1.5c.7 1.6.4 2.6 1.3 2.8 1 .2 1.6-1.4 3-1.2-.5 1.4-1.6 2-1 2.8.7.8 2.2-.2 3.1.6-1.3.8-2.4.6-2.3 1.6 0 1 1.7 1.3 1.7 2.6-1.4-.3-2-1.4-2.9-.8-.8.6.2 2.2-.6 3.2-.9-1.2-.6-2.5-1.6-2.6-1 0-1.2 1.6-2.6 2 .2-1.5 1.3-2.1.7-2.9-.6-.8-2.2.2-3.4-.5 1.2-.8 2.5-.8 2.5-1.7 0-.9-1.6-1-2.3-2.3 1.5 0 2.2.9 3 .4.8-.6.1-2 .4-3.5 1 .9 1 2.2 1.9 2.1.8-.1.6-1.5 1.8-3.7Z"
+
+    static let imdbPath = CachedSVGPath(cgPath: PolarSVGPath.cgPath(from: imdb))
+    static let traktPath = CachedSVGPath(cgPath: PolarSVGPath.cgPath(from: trakt))
+    static let metacriticPath = CachedSVGPath(cgPath: PolarSVGPath.cgPath(from: metacritic))
+    static let myanimelistPath = CachedSVGPath(cgPath: PolarSVGPath.cgPath(from: myanimelist))
+    static let tmdbPath = CachedSVGPath(cgPath: PolarSVGPath.cgPath(from: tmdb))
+    static let tomatoStemPath = CachedSVGPath(cgPath: PolarSVGPath.cgPath(from: tomatoStem))
+    static let splatPath = CachedSVGPath(cgPath: PolarSVGPath.cgPath(from: splat))
+    static let popcornBucketPath = CachedSVGPath(cgPath: PolarSVGPath.cgPath(from: "M2.8 6.6h10.4l-1.4 8.4H4.2z"))
+    static let popcornStripesPath = CachedSVGPath(cgPath: PolarSVGPath.cgPath(from: "M5 6.6h1.7l.4 8.4H5.6zM9.3 6.6H11l-.6 8.4H8.9z"))
 }

@@ -21,7 +21,8 @@ body:has(.downloads-selectbar) .toast-stack { transform: translateY(-4rem); }
   translate: -50% 0;
   display: flex; align-items: center; gap: 0.75rem;
   max-width: calc(100vw - max(2rem, var(--safe-left) + var(--safe-right)));
-  padding: 0.375rem 0.375rem 0.375rem 1rem;
+  padding-block: 0.375rem;
+  padding-inline: 1rem 0.375rem;
   border: var(--edge-menu); border-radius: var(--r-pill);
   background: var(--surface-menu);
   box-shadow: var(--shadow-menu);
@@ -49,7 +50,7 @@ body:has(.downloads-selectbar) .toast-stack { transform: translateY(-4rem); }
     --pill-h: 36px;
     width: 36px; height: 36px;
   }
-  &:not(:has(.btn)) { padding-right: calc(1rem + 24px * var(--pill-curve)); }
+  &:not(:has(.btn)) { padding-inline-end: calc(1rem + 24px * var(--pill-curve)); }
 }
 .toast-icon { flex: none; }
 .toast-text {
@@ -73,7 +74,8 @@ body:has(.downloads-selectbar) .toast-stack { transform: translateY(-4rem); }
   width: max-content; max-width: min(25rem, calc(100vw - 2rem));
   &:has(> .btn) { width: min(25rem, calc(100vw - 2rem)); }
   &.toast-tv { max-width: min(36rem, calc(100vw - 2rem)); }
-  padding: 1rem 0.75rem 1rem 1.125rem;
+  padding-block: 1rem;
+  padding-inline: 1.125rem 0.75rem;
   border-radius: var(--r-lg);
   &:has(> .toast-icon) {
     grid-template-columns: auto minmax(0, 1fr) auto;
@@ -84,14 +86,15 @@ body:has(.downloads-selectbar) .toast-stack { transform: translateY(-4rem); }
   & > .toast-text strong { line-height: 1.35; }
   & > .btn-icon { grid-area: close; --pill-h: 28px; width: 28px; height: 28px; margin: -0.25rem 0 -0.25rem; color: var(--text-2); }
   & > .btn:not(.btn-icon) { grid-area: act; justify-self: start; --pill-h: 32px; --pill-px: 0.875rem; margin-top: 0.75rem; font-size: var(--fs-md); }
-  &:not(:has(> .btn-icon)) { padding-right: 1.125rem; }
+  &:not(:has(> .btn-icon)) { padding-inline-end: 1.125rem; }
 }
 .toast-detail { font-size: var(--fs-sm); overflow-wrap: anywhere; }
 .toast-tv {
-  left: var(--tv-gutter); bottom: 1.25rem;
+  left: auto; inset-inline-start: var(--tv-gutter); bottom: 1.25rem;
   translate: none;
   z-index: var(--z-popover);
-  padding: 0.6rem 1.5rem 0.6rem 1.25rem;
+  padding-block: 0.6rem;
+  padding-inline: 1.25rem 1.5rem;
   & .toast-text { font-size: var(--fs-lg); }
 }
 @media (prefers-reduced-motion: reduce) {

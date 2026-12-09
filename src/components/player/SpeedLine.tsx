@@ -1,8 +1,10 @@
 import { useRef, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
+import { useT } from "../../lib/i18n";
 
 const INSET = 16;
 
 export function useStepSlider(speeds: number[], value: number, onChange: (v: number) => void, inset = 0) {
+  const t = useT();
   const ref = useRef<HTMLDivElement>(null);
   const at = Math.max(0, speeds.indexOf(value));
   const last = speeds.length - 1;
@@ -42,7 +44,7 @@ export function useStepSlider(speeds: number[], value: number, onChange: (v: num
     ref,
     role: "slider" as const,
     tabIndex: 0,
-    "aria-label": "Playback speed",
+    "aria-label": t("player.speed"),
     "aria-valuemin": speeds[0],
     "aria-valuemax": speeds[last],
     "aria-valuenow": value,

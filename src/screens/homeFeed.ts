@@ -6,6 +6,7 @@ import {
   TOP_UP_BELOW, useBrowseRules, useFeatured, useHomeCatalogs, useListable, useSeeds, useShownAbove,
   useTasteProfile, useViewingLimit, type BrowseRules, type Shelf as HomeShelf,
 } from "../lib/catalog";
+import { useT } from "../lib/i18n";
 import { keys, useCatalog, useContinueWatching, useRecommend, useSettings, useWatchHistory } from "../lib/net";
 import { useNavigation } from "../lib/router";
 import type { MetaPreview } from "../lib/types";
@@ -71,9 +72,10 @@ export function useHomeFeed() {
     return [...visibleFeatured, ...extra].slice(0, FEATURED_MAX);
   }, [featuredShort, visibleFeatured, topUpSeries.data, topUpMovies.data, rules]);
 
+  const t = useT();
   const seeds = useSeeds();
   const taste = useTasteProfile();
-  const shelves = useMemo(() => todaysShelves(seeds, taste), [seeds, taste]);
+  const shelves = useMemo(() => todaysShelves(seeds, taste, t), [seeds, taste, t]);
   const shownAbove = useShownAbove(shelves, items ?? NO_TITLES);
   const watched = useWatchedIds();
 

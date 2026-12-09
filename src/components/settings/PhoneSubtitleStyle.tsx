@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useT } from "../../lib/i18n";
 import {
   BACKGROUNDS,
   complete,
@@ -36,6 +37,7 @@ export function PhoneSubtitleStyle({
   onChange: (patch: Partial<SubtitleStyle>) => void;
   canPosition: boolean;
 }) {
+  const t = useT();
   const [tray, setTray] = useState<Tray | null>(null);
   // Styles saved before a setting existed lack it.
   const style = complete(saved);
@@ -54,59 +56,59 @@ export function PhoneSubtitleStyle({
   return (
     <>
       <div className="settings-sub-sample" data-setting="subtitleStyle" style={subtitleCueVars(saved)} aria-hidden>
-        <span>This is how your subtitles will look.</span>
+        <span>{t("settings.subtitles.sampleText")}</span>
       </div>
-      <Card title="Text">
-        {choice("font", "Font", labelOf(FONTS, font))}
+      <Card title={t("settings.subtitles.textHeading")}>
+        {choice("font", t("settings.subtitles.font"), labelOf(FONTS, font))}
         <div className="settings-row ft-inline-row">
-          <RowText title="Size" />
-          <Stepper value={style.size} step={10} min={50} max={200} format={(v) => `${v}%`} onChange={(size) => onChange({ size })} label="Size" />
+          <RowText title={t("settings.subtitles.size")} />
+          <Stepper value={style.size} step={10} min={50} max={200} format={(v) => `${v}%`} onChange={(size) => onChange({ size })} label={t("settings.subtitles.size")} />
         </div>
         {canPosition && (
           <div className="settings-row ft-inline-row">
-            <RowText title="Position" />
-            <Stepper value={style.raise} step={2} min={0} max={40} format={(v) => (v === 0 ? "Default" : `+${v}%`)} onChange={(raise) => onChange({ raise })} label="Position" />
+            <RowText title={t("settings.subtitles.position")} />
+            <Stepper value={style.raise} step={2} min={0} max={40} format={(v) => (v === 0 ? t("common.default") : `+${v}%`)} onChange={(raise) => onChange({ raise })} label={t("settings.subtitles.position")} />
           </div>
         )}
         <div className="settings-row ft-inline-row">
-          <RowText title="Opacity" />
-          <Stepper value={style.opacity} step={10} min={20} max={100} format={(v) => `${v}%`} onChange={(opacity) => onChange({ opacity })} label="Opacity" />
+          <RowText title={t("settings.subtitles.opacity")} />
+          <Stepper value={style.opacity} step={10} min={20} max={100} format={(v) => `${v}%`} onChange={(opacity) => onChange({ opacity })} label={t("settings.subtitles.opacity")} />
         </div>
         <div className="settings-row ft-inline-row">
-          <RowText title="Color" />
-          <Swatches value={style.color} options={TEXT_COLORS} onChange={(color) => onChange({ color })} label="Color" />
+          <RowText title={t("settings.subtitles.color")} />
+          <Swatches value={style.color} options={TEXT_COLORS} onChange={(color) => onChange({ color })} label={t("settings.subtitles.color")} />
         </div>
       </Card>
-      <Card title="Edge">
-        {choice("outline", "Outline", labelOf(OUTLINES, style.outline))}
+      <Card title={t("settings.subtitles.edgeHeading")}>
+        {choice("outline", t("settings.subtitles.outline"), labelOf(OUTLINES, style.outline))}
         {style.outline !== "none" && (
           <div className="settings-row ft-inline-row">
-            <RowText title="Outline color" />
-            <Swatches value={style.outlineColor} options={OUTLINE_COLORS} onChange={(outlineColor) => onChange({ outlineColor })} label="Outline color" />
+            <RowText title={t("settings.subtitles.outlineColor")} />
+            <Swatches value={style.outlineColor} options={OUTLINE_COLORS} onChange={(outlineColor) => onChange({ outlineColor })} label={t("settings.subtitles.outlineColor")} />
           </div>
         )}
-        {choice("background", "Background", labelOf(BACKGROUNDS, style.background))}
+        {choice("background", t("settings.subtitles.background"), labelOf(BACKGROUNDS, style.background))}
       </Card>
       <Card>
         <button type="button" className="settings-row settings-row-button ft-reset-row" disabled={isDefaultStyle(saved)} onClick={() => onChange(DEFAULT_SUBTITLE_STYLE)}>
           <Reset size={20} className="settings-row-icon" />
-          <RowText title="Reset to default" />
+          <RowText title={t("settings.subtitles.resetStyle")} />
         </button>
       </Card>
 
       <FamilyPickerTray
         open={tray === "font"}
         onClose={() => setTray(null)}
-        title="Font"
+        title={t("settings.subtitles.font")}
         value={font}
         options={FONTS}
         onPick={(f) => onChange(f === FROM_SUBTITLES ? { font: DEFAULT_FONT, fontFromSubtitles: true } : { font: f, fontFromSubtitles: false })}
       />
-      <FamilyPickerTray open={tray === "outline"} onClose={() => setTray(null)} title="Outline" value={style.outline} options={OUTLINES} onPick={(outline) => onChange({ outline })} />
+      <FamilyPickerTray open={tray === "outline"} onClose={() => setTray(null)} title={t("settings.subtitles.outline")} value={style.outline} options={OUTLINES} onPick={(outline) => onChange({ outline })} />
       <FamilyPickerTray
         open={tray === "background"}
         onClose={() => setTray(null)}
-        title="Background"
+        title={t("settings.subtitles.background")}
         value={style.background}
         options={BACKGROUNDS}
         onPick={(background) => onChange({ background })}

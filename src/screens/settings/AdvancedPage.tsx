@@ -11,6 +11,7 @@ import { Button } from "../../components/ui/Button";
 import { databaseHost, devDatabase, removeDevDatabase, saveDevDatabase, useAccount } from "../../lib/account";
 import { api } from "../../lib/api";
 import { errorMessage, warnFailed } from "../../lib/errors";
+import { useT } from "../../lib/i18n";
 import { keys } from "../../lib/net";
 import { appUpdates, buildChannel, isDesktop, os } from "../../lib/platform";
 import { lookaheadStatus } from "../../lib/playback";
@@ -18,6 +19,7 @@ import { cropsBars, resetPrefs, usePref } from "../../lib/settings";
 import { useFormFactor } from "../../lib/ui";
 
 export function AdvancedPage() {
+  const t = useT();
   const expand = useExpanded();
   const cropMode = usePref("cropMode");
   const mpvUserConfig = usePref("mpvUserConfig");
@@ -27,7 +29,7 @@ export function AdvancedPage() {
   const account = useAccount();
   return (
     <>
-      <Card title="Video" footer={hasMpv === false ? "Most of these need mpv." : undefined}>
+      <Card title={t("settings.advanced.videoHeading")} footer={hasMpv === false ? t("settings.advanced.needsMpv") : undefined}>
         <SettingRow id="hwdec" disabled={hasMpv === false} />
         {(os === "windows" || os === "macos") && <SettingRow id="hdrOutput" disabled={hasMpv === false} />}
         {(os === "windows" || os === "macos") && hdrOutput !== "sdr" && <SettingRow id="subtitleHdrPeak" disabled={hasMpv === false} />}
@@ -38,11 +40,11 @@ export function AdvancedPage() {
         {os !== "macos" && os !== "ios" && <SettingRow id="autocropEveryFrame" disabled={hasMpv === false || !autocrop} />}
         <SettingRow id="buffer" />
         {isDesktop && <SettingRow id="mpvUserConfig" disabled={hasMpv === false} />}
-        {isDesktop && mpvUserConfig && <ActionRow setting="mpvConfigFolder" title="mpv folder" label="Open Folder" onClick={() => void api.openMpvFolder().catch(warnFailed("mpv folder"))} />}
+        {isDesktop && mpvUserConfig && <ActionRow data-setting="mpvConfigFolder" title={t("settings.advanced.mpvConfigFolder")} label={t("settings.advanced.mpvOpenFolder")} onClick={() => void api.openMpvFolder().catch(warnFailed("mpv folder"))} />}
       </Card>
       {buildChannel === "dev" && <DatabaseCard />}
       {!account.profile && <><StremioImport /><LetterboxdImport /><PolarityExport /></>}
-      <Card title="Reset"><ResetRow {...expand("reset")} /></Card>
+      <Card title={t("common.reset")}><ResetRow {...expand("reset")} /></Card>
     </>
   );
 }
@@ -104,6 +106,7 @@ function DatabaseCard() {
 }
 
 function ResetRow(props: Expandable) {
+  const t = useT();
   const qc = useQueryClient();
   const phone = useFormFactor().form === "phone";
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -117,13 +120,14 @@ function ResetRow(props: Expandable) {
       else props.onToggle();
     },
   });
-  const desc = "Your library, history, profiles, add-ons, keyboard shortcuts, and API keys stay as they are.";
+  const title = t("settings.resetAll");
+  const desc = t("settings.advanced.resetDesc");
   return phone ? (
-    <PhoneConfirmRow title="Reset all settings" open={confirmOpen} onOpenChange={setConfirmOpen} trayTitle="Reset all settings" description={desc} confirmLabel={reset.isPending ? "Resetting…" : "Reset Settings"} pending={reset.isPending} error={reset.isError ? errorMessage(reset.error) : null} onConfirm={() => reset.mutate()} />
+    <PhoneConfirmRow data-setting="resetSettings" title={title} open={confirmOpen} onOpenChange={setConfirmOpen} trayTitle={title} description={desc} confirmLabel={reset.isPending ? t("settings.shell.restoreHolding") : t("settings.advanced.resetBtn")} pending={reset.isPending} error={reset.isError ? errorMessage(reset.error) : null} onConfirm={() => reset.mutate()} />
   ) : (
-    <ExpandRow icon={Reset} title="Reset all settings" {...props}>
+    <ExpandRow data-setting="resetSettings" icon={Reset} title={title} {...props}>
       <p className="settings-expand-text">{desc}</p>
-      <div className="settings-expand-actions"><Button variant="danger" disabled={reset.isPending} onClick={() => reset.mutate()}><Reset size={15} /> Reset Settings</Button></div>
+      <div className="settings-expand-actions"><Button variant="danger" disabled={reset.isPending} onClick={() => reset.mutate()}><Reset size={15} /> {t("settings.advanced.resetBtn")}</Button></div>
       {reset.isError && <p className="settings-error">{errorMessage(reset.error)}</p>}
     </ExpandRow>
   );

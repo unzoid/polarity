@@ -1,4 +1,5 @@
-import { formatDate } from "../format";
+import { t, type TranslateFn } from "../i18n";
+import { formatDate } from "../i18n/format";
 import type { Extra, Meta, MetaPreview, PersonPage } from "../types";
 
 export function personIds(meta: Pick<Meta, "people" | "crew"> | undefined): ReadonlyMap<string, number> {
@@ -36,25 +37,25 @@ export function bioPreview(text: string | undefined, max = BIO_PREVIEW): { text:
   return { text: out, more: true };
 }
 
-export function lifeFacts(p: Pick<PersonPage, "born" | "died" | "birthplace" | "knownFor">): string[] {
+export function lifeFacts(p: Pick<PersonPage, "born" | "died" | "birthplace" | "knownFor">, translate: TranslateFn = t): string[] {
   const facts: string[] = [];
   if (p.knownFor) facts.push(p.knownFor);
   const born = formatDate(p.born);
   const died = formatDate(p.died);
   if (born && died) facts.push(`${born} – ${died}`);
-  else if (born) facts.push(`Born ${born}`);
-  else if (died) facts.push(`Died ${died}`);
+  else if (born) facts.push(translate("detail.person.bornDate", { date: born }));
+  else if (died) facts.push(translate("detail.person.diedDate", { date: died }));
   if (p.birthplace) facts.push(p.birthplace);
   return facts;
 }
 
 export interface Filmography { key: "acting" | "directing" | "writing"; title: string; items: MetaPreview[] }
 
-export function filmography(p: Pick<PersonPage, "acting" | "directing" | "writing" | "knownFor">): Filmography[] {
+export function filmography(p: Pick<PersonPage, "acting" | "directing" | "writing" | "knownFor">, translate: TranslateFn = t): Filmography[] {
   const rows: Filmography[] = [
-    { key: "acting", title: "Acting", items: p.acting ?? [] },
-    { key: "directing", title: "Directing", items: p.directing ?? [] },
-    { key: "writing", title: "Writing", items: p.writing ?? [] },
+    { key: "acting", title: translate("detail.person.acting"), items: p.acting ?? [] },
+    { key: "directing", title: translate("detail.person.directing"), items: p.directing ?? [] },
+    { key: "writing", title: translate("detail.person.writing"), items: p.writing ?? [] },
   ];
   const lead = p.knownFor === "Directing" || p.knownFor === "Creator" ? "directing" : p.knownFor === "Writing" ? "writing" : "acting";
   return rows.sort((a, b) => Number(b.key === lead) - Number(a.key === lead)).filter((r) => r.items.length > 0);
@@ -73,21 +74,25 @@ export function yearsBetween(from: string | undefined, to?: string, now = new Da
   return years >= 0 && years < 130 ? years : undefined;
 }
 
-export function personFacts(p: Pick<PersonPage, "born" | "died" | "birthplace" | "knownFor">, now = new Date()): [string, string][] {
+export function personFacts(p: Pick<PersonPage, "born" | "died" | "birthplace" | "knownFor">, now = new Date(), translate: TranslateFn = t): [string, string][] {
   const rows: [string, string][] = [];
   const born = formatDate(p.born);
   const died = formatDate(p.died);
   const age = yearsBetween(p.born, p.died, now);
-  if (born) rows.push(["Born", p.died || age == null ? born : `${born} (age ${age})`]);
-  if (died) rows.push(["Died", age == null ? died : `${died} (aged ${age})`]);
-  if (p.birthplace) rows.push(["Birthplace", p.birthplace]);
-  if (p.knownFor) rows.push(["Known for", p.knownFor]);
+  if (born) rows.push([translate("detail.person.born"), p.died || age == null ? born : translate("detail.person.bornAge", { date: born, age })]);
+  if (died) rows.push([translate("detail.person.died"), age == null ? died : translate("detail.person.diedAged", { date: died, age })]);
+  if (p.birthplace) rows.push([translate("detail.person.birthplace"), p.birthplace]);
+  if (p.knownFor) rows.push([translate("detail.person.knownFor"), p.knownFor]);
   return rows;
 }
 
-export function professions(p: Pick<PersonPage, "acting" | "directing" | "writing" | "knownFor">): string[] {
-  const noun = { acting: "Actor", directing: p.knownFor === "Creator" ? "Creator" : "Director", writing: "Writer" };
-  return filmography(p).map((r) => noun[r.key]);
+export function professions(p: Pick<PersonPage, "acting" | "directing" | "writing" | "knownFor">, translate: TranslateFn = t): string[] {
+  const noun = {
+    acting: translate("detail.person.actor"),
+    directing: p.knownFor === "Creator" ? translate("detail.creator") : translate("detail.director"),
+    writing: translate("detail.person.writer"),
+  };
+  return filmography(p, translate).map((r) => noun[r.key]);
 }
 
 export interface CreditLine { item: MetaPreview; role?: string; episodes?: number; year?: number }
@@ -112,8 +117,8 @@ export function knownForLines(p: Pick<PersonPage, "acting" | "directing" | "writ
   return [...lines.filter((l) => !guest(l)), ...lines.filter(guest)].slice(0, count);
 }
 
-export const episodeCount = (n: number) => `${n} ${n === 1 ? "episode" : "episodes"}`;
-export const extraKind = (kind: string) => kind.trim() || "Video";
+export const episodeCount = (n: number, translate: TranslateFn = t) => translate("detail.episode.countLower", { count: n });
+export const extraKind = (kind: string, translate: TranslateFn = t) => kind.trim() || translate("detail.extraKindVideo");
 export const extraStill = (e: Pick<Extra, "key">) => `https://i.ytimg.com/vi/${encodeURIComponent(e.key)}/mqdefault.jpg`;
 export const extraStills = (e: Pick<Extra, "key">): string[] => [
   `https://i.ytimg.com/vi/${encodeURIComponent(e.key)}/hqdefault.jpg`,

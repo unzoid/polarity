@@ -12,8 +12,10 @@ import { TitleHeading } from "../components/title/TitleHeading";
 import { EmptyState } from "../components/ui/EmptyState";
 import { Skeleton } from "../components/ui/Skeleton";
 import { animeEntries, entryMeta, pickTitle, stillFor } from "../lib/anime";
-import { LIMIT_NOTICE, useBrowseVisible, useTitleVerdict } from "../lib/catalog";
-import { airLabel, episodeCode, formatDate, formatRemaining, formatRuntime, isReleased, shortRuntime } from "../lib/format";
+import { limitNotice, useBrowseVisible, useTitleVerdict } from "../lib/catalog";
+import { airLabel, episodeCode, formatRemaining, formatRuntime, isReleased, shortRuntime } from "../lib/format";
+import { useLocale, useT } from "../lib/i18n";
+import { formatDate } from "../lib/i18n/format";
 import { episodeState, hideTitle, renamePlaylist, unhideTitle, useIsHidden, usePlaylists, watchedFraction } from "../lib/library";
 import { loadCoordinator, prefetchStreams, TIER, useCollection, useLibrary, useMeta, useProgress, useRatings, useRecommend, useToggleLibrary } from "../lib/net";
 import { usePlayTarget, useTitlePlayback } from "../lib/playback";
@@ -60,6 +62,7 @@ function TvDialogShell({ className, label, heading, sub, children }: { className
 
 /** A title, TV-style: art across the screen, logo/facts/actions on the left, full-screen panels stacked on top. */
 export function TvDetail({ type, id, preview, entry, season, episode }: { type: ContentType; id: string; preview?: MetaPreview; entry?: number; season?: number; episode?: string }) {
+  const t = useT();
   const { data: loaded, isError } = useMeta(type, id), { animeSeparateEntries, animeTitles } = usePrefs();
   const meta = useMemo(() => {
     const record = loaded && entry !== undefined && animeSeparateEntries ? animeEntries.entry(id, entry) : undefined;
@@ -81,8 +84,8 @@ export function TvDetail({ type, id, preview, entry, season, episode }: { type: 
   const playback = useTitlePlayback((req) => push({ kind: "sources", videoId: req.videoId, subtitle: req.subtitle ?? "" }), () => setPanels((ps) => ps.filter((e) => e.panel.kind !== "sources")));
   const play = (videoId: string, subtitle: string, opts: { stream?: RankedStream; resumable?: boolean } = {}) => playback({ type, metaId: id, videoId, subtitle, resumable: opts.resumable }, opts.stream);
 
-  if (verdict === "hide") return <div className="tv-note"><EmptyState variant="tv">{LIMIT_NOTICE}</EmptyState></div>;
-  if (!shown) return isError ? <div className="tv-note"><EmptyState variant="tv">Couldn't load this title.</EmptyState></div> : <div className="tv-detail" />;
+  if (verdict === "hide") return <div className="tv-note"><EmptyState variant="tv">{limitNotice(t)}</EmptyState></div>;
+  if (!shown) return isError ? <div className="tv-note"><EmptyState variant="tv">{t("detail.loadFailed")}</EmptyState></div> : <div className="tv-detail" />;
 
   return (
     <div className="tv-detail" data-trailer={trailer.visible}>
@@ -93,18 +96,18 @@ export function TvDetail({ type, id, preview, entry, season, episode }: { type: 
         {shown.description && <p className="tv-detail-description">{shown.description}</p>}
         {(meta?.cast?.length || meta?.director?.length) ? (
           <dl className="tv-credits">
-            {meta.cast?.length ? <div><dt>Starring</dt><dd><NameList names={meta.cast.slice(0, 3)} /></dd></div> : null}
-            {meta.director?.length ? <div><dt>{meta.type === "series" ? "Created by" : "Director"}</dt><dd><NameList names={meta.director.slice(0, 2)} /></dd></div> : null}
+            {meta.cast?.length ? <div><dt>{t("detail.starring")}</dt><dd><NameList names={meta.cast.slice(0, 3)} /></dd></div> : null}
+            {meta.director?.length ? <div><dt>{meta.type === "series" ? t("detail.createdBy") : t("detail.director")}</dt><dd><NameList names={meta.director.slice(0, 2)} /></dd></div> : null}
           </dl>
         ) : null}
-        {hidden && <p className="tv-detail-hidden">Hidden from Home, Movies, Series and recommendations.</p>}
+        {hidden && <p className="tv-detail-hidden">{t("detail.hiddenNote")}</p>}
         {type === "movie" || meta ? <Actions item={shown} meta={meta} target={target} trailer={trailer} play={play} push={push} pop={pop} swap={swap} /> : <div className="tv-actions" aria-hidden><Skeleton as="span" className="tv-pill tv-pill-skeleton" /></div>}
       </div>
 
       {panels.map((e) => {
         const p = e.panel;
         const body =
-          p.kind === "episodes" && meta ? <EpisodesPanel meta={meta} initialSeason={season} episode={episode} onPlay={(v, r) => play(v.id, episodeLine(v), { resumable: r })} onSources={(v) => push({ kind: "sources", videoId: v.id, subtitle: episodeLine(v) })} onMore={(v) => push({ kind: "text", heading: v.title || `Episode ${v.episode}`, sub: `${meta.name} · ${episodeCode(v.season, v.episode)}`, text: v.overview ?? "" })} />
+          p.kind === "episodes" && meta ? <EpisodesPanel meta={meta} initialSeason={season} episode={episode} onPlay={(v, r) => play(v.id, episodeLine(v), { resumable: r })} onSources={(v) => push({ kind: "sources", videoId: v.id, subtitle: episodeLine(v) })} onMore={(v) => push({ kind: "text", heading: v.title || t("media.episodeNumber", { episode: v.episode }), sub: `${meta.name} · ${episodeCode(v.season, v.episode)}`, text: v.overview ?? "" })} />
           : p.kind === "text" ? <TvTextPanel heading={p.heading} sub={p.sub} text={p.text} />
           : p.kind === "ratings" && meta ? <TvRatingsPanel title={meta.name} videos={meta.videos} onOpen={(v) => push({ kind: "sources", videoId: v.id, subtitle: episodeLine(v) })} />
           : p.kind === "options" ? <OptionsMenu item={shown} anchor={p.anchor} items={p.items} />
@@ -113,7 +116,7 @@ export function TvDetail({ type, id, preview, entry, season, episode }: { type: 
           : p.kind === "extras" && meta ? <TvExtrasPanel meta={meta} />
           : p.kind === "playlists" ? <PlaylistsPanel item={shown} onRename={(playlistId) => push({ kind: "name", playlistId })} onNew={() => push({ kind: "name" })} />
           : p.kind === "name" ? <NamePanel item={shown} playlistId={p.playlistId} active={active && e.open && e.id === topOpenId} onDone={pop} />
-          : p.kind === "sources" ? <TvDialogShell label="Sources" heading="Choose a Source" sub={p.subtitle}><div className="tv-scroll tv-sources-list" data-nav-scroll="center"><StreamList type={type} videoId={p.videoId} onPick={(s) => play(p.videoId, p.subtitle, { stream: s })} tv /></div></TvDialogShell>
+          : p.kind === "sources" ? <TvDialogShell label={t("player.sources")} heading={t("detail.chooseASource")} sub={p.subtitle}><div className="tv-scroll tv-sources-list" data-nav-scroll="center"><StreamList type={type} videoId={p.videoId} onPick={(s) => play(p.videoId, p.subtitle, { stream: s })} tv /></div></TvDialogShell>
           : null;
         return body && <PresentPanel key={e.id} open={e.open} onGone={() => setPanels((ps) => ps.filter((x) => x.id !== e.id))}>{body}</PresentPanel>;
       })}
@@ -132,6 +135,7 @@ function Actions({ item, meta, target, trailer, play, push, pop, swap }: {
   item: MetaPreview; meta?: Meta; target: ReturnType<typeof usePlayTarget>; trailer: { visible: boolean; muted: boolean; toggleMute: () => void };
   play: (videoId: string, subtitle: string, opts?: { resumable?: boolean }) => void; push: (p: Panel) => void; pop: () => void; swap: (p: Panel) => void;
 }) {
+  const t = useT();
   const { next, videoId, resumeAt, label } = target, inLibrary = useLibrary().data?.some((l) => l.id === item.id);
   const { isPending: progressPending } = useProgress(item.id);
   const toggle = useToggleLibrary(), inPlaylist = usePlaylistChecklist(item).inAny, hidden = useIsHidden(item.id);
@@ -143,21 +147,21 @@ function Actions({ item, meta, target, trailer, play, push, pop, swap }: {
   const ratings = useHasEpisodeRatings(meta?.videos ?? NO_VIDEOS), moreRef = useRef<HTMLButtonElement>(null);
   const then = (fn: () => void) => () => { pop(); fn(); };
   const options: OptionItem[] = [
-    ...(meta ? [{ label: "More Like This", icon: <Grid size={24} />, onPick: () => swap({ kind: "similar" }) }] : []),
-    ...(item.type === "series" && ratings ? [{ label: "Episode Ratings", icon: <Star size={24} />, onPick: () => swap({ kind: "ratings" }) }] : []),
-    ...(meta?.extras?.length ? [{ label: "Trailers & Extras", icon: <Trailer size={24} />, onPick: () => swap({ kind: "extras" }) }] : []),
-    { label: inPlaylist ? "Edit Playlists" : "Add to Playlist", icon: inPlaylist ? <Check size={24} /> : <PlaylistIcon size={24} />, onPick: () => swap({ kind: "playlists" }) },
-    ...(trailer.visible ? [{ label: trailer.muted ? "Turn Trailer Sound On" : "Turn Trailer Sound Off", icon: trailer.muted ? <Volume size={24} /> : <VolumeMuted size={24} />, onPick: then(trailer.toggleMute) }] : []),
-    { label: hidden ? "Unhide This Title" : "Hide This Title", icon: <Hidden size={24} />, onPick: then(() => (hidden ? unhideTitle(item.id) : hideTitle(item))) },
+    ...(meta ? [{ label: t("detail.moreLikeThis"), icon: <Grid size={24} />, onPick: () => swap({ kind: "similar" }) }] : []),
+    ...(item.type === "series" && ratings ? [{ label: t("detail.ratings.title"), icon: <Star size={24} />, onPick: () => swap({ kind: "ratings" }) }] : []),
+    ...(meta?.extras?.length ? [{ label: t("detail.trailersAndExtras"), icon: <Trailer size={24} />, onPick: () => swap({ kind: "extras" }) }] : []),
+    { label: inPlaylist ? t("browse.menu.editPlaylists") : t("browse.menu.addToPlaylist"), icon: inPlaylist ? <Check size={24} /> : <PlaylistIcon size={24} />, onPick: () => swap({ kind: "playlists" }) },
+    ...(trailer.visible ? [{ label: trailer.muted ? t("detail.turnTrailerSoundOn") : t("detail.turnTrailerSoundOff"), icon: trailer.muted ? <Volume size={24} /> : <VolumeMuted size={24} />, onPick: then(trailer.toggleMute) }] : []),
+    { label: hidden ? t("browse.menu.unhideTitle") : t("browse.menu.hideTitle"), icon: <Hidden size={24} />, onPick: then(() => (hidden ? unhideTitle(item.id) : hideTitle(item))) },
   ];
   return (
     <div className="tv-actions" data-nav-memory>
       <ActionPill icon={resumeAt ? <Reset size={26} /> : <Play size={26} />} label={label} isDefault disabled={!videoId} onClick={() => videoId && play(videoId, subtitle, { resumable: !!resumeAt })} />
-      {item.type === "series" && <ActionPill icon={<Episodes size={26} />} label="Episodes" onClick={() => push({ kind: "episodes" })} />}
-      <ActionPill icon={<Sources size={26} />} label="Choose Source" disabled={!videoId} onClick={() => videoId && push({ kind: "sources", videoId, subtitle })} />
-      <ActionPill icon={inLibrary ? <Check size={26} /> : <Plus size={26} />} label={inLibrary ? "In Library" : "Add to Library"} onClick={() => toggle.mutate(item)} />
-      {meta && <ActionPill icon={<Info size={26} />} label="Details" onClick={() => push({ kind: "details" })} />}
-      <ActionPill ref={moreRef} icon={<More size={26} />} label="More Options" onClick={() => push({ kind: "options", anchor: moreRef.current, items: options })} />
+      {item.type === "series" && <ActionPill icon={<Episodes size={26} />} label={t("detail.episodes")} onClick={() => push({ kind: "episodes" })} />}
+      <ActionPill icon={<Sources size={26} />} label={t("detail.chooseSourceTitle")} disabled={!videoId} onClick={() => videoId && push({ kind: "sources", videoId, subtitle })} />
+      <ActionPill icon={inLibrary ? <Check size={26} /> : <Plus size={26} />} label={inLibrary ? t("detail.inLibrary") : t("detail.addToLibrary")} onClick={() => toggle.mutate(item)} />
+      {meta && <ActionPill icon={<Info size={26} />} label={t("detail.details")} onClick={() => push({ kind: "details" })} />}
+      <ActionPill ref={moreRef} icon={<More size={26} />} label={t("detail.moreOptionsTitle")} onClick={() => push({ kind: "options", anchor: moreRef.current, items: options })} />
     </div>
   );
 }
@@ -167,6 +171,7 @@ const ActionPill = ({ icon, label, onClick, disabled, isDefault, ref }: { icon: 
 );
 
 function OptionsMenu({ item, anchor, items }: { item: MetaPreview; anchor: HTMLElement | null; items: OptionItem[] }) {
+  const t = useT();
   const ref = useRef<HTMLDivElement>(null), leaving = useContext(PanelLeaving), [place, setPlace] = useState<{ left: number; top: number } | null>(null);
   useFocusTrap(ref);
   useLayoutEffect(() => {
@@ -178,7 +183,7 @@ function OptionsMenu({ item, anchor, items }: { item: MetaPreview; anchor: HTMLE
   let first = true;
   return (
     <div className="tv-card-menu-layer tv-options-layer" data-dim data-leaving={leaving || undefined}>
-      <div ref={ref} className="tv-card-menu tv-options-menu" data-nav-scope role="menu" aria-label={`${item.name} options`} style={place ? { left: place.left, top: place.top } : { visibility: "hidden" }}>
+      <div ref={ref} className="tv-card-menu tv-options-menu" data-nav-scope role="menu" aria-label={t("browse.menu.optionsForTitle", { title: item.name })} style={place ? { left: place.left, top: place.top } : { visibility: "hidden" }}>
         <div className="tv-card-menu-head"><strong>{item.name}</strong></div>
         <div className="tv-card-menu-group">
           {items.map((it) => { const isDefault = first && !it.disabled; if (isDefault) first = false; return <button key={it.label} className="tv-card-menu-item" role="menuitem" disabled={it.disabled} data-nav-default={isDefault || undefined} onClick={it.onPick}><span>{it.label}</span>{it.icon}</button>; })}
@@ -189,40 +194,44 @@ function OptionsMenu({ item, anchor, items }: { item: MetaPreview; anchor: HTMLE
 }
 
 export function PlaylistsPanel({ item, onRename, onNew }: { item: MetaPreview; onRename: (playlistId: string) => void; onNew: () => void }) {
+  const t = useT();
   const { rows, toggle, full } = usePlaylistChecklist(item);
   return (
-    <TvDialogShell className="tv-playlists" label="Add to playlist" heading="Add to Playlist" sub={item.name}>
+    <TvDialogShell className="tv-playlists" label={t("detail.tv.addToPlaylist")} heading={t("browse.menu.addToPlaylist")} sub={item.name}>
       <div className="tv-scroll tv-sources-list tv-playlist-list" data-nav-scroll="center" data-nav-memory>
         {rows.map((row, i) => (
           <div key={row.id} className="tv-playlist-line">
             <button className="tv-playlist-row" role="menuitemcheckbox" aria-checked={row.has} data-nav-default={i === 0 || undefined} onClick={() => toggle(row)}>
               <span className="tv-playlist-check">{row.has && <Check size={16} />}</span><span className="tv-playlist-name">{row.name}</span>
-              <span className="tv-playlist-count tabular">{row.count} {row.count === 1 ? "title" : "titles"}</span>
+              <span className="tv-playlist-count tabular">{t("library.itemCount", { count: row.count })}</span>
             </button>
-            <button className="tv-playlist-rename" aria-label={`Rename ${row.name}`} onClick={() => onRename(row.id)}><Edit size={22} /></button>
+            <button className="tv-playlist-rename" aria-label={t("detail.tv.renameTarget", { name: row.name })} onClick={() => onRename(row.id)}><Edit size={22} /></button>
           </div>
         ))}
-        {!full && <button className="tv-playlist-row tv-playlist-new" data-nav-default={rows.length === 0 || undefined} onClick={onNew}><span className="tv-playlist-check"><Plus size={16} /></span><span className="tv-playlist-name">New Playlist</span></button>}
+        {!full && <button className="tv-playlist-row tv-playlist-new" data-nav-default={rows.length === 0 || undefined} onClick={onNew}><span className="tv-playlist-check"><Plus size={16} /></span><span className="tv-playlist-name">{t("detail.tv.newPlaylist")}</span></button>}
       </div>
     </TvDialogShell>
   );
 }
 
 export function NamePanel({ item, playlistId, active, onDone }: { item: MetaPreview; playlistId?: string; active: boolean; onDone: () => void }) {
+  const t = useT();
   const playlists = usePlaylists(), { create } = usePlaylistChecklist(item), editing = playlistId ? playlists.find((p) => p.id === playlistId) : undefined;
   const [text, setText] = useState(editing?.name ?? "");
   const save = () => { const name = text.trim(); if (editing) { if (name && name !== editing.name) renamePlaylist(editing.id, name); } else create(name); onDone(); };
   return (
-    <TvDialogShell className="tv-name" label={editing ? "Rename playlist" : "New playlist"} heading={editing ? "Rename Playlist" : "New Playlist"} sub={editing ? editing.name : `Starts with ${item.name}`}>
+    <TvDialogShell className="tv-name" label={editing ? t("detail.tv.renamePlaylist") : t("library.newPlaylist")} heading={editing ? t("detail.tv.renamePlaylistTitle") : t("detail.tv.newPlaylist")} sub={editing ? editing.name : t("detail.tv.startsWith", { title: item.name })}>
       <div className="tv-osk tv-name-osk">
-        <TvKeyboard text={text} onChange={setText} onSubmit={save} placeholder="Playlist name" active={active} caps />
-        <button className="tv-pill tv-name-save" onClick={save}><Check size={20} />{editing ? "Save" : "Create Playlist"}</button>
+        <TvKeyboard text={text} onChange={setText} onSubmit={save} placeholder={t("detail.tv.playlistNamePlaceholder")} active={active} caps />
+        <button className="tv-pill tv-name-save" onClick={save}><Check size={20} />{editing ? t("common.save") : t("detail.tv.createPlaylist")}</button>
       </div>
     </TvDialogShell>
   );
 }
 
 function EpisodesPanel({ meta, initialSeason, episode, onPlay, onSources, onMore }: { meta: Meta; initialSeason?: number; episode?: string; onPlay: (v: Video, resumable: boolean) => void; onSources: (v: Video) => void; onMore: (v: Video) => void }) {
+  const t = useT();
+  const { locale } = useLocale();
   const ref = useRef<HTMLDivElement>(null), list = useRef<HTMLDivElement>(null), seasonList = useRef<HTMLDivElement>(null), seasonTimer = useRef<number>(undefined);
   useFocusTrap(ref);
   const { orders, view, groups, next, current: season, setSeason, episodes, map } = useMetaSeasonState(meta, { initialSeason, episode });
@@ -234,14 +243,14 @@ function EpisodesPanel({ meta, initialSeason, episode, onPlay, onSources, onMore
   const focusSeason = (id: number) => { window.clearTimeout(seasonTimer.current); if (document.documentElement.hasAttribute("data-nav-held")) seasonTimer.current = window.setTimeout(() => setSeason(id), 180); else setSeason(id); };
 
   return (
-    <div className="tv-panel tv-episodes" ref={ref} tabIndex={-1} data-nav-scope role="dialog" aria-label="Episodes">
+    <div className="tv-panel tv-episodes" ref={ref} tabIndex={-1} data-nav-scope role="dialog" aria-label={t("detail.episodes")}>
       <aside className="tv-episodes-side">
         <TitleHeading name={meta.name} logo={meta.logo} logos={meta.logos} look="tv-panel" />
         <TvEpisodeOrders orders={orders} />
         <div className="tv-seasons" ref={seasonList} data-nav-scroll="center" data-nav-memory data-nav-prefer-entry>
           {groups.map((g) => (
             <button key={g.id} className="tv-season" aria-current={g.id === season || undefined} data-nav-entry={g.id === season || undefined} onFocus={() => focusSeason(g.id)} onClick={() => { window.clearTimeout(seasonTimer.current); setSeason(g.id); }}>
-              <span>{g.label}</span><span className="tv-season-count">{g.videos.length} episodes</span>
+              <span>{g.label}</span><span className="tv-season-count">{t("detail.episode.countLower", { count: g.videos.length })}</span>
             </button>
           ))}
         </div>
@@ -251,20 +260,20 @@ function EpisodesPanel({ meta, initialSeason, episode, onPlay, onSources, onMore
         {episodes.slice(drawn.from, drawn.to).map((v, n) => {
           const i = drawn.from + n, p = map.get(v.id), isEntry = v.id === entryId, epNum = view?.number.get(v.id) ?? v.episode;
           const { released, openable, fraction, watched, inProgress } = episodeState(v, p, watchedFraction());
-          const status = !released ? airLabel(v) : inProgress && p ? formatRemaining(p.position, p.duration) : [shortRuntime(meta.runtime), formatDate(v.released)].filter(Boolean).join(" · ");
+          const status = !released ? airLabel(v) : inProgress && p ? formatRemaining(p.position, p.duration) : [shortRuntime(meta.runtime), formatDate(v.released, undefined, locale)].filter(Boolean).join(" · ");
           return (
             <div key={v.id} className="tv-episode" data-nav-row data-slot={i} data-video={v.id} data-unwatched={!watched}>
               <button className="tv-episode-main" disabled={!openable} data-nav-entry={isEntry || undefined} data-nav-default={isEntry || undefined} onClick={() => onPlay(v, !!p)}>
-                <span className="tv-episode-still"><Still src={stillFor(v.id) ?? v.thumbnail} />{inProgress && <ProgressBar fraction={fraction} />}{watched && <span className="tv-episode-watched" aria-label="Watched"><Check size={18} /></span>}</span>
+                <span className="tv-episode-still"><Still src={stillFor(v.id) ?? v.thumbnail} />{inProgress && <ProgressBar fraction={fraction} />}{watched && <span className="tv-episode-watched" aria-label={t("detail.episode.watched")}><Check size={18} /></span>}</span>
                 <span className="tv-episode-text">
-                  <span className="tv-episode-kicker">{v.id === next.video?.id && next.kind !== "start" ? `Up Next · Episode ${epNum}` : `Episode ${epNum}`}</span>
+                  <span className="tv-episode-kicker">{v.id === next.video?.id && next.kind !== "start" ? t("detail.episode.upNext", { episode: epNum }) : t("media.episodeNumber", { episode: epNum })}</span>
                   <span className="tv-episode-title">{v.title}</span>
                   {v.overview && <span className="tv-episode-overview">{v.overview}</span>}
                   <span className="tv-episode-status">{status}</span>
                 </span>
               </button>
               <TvOverviewMore episode={v.episode} text={v.overview} onMore={() => onMore(v)} />
-              {openable && <button className="tv-episode-sources" onClick={() => onSources(v)} aria-label={`Sources for episode ${epNum}`}><Sources size={26} /></button>}
+              {openable && <button className="tv-episode-sources" onClick={() => onSources(v)} aria-label={t("detail.episode.sourcesFor", { episode: epNum })}><Sources size={26} /></button>}
             </div>
           );
         })}
@@ -302,11 +311,12 @@ function useEpisodeWindow(list: RefObject<HTMLDivElement | null>, key: string, c
 }
 
 function DetailsPanel({ meta }: { meta: Meta }) {
+  const t = useT();
   const body = useRef<HTMLDivElement>(null), { data: ratings } = useRatings(meta.type, meta.id), hasPeopleLinks = !!meta.people?.some((p) => p.tmdbId != null);
   const readOnlyRatings = useMemo(() => (ratings ? { ...ratings, links: undefined } : undefined), [ratings]);
   useLayoutEffect(() => { body.current?.querySelector<HTMLElement>(".person-open")?.setAttribute("data-nav-default", ""); }, [meta]);
   return (
-    <TvDialogShell className="tv-details" label="Details" heading={meta.name} sub="Details">
+    <TvDialogShell className="tv-details" label={t("detail.details")} heading={meta.name} sub={t("detail.details")}>
       <div
         ref={body} className="tv-scroll tv-sources-list tv-details-body" data-nav-scroll="center" tabIndex={hasPeopleLinks ? undefined : 0} data-nav-default={hasPeopleLinks ? undefined : true}
         onKeyDown={(e) => {
@@ -333,17 +343,18 @@ function DetailsPanel({ meta }: { meta: Meta }) {
 }
 
 function SimilarPanel({ meta }: { meta: Meta }) {
+  const t = useT();
   const collection = useCollection(meta.details?.collection?.id), recommended = useRecommend(meta.type, meta.id);
   const more = useBrowseVisible(recommended.data)?.filter((m) => m.id !== meta.id) ?? [];
   const colItems = collection.data && collection.data.length >= 2 ? collection.data : [];
   const loading = recommended.isPending || (meta.details?.collection != null && collection.isPending);
   return (
-    <TvDialogShell className="tv-similar" label="More Like This" heading={meta.name} sub="More Like This">
+    <TvDialogShell className="tv-similar" label={t("detail.moreLikeThis")} heading={meta.name} sub={t("detail.moreLikeThis")}>
       <div className="tv-scroll tv-sources-list tv-similar-list" data-nav-scroll="start">
         {loading && !colItems.length && !more.length && <TvSkeletonRail shape="poster" />}
         {colItems.length > 0 && meta.details?.collection && <TvRail title={meta.details.collection.name}>{colItems.map((item) => <TvCard key={item.id} item={item} shape="poster" />)}</TvRail>}
-        {more.length > 0 && <TvRail title={colItems.length > 0 ? "More Like This" : undefined}>{more.map((item) => <TvCard key={item.id} item={item} shape="poster" />)}</TvRail>}
-        {!loading && !colItems.length && !more.length && <EmptyState variant="tv">No related titles to show yet.</EmptyState>}
+        {more.length > 0 && <TvRail title={colItems.length > 0 ? t("detail.moreLikeThis") : undefined}>{more.map((item) => <TvCard key={item.id} item={item} shape="poster" />)}</TvRail>}
+        {!loading && !colItems.length && !more.length && <EmptyState variant="tv">{t("detail.noRelatedTitles")}</EmptyState>}
       </div>
     </TvDialogShell>
   );

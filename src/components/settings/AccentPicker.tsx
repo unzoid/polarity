@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
+import { useT } from "../../lib/i18n";
 import { useSettings, useUpdateSettings } from "../../lib/net";
-import { ACCENT_THEME, ACCENTS, accentName, resolveAccent, schemeStyle, type ColorScheme, type ColorSchemeSetting } from "../../lib/theme";
+import { ACCENT_THEME, ACCENTS, resolveAccent, schemeStyle, type ColorScheme, type ColorSchemeSetting } from "../../lib/theme";
 import { useFormFactor } from "../../lib/ui";
 import { appleCornerOffsetPath, maskStyle, useAppleCorners } from "../../lib/ui/cornerSmoothing";
 import { Brightness, Desktop, Moon, PaintBrush } from "../icons";
@@ -8,36 +9,65 @@ import { Swatches } from "../player/SubtitleSettings";
 import { FamilyTray, SmoothStroke } from "./FamilyTray";
 import { Card, PhoneChoiceButton, PickRow } from "./rows";
 
-const SCHEMES: { id: ColorSchemeSetting; label: string }[] = [{ id: "system", label: "System" }, { id: "light", label: "Light" }, { id: "dark", label: "Dark" }];
+const SCHEME_KEYS: { id: ColorSchemeSetting; key: "common.system" | "settings.appearance.colorScheme.light" | "settings.appearance.colorScheme.dark" }[] = [
+  { id: "system", key: "common.system" },
+  { id: "light", key: "settings.appearance.colorScheme.light" },
+  { id: "dark", key: "settings.appearance.colorScheme.dark" },
+];
 const SCHEME_ICONS: Record<ColorSchemeSetting, typeof Moon> = { system: Desktop, light: Brightness, dark: Moon };
 
+const ACCENT_LABEL_KEYS = {
+  "#5E5CE6": "settings.appearance.accent.indigo",
+  "#0A84FF": "settings.appearance.accent.blue",
+  "#64D2FF": "settings.appearance.accent.teal",
+  "#30D158": "settings.appearance.accent.green",
+  "#FFD60A": "settings.appearance.accent.yellow",
+  "#FF9F0A": "settings.appearance.accent.orange",
+  "#FF453A": "settings.appearance.accent.red",
+  "#FF375F": "settings.appearance.accent.pink",
+  "#BF5AF2": "settings.appearance.accent.purple",
+  "#8E8E93": "settings.appearance.accent.graphite",
+} as const;
+
+type AccentLabelKey = (typeof ACCENT_LABEL_KEYS)[keyof typeof ACCENT_LABEL_KEYS] | "settings.appearance.accent.custom";
+
+function accentLabelKey(hex: string): AccentLabelKey {
+  const upper = hex.toUpperCase() as keyof typeof ACCENT_LABEL_KEYS;
+  return ACCENT_LABEL_KEYS[upper] ?? "settings.appearance.accent.custom";
+}
+
 export function AccentPicker() {
+  const t = useT();
   const { data } = useSettings();
   const update = useUpdateSettings();
   const phone = useFormFactor().form === "phone";
   const [tray, setTray] = useState<"scheme" | "accent" | null>(null);
   if (!data) return null;
 
+  const schemes = SCHEME_KEYS.map((s) => ({ id: s.id, label: t(s.key) }));
+  const accents = ACCENTS.map((a) => ({ value: a.value, label: t(accentLabelKey(a.value)) }));
   const accent = resolveAccent(data);
   const pickAccent = (hex: string) => { const value = hex.toUpperCase(); if (value !== accent || data.theme !== ACCENT_THEME) update.mutate({ theme: ACCENT_THEME, accentColor: value }); };
   const schemeSetting = data.colorScheme ?? "dark";
   const pickScheme = (id: ColorSchemeSetting) => id !== schemeSetting && update.mutate({ colorScheme: id });
+  const colorSchemeTitle = t("settings.appearance.colorScheme.title");
+  const accentTitle = t("settings.appearance.accent.title");
 
   if (phone) {
     return (
       <>
-        <Card title="Colours">
-          <PhoneChoiceButton setting="colorScheme" lead={<Moon className="settings-row-icon" size={20} />} title="Colour scheme" value={SCHEMES.find((s) => s.id === schemeSetting)?.label ?? "Dark"} open={tray === "scheme"} onClick={() => setTray("scheme")} />
-          <PhoneChoiceButton setting="accentColor" lead={<PaintBrush className="settings-row-icon" size={20} />} title="Accent colour" value={<><span className="ft-swatch-dot" style={{ background: accent }} aria-hidden />{accentName(accent)}</>} open={tray === "accent"} onClick={() => setTray("accent")} />
+        <Card title={t("settings.appearance.coloursHeading")}>
+          <PhoneChoiceButton data-setting="colorScheme" lead={<Moon className="settings-row-icon" size={20} />} title={colorSchemeTitle} value={schemes.find((s) => s.id === schemeSetting)?.label ?? t("settings.appearance.colorScheme.dark")} open={tray === "scheme"} onClick={() => setTray("scheme")} />
+          <PhoneChoiceButton data-setting="accentColor" lead={<PaintBrush className="settings-row-icon" size={20} />} title={accentTitle} value={<><span className="ft-swatch-dot" style={{ background: accent }} aria-hidden />{t(accentLabelKey(accent))}</>} open={tray === "accent"} onClick={() => setTray("accent")} />
         </Card>
-        <FamilyTray open={tray === "scheme"} onClose={() => setTray(null)} title="Colour scheme" stepKey="scheme">
-          <div className="ft-scheme-tiles" role="radiogroup" aria-label="Colour scheme">
-            {SCHEMES.map((s) => <SmoothSchemeTile key={s.id} selected={s.id === schemeSetting} label={s.label} icon={SCHEME_ICONS[s.id]} onClick={() => pickScheme(s.id)} />)}
+        <FamilyTray open={tray === "scheme"} onClose={() => setTray(null)} title={colorSchemeTitle} stepKey="scheme">
+          <div className="ft-scheme-tiles" role="radiogroup" aria-label={colorSchemeTitle}>
+            {schemes.map((s) => <SmoothSchemeTile key={s.id} selected={s.id === schemeSetting} label={s.label} icon={SCHEME_ICONS[s.id]} onClick={() => pickScheme(s.id)} />)}
           </div>
         </FamilyTray>
-        <FamilyTray open={tray === "accent"} onClose={() => setTray(null)} title="Accent colour" stepKey="accent">
-          <AccentGrid value={accent} onPick={pickAccent} />
-          <div className="ft-actions ft-picker-foot"><button type="button" className="ft-pill ft-pill-cta" onClick={() => setTray(null)}>Done</button></div>
+        <FamilyTray open={tray === "accent"} onClose={() => setTray(null)} title={accentTitle} stepKey="accent">
+          <AccentGrid value={accent} options={accents} onPick={pickAccent} />
+          <div className="ft-actions ft-picker-foot"><button type="button" className="ft-pill ft-pill-cta" onClick={() => setTray(null)}>{t("common.done")}</button></div>
         </FamilyTray>
       </>
     );
@@ -46,10 +76,10 @@ export function AccentPicker() {
   return (
     <>
       <section className="settings-group theme-picker" data-setting="colorScheme">
-        <h2 className="settings-group-title">Colour scheme</h2>
+        <h2 className="settings-group-title">{colorSchemeTitle}</h2>
         <div className="settings-card">
           <TileGrid
-            label="Colour scheme" className="theme-grid scheme-grid" items={SCHEMES} chosen={SCHEMES.findIndex((s) => s.id === schemeSetting)} onChoose={(s) => pickScheme(s.id)}
+            label={colorSchemeTitle} className="theme-grid scheme-grid" items={schemes} chosen={schemes.findIndex((s) => s.id === schemeSetting)} onChoose={(s) => pickScheme(s.id)}
             render={(s) => (
               <>
                 {s.id === "system" ? <span className="scheme-split"><SchemeThumb accent={accent} scheme="light" /><SchemeThumb accent={accent} scheme="dark" /></span> : <SchemeThumb accent={accent} scheme={s.id} />}
@@ -60,26 +90,27 @@ export function AccentPicker() {
         </div>
       </section>
       <Card>
-        <PickRow setting="accentColor" title="Accent colour"><Swatches value={accent} options={[...ACCENTS]} onChange={pickAccent} label="Accent colour" /></PickRow>
+        <PickRow data-setting="accentColor" title={accentTitle}><Swatches value={accent} options={accents} onChange={pickAccent} label={accentTitle} /></PickRow>
       </Card>
     </>
   );
 }
 
-function AccentGrid({ value, onPick }: { value: string; onPick: (hex: string) => void }) {
-  const custom = !ACCENTS.some((a) => a.value === value);
+function AccentGrid({ value, options, onPick }: { value: string; options: { value: string; label: string }[]; onPick: (hex: string) => void }) {
+  const t = useT();
+  const custom = !options.some((a) => a.value === value);
   const timer = useRef<number>(undefined);
   useEffect(() => () => window.clearTimeout(timer.current), []);
   return (
-    <div className="ft-accent-grid" role="radiogroup" aria-label="Accent colour">
-      {ACCENTS.map((a) => (
+    <div className="ft-accent-grid" role="radiogroup" aria-label={t("settings.appearance.accent.title")}>
+      {options.map((a) => (
         <button key={a.value} type="button" role="radio" aria-checked={a.value === value} className="ft-accent-tile" style={{ "--swatch": a.value } as CSSProperties} onClick={() => onPick(a.value)}>
           <span className="ft-accent-dot" aria-hidden />{a.label}
         </button>
       ))}
       <label className="ft-accent-tile ft-accent-custom" role="radio" aria-checked={custom} data-custom={custom} style={custom ? ({ "--swatch": value } as CSSProperties) : undefined}>
-        <span className="ft-accent-dot" aria-hidden />Custom
-        <input type="color" aria-label="Custom accent colour" value={custom ? value.toLowerCase() : "#ff7a59"} onChange={(e) => { const hex = e.target.value; window.clearTimeout(timer.current); timer.current = window.setTimeout(() => onPick(hex), 120); }} />
+        <span className="ft-accent-dot" aria-hidden />{t("settings.appearance.accent.custom")}
+        <input type="color" aria-label={t("settings.appearance.accent.customAria")} value={custom ? value.toLowerCase() : "#ff7a59"} onChange={(e) => { const hex = e.target.value; window.clearTimeout(timer.current); timer.current = window.setTimeout(() => onPick(hex), 120); }} />
       </label>
     </div>
   );

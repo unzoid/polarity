@@ -646,8 +646,7 @@ impl SupabaseClient {
         let mut headers = self.base_headers(Some(token))?;
         headers.insert("Prefer", HeaderValue::from_static(PREFER_UPSERT_MINIMAL));
         let resp = self.send_http(Method::POST, &url, headers, Some(rows)).await?;
-        let _: Value = parse_pg_response_typed(resp).await?;
-        Ok(())
+        parse_pg_minimal_response(resp).await
     }
 
     async fn upsert_chunked<T: Serialize>(
@@ -698,19 +697,26 @@ impl SupabaseClient {
     ) -> Result<Option<u64>, AccountError> {
         let url = self.rest_url("profile_settings?on_conflict=profile_id&select=updated_at");
         let body = json!({ "profile_id": profile_id, "data": data, "updated_at": updated_at });
-        let value = self
-            .pg_request(
-                Method::POST,
-                access_token,
-                &url,
-                Some(&body),
-                "resolution=merge-duplicates,return=representation",
-            )
-            .await?;
-        Ok(value
-            .as_array()
-            .and_then(|arr| arr.first())
-            .map(|row| row.get("updated_at").and_then(Value::as_u64).unwrap_or(updated_at)))
+        let mut headers = self.base_headers(Some(access_token))?;
+        headers.insert("Prefer", HeaderValue::from_static("resolution=merge-duplicates,return=representation"));
+        let resp = self.send_http(Method::POST, &url, headers, Some(&body)).await?;
+        let status = resp.status().as_u16();
+        let bytes = resp.bytes().await.map_err(|_| AccountError::Network(ERR_NETWORK.into()))?;
+        if is_ok(status) {
+            if bytes.iter().all(u8::is_ascii_whitespace) {
+                // PostgREST can answer 200/201/204 with an empty body when an LWW BEFORE UPDATE
+                // trigger returns NULL or when minimal representation is applied; treat as no-row
+                // so the caller's LWW merge loop pulls the authoritative remote row cleanly.
+                return Ok(None);
+            }
+            let value: Value = serde_json::from_slice(&bytes).map_err(|e| AccountError::Unknown(e.to_string()))?;
+            return Ok(value
+                .as_array()
+                .and_then(|arr| arr.first())
+                .map(|row| row.get("updated_at").and_then(Value::as_u64).unwrap_or(updated_at)));
+        }
+        let payload: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        Err(map_pg_error(status, &payload))
     }
 
     // --- Playlists (/rest/v1/playlists) --------------------------------------
@@ -771,7 +777,10 @@ impl SupabaseClient {
     }
 
     async fn rpc_unit(&self, token: &str, name: &str, args: Value) -> Result<(), AccountError> {
-        self.rpc(token, name, &args).await.map(|_| ())
+        let url = self.rest_url(&format!("rpc/{}", urlencoding::encode(name)));
+        let headers = self.base_headers(Some(token))?;
+        let resp = self.send_http(Method::POST, &url, headers, Some(&args)).await?;
+        parse_pg_minimal_response(resp).await
     }
 
     async fn rpc_peer(&self, token: &str, name: &str, profile_id: &str, other_id: &str) -> Result<(), AccountError> {
@@ -1080,6 +1089,20 @@ fn parse_pg_ok_bytes<T: serde::de::DeserializeOwned + Default>(status: u16, byte
         };
     }
     serde_json::from_slice(bytes).map_err(|e| AccountError::Unknown(e.to_string()))
+}
+
+async fn parse_pg_minimal_response(resp: reqwest::Response) -> Result<(), AccountError> {
+    let status = resp.status().as_u16();
+    let bytes = resp.bytes().await.map_err(|_| AccountError::Network(ERR_NETWORK.into()))?;
+    if is_ok(status) {
+        if bytes.iter().all(u8::is_ascii_whitespace) {
+            return Ok(());
+        }
+        let _: Value = serde_json::from_slice(&bytes).map_err(|e| AccountError::Unknown(e.to_string()))?;
+        return Ok(());
+    }
+    let payload: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    Err(map_pg_error(status, &payload))
 }
 
 async fn parse_pg_response_typed<T: serde::de::DeserializeOwned + Default>(
@@ -1435,6 +1458,8 @@ mod tests {
             ("GET", "/auth/v1/user") => (200, "{truncated".into()),
             ("POST", p) if p.starts_with("/auth/v1/logout") => (204, String::new()),
             ("POST", p) if p.starts_with("/rest/v1/playlists") => (201, String::new()),
+            ("POST", p) if p.starts_with("/rest/v1/library") => (200, String::new()),
+            ("POST", p) if p.starts_with("/rest/v1/profile_settings") => (200, String::new()),
             ("POST", "/auth/v1/verify") => (502, "<html>Bad Gateway</html>".into()),
             _ => (404, "{}".into()),
         }))
@@ -1452,6 +1477,28 @@ mod tests {
             deleted: false,
         };
         client.push_playlists("TOKEN", "prof-1", &[playlist]).await.unwrap();
+        // PostgREST returns 200 OK with empty body for return=minimal upserts that update existing
+        // rows and for LWW-skipped profile_settings writes; neither should fail with empty response.
+        client
+            .push_space(
+                "TOKEN",
+                "prof-1",
+                &Changes {
+                    library: vec![SyncLibraryItem {
+                        id: "tt0133093".into(),
+                        ty: "movie".into(),
+                        name: "The Matrix".into(),
+                        poster: None,
+                        added_at: 1000,
+                        deleted: false,
+                        updated_at: 1000,
+                    }],
+                    ..Changes::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(client.put_settings("TOKEN", "prof-1", &Map::new(), 1000).await.unwrap(), None);
         assert_eq!(
             client.verify_otp("viewer@example.com", "123456").await,
             Err(AccountError::Unknown(ERR_GENERIC.into()))

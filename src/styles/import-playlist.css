@@ -17,7 +17,7 @@
   margin: 0 0 1rem; padding: 0;
   overflow-y: auto;
   list-style: none;
-  text-align: left;
+  text-align: start;
   & li { display: flex; flex-direction: column; gap: 0.375rem; }
 }
 .import-playlist-film { font-weight: 600; }

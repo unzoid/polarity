@@ -1,5 +1,6 @@
 import "./videoAdjust.css";
-import { memo, useCallback, useEffect, useId, useState, type CSSProperties } from "react";
+import { memo, useCallback, useEffect, useId, useMemo, useState, type CSSProperties } from "react";
+import { useT, type TranslateFn } from "../../lib/i18n";
 import {
   clampVideoAdjust,
   clampVideoAdjustValue,
@@ -13,6 +14,7 @@ import {
   VIDEO_ADJUST_PRESETS,
   type VideoAdjust,
   type VideoAdjustKey,
+  type VideoAdjustPresetId,
 } from "../../lib/playback/videoFilters";
 import { Reset } from "../icons";
 import { Switch } from "../ui/Switch";
@@ -28,12 +30,14 @@ export interface VideoAdjustSettingsProps {
   className?: string;
 }
 
-const SLIDERS: readonly { key: VideoAdjustKey; label: string }[] = [
-  { key: "brightness", label: "Brightness" },
-  { key: "contrast", label: "Contrast" },
-  { key: "saturation", label: "Saturation" },
-  { key: "gamma", label: "Gamma" },
-];
+function presetLabel(id: VideoAdjustPresetId, t: TranslateFn): string {
+  switch (id) {
+    case "neutral": return t("player.videoAdjust.presetNeutral");
+    case "cinema": return t("player.videoAdjust.presetCinema");
+    case "vivid": return t("player.videoAdjust.presetVivid");
+    case "night": return t("player.videoAdjust.presetNight");
+  }
+}
 
 const formatAdjustValue = (v: number) => (v > 0 ? `+${v}` : String(v));
 
@@ -58,7 +62,17 @@ export const VideoAdjustSettings = memo(function VideoAdjustSettings({
   persist,
   className,
 }: VideoAdjustSettingsProps) {
+  const t = useT();
   const idPrefix = useId();
+  const sliders = useMemo<{ key: VideoAdjustKey; label: string }[]>(
+    () => [
+      { key: "brightness", label: t("player.videoAdjust.brightness") },
+      { key: "contrast", label: t("player.videoAdjust.contrast") },
+      { key: "saturation", label: t("player.videoAdjust.saturation") },
+      { key: "gamma", label: t("player.videoAdjust.gamma") },
+    ],
+    [t],
+  );
   const controlledRemember = rememberProp !== undefined;
   const shouldPersist = persist ?? !controlledRemember;
 
@@ -115,12 +129,12 @@ export const VideoAdjustSettings = memo(function VideoAdjustSettings({
 
   return (
     <div className={className ? `va-panel ${className}` : "va-panel"}>
-      <section className="va-section" aria-label="Picture presets">
+      <section className="va-section" aria-label={t("player.videoAdjust.presetsAria")}>
         <div className="va-section-head">
-          <h3 className="va-section-title">Presets</h3>
-          {activePreset === null && <span className="va-custom-tag">Custom</span>}
+          <h3 className="va-section-title">{t("player.videoAdjust.presets")}</h3>
+          {activePreset === null && <span className="va-custom-tag">{t("player.videoAdjust.custom")}</span>}
         </div>
-        <div className="va-presets" role="radiogroup" aria-label="Picture presets">
+        <div className="va-presets" role="radiogroup" aria-label={t("player.videoAdjust.presetsAria")}>
           {VIDEO_ADJUST_PRESETS.map((preset) => {
             const selected = activePreset === preset.id;
             return (
@@ -132,19 +146,20 @@ export const VideoAdjustSettings = memo(function VideoAdjustSettings({
                 className="va-preset"
                 onClick={() => emitChange({ ...preset.values })}
               >
-                {preset.label}
+                {presetLabel(preset.id, t)}
               </button>
             );
           })}
         </div>
       </section>
 
-      <section className="va-section" aria-label="Picture adjustments">
-        <h3 className="va-section-title">Adjustments</h3>
+      <section className="va-section" aria-label={t("player.videoAdjust.adjustmentsAria")}>
+        <h3 className="va-section-title">{t("player.videoAdjust.adjustments")}</h3>
         <div className="va-sliders">
-          {SLIDERS.map(({ key, label }) => {
+          {sliders.map(({ key, label }) => {
             const v = clamped[key];
             const inputId = `${idPrefix}-${key}`;
+            const resetAria = t("player.videoAdjust.resetChannelAria", { channel: label.toLowerCase() });
             return (
               <div key={key} className="va-slider-row">
                 <div className="va-slider-head">
@@ -155,7 +170,7 @@ export const VideoAdjustSettings = memo(function VideoAdjustSettings({
                     <span
                       className="va-slider-value tabular"
                       data-active={v !== 0 || undefined}
-                      title="Double-click to reset"
+                      title={t("player.videoAdjust.doubleClickReset")}
                       onDoubleClick={() => updateKey(key, 0)}
                     >
                       {formatAdjustValue(v)}
@@ -164,8 +179,8 @@ export const VideoAdjustSettings = memo(function VideoAdjustSettings({
                       type="button"
                       className="va-slider-reset"
                       disabled={v === 0}
-                      aria-label={`Reset ${label.toLowerCase()}`}
-                      title={`Reset ${label.toLowerCase()}`}
+                      aria-label={resetAria}
+                      title={resetAria}
                       onClick={() => updateKey(key, 0)}
                     >
                       <Reset size={12} />
@@ -200,9 +215,9 @@ export const VideoAdjustSettings = memo(function VideoAdjustSettings({
       <div className="va-footer">
         <label className="va-remember-row">
           <span className="va-remember-text">
-            <span className="va-remember-label">Remember for all videos</span>
+            <span className="va-remember-label">{t("player.videoAdjust.rememberAll")}</span>
             <span className="va-remember-hint">
-              {remember ? "Saved across videos" : "This video only"}
+              {remember ? t("player.videoAdjust.savedAcrossVideos") : t("player.videoAdjust.thisVideoOnly")}
             </span>
           </span>
           <Switch checked={remember} onChange={handleRememberToggle} />
@@ -215,7 +230,7 @@ export const VideoAdjustSettings = memo(function VideoAdjustSettings({
           onClick={handleResetAll}
         >
           <Reset size={15} />
-          <span>Reset all</span>
+          <span>{t("player.videoAdjust.resetAll")}</span>
         </button>
       </div>
     </div>

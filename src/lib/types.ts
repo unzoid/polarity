@@ -699,7 +699,10 @@ export interface Settings {
   tmdbAnimeCatalogs: boolean;
   /** Per-feature TMDB metadata module switches. */
   tmdbModules: TmdbModules;
+  /** TMDB metadata & regional age-certification language (e.g. `"en-US"`). */
   language: string;
+  /** UI display language (BCP 47 code, e.g. `"ar"`, `"pt-BR"`, `"zh-Hans"`); empty = follow OS locale. */
+  displayLanguage: string;
   autoplayNext: boolean;
   /** Seekr (seekr.tv) API key — enables seek-bar thumbnails. */
   seekrKey?: string | null;

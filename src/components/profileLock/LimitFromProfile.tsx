@@ -1,4 +1,5 @@
 import { useViewingLimit } from "../../lib/catalog/viewingLimit";
+import { useT } from "../../lib/i18n";
 import { choicesOf, settingDef } from "../../lib/settings/catalog";
 import { RowText } from "../settings/rows";
 
@@ -16,16 +17,18 @@ export function limitLabel(limit: number | null): string {
  * Browsing rows' titles with the values, read-only.
  */
 export function LimitFromProfile() {
+  const t = useT();
   const { limit, hideUnrated } = useViewingLimit();
+  const caption = t("profile.lock.setInProfile");
   return (
     <>
       <div className="settings-row" data-setting="viewingLimit">
-        <RowText title={settingDef("viewingLimit").title} caption={SET_IN_PROFILE} />
+        <RowText title={settingDef("viewingLimit").title} caption={caption} />
         <span className="settings-row-value">{limitLabel(limit)}</span>
       </div>
       <div className="settings-row" data-setting="viewingHideUnrated">
-        <RowText title={settingDef("viewingHideUnrated").title} caption={SET_IN_PROFILE} />
-        <span className="settings-row-value">{hideUnrated ? "On" : "Off"}</span>
+        <RowText title={settingDef("viewingHideUnrated").title} caption={caption} />
+        <span className="settings-row-value">{hideUnrated ? t("common.on") : t("common.off")}</span>
       </div>
     </>
   );

@@ -1,5 +1,6 @@
 import { useCallback, useMemo, useRef } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { setDisplayLanguage } from "../i18n";
 import { getPrefs, setPrefs, usePref } from "./prefs";
 import { useSettings, useUpdateSettings } from "../net/queries";
 import { patchFor, readSetting, settingDef, type SettingDef, type Value } from "./schema";
@@ -33,7 +34,12 @@ export function useSetting(id: string): { def: SettingDef; value: Value | undefi
       if (patch.prefs) {
         setPrefs(patch.prefs);
         stale();
-      } else if (patch.settings) updateRef.current(patch.settings, { onSuccess: stale });
+      } else if (patch.settings) {
+        if (patch.settings.displayLanguage !== undefined) {
+          void setDisplayLanguage(String(patch.settings.displayLanguage));
+        }
+        updateRef.current(patch.settings, { onSuccess: stale });
+      }
     },
     [def, qc],
   );

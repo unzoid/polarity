@@ -257,4 +257,317 @@ struct Phase7PolishTests {
         #expect(model.settings.colorScheme == "dark")
         #expect(model.secretsStatus.hasTmdbKey == true)
     }
+
+    @Test("PolarColors.defaultAccentHex and resolveAccent migrate legacy themes and preserve custom accents")
+    func accentResolutionAndMigration() {
+        #expect(PolarColors.defaultAccentHex == "#5E5CE6")
+
+        // Pre-rebrand themes and legacy default blue migrate to Polarity Indigo (#5E5CE6).
+        #expect(PolarColors.resolveAccent(theme: "dark", accentColor: nil) == "#5E5CE6")
+        #expect(PolarColors.resolveAccent(theme: "black", accentColor: nil) == "#5E5CE6")
+        #expect(PolarColors.resolveAccent(theme: "dark", accentColor: "#0A84FF") == "#5E5CE6")
+        #expect(PolarColors.resolveAccent(theme: "black", accentColor: "#0a84ff") == "#5E5CE6")
+        #expect(PolarColors.resolveAccent(theme: nil, accentColor: "#0A84FF") == "#5E5CE6")
+        #expect(PolarColors.resolveAccent(theme: "polar", accentColor: "#0A84FF") == "#5E5CE6")
+        #expect(PolarColors.resolveAccent(theme: "polar", accentColor: nil) == "#5E5CE6")
+        #expect(PolarColors.resolveAccent(theme: "oled", accentColor: nil) == "#5E5CE6")
+
+        // Legacy named themes map to their curated accent hex.
+        #expect(PolarColors.resolveAccent(theme: "rose", accentColor: nil) == "#FF375F")
+        #expect(PolarColors.resolveAccent(theme: "midnight", accentColor: nil) == "#0A84FF")
+        #expect(PolarColors.resolveAccent(theme: "grove", accentColor: nil) == "#30D158")
+        #expect(PolarColors.resolveAccent(theme: "iris", accentColor: nil) == "#BF5AF2")
+
+        // Explicit "accent" theme honors chosen accents (including Blue) and falls back on invalid hex.
+        #expect(PolarColors.resolveAccent(theme: "accent", accentColor: "#0a84ff") == "#0A84FF")
+        #expect(PolarColors.resolveAccent(theme: "accent", accentColor: "#30d158") == "#30D158")
+        #expect(PolarColors.resolveAccent(theme: "accent", accentColor: "not-a-hex") == "#5E5CE6")
+
+        // Custom non-legacy accents are preserved across pre-rebrand and default themes.
+        #expect(PolarColors.resolveAccent(theme: "dark", accentColor: "#30d158") == "#30D158")
+        #expect(PolarColors.resolveAccent(theme: nil, accentColor: "#12ab34") == "#12AB34")
+        #expect(PolarColors.resolveAccent(theme: "custom", accentColor: "#BF5AF2") == "#BF5AF2")
+        #expect(PolarColors.resolveAccent(theme: nil, accentColor: "invalid") == "#5E5CE6")
+    }
+
+    @Test("PolarSettingsDocument defaults to Indigo, round-trips animeNo4k, and syncs tune buffer preferences")
+    func settingsDefaultsAnimeNo4kAndVideoTuneSync() throws {
+        var doc = PolarSettingsDocument()
+        #expect(doc.accentColor == "#5E5CE6")
+        #expect(doc.resolvedAccentHex == "#5E5CE6")
+        #expect(doc.animeNo4k == false)
+
+        // resolvedAccentHex migrates legacy synced themes/defaults and honors custom selections.
+        doc.theme = "dark"
+        doc.accentColor = "#0A84FF"
+        #expect(doc.resolvedAccentHex == "#5E5CE6")
+
+        doc.theme = "rose"
+        #expect(doc.resolvedAccentHex == "#FF375F")
+
+        doc.theme = "accent"
+        doc.accentColor = "#30d158"
+        #expect(doc.resolvedAccentHex == "#30D158")
+
+        // animeNo4k round-trips cleanly through mergedJSON and from(jsonString:).
+        doc.animeNo4k = true
+        let merged = try doc.mergedJSON(into: "{}")
+        let rawObj = try JSONSerialization.jsonObject(with: Data(merged.utf8)) as? [String: Any]
+        #expect(rawObj?["animeNo4k"] as? Bool == true)
+        let decoded = PolarSettingsDocument.from(jsonString: merged)
+        #expect(decoded.animeNo4k == true)
+
+        // syncVideoPreferencesToTune / FromTune and syncAnimeNo4kPreference persist to UserDefaults.
+        let suiteName = "polarity.p7.tune.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        PolarSettingsDocument.syncAnimeNo4kPreference(true, defaults: defaults)
+        #expect(defaults.bool(forKey: "polarity.prefs.animeNo4k") == true)
+
+        PolarSettingsDocument.syncVideoPreferencesToTune(
+            hwdec: false,
+            deband: "auto",
+            bufferSize: "large",
+            hdrOutput: "screen",
+            defaults: defaults
+        )
+        #expect(defaults.string(forKey: "polarity.prefs.buffer") == "large")
+        #expect(PlayerTuneState.loadSaved(from: defaults).bufferPreset == .large)
+
+        let syncedLarge = PolarSettingsDocument.syncVideoPreferencesFromTune(defaults: defaults)
+        #expect(syncedLarge.hwdec == false)
+        #expect(syncedLarge.deband == "auto")
+        #expect(syncedLarge.bufferSize == "large")
+        #expect(syncedLarge.hdrOutput == "screen")
+
+        PolarSettingsDocument.syncVideoPreferencesToTune(
+            hwdec: true,
+            deband: "on",
+            bufferSize: "small",
+            hdrOutput: "sdr",
+            defaults: defaults
+        )
+        let syncedSmall = PolarSettingsDocument.syncVideoPreferencesFromTune(defaults: defaults)
+        #expect(syncedSmall.hwdec == true)
+        #expect(syncedSmall.deband == "on")
+        #expect(syncedSmall.bufferSize == "small")
+        #expect(syncedSmall.hdrOutput == "sdr")
+    }
+
+    @Test("ImdbRatingBadge.parsedScore parses percentages, decimals, and rejects invalid labels")
+    @MainActor
+    func imdbRatingBadgeParsedScore() {
+        #expect(abs((ImdbRatingBadge.parsedScore("86%") ?? -1) - 8.6) < 0.0001)
+        #expect(abs((ImdbRatingBadge.parsedScore("8.4") ?? -1) - 8.4) < 0.0001)
+        #expect(abs((ImdbRatingBadge.parsedScore("100%") ?? -1) - 10.0) < 0.0001)
+        #expect(abs((ImdbRatingBadge.parsedScore(" 92 % ") ?? -1) - 9.2) < 0.0001)
+        #expect(abs((ImdbRatingBadge.parsedScore("85") ?? -1) - 8.5) < 0.0001)
+        #expect(ImdbRatingBadge.parsedScore("N/A") == nil)
+        #expect(ImdbRatingBadge.parsedScore("") == nil)
+        #expect(ImdbRatingBadge.parsedScore("   ") == nil)
+    }
+
+    @Test("CoreDiagnostics.redact strips Bearer tokens, raw JWTs, LAN/ULA IPs, and home paths")
+    func diagnosticsRedactsBearerJwtLanAndHomePaths() {
+        let syntheticJwt = "eyJhbGciOiJub25lIn0.eyJzdWIiOiJ0ZXN0dXNlcjEifQ.testsig1234567890"
+        let raw = """
+        Polarity v0.22.0
+        AuthHeader: Authorization: Bearer syntheticBearerToken98765
+        StandaloneBearer: Bearer standaloneSecretToken54321
+        StandaloneToken: Token opaqueApiToken123456
+        RawJWT: \(syntheticJwt)
+        LAN4: 192.168.1.42:8080 10.0.0.5 172.16.4.9 100.64.0.1
+        LAN6: [fc00::1]:8080 fd00::1 fe80::1
+        MacHome: /Users/testviewer/Library/Application Support/polarity.json
+        LinuxHome: /home/testviewer/.config/polarity/store.db
+        SandboxHome: \(NSHomeDirectory())/Documents/cache.bin
+        """
+        let sanitized = CoreDiagnostics.redact(raw)
+
+        #expect(sanitized.contains("Polarity v0.22.0"))
+        #expect(!sanitized.contains("syntheticBearerToken98765"))
+        #expect(!sanitized.contains("standaloneSecretToken54321"))
+        #expect(!sanitized.contains("opaqueApiToken123456"))
+        #expect(!sanitized.contains("eyJhbGciOiJub25lIn0"))
+        #expect(!sanitized.contains("testsig1234567890"))
+        #expect(!sanitized.contains("192.168.1.42"))
+        #expect(!sanitized.contains("10.0.0.5"))
+        #expect(!sanitized.contains("172.16.4.9"))
+        #expect(!sanitized.contains("100.64.0.1"))
+        #expect(!sanitized.contains("fc00::1"))
+        #expect(!sanitized.contains("fd00::1"))
+        #expect(!sanitized.contains("fe80::1"))
+        #expect(!sanitized.contains("/Users/testviewer"))
+        #expect(!sanitized.contains("/home/testviewer"))
+        #expect(!sanitized.contains(NSHomeDirectory()))
+    }
+
+    @Test("CoreDiagnostics.isNonPublicHost classifies ULA, link-local, CGNAT, RFC1918, loopback, and public hosts")
+    func diagnosticsIsNonPublicHostClassification() {
+        let nonPublicHosts = [
+            "fc00::1",
+            "fd00::1",
+            "[fd00::1]",
+            "fe80::1",
+            "[fe80::1%en0]",
+            "::1",
+            "[::1]",
+            "::ffff:192.168.1.1",
+            "100.64.0.1",
+            "100.127.255.254",
+            "10.0.0.1",
+            "172.16.0.1",
+            "172.31.255.254",
+            "192.168.1.1",
+            "127.0.0.1",
+            "169.254.169.254",
+            "localhost",
+            "sub.localhost",
+            "nas.local",
+            "printer.lan",
+            "intranet",
+        ]
+        for host in nonPublicHosts {
+            #expect(CoreDiagnostics.isNonPublicHost(host), "Expected non-public host for \(host)")
+        }
+
+        let publicHosts = [
+            "example.com",
+            "api.example.org",
+            "1.1.1.1",
+            "8.8.8.8",
+            "2606:4700:4700::1111",
+        ]
+        for host in publicHosts {
+            #expect(!CoreDiagnostics.isNonPublicHost(host), "Expected public host for \(host)")
+        }
+
+        // SourceRedactor delegates host classification consistently.
+        #expect(SourceRedactor.hostLabel(URL(string: "https://[fd00::1]/video.mkv")!) == "a-device-on-your-network")
+        #expect(SourceRedactor.hostLabel(URL(string: "https://100.64.0.1/video.mkv")!) == "a-device-on-your-network")
+        #expect(SourceRedactor.hostLabel(URL(string: "https://localhost:8080/video.mkv")!) == "this-computer")
+        #expect(SourceRedactor.hostLabel(URL(string: "https://media.example.org/video.mkv")!) == "media.example.org")
+    }
+
+    @Test("NotificationsManager suppresses returning seasons consistently and supports markUnread")
+    @MainActor
+    func notificationsReturningSeasonSuppressionAndMarkUnread() {
+        let dayMs: Int64 = 86_400_000
+        let baseDay: Int64 = 20_500 * dayMs
+
+        func makePlanned(_ showId: String, season: Int, ep: Int, dayOffset: Int64) -> PlannedNotificationInfo {
+            PlannedNotificationInfo(
+                id: "ep:\(showId):\(season):\(ep)",
+                title: "Open Series",
+                body: "S\(season) E\(ep) is out",
+                payload: #"{"name":"detail","type":"series","id":"\#(showId)"}"#,
+                fireAtMs: baseDay + dayOffset * dayMs
+            )
+        }
+
+        let planned = [
+            makePlanned("tt0000201", season: 2, ep: 1, dayOffset: 0),
+            makePlanned("tt0000201", season: 2, ep: 2, dayOffset: 1),
+            makePlanned("tt0000202", season: 1, ep: 4, dayOffset: 0),
+            makePlanned("tt0000203", season: 3, ep: 5, dayOffset: 1),
+        ]
+
+        // When episodesEnabled && !seasonsEnabled, BOTH S2E1 and S2E2 of the returning season are suppressed.
+        let filteredPlanned = NotificationsManager.filterPlanned(
+            planned,
+            episodesEnabled: true,
+            seasonsEnabled: false,
+            scope: "library",
+            startedShowIDs: [],
+            pacing: "all"
+        )
+        let plannedIDs = Set(filteredPlanned.map(\.id))
+        #expect(!plannedIDs.contains("ep:tt0000201:2:1"))
+        #expect(!plannedIDs.contains("ep:tt0000201:2:2"))
+        #expect(plannedIDs.contains("ep:tt0000202:1:4"))
+        #expect(plannedIDs.contains("ep:tt0000203:3:5"))
+
+        // When seasonsEnabled is true, both S2E1 and S2E2 are retained.
+        let withSeasons = NotificationsManager.filterPlanned(
+            planned,
+            episodesEnabled: true,
+            seasonsEnabled: true,
+            scope: "library",
+            startedShowIDs: [],
+            pacing: "all"
+        )
+        #expect(withSeasons.count == 4)
+
+        // Instance filterRecentEpisodes matches returning-season suppression and markUnread restores unread state.
+        let suiteName = "polarity.p7.notif.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let manager = NotificationsManager(defaults: defaults)
+        manager.episodesEnabled = true
+        manager.seasonsEnabled = false
+        manager.scope = "library"
+
+        let entries = [
+            CalendarEntryInfo(
+                airDate: "2026-04-01",
+                dayOffset: -2,
+                showId: "tt0000201",
+                showName: "Returning Show",
+                showPoster: nil,
+                showBackground: nil,
+                videoId: "tt0000201:2:1",
+                season: 2,
+                episode: 1,
+                episodeTitle: "Return Premiere",
+                thumbnail: nil
+            ),
+            CalendarEntryInfo(
+                airDate: "2026-04-02",
+                dayOffset: -1,
+                showId: "tt0000201",
+                showName: "Returning Show",
+                showPoster: nil,
+                showBackground: nil,
+                videoId: "tt0000201:2:2",
+                season: 2,
+                episode: 2,
+                episodeTitle: "Return Ep 2",
+                thumbnail: nil
+            ),
+            CalendarEntryInfo(
+                airDate: "2026-04-03",
+                dayOffset: 0,
+                showId: "tt0000202",
+                showName: "Ongoing Show",
+                showPoster: nil,
+                showBackground: nil,
+                videoId: "tt0000202:1:4",
+                season: 1,
+                episode: 4,
+                episodeTitle: "Episode 4",
+                thumbnail: nil
+            ),
+        ]
+
+        let recent = manager.filterRecentEpisodes(entries, startedShowIDs: [])
+        #expect(recent.map(\.videoId) == ["tt0000202:1:4"])
+
+        let noteId = NotificationsManager.episodeNotificationID(videoId: "tt0000202:1:4")
+        #expect(!manager.isRead(noteId))
+        #expect(manager.unreadCount(episodes: entries, downloads: [], startedShowIDs: []) == 1)
+
+        manager.markRead(noteId)
+        #expect(manager.isRead(noteId))
+        #expect(manager.unreadCount(episodes: entries, downloads: [], startedShowIDs: []) == 0)
+
+        manager.markUnread(noteId)
+        #expect(!manager.isRead(noteId))
+        #expect(manager.unreadCount(episodes: entries, downloads: [], startedShowIDs: []) == 1)
+
+        // Persisted unread state survives reload.
+        let reloaded = NotificationsManager(defaults: defaults)
+        #expect(!reloaded.isRead(noteId))
+    }
 }

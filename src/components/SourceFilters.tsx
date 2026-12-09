@@ -1,4 +1,5 @@
 import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { t, useT } from "../lib/i18n";
 import { SORTS, type SourceFilters } from "../lib/playback";
 import type { SourceSort } from "../lib/types";
 import { Dropdown } from "./Dropdown";
@@ -14,15 +15,16 @@ export const SourceFilterBar = memo(function SourceFilterBar({ f, tv = false, no
   return tv ? <TvBar f={f} note={note} /> : <DesktopBar f={f} note={note} />;
 });
 
-const SIZE_PRESETS: { label: string; range: [number, number] | null }[] = [
-  { label: "Any size", range: null },
-  { label: "Under 2 GB", range: [0, 2] },
-  { label: "2–8 GB", range: [2, 8] },
-  { label: "8–20 GB", range: [8, 20] },
-  { label: "Over 20 GB", range: [20, 10_000] },
+const SIZE_RANGES: { id: string; range: [number, number] | null; label: () => string }[] = [
+  { id: "any", range: null, label: () => t("player.sources.sizeAny") },
+  { id: "under2", range: [0, 2], label: () => t("player.sources.sizeUnder2") },
+  { id: "2to8", range: [2, 8], label: () => t("player.sources.size2To8") },
+  { id: "8to20", range: [8, 20], label: () => t("player.sources.size8To20") },
+  { id: "over20", range: [20, 10_000], label: () => t("player.sources.sizeOver20") },
 ];
 const sameRange = (a: [number, number] | null, b: [number, number] | null) => a?.[0] === b?.[0] && a?.[1] === b?.[1];
-const sizeLabel = (r: [number, number] | null) => SIZE_PRESETS.find((p) => sameRange(p.range, r))?.label ?? (r ? `${r[0]}–${r[1]} GB` : "Any size");
+const sizeLabel = (r: [number, number] | null) =>
+  SIZE_RANGES.find((p) => sameRange(p.range, r))?.label() ?? (r ? t("player.sources.sizeRangeGb", { max: r[1], min: r[0] }) : t("player.sources.sizeAny"));
 
 export interface SourceFilterChip { key: string; label: string; count?: number; on: boolean; pick: () => void }
 export interface SourceFilterSection { label: string; chips: SourceFilterChip[] }
@@ -47,27 +49,27 @@ function facetSection<K extends string>(
 export function sourceFilterSections(f: SourceFilters, withQuality: boolean): SourceFilterSection[] {
   const { filter, facets } = f;
   const out: SourceFilterSection[] = [
-    { label: "Sort", chips: (Object.keys(SORTS) as SourceSort[]).map((k) => ({ key: k, label: SORTS[k], on: f.sort === k, pick: () => f.setSort(k) })) },
+    { label: t("player.sources.sectionSort"), chips: (Object.keys(SORTS) as SourceSort[]).map((k) => ({ key: k, label: SORTS[k], on: f.sort === k, pick: () => f.setSort(k) })) },
   ];
   if (withQuality && facets.res.length > 1)
-    out.push(facetSection("Quality", "Any", facets.res, filter.res, (res) => f.set({ res }), (r) => (r.key === f.screenRes ? `${r.label} ★` : r.label)));
-  if (withQuality && facets.addons.length > 1) out.push(facetSection("Add-on", "All", facets.addons, filter.addon, (addon) => f.set({ addon })));
-  if (facets.langs.length > 1) out.push(facetSection("Audio", "Any", facets.langs, filter.lang, (lang) => f.set({ lang })));
-  if (facets.sources.length > 1) out.push(facetSection("Source", "Any", facets.sources, filter.source, (source) => f.set({ source })));
+    out.push(facetSection(t("player.quality"), t("player.sources.any"), facets.res, filter.res, (res) => f.set({ res }), (r) => (r.key === f.screenRes ? `${r.label} ★` : r.label)));
+  if (withQuality && facets.addons.length > 1) out.push(facetSection(t("player.sources.sectionAddon"), t("player.sources.all"), facets.addons, filter.addon, (addon) => f.set({ addon })));
+  if (facets.langs.length > 1) out.push(facetSection(t("player.audio"), t("player.sources.any"), facets.langs, filter.lang, (lang) => f.set({ lang })));
+  if (facets.sources.length > 1) out.push(facetSection(t("player.sources.sectionSource"), t("player.sources.any"), facets.sources, filter.source, (source) => f.set({ source })));
   if (facets.maxGb > 2)
     out.push({
-      label: "Size",
-      chips: SIZE_PRESETS.filter((p) => !p.range || p.range[0] < facets.maxGb).map((p) => ({
-        key: p.label,
-        label: p.label,
+      label: t("player.sources.sectionSize"),
+      chips: SIZE_RANGES.filter((p) => !p.range || p.range[0] < facets.maxGb).map((p) => ({
+        key: p.id,
+        label: p.label(),
         on: sameRange(filter.size, p.range),
         pick: () => f.set({ size: sameRange(filter.size, p.range) ? null : p.range }),
       })),
     });
   if (facets.tags.length > 0)
     out.push({
-      label: "Features",
-      chips: facets.tags.map((t) => ({ key: t.key, label: t.label, count: filter.tags.includes(t.key) ? undefined : t.count, on: filter.tags.includes(t.key), pick: () => f.toggleTag(t.key) })),
+      label: t("player.sources.sectionFeatures"),
+      chips: facets.tags.map((tag) => ({ key: tag.key, label: tag.label, count: filter.tags.includes(tag.key) ? undefined : tag.count, on: filter.tags.includes(tag.key), pick: () => f.toggleTag(tag.key) })),
     });
   return out;
 }
@@ -84,6 +86,7 @@ export function activeSourceFilters(f: SourceFilters) {
 
 /** Mounted only while `Base.Portal` keeps the popover open or exiting, avoiding eager section/chip allocations when closed. */
 function FilterPopoverBody({ f, note }: { f: SourceFilters; note?: string }) {
+  useT();
   return (
     <>
       {sourceFilterSections(f, false).map((s) => (
@@ -95,21 +98,22 @@ function FilterPopoverBody({ f, note }: { f: SourceFilters; note?: string }) {
 }
 
 function DesktopBar({ f, note }: { f: SourceFilters; note?: string }) {
+  const tr = useT();
   const { filter, facets } = f;
-  const active = useMemo(() => activeSourceFilters(f), [f]);
+  const active = useMemo(() => activeSourceFilters(f), [f, tr]);
   const resOptions = useMemo(
     () =>
       facets.res.length > 1
-        ? [{ id: "all", label: "All" }, ...facets.res.map((r) => ({ id: r.key as string, label: r.key === "other" ? "SD" : r.label }))]
+        ? [{ id: "all", label: tr("player.sources.all") }, ...facets.res.map((r) => ({ id: r.key as string, label: r.key === "other" ? "SD" : r.label }))]
         : null,
-    [facets.res],
+    [facets.res, tr],
   );
   const addonOptions = useMemo(
     () =>
       facets.addons.length > 1
-        ? [{ value: "", label: "All add-ons" }, ...facets.addons.map((a) => ({ value: a.key, label: `${a.label} · ${a.count}` }))]
+        ? [{ value: "", label: tr("player.sources.allAddons") }, ...facets.addons.map((a) => ({ value: a.key, label: `${a.label} · ${a.count}` }))]
         : null,
-    [facets.addons],
+    [facets.addons, tr],
   );
   const setRes = useCallback((v: string) => f.set({ res: v === "all" ? null : (v as typeof filter.res) }), [f.set]);
   const setAddon = useCallback((v: string) => f.set({ addon: v || null }), [f.set]);
@@ -119,19 +123,19 @@ function DesktopBar({ f, note }: { f: SourceFilters; note?: string }) {
     <div className="srcf">
       <div className="srcf-bar">
         {resOptions ? (
-          <Segmented label="Picture quality" value={filter.res ?? "all"} onChange={setRes} options={resOptions} />
+          <Segmented label={tr("player.sources.pictureQualityAria")} value={filter.res ?? "all"} onChange={setRes} options={resOptions} />
         ) : (
           <span />
         )}
         {addonOptions && (
           <span className="srcf-addon">
-            <Dropdown label="Add-on" value={filter.addon ?? ""} onChange={setAddon} options={addonOptions} />
+            <Dropdown label={tr("player.sources.sectionAddon")} value={filter.addon ?? ""} onChange={setAddon} options={addonOptions} />
           </span>
         )}
         <PopoverRoot>
-          <PopoverTrigger className="srcf-filters pressable" aria-label={active.length ? `Filters, ${active.length} on` : "Filters"}>
+          <PopoverTrigger className="srcf-filters pressable" aria-label={active.length ? tr("player.sources.filtersActiveAria", { count: active.length }) : tr("player.sources.filters")}>
             <Filters size={16} strokeWidth={2} />
-            <span className="srcf-filters-label">Filters</span>
+            <span className="srcf-filters-label">{tr("player.sources.filters")}</span>
             {active.length > 0 && <span className="srcf-filters-count tabular">{active.length}</span>}
           </PopoverTrigger>
           <PopoverPopup className="srcf-popover" sideOffset={8} align="end">
@@ -140,14 +144,14 @@ function DesktopBar({ f, note }: { f: SourceFilters; note?: string }) {
         </PopoverRoot>
       </div>
       {active.length > 0 && (
-        <div className="srcf-active" role="group" aria-label="Filters on">
+        <div className="srcf-active" role="group" aria-label={tr("player.sources.filtersOnAria")}>
           {active.map((a) => (
-            <Chip key={a.key} variant="tag" pressed onClick={a.clear} aria-label={`Remove ${a.label}`}>
+            <Chip key={a.key} variant="tag" pressed onClick={a.clear} aria-label={tr("player.sources.removeFilterAria", { label: a.label })}>
               {a.label}
               <Close size={12} />
             </Chip>
           ))}
-          <button className="srcf-clear" onClick={clearActive}>Clear All</button>
+          <button className="srcf-clear" onClick={clearActive}>{tr("player.sources.clearAll")}</button>
         </div>
       )}
     </div>
@@ -155,6 +159,7 @@ function DesktopBar({ f, note }: { f: SourceFilters; note?: string }) {
 }
 
 function TvBar({ f, note }: { f: SourceFilters; note?: string }) {
+  useT();
   const [sort, ...rest] = sourceFilterSections(f, true);
   return (
     <div className="srcf srcf-tv" data-nav-memory data-nav-group>
@@ -165,6 +170,7 @@ function TvBar({ f, note }: { f: SourceFilters; note?: string }) {
 }
 
 function TvChipRow({ label, chips }: SourceFilterSection) {
+  const tr = useT();
   const [open, setOpen] = useState(false);
   const [fit, setFit] = useState<number | null>(null);
   const box = useRef<HTMLDivElement>(null);
@@ -214,7 +220,7 @@ function TvChipRow({ label, chips }: SourceFilterSection) {
         ))}
         {(fit === null || folds) && (
           <Chip ref={more} variant="choice" className="srcf-more" aria-expanded={open} onClick={() => (!open && (reveal.current = shown.length), setOpen((o) => !o))}>
-            {open ? "Show Less" : `+${chips.length - shown.length || chips.length} More`}
+            {open ? tr("player.sources.showLessTitle") : tr("player.sources.moreCount", { count: chips.length - shown.length || chips.length })}
           </Chip>
         )}
       </div>
@@ -226,6 +232,7 @@ const FOLD_ROWS = 3;
 const SEARCH_FROM = 10;
 
 function ChipRow({ label, chips, collapsible = false }: SourceFilterSection & { collapsible?: boolean }) {
+  const tr = useT();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [searching, setSearching] = useState(false);
@@ -269,9 +276,9 @@ function ChipRow({ label, chips, collapsible = false }: SourceFilterSection & { 
         <span className="srcf-chiprow-label">{label}</span>
         {collapsible && chips.length > SEARCH_FROM &&
           (searching || q ? (
-            <SearchField look="mini" className="srcf-chiprow-search" value={query} onChange={setQuery} onBlur={() => !query.trim() && setSearching(false)} label={`Search ${label.toLowerCase()}`} placeholder="Search" autoFocus />
+            <SearchField look="mini" className="srcf-chiprow-search" value={query} onChange={setQuery} onBlur={() => !query.trim() && setSearching(false)} label={tr("player.sources.searchSectionAria", { section: label.toLowerCase() })} placeholder={tr("common.search")} autoFocus />
           ) : (
-            <IconButton className="srcf-chiprow-search-open" label={`Search ${label.toLowerCase()}`} onClick={() => setSearching(true)}><Search size={17} /></IconButton>
+            <IconButton className="srcf-chiprow-search-open" label={tr("player.sources.searchSectionAria", { section: label.toLowerCase() })} onClick={() => setSearching(true)}><Search size={17} /></IconButton>
           ))}
       </div>
       <div className="srcf-chips" ref={box} data-folded={(folds && !open && !q) || undefined}>
@@ -282,10 +289,10 @@ function ChipRow({ label, chips, collapsible = false }: SourceFilterSection & { 
           </Chip>
         ))}
       </div>
-      {q && !shown.length && <p className="srcf-chiprow-empty">Nothing matches “{query.trim()}”.</p>}
+      {q && !shown.length && <p className="srcf-chiprow-empty">{tr("player.sources.nothingMatches", { query: query.trim() })}</p>}
       {folds && !q && (
         <button className="srcf-chiprow-more" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
-          {open ? "Show less" : `Show all ${chips.length}`}
+          {open ? tr("common.showLess") : tr("player.sources.showAllCount", { count: chips.length })}
         </button>
       )}
     </div>

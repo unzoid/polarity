@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../api";
+import { getLocale, t, useLocale } from "../i18n";
 import { keys } from "../net/queryKeys";
 import { preferredGroups } from "../anime/shelves";
 import { usePref } from "../settings/prefs";
@@ -22,7 +23,12 @@ export function screenResolution(): number {
 }
 
 export type ResKey = "2160" | "1080" | "720" | "other";
-export const RES_LABELS: Record<ResKey, string> = { "2160": "4K", "1080": "1080p", "720": "720p", other: "SD / Unknown" };
+export const RES_LABELS: Record<ResKey, string> = {
+  "2160": "4K",
+  "1080": "1080p",
+  "720": "720p",
+  get other() { return t("player.sources.sdUnknown"); },
+};
 export const resKey = (r: RankedStream): ResKey => {
   const v = r.quality.resolution;
   return v === 2160 ? "2160" : v === 1080 || v === 1440 ? "1080" : v === 720 ? "720" : "other";
@@ -50,7 +56,8 @@ const SIZE_TAIL_RE = / · [\d.]+ [MGT]B$/;
 const ON_SCREEN_RE = /on a \S+ screen$/;
 
 const tagsCache = new WeakMap<RankedStream, string[]>();
-const rowCache = new WeakMap<RankedStream, { title: string; size: string | null; detail: string }>();
+let rowCacheLocale = getLocale();
+let rowCache = new WeakMap<RankedStream, { title: string; size: string | null; detail: string }>();
 const badgesCache = new WeakMap<RankedStream, SourceBadge[]>();
 
 export function tagsOf(r: RankedStream): string[] {
@@ -126,21 +133,21 @@ export function sourceBadges(r: RankedStream): SourceBadge[] {
 }
 
 function conciseSummary(reason: string): string {
-  if (ON_SCREEN_RE.test(reason)) return "Fits this display";
+  if (ON_SCREEN_RE.test(reason)) return t("player.sources.summaryFitsDisplay");
   if (reason === "Dolby Vision on an HDR screen") return "Dolby Vision";
   if (reason === "HDR10+ on an HDR screen") return "HDR10+";
-  if (reason === "HDR on an HDR screen") return "HDR display";
-  if (reason.endsWith(", decoded by this device's hardware")) return `${reason.split(",")[0]} hardware decode`;
+  if (reason === "HDR on an HDR screen") return t("player.sources.summaryHdrDisplay");
+  if (reason.endsWith(", decoded by this device's hardware")) return t("player.sources.summaryHardwareDecode", { codec: reason.split(",")[0] });
   if (reason.startsWith("Audio in ")) {
-    if (reason.endsWith(", the title's own")) return "Original audio";
-    return `${reason.slice(9).split(",")[0]} audio`;
+    if (reason.endsWith(", the title's own")) return t("player.sources.summaryOriginalAudio");
+    return t("player.sources.summaryLanguageAudio", { language: reason.slice(9).split(",")[0] });
   }
-  if (reason.startsWith("Multi-audio")) return "Multi-audio";
-  if (reason.endsWith(", which you prefer")) return `${reason.slice(0, -18)} preferred`;
-  if (reason.endsWith(", a release group you prefer")) return `${reason.split(",")[0]} preferred`;
-  if (reason.includes("more detail than the other")) return "High bitrate";
-  if (reason.startsWith("Release group played through") || reason.startsWith("Add-on played through")) return "Reliable source";
-  if (reason === "Direct link") return "Direct stream";
+  if (reason.startsWith("Multi-audio")) return t("player.sources.multiAudio");
+  if (reason.endsWith(", which you prefer")) return t("player.sources.summaryPreferred", { label: reason.slice(0, -18) });
+  if (reason.endsWith(", a release group you prefer")) return t("player.sources.summaryPreferred", { label: reason.split(",")[0] });
+  if (reason.includes("more detail than the other")) return t("player.sources.summaryHighBitrate");
+  if (reason.startsWith("Release group played through") || reason.startsWith("Add-on played through")) return t("player.sources.summaryReliable");
+  if (reason === "Direct link") return t("player.sources.summaryDirectStream");
   return reason;
 }
 
@@ -162,7 +169,7 @@ const GB = 1e9;
 const res = (r: RankedStream) => r.quality.resolution ?? 0;
 const size = (r: RankedStream) => r.quality.sizeBytes ?? 0;
 
-export const languageLabel = (code: string) => (code === "multi" ? "Multi-audio" : (languageName(code) ?? code.toUpperCase()));
+export const languageLabel = (code: string) => (code === "multi" ? t("player.sources.multiAudio") : (languageName(code) ?? code.toUpperCase()));
 
 export function languagesShort(codes: string[] | undefined) {
   if (!codes?.length) return null;
@@ -171,6 +178,11 @@ export function languagesShort(codes: string[] | undefined) {
 }
 
 export function sourceRow(r: RankedStream) {
+  const locale = getLocale();
+  if (locale !== rowCacheLocale) {
+    rowCacheLocale = locale;
+    rowCache = new WeakMap();
+  }
   const cached = rowCache.get(r);
   if (cached) return cached;
   const langs = languagesShort(r.quality.languages);
@@ -178,7 +190,7 @@ export function sourceRow(r: RankedStream) {
   if (r.quality.source) detail = detail ? `${detail} · ${r.quality.source}` : r.quality.source;
   if (langs) detail = detail ? `${detail} · ${langs}` : langs;
   const out = {
-    title: r.label.replace(SIZE_TAIL_RE, "") || "Unknown quality",
+    title: r.label.replace(SIZE_TAIL_RE, "") || t("player.sources.unknownQuality"),
     size: r.quality.sizeBytes ? formatBytes(r.quality.sizeBytes) : null,
     detail,
   };
@@ -241,7 +253,10 @@ export function useMatchContext(
 }
 
 export const SORTS: Record<SourceSort, string> = {
-  best: "Best Match", quality: "Highest Quality", sizeDesc: "Largest File", sizeAsc: "Smallest File",
+  get best() { return t("player.sources.sortBest"); },
+  get quality() { return t("player.sources.sortQuality"); },
+  get sizeDesc() { return t("player.sources.sortLargest"); },
+  get sizeAsc() { return t("player.sources.sortSmallest"); },
 };
 
 export const compareBy = (sort: SourceSort, scores: ReadonlyMap<RankedStream, Match>) =>
@@ -529,6 +544,7 @@ export function useSourceFilters(
   original?: string | null,
   wantedTitle?: WantedTitle | null,
 ) {
+  const locale = useLocale();
   const screenRes = useMemo(screenResKey, []);
   const ctx = useMatchContext(settings, runtimeSec, aired, original, wantedTitle);
   const hide = settings?.sourceFiltersHide ?? false;
@@ -615,7 +631,7 @@ export function useSourceFilters(
   }, [view]);
 
   const eagerBestMatch = useMemo(() => (eagerScores ? bestScoredMatch(eagerScores) : undefined), [eagerScores]);
-  const facets = useMemo(() => computeFacets(all, filter, view, matched), [all, filter, view, matched]);
+  const facets = useMemo(() => computeFacets(all, filter, view, matched), [all, filter, view, matched, locale]);
   const matchFn = useCallback((r: RankedStream) => getScores().get(r), [getScores]);
   const wrongTitleFn = useCallback((r: RankedStream) => wrongTitles.get(r), [wrongTitles]);
   const active = !!filter.addon || !!filter.res || !!filter.lang || !!filter.size || !!filter.source || filter.tags.length > 0;

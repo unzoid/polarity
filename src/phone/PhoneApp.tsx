@@ -20,6 +20,7 @@ import { EmptyState } from "../components/ui/EmptyState";
 import { ErrorBoundary } from "../components/ui/ErrorBoundary";
 import { useAccount } from "../lib/account";
 import { ALL_GENRES, BROWSE_GENRES } from "../lib/catalog";
+import { useT } from "../lib/i18n";
 import { useSettings } from "../lib/net";
 import { useRouter, type Entry, type Route, type TabRoute } from "../lib/router";
 import { usePrefs, useSettingsOverlay } from "../lib/settings";
@@ -331,15 +332,20 @@ class SheetErrorBoundary extends Component<
   render() {
     if (!this.state.failed) return this.props.children;
     if (this.props.leaving) return null;
-    return (
-      <div className="ps-layer" style={{ zIndex: this.props.z }}>
-        <div className="ps-scrim" onClick={this.props.onClose} aria-hidden />
-        <div className="ps-sheet" role="dialog" aria-modal aria-label="Title">
-          <EmptyState action={{ label: "Close", onClick: this.props.onClose }}>Something went wrong here.</EmptyState>
-        </div>
-      </div>
-    );
+    return <SheetErrorFallback z={this.props.z} onClose={this.props.onClose} />;
   }
+}
+
+function SheetErrorFallback({ z, onClose }: { z: number; onClose: () => void }) {
+  const t = useT();
+  return (
+    <div className="ps-layer" style={{ zIndex: z }}>
+      <div className="ps-scrim" onClick={onClose} aria-hidden />
+      <div className="ps-sheet" role="dialog" aria-modal aria-label={t("nav.phone.titleDialog")}>
+        <EmptyState action={{ label: t("common.close"), onClick: onClose }}>{t("nav.phone.sheetError")}</EmptyState>
+      </div>
+    </div>
+  );
 }
 
 function useCovered(over: boolean) {
@@ -370,6 +376,7 @@ const TabPage = memo(function TabPage({
   onHomeView: (v: HomeView) => void;
   Screen: ComponentType<{ route: Route }>;
 }) {
+  const t = useT();
   if (route.name === "home") return <PhoneHome view={homeView} onView={onHomeView} active={active} />;
   if (route.name === "search" || route.name === "library") {
     return <Suspense fallback={null}>{route.name === "search" ? <PhoneSearch active={selected} overlayOpen={overlayOpen} /> : <PhoneMy />}</Suspense>;
@@ -377,7 +384,7 @@ const TabPage = memo(function TabPage({
   if (route.name === "anime") return <AnimeTab Screen={Screen} route={route} />;
   return (
     <div className="ph-tab-page ph-other">
-      <PageBar title={routeTitle(route, "My Polarity")} />
+      <PageBar title={routeTitle(route, t("nav.myPolarity"))} />
       <div className="page" data-active="true">
         <Screen route={route} />
       </div>
@@ -403,18 +410,19 @@ const TabBar = memo(function TabBar({
   tab: (route: TabRoute) => void;
   onTop: (key: number) => void;
 }) {
+  const t = useT();
   const account = useAccount();
   const me = account.status !== "guest" ? account.profile : null;
   const { animeEnabled } = usePrefs();
   const items: { id: "home" | "search" | "anime" | "library"; label: string; glyph: ReactNode }[] = [
-    { id: "home", label: "Home", glyph: <IconHome size={26} /> },
-    { id: "search", label: "Search", glyph: <IconSearch size={26} stroke={2} /> },
-    ...(animeEnabled ? [{ id: "anime" as const, label: "Anime", glyph: <IconAnime size={26} /> }] : []),
-    { id: "library", label: "My Polarity", glyph: <Avatar id={me?.avatar ?? "guest"} className="ph-bar-avatar" /> },
+    { id: "home", label: t("nav.home"), glyph: <IconHome size={26} /> },
+    { id: "search", label: t("nav.search"), glyph: <IconSearch size={26} stroke={2} /> },
+    ...(animeEnabled ? [{ id: "anime" as const, label: t("nav.anime"), glyph: <IconAnime size={26} /> }] : []),
+    { id: "library", label: t("nav.myPolarity"), glyph: <Avatar id={me?.avatar ?? "guest"} className="ph-bar-avatar" /> },
   ];
   const index = items.findIndex((i) => i.id === at);
   return (
-    <nav className="ph-bar" style={{ zIndex: z, "--n": items.length, "--at": Math.max(0, index) } as CSSProperties} aria-label="Sections" aria-hidden={hidden || undefined} inert={hidden || undefined}>
+    <nav className="ph-bar" style={{ zIndex: z, "--n": items.length, "--at": Math.max(0, index) } as CSSProperties} aria-label={t("nav.sections")} aria-hidden={hidden || undefined} inert={hidden || undefined}>
       <span className="ph-bar-lens" data-hidden={index < 0 || undefined} aria-hidden />
       {items.map((it) => (
         <button
@@ -441,16 +449,19 @@ const TabBar = memo(function TabBar({
   );
 });
 
-const PageBar = ({ title, onBack }: { title: string; onBack?: () => void }) => (
-  <header className="ph-pagebar">
-    {onBack && (
-      <button type="button" className="ph-pagebar-back" aria-label="Back" onClick={onBack}>
-        <IconBack size={26} stroke={2.2} />
-      </button>
-    )}
-    <h1>{title}</h1>
-  </header>
-);
+function PageBar({ title, onBack }: { title: string; onBack?: () => void }) {
+  const t = useT();
+  return (
+    <header className="ph-pagebar">
+      {onBack && (
+        <button type="button" className="ph-pagebar-back" aria-label={t("nav.back")} onClick={onBack}>
+          <IconBack size={26} stroke={2.2} />
+        </button>
+      )}
+      <h1>{title}</h1>
+    </header>
+  );
+}
 
 const PushedPage = memo(function PushedPage({
   entry,
@@ -471,6 +482,7 @@ const PushedPage = memo(function PushedPage({
   onBack: () => void;
   Screen: ComponentType<{ route: Route }>;
 }) {
+  const t = useT();
   const el = useRef<HTMLElement>(null);
   const scrollRaf = useRef(0);
   const scrollSource = useRef<HTMLElement | null>(null);
@@ -513,7 +525,7 @@ const PushedPage = memo(function PushedPage({
         </ErrorBoundary>
       ) : (
         <>
-          <PageBar title={routeTitle(entry.route, "My Polarity")} onBack={onBack} />
+          <PageBar title={routeTitle(entry.route, t("nav.myPolarity"))} onBack={onBack} />
           <ErrorBoundary where={`page ${entry.route.name}`}>
             <Screen route={entry.route} />
           </ErrorBoundary>
@@ -539,6 +551,7 @@ function LazyNotificationsSheet() {
 }
 
 function Categories({ onPick }: { onPick: (genre: string, type?: "movie" | "series") => void }) {
+  const t = useT();
   const scope = categories.use();
   if (!useEverMounted(scope !== null)) return null;
   const list = scope === "movie" || scope === "series" ? BROWSE_GENRES[scope] : ALL_GENRES;
@@ -546,7 +559,7 @@ function Categories({ onPick }: { onPick: (genre: string, type?: "movie" | "seri
     <Suspense fallback={null}>
       <ListOverlay
         open={scope !== null}
-        label="Categories"
+        label={t("nav.categories")}
         options={list.map((g) => ({ id: g, label: g }))}
         onPick={(g) => (categories.set(null), onPick(String(g), scope === "movie" || scope === "series" ? scope : undefined))}
         onClose={() => categories.set(null)}
@@ -560,6 +573,7 @@ function Categories({ onPick }: { onPick: (genre: string, type?: "movie" | "seri
  * Settings), which takes its backing as the page scrolls under it.
  */
 const AnimeTab = memo(function AnimeTab({ Screen, route }: { Screen: ComponentType<{ route: Route }>; route: Route }) {
+  const t = useT();
   const page = useRef<HTMLDivElement>(null);
   // The Anime page scrolls inside itself, mounted later (a lazy chunk): its vertical scroll is read as it bubbles up.
   const none = useRef<HTMLElement>(null);
@@ -598,7 +612,7 @@ const AnimeTab = memo(function AnimeTab({ Screen, route }: { Screen: ComponentTy
   return (
     <div className="ph-tab-page ph-anime" ref={page} onScrollCapture={onScrollCapture}>
       <TabHeader scroller={none}>
-        <h1 className="ph-head-name">Anime</h1>
+        <h1 className="ph-head-name">{t("nav.anime")}</h1>
       </TabHeader>
       <div className="page" data-active="true">
         <Screen route={route} />

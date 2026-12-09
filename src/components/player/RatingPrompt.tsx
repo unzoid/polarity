@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useT } from "../../lib/i18n";
 import { dismissRating, lastReleased, ratingDismissed, shouldAskRating, type RatingAskState, type RatingService } from "../../lib/playback/ratingPrompt";
 import { usePrefs } from "../../lib/settings/prefs";
 import { simklRatings, useSimklLink, useSimklTitle } from "../../lib/simkl";
@@ -53,32 +54,33 @@ export function RatingPrompt({
   onRate: (rating: number) => void;
   onDismiss: () => void;
 }) {
+  const t = useT();
   const [rated, setRated] = useState<number | null>(null);
   useEffect(() => {
     if (rated === null) return;
-    const t = window.setTimeout(() => setRated(null), RATED_SHOWN_MS);
-    return () => window.clearTimeout(t);
+    const timer = window.setTimeout(() => setRated(null), RATED_SHOWN_MS);
+    return () => window.clearTimeout(timer);
   }, [rated]);
   if (!(shown || rated !== null) || !title) return null;
-  const to = services.join(" and ");
+  const to = services.length === 2 ? t("common.pairAnd", { a: services[0], b: services[1] }) : services.join(", ");
   return (
-    <section className="rating-prompt" aria-label={`Rate ${title}`}>
+    <section className="rating-prompt" aria-label={t("player.rating.rateTitle", { title })}>
       {rated !== null ? (
         <p className="rating-prompt-done t-callout" role="status">
-          <Check size={16} aria-hidden /> Rated {rated} of 10 on {to}
+          <Check size={16} aria-hidden /> {t("player.rating.ratedResult", { rating: rated, service: to })}
         </p>
       ) : (
         <>
           <div className="rating-prompt-head">
             <div className="rating-prompt-text">
-              <span className="rating-prompt-kicker">{`On ${to}`}</span>
-              <h2 className="rating-prompt-title">Rate {title}</h2>
+              <span className="rating-prompt-kicker">{t("player.rating.onService", { service: to })}</span>
+              <h2 className="rating-prompt-title">{t("player.rating.rateTitle", { title })}</h2>
             </div>
-            <IconButton variant="glass" className="rating-prompt-dismiss" onClick={onDismiss} label="Dismiss"><Close size={16} /></IconButton>
+            <IconButton variant="glass" className="rating-prompt-dismiss" onClick={onDismiss} label={t("common.dismiss")}><Close size={16} /></IconButton>
           </div>
-          <div className="rating-prompt-scale" role="group" aria-label="1 to 10">
+          <div className="rating-prompt-scale" role="group" aria-label={t("player.rating.scaleAria")}>
             {SCALE.map((n) => (
-              <button key={n} className="rating-prompt-score pressable tabular" aria-label={`${n} of 10`} onClick={() => { onRate(n); setRated(n); }}>
+              <button key={n} className="rating-prompt-score pressable tabular" aria-label={t("player.rating.scoreAria", { score: n })} onClick={() => { onRate(n); setRated(n); }}>
                 {n}
               </button>
             ))}

@@ -95,7 +95,8 @@
   }
 }
 
-/* --- Expanded Watch Insights Modal: a viewing log, three type sizes (56 / 15 / 12.5), no inner borders. --- */
+/* --- Expanded Watch Insights: the total and its pace, then findings. Each section is a small label,
+   the finding as a sentence, and the chart or titles it came from. --- */
 
 .dk-ws-layer {
   position: fixed;
@@ -122,12 +123,18 @@
 
 .dk-ws-dialog {
   --ws-bg: #111113;
+  --ws-pad: 32px;
+  /* The profile's accent, as flat tints: strong for what's current, soft for the rest, faint for shading. */
+  --ws-accent: var(--dk-accent, var(--accent));
+  --ws-accent-hi: color-mix(in oklab, var(--ws-accent) 72%, white);
+  --ws-accent-soft: color-mix(in oklab, var(--ws-accent) 55%, var(--ws-bg));
+  --ws-accent-tint: color-mix(in oklab, var(--ws-accent) 10%, transparent);
   position: relative;
   z-index: 1;
   display: flex;
   flex-direction: column;
-  width: min(620px, calc(100vw - 32px));
-  max-height: min(90vh, 840px);
+  width: min(680px, calc(100vw - 32px));
+  max-height: min(90vh, 880px);
   overflow: hidden;
   border-radius: 20px;
   background: var(--ws-bg);
@@ -138,6 +145,8 @@
 
 :root[data-scheme="light"] .dk-ws-dialog {
   --ws-bg: #ffffff;
+  --ws-accent-hi: color-mix(in oklab, var(--ws-accent) 88%, black);
+  --ws-accent-soft: color-mix(in oklab, var(--ws-accent) 45%, var(--ws-bg));
   box-shadow: 0 0 0 1px rgb(0 0 0 / 0.08), 0 28px 72px rgb(0 0 0 / 0.2);
 }
 
@@ -160,7 +169,7 @@
   align-items: flex-start;
   justify-content: space-between;
   gap: 16px;
-  padding: 22px 22px 0 28px;
+  padding: 22px 22px 0 var(--ws-pad);
 }
 
 .dk-ws-titles {
@@ -221,10 +230,9 @@
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 28px 28px 28px;
+  padding: 26px var(--ws-pad) 32px;
   display: flex;
   flex-direction: column;
-  gap: 40px;
   scrollbar-width: none;
 }
 
@@ -236,59 +244,120 @@
   display: none;
 }
 
-/* The total, then the counts as one sentence. */
+/* --- Total, pace, and the weeks behind them. */
 .dk-ws-hero {
   display: flex;
   flex-direction: column;
-  gap: 10px;
 }
 
 .dk-ws-total {
-  font-size: 56px;
+  font-size: 64px;
   font-weight: 700;
-  line-height: 1;
-  letter-spacing: -0.04em;
+  line-height: 0.95;
+  letter-spacing: -0.045em;
   color: var(--text);
   font-variant-numeric: tabular-nums;
 }
 
-.dk-ws-lead {
-  max-width: 44ch;
-  margin: 0;
+.dk-ws-pace {
+  margin: 10px 0 0;
   font-size: 15px;
-  line-height: 1.5;
+  line-height: 1.45;
   color: var(--text-2);
   text-wrap: pretty;
 }
 
-.dk-ws-lead b {
+.dk-ws-pace b {
   font-weight: 600;
-  color: var(--text);
+  color: var(--ws-accent-hi);
 }
 
+.dk-ws-trend {
+  display: flex;
+  flex-direction: column;
+  margin-top: 30px;
+}
+
+.dk-ws-weeks {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: 6px;
+  height: 84px;
+}
+
+.dk-ws-week {
+  display: flex;
+  align-items: flex-end;
+  height: 100%;
+}
+
+.dk-ws-week > i {
+  display: block;
+  width: 100%;
+  height: var(--h);
+  min-height: 2px;
+  border-radius: 4px 4px 1.5px 1.5px;
+  background: rgb(var(--ink) / 0.1);
+  transition: height 260ms var(--ease-out), background-color 120ms ease;
+}
+
+.dk-ws-week[data-on] > i {
+  background: var(--ws-accent-soft);
+}
+
+.dk-ws-week[data-current] > i,
+.dk-ws-week[data-hover] > i {
+  background: var(--ws-accent-hi);
+}
+
+.dk-ws-avg {
+  position: absolute;
+  left: -4px;
+  right: -4px;
+  border-top: 1px dashed rgb(var(--ink) / 0.4);
+  pointer-events: none;
+}
+
+.dk-ws-axis {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+/* --- A finding: small label, the sentence, then its evidence. */
 .dk-ws-section {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  margin-top: 34px;
+  padding-top: 20px;
+  border-top: 1px solid rgb(var(--ink) / 0.08);
 }
 
-.dk-ws-section-head {
+.dk-ws-label {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
   gap: 16px;
+  min-height: 18px;
+  margin-bottom: 10px;
 }
 
-.dk-ws-section-title {
+.dk-ws-label h3 {
+  flex: none;
   margin: 0;
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--text);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-3);
 }
 
 .dk-ws-readout {
   min-width: 0;
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--text-2);
   white-space: nowrap;
   overflow: hidden;
@@ -296,78 +365,94 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* One bar per day, height = time watched; empty days keep a 2px baseline so the run of time stays readable. */
-.dk-ws-bars {
-  display: flex;
-  align-items: stretch;
-  gap: 2px;
-  height: 72px;
+.dk-ws-headline {
+  margin: 0;
+  max-width: 42ch;
+  font-size: 21px;
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: -0.018em;
+  color: var(--text);
+  text-wrap: balance;
 }
 
-.dk-ws-cell {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  align-items: flex-end;
+.dk-ws-detail {
+  margin: 6px 0 0;
+  max-width: 54ch;
+  font-size: 14.5px;
+  line-height: 1.5;
+  color: var(--text-2);
+  text-wrap: pretty;
 }
 
-.dk-ws-cell > i {
-  display: block;
-  width: 100%;
-  min-height: 2px;
-  border-radius: 1.5px 1.5px 0 0;
-  background: rgb(var(--ink) / 0.1);
-  transition: height 240ms var(--ease-out), background-color 120ms ease;
+/* --- When: weekday rows by 24 hours, the busiest part of the day shaded. */
+.dk-ws-rhythm {
+  display: grid;
+  grid-template-columns: 34px repeat(24, minmax(0, 1fr));
+  grid-auto-rows: 20px;
+  margin-top: 20px;
 }
 
-.dk-ws-cell[data-active] > i {
-  background: rgb(var(--ink) / 0.55);
-}
-
-.dk-ws-cell[data-active]:last-child > i,
-.dk-ws-cell[data-hover] > i {
-  background: var(--text);
-}
-
-.dk-ws-axis {
-  position: relative;
-  height: 16px;
-  margin-top: -4px;
-  font-size: 12.5px;
-  line-height: 16px;
+.dk-ws-rhythm-day {
+  align-self: center;
+  font-size: 11.5px;
   color: var(--text-3);
 }
 
-.dk-ws-axis > span {
-  position: absolute;
-  top: 0;
-  padding-left: 6px;
-  border-left: 1px solid rgb(var(--ink) / 0.16);
+.dk-ws-rc {
+  display: grid;
+  place-items: center;
 }
 
-.dk-ws-axis > .dk-ws-axis-today {
-  right: 0;
-  padding: 0;
-  border: 0;
+.dk-ws-rc[data-band] {
+  background: var(--ws-accent-tint);
 }
 
-/* Most watched: a ranked list, not a card grid. */
+.dk-ws-rc > i {
+  display: block;
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: rgb(var(--ink) / 0.16);
+}
+
+.dk-ws-rc[data-on] > i {
+  width: calc(4px + var(--s) * 10px);
+  height: calc(4px + var(--s) * 10px);
+  background: var(--ws-accent-hi);
+  opacity: calc(0.3 + var(--s) * 0.7);
+  transition: transform 140ms var(--ease-out);
+}
+
+.dk-ws-rc[data-on][data-hover] > i {
+  opacity: 1;
+  transform: scale(1.25);
+}
+
+.dk-ws-rhythm-hour {
+  padding-top: 6px;
+  font-size: 11.5px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+/* --- Shows: where the time went, with how far each got. */
 .dk-ws-shows {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  margin: 0 -10px;
+  margin: 16px -10px 0;
   padding: 0;
   list-style: none;
 }
 
 .dk-ws-show {
   display: grid;
-  grid-template-columns: 16px 28px minmax(0, 1fr) auto;
+  grid-template-columns: 34px minmax(0, 1fr) 72px;
   align-items: center;
   gap: 14px;
   width: 100%;
-  padding: 6px 10px;
+  padding: 7px 10px;
   border: 0;
   border-radius: 10px;
   background: transparent;
@@ -382,19 +467,12 @@
   outline-offset: 0;
 }
 
-.dk-ws-show-rank {
-  font-size: 12.5px;
-  color: var(--text-3);
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-}
-
 .dk-ws-show-poster {
   display: grid;
   place-items: center;
-  width: 28px;
+  width: 34px;
   aspect-ratio: 2 / 3;
-  border-radius: 4px;
+  border-radius: 5px;
   overflow: hidden;
   background: rgb(var(--ink) / 0.08);
   color: var(--text-3);
@@ -409,6 +487,13 @@
   object-fit: cover;
 }
 
+.dk-ws-show-text {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
 .dk-ws-show-name {
   font-size: 15px;
   font-weight: 600;
@@ -419,8 +504,33 @@
 
 .dk-ws-show-meta {
   font-size: 12.5px;
-  color: var(--text-2);
+  color: var(--text-3);
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.dk-ws-show-share {
+  height: 3px;
+  margin-top: 5px;
+  border-radius: 2px;
+  background: rgb(var(--ink) / 0.07);
+  overflow: hidden;
+}
+
+.dk-ws-show-share > i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--ws-accent);
+}
+
+.dk-ws-show-time {
+  align-self: start;
+  padding-top: 9px;
+  text-align: right;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
   font-variant-numeric: tabular-nums;
 }
 
@@ -428,13 +538,149 @@
   .dk-ws-show:hover {
     background: rgb(var(--ink) / 0.06);
   }
+  .dk-ws-show:hover .dk-ws-show-share > i {
+    background: var(--ws-accent-hi);
+  }
+}
+
+/* --- Movies: one bead per film along its runtime, at the point it was left. */
+.dk-ws-stops {
+  position: relative;
+  height: calc(var(--rows) * 13px + 4px);
+  margin: 24px 5px 0;
+}
+
+.dk-ws-stops::before {
+  content: "";
+  position: absolute;
+  left: -5px;
+  right: -5px;
+  bottom: 4px;
+  height: 2px;
+  border-radius: 1px;
+  background: rgb(var(--ink) / 0.1);
+}
+
+.dk-ws-stop {
+  position: absolute;
+  left: calc(var(--x) * 100% - 5px);
+  bottom: calc(var(--row) * 13px);
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  transition: transform 140ms var(--ease-out);
+}
+
+.dk-ws-stop[data-hover] {
+  transform: scale(1.35);
+}
+
+:is(.dk-ws-stop, .dk-ws-legend i)[data-state="finished"] {
+  background: var(--ws-accent-hi);
+}
+
+:is(.dk-ws-stop, .dk-ws-legend i)[data-state="stopped"] {
+  background: rgb(var(--ink) / 0.4);
+}
+
+:is(.dk-ws-stop, .dk-ws-legend i)[data-state="watching"] {
+  background: var(--ws-bg);
+  box-shadow: inset 0 0 0 1.5px var(--ws-accent-hi);
+}
+
+.dk-ws-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  margin-top: 12px;
+  font-size: 12px;
+  color: var(--text-3);
+}
+
+.dk-ws-legend > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.dk-ws-legend i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+/* --- My List: what's waiting, longest first, with how long. */
+.dk-ws-waiting {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 12px;
+  margin: 18px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.dk-ws-wait {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-3);
+  text-align: left;
+  cursor: pointer;
+}
+
+.dk-ws-wait:focus-visible {
+  outline: none;
+}
+
+.dk-ws-wait:focus-visible .dk-ws-wait-art {
+  outline: 2px solid var(--dk-accent, var(--accent));
+  outline-offset: 2px;
+}
+
+.dk-ws-wait-art {
+  display: grid;
+  place-items: center;
+  aspect-ratio: 2 / 3;
+  border-radius: 8px;
+  overflow: hidden;
+  background: rgb(var(--ink) / 0.08);
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--text-3);
+}
+
+.dk-ws-wait-art img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: transform 220ms var(--ease-out);
+}
+
+.dk-ws-wait-age {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  transition: color 140ms ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .dk-ws-wait:hover .dk-ws-wait-art img {
+    transform: scale(1.04);
+  }
+  .dk-ws-wait:hover .dk-ws-wait-age {
+    color: var(--text-2);
+  }
 }
 
 .dk-ws-offline {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin: -12px 0 0;
+  margin: 32px 0 0;
   font-size: 12.5px;
   color: var(--text-3);
   font-variant-numeric: tabular-nums;
@@ -445,12 +691,23 @@
 }
 
 @media (max-width: 600px) {
-  .dk-ws-total {
-    font-size: 44px;
+  .dk-ws-dialog {
+    --ws-pad: 22px;
   }
-  .dk-ws-section-head {
-    flex-direction: column;
-    gap: 2px;
+  .dk-ws-total {
+    font-size: 48px;
+  }
+  .dk-ws-headline {
+    font-size: 19px;
+  }
+  .dk-ws-rhythm {
+    grid-template-columns: 28px repeat(24, minmax(0, 1fr));
+  }
+  .dk-ws-waiting {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .dk-ws-waiting > li:nth-child(n + 5) {
+    display: none;
   }
 }
 
@@ -458,10 +715,7 @@
 :root[data-reduce-motion="on"] .dk-ws-dialog {
   animation: none;
 }
-:root[data-reduce-motion="on"] .dk-ws-strip,
-:root[data-reduce-motion="on"] .dk-ws-show,
-:root[data-reduce-motion="on"] .dk-ws-close,
-:root[data-reduce-motion="on"] .dk-ws-cell > i {
+:root[data-reduce-motion="on"] :is(.dk-ws-strip, .dk-ws-show, .dk-ws-close, .dk-ws-week > i, .dk-ws-rc > i, .dk-ws-stop, .dk-ws-wait-art img) {
   transition: none;
 }
 
@@ -470,10 +724,7 @@
   :root:not([data-reduce-motion="off"]) .dk-ws-dialog {
     animation: none;
   }
-  :root:not([data-reduce-motion="off"]) .dk-ws-strip,
-  :root:not([data-reduce-motion="off"]) .dk-ws-show,
-  :root:not([data-reduce-motion="off"]) .dk-ws-close,
-  :root:not([data-reduce-motion="off"]) .dk-ws-cell > i {
+  :root:not([data-reduce-motion="off"]) :is(.dk-ws-strip, .dk-ws-show, .dk-ws-close, .dk-ws-week > i, .dk-ws-rc > i, .dk-ws-stop, .dk-ws-wait-art img) {
     transition: none;
   }
 }

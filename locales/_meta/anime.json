@@ -1,0 +1,810 @@
+{
+  "anime.anilistScoreTitle": {
+    "desc": "Tooltip on the AniList rating badge on anime cards"
+  },
+  "anime.browseAllButton": {
+    "desc": "Navigation chip opening the full filterable anime catalog"
+  },
+  "anime.browseAria": {
+    "desc": "Accessible landmark label for the anime quick-navigation bar"
+  },
+  "anime.card.openOnSite": {
+    "desc": "Tooltip for an external franchise entry card opening on AniList or MyAnimeList",
+    "params": {
+      "site": "string"
+    }
+  },
+  "anime.card.playOnYoutube": {
+    "desc": "Tooltip for a music video or short franchise card that plays on YouTube"
+  },
+  "anime.cast.empty": {
+    "desc": "Empty state when AniList returns no characters or staff"
+  },
+  "anime.cast.english": {
+    "desc": "Voice actor language option for English dub cast"
+  },
+  "anime.cast.heading": {
+    "desc": "Section heading for anime characters and voice actors"
+  },
+  "anime.cast.hide": {
+    "desc": "Toggle chip label to collapse characters and voice actors"
+  },
+  "anime.cast.hideCharactersAria": {
+    "desc": "Accessible label to collapse characters and voice actors section"
+  },
+  "anime.cast.hideStaffAria": {
+    "desc": "Accessible label to collapse anime staff section"
+  },
+  "anime.cast.japanese": {
+    "desc": "Voice actor language option for Japanese cast"
+  },
+  "anime.cast.roleBackground": {
+    "desc": "Character role label for background characters"
+  },
+  "anime.cast.roleMain": {
+    "desc": "Character role label for main characters"
+  },
+  "anime.cast.roleSupporting": {
+    "desc": "Character role label for supporting characters"
+  },
+  "anime.cast.show": {
+    "desc": "Toggle chip label to expand characters and voice actors"
+  },
+  "anime.cast.showCharactersAria": {
+    "desc": "Accessible label to expand characters and voice actors section"
+  },
+  "anime.cast.showStaffAria": {
+    "desc": "Accessible label to expand anime staff section"
+  },
+  "anime.cast.staff": {
+    "desc": "Section heading for anime production staff"
+  },
+  "anime.cast.voiceLanguageAria": {
+    "desc": "Accessible label for Japanese/English voice actor segmented control"
+  },
+  "anime.cast.voices": {
+    "desc": "Label preceding the voice actor language selector"
+  },
+  "anime.countdown.days": {
+    "desc": "Compact countdown in whole days",
+    "params": {
+      "days": "int"
+    }
+  },
+  "anime.countdown.daysHours": {
+    "desc": "Compact countdown in days and hours",
+    "params": {
+      "days": "int",
+      "hours": "int"
+    }
+  },
+  "anime.countdown.hours": {
+    "desc": "Compact countdown in whole hours",
+    "params": {
+      "hours": "int"
+    }
+  },
+  "anime.countdown.hoursMinutes": {
+    "desc": "Compact countdown in hours and minutes",
+    "params": {
+      "hours": "int",
+      "minutes": "int"
+    }
+  },
+  "anime.countdown.minutes": {
+    "desc": "Compact countdown in minutes",
+    "params": {
+      "minutes": "int"
+    }
+  },
+  "anime.details.elsewhere": {
+    "desc": "Section heading for external AniList/MyAnimeList links"
+  },
+  "anime.details.hideSpoilers": {
+    "desc": "Toggle link to hide AniList spoiler tags"
+  },
+  "anime.details.present": {
+    "desc": "End date placeholder for currently airing anime (e.g. 'Apr 2024 – now')"
+  },
+  "anime.details.showSpoilers": {
+    "desc": "Toggle link to reveal hidden AniList spoiler tags",
+    "params": {
+      "count": "int"
+    }
+  },
+  "anime.details.story": {
+    "desc": "Section heading for anime synopsis"
+  },
+  "anime.details.tags": {
+    "desc": "Section heading for AniList thematic tags"
+  },
+  "anime.details.watchOfficially": {
+    "desc": "Section heading for official streaming links from AniList"
+  },
+  "anime.episodes.comesOut": {
+    "desc": "Empty episode list notice showing upcoming release date or season",
+    "params": {
+      "date": "string"
+    }
+  },
+  "anime.episodes.fillerHiddenTip": {
+    "desc": "Tooltip on active Skip Filler toggle chip"
+  },
+  "anime.episodes.findAria": {
+    "desc": "Accessible label for episode search field on anime detail"
+  },
+  "anime.episodes.findPlaceholder": {
+    "desc": "Placeholder inside episode search field on anime detail"
+  },
+  "anime.episodes.hideFillerTip": {
+    "desc": "Tooltip on inactive Skip Filler toggle chip"
+  },
+  "anime.episodes.layoutAria": {
+    "desc": "Accessible label for episode row/list layout segmented control"
+  },
+  "anime.episodes.layoutList": {
+    "desc": "Episode layout option for vertical list view"
+  },
+  "anime.episodes.layoutRow": {
+    "desc": "Episode layout option for horizontal row view"
+  },
+  "anime.episodes.loading": {
+    "desc": "Loading state while anime episodes are being matched"
+  },
+  "anime.episodes.loadingSeasons": {
+    "desc": "Status indicator while additional franchise seasons are fetched"
+  },
+  "anime.episodes.matchCount": {
+    "desc": "Heading showing how many episodes matched the episode search query",
+    "params": {
+      "count": "int"
+    }
+  },
+  "anime.episodes.noMatch": {
+    "desc": "Empty state when episode search finds no matching episodes",
+    "params": {
+      "query": "string"
+    }
+  },
+  "anime.episodes.noneYet": {
+    "desc": "Empty state when an anime has no playable episodes yet"
+  },
+  "anime.episodes.notOutYet": {
+    "desc": "Empty episode list notice for an unreleased anime without a date"
+  },
+  "anime.episodes.showAll": {
+    "desc": "Button expanding a capped episode list",
+    "params": {
+      "count": "int"
+    }
+  },
+  "anime.episodes.skipFiller": {
+    "desc": "Toggle chip to hide filler episodes"
+  },
+  "anime.episodesAbbr": {
+    "desc": "Compact episode count shown on AniList poster cards",
+    "params": {
+      "count": "int"
+    }
+  },
+  "anime.episodesShort": {
+    "desc": "Ultra-compact episode count on Desktop anime cards",
+    "params": {
+      "count": "int"
+    }
+  },
+  "anime.filter.activeCount": {
+    "desc": "Subtitle in Anime Filters sheet showing count of active filters",
+    "params": {
+      "count": "int"
+    }
+  },
+  "anime.filter.activeFiltersAria": {
+    "desc": "Accessible group label for removable active filter tags"
+  },
+  "anime.filter.allGenres": {
+    "desc": "Default genre filter label showing all anime genres"
+  },
+  "anime.filter.any": {
+    "desc": "Default unconstrained option in Anime Browse dropdown filters"
+  },
+  "anime.filter.anyFormat": {
+    "desc": "Default option in Desktop Anime Browse format picker"
+  },
+  "anime.filter.anySeason": {
+    "desc": "Default option in Desktop Anime Browse season picker"
+  },
+  "anime.filter.anyStatus": {
+    "desc": "Default option in Desktop Anime Browse status picker"
+  },
+  "anime.filter.anyYear": {
+    "desc": "Default option in Desktop Anime Browse year picker"
+  },
+  "anime.filter.clearAll": {
+    "desc": "Button to clear all active Anime Browse filters"
+  },
+  "anime.filter.clearFilterAria": {
+    "desc": "Accessible label for clearing the inline title filter in Desktop Anime Browse"
+  },
+  "anime.filter.emptyClassic": {
+    "desc": "Empty state in Classic Anime Browse when filters return zero results"
+  },
+  "anime.filter.emptyDesk": {
+    "desc": "Empty state in Desktop Anime Browse when filters return zero results"
+  },
+  "anime.filter.filterAnimeAria": {
+    "desc": "Accessible label for Anime Browse filter controls and search input"
+  },
+  "anime.filter.filterPlaceholder": {
+    "desc": "Placeholder inside Desktop Anime Browse title filter input"
+  },
+  "anime.filter.filters": {
+    "desc": "Label and sheet title for Anime Browse filters"
+  },
+  "anime.filter.focusSearchAria": {
+    "desc": "Accessible label when Desktop Anime Browse inline search is already expanded"
+  },
+  "anime.filter.format": {
+    "desc": "Filter label for anime format (TV, Movie, OVA, etc.)"
+  },
+  "anime.filter.genre": {
+    "desc": "Filter label for anime genre"
+  },
+  "anime.filter.kind": {
+    "desc": "Filter label for anime tag/sub-genre"
+  },
+  "anime.filter.narrowDown": {
+    "desc": "Default subtitle in Anime Filters sheet when no filters are active"
+  },
+  "anime.filter.removeFilterAria": {
+    "desc": "Accessible label on an active filter chip to clear that filter",
+    "params": {
+      "label": "string"
+    }
+  },
+  "anime.filter.searchPlaceholder": {
+    "desc": "Placeholder and accessible label for Anime Browse search field"
+  },
+  "anime.filter.season": {
+    "desc": "Filter label for anime broadcast season"
+  },
+  "anime.filter.status": {
+    "desc": "Filter label for anime airing status"
+  },
+  "anime.filter.year": {
+    "desc": "Filter label for anime release year"
+  },
+  "anime.format.manga": {
+    "desc": "Anime/media format label for manga"
+  },
+  "anime.format.movie": {
+    "desc": "Anime format label for theatrical film"
+  },
+  "anime.format.music": {
+    "desc": "Anime format label for music video"
+  },
+  "anime.format.novel": {
+    "desc": "Media format label for light novel"
+  },
+  "anime.format.ona": {
+    "desc": "Anime format label for Original Net Animation"
+  },
+  "anime.format.oneShot": {
+    "desc": "Media format label for one-shot publication"
+  },
+  "anime.format.ova": {
+    "desc": "Anime format label for Original Video Animation"
+  },
+  "anime.format.special": {
+    "desc": "Anime format label for special episode"
+  },
+  "anime.format.tv": {
+    "desc": "Anime format label for television series"
+  },
+  "anime.format.tvShort": {
+    "desc": "Anime format label for short-form television series"
+  },
+  "anime.genre.action": {
+    "desc": "Anime genre display label for Action"
+  },
+  "anime.genre.adventure": {
+    "desc": "Anime genre display label for Adventure"
+  },
+  "anime.genre.comedy": {
+    "desc": "Anime genre display label for Comedy"
+  },
+  "anime.genre.drama": {
+    "desc": "Anime genre display label for Drama"
+  },
+  "anime.genre.fantasy": {
+    "desc": "Anime genre display label for Fantasy"
+  },
+  "anime.genre.horror": {
+    "desc": "Anime genre display label for Horror"
+  },
+  "anime.genre.mahouShoujo": {
+    "desc": "Anime genre display label for Mahou Shoujo"
+  },
+  "anime.genre.mecha": {
+    "desc": "Anime genre display label for Mecha"
+  },
+  "anime.genre.music": {
+    "desc": "Anime genre display label for Music"
+  },
+  "anime.genre.mystery": {
+    "desc": "Anime genre display label for Mystery"
+  },
+  "anime.genre.psychological": {
+    "desc": "Anime genre display label for Psychological"
+  },
+  "anime.genre.romance": {
+    "desc": "Anime genre display label for Romance"
+  },
+  "anime.genre.sciFi": {
+    "desc": "Anime genre display label for Sci-Fi"
+  },
+  "anime.genre.sliceOfLife": {
+    "desc": "Anime genre display label for Slice of Life"
+  },
+  "anime.genre.sports": {
+    "desc": "Anime genre display label for Sports"
+  },
+  "anime.genre.supernatural": {
+    "desc": "Anime genre display label for Supernatural"
+  },
+  "anime.genre.thriller": {
+    "desc": "Anime genre display label for Thriller"
+  },
+  "anime.hero.nextFeatured": {
+    "desc": "Accessible label for advancing to the next hero carousel slide"
+  },
+  "anime.hero.nextFeaturedItem": {
+    "desc": "Accessible label for the ultrawide next-slide peek button",
+    "params": {
+      "name": "string"
+    }
+  },
+  "anime.hero.previousFeatured": {
+    "desc": "Accessible label for going back to the previous hero carousel slide"
+  },
+  "anime.hero.previousFeaturedItem": {
+    "desc": "Accessible label for the ultrawide previous-slide peek button",
+    "params": {
+      "name": "string"
+    }
+  },
+  "anime.list.addToList": {
+    "desc": "Button to add an anime to the user's linked AniList or MyAnimeList"
+  },
+  "anime.list.entryAria": {
+    "desc": "Accessible label for the linked anime list tracking controls",
+    "params": {
+      "service": "string"
+    }
+  },
+  "anime.list.malApiNote": {
+    "desc": "Attribution note displayed beneath MyAnimeList list controls"
+  },
+  "anime.list.notScored": {
+    "desc": "Dropdown option when the user has not rated an anime on their list"
+  },
+  "anime.list.offlineNote": {
+    "desc": "Note shown when live tracker fetch fails and cached state is displayed",
+    "params": {
+      "service": "string"
+    }
+  },
+  "anime.list.oneFewerAria": {
+    "desc": "Accessible label for decrementing watched episode count on tracker list"
+  },
+  "anime.list.oneMoreAria": {
+    "desc": "Accessible label for incrementing watched episode count on tracker list"
+  },
+  "anime.list.reading": {
+    "desc": "Loading state while fetching the user's entry from AniList or MyAnimeList"
+  },
+  "anime.list.removeFromList": {
+    "desc": "Menu action to remove an anime from the user's tracker list"
+  },
+  "anime.list.signedOutNote": {
+    "desc": "Notice when tracker authentication expired and requires re-signing in",
+    "params": {
+      "service": "string"
+    }
+  },
+  "anime.list.statusAria": {
+    "desc": "Accessible menu label for choosing tracker status",
+    "params": {
+      "service": "string"
+    }
+  },
+  "anime.list.statusCompleted": {
+    "desc": "Anime list status for completed titles"
+  },
+  "anime.list.statusCurrent": {
+    "desc": "Anime list status for currently watching titles"
+  },
+  "anime.list.statusDropped": {
+    "desc": "Anime list status for dropped titles"
+  },
+  "anime.list.statusPaused": {
+    "desc": "AniList status for paused titles"
+  },
+  "anime.list.statusPausedMal": {
+    "desc": "MyAnimeList status for on-hold titles"
+  },
+  "anime.list.statusPlanning": {
+    "desc": "AniList status for planned titles"
+  },
+  "anime.list.statusPlanningMal": {
+    "desc": "MyAnimeList status for planned titles"
+  },
+  "anime.list.statusRepeating": {
+    "desc": "AniList status for rewatching titles"
+  },
+  "anime.list.statusRepeatingMal": {
+    "desc": "MyAnimeList status for rewatching titles"
+  },
+  "anime.list.yourService": {
+    "desc": "Section heading above the user's AniList or MyAnimeList entry panel",
+    "params": {
+      "service": "string"
+    }
+  },
+  "anime.loadError": {
+    "desc": "Error state on Classic Anime Hub when catalog load fails"
+  },
+  "anime.loadErrorBody": {
+    "desc": "Error body on Desktop Anime Hub when catalog load fails"
+  },
+  "anime.loadErrorConnection": {
+    "desc": "Error message in Desktop Anime Browse when catalog query fails"
+  },
+  "anime.loadErrorMoment": {
+    "desc": "Error message in Classic Anime Browse when catalog query fails"
+  },
+  "anime.loadErrorNow": {
+    "desc": "Error state on TV Anime Hub when catalog load fails"
+  },
+  "anime.loadErrorTitle": {
+    "desc": "Error headline on Desktop Anime Hub when catalog load fails"
+  },
+  "anime.matureContent": {
+    "desc": "Tooltip and accessible label on the blurred 18+ mature content cover"
+  },
+  "anime.pick.chooseFilm": {
+    "desc": "Trigger and popover label for manually linking an unlinked anime film"
+  },
+  "anime.pick.chooseSeries": {
+    "desc": "Trigger and popover label for manually linking an unlinked anime series"
+  },
+  "anime.pick.noFilmFound": {
+    "desc": "Empty search message when manually matching an anime film"
+  },
+  "anime.pick.noSeriesFound": {
+    "desc": "Empty search message when manually matching an anime series"
+  },
+  "anime.pick.searchError": {
+    "desc": "Error message when searching catalogs in AnimeSeriesPick fails"
+  },
+  "anime.pick.searchFilmAria": {
+    "desc": "Accessible label for the search field in AnimeSeriesPick for films"
+  },
+  "anime.pick.searchSeriesAria": {
+    "desc": "Accessible label for the search field in AnimeSeriesPick for series"
+  },
+  "anime.pick.toastChanged": {
+    "desc": "Toast message confirming a manual anime-to-catalog match",
+    "params": {
+      "name": "string"
+    }
+  },
+  "anime.pick.toastReset": {
+    "desc": "Toast message confirming restoration of automatic anime matching"
+  },
+  "anime.pick.undo": {
+    "desc": "Action button on SeriesPickToast to revert the match change"
+  },
+  "anime.pick.useMatch": {
+    "desc": "Button to clear a manual anime match and restore automatic matching"
+  },
+  "anime.pick.whichFilm": {
+    "desc": "Heading inside AnimeSeriesPick popover for films"
+  },
+  "anime.pick.whichSeries": {
+    "desc": "Heading inside AnimeSeriesPick popover for series"
+  },
+  "anime.pick.wrongFilm": {
+    "desc": "Trigger link to override an already-linked anime film"
+  },
+  "anime.pick.wrongSeries": {
+    "desc": "Trigger link to override an already-linked anime series"
+  },
+  "anime.related.ifYouLiked": {
+    "desc": "Row heading for AniList recommendations on an anime detail page"
+  },
+  "anime.related.watchOrder": {
+    "desc": "Row heading for chronological franchise watch order on an anime detail page"
+  },
+  "anime.sched.aired": {
+    "desc": "Schedule slot status indicating an episode has already aired today"
+  },
+  "anime.sched.broadcastDayAria": {
+    "desc": "Accessible label for the 7-day broadcast selector in Desktop Anime Schedule"
+  },
+  "anime.sched.dayAria": {
+    "desc": "Accessible radiogroup label for the 7-day selector in Classic Anime Schedule"
+  },
+  "anime.sched.emptyDay": {
+    "desc": "Empty state when no anime episodes are scheduled on the chosen weekday"
+  },
+  "anime.sched.epCountdown": {
+    "desc": "Compact episode number and airing countdown on Desktop anime poster cards",
+    "params": {
+      "episode": "int",
+      "time": "string"
+    }
+  },
+  "anime.sched.episodeInCountdown": {
+    "desc": "Episode number and countdown until airing (e.g. 'Ep 5 in 2h 10m')",
+    "params": {
+      "episode": "int",
+      "time": "string"
+    }
+  },
+  "anime.sched.inCountdown": {
+    "desc": "Relative countdown until next episode airs (e.g. 'in 3h 20m')",
+    "params": {
+      "time": "string"
+    }
+  },
+  "anime.sched.loadError": {
+    "desc": "Error message when the anime airing schedule fails to load"
+  },
+  "anime.sched.now": {
+    "desc": "Countdown text when an episode's air time has arrived"
+  },
+  "anime.sched.tba": {
+    "desc": "Time label when an airing slot has no exact broadcast time"
+  },
+  "anime.sched.today": {
+    "desc": "Schedule day tab label and fallback airing chip for today"
+  },
+  "anime.sched.tomorrow": {
+    "desc": "Schedule day tab label for tomorrow"
+  },
+  "anime.scoreTitle": {
+    "desc": "Tooltip and field label for an anime rating score"
+  },
+  "anime.season.fall": {
+    "desc": "Anime broadcast season: Fall"
+  },
+  "anime.season.spring": {
+    "desc": "Anime broadcast season: Spring"
+  },
+  "anime.season.summer": {
+    "desc": "Anime broadcast season: Summer"
+  },
+  "anime.season.winter": {
+    "desc": "Anime broadcast season: Winter"
+  },
+  "anime.shelf.airingSeason": {
+    "desc": "Anime Hub shelf heading for the current broadcast season",
+    "params": {
+      "season": "string"
+    }
+  },
+  "anime.shelf.comingSeason": {
+    "desc": "Anime Hub shelf heading for the upcoming broadcast season",
+    "params": {
+      "season": "string",
+      "year": "string"
+    }
+  },
+  "anime.shelf.highestRated": {
+    "desc": "Anime Hub shelf heading for top-scored anime"
+  },
+  "anime.shelf.mostPopular": {
+    "desc": "Anime Hub shelf heading for most popular anime"
+  },
+  "anime.shelf.moviesShort": {
+    "desc": "Short Anime Hub shelf heading for anime movies"
+  },
+  "anime.shelf.trendingNow": {
+    "desc": "Anime Hub shelf heading for currently trending anime"
+  },
+  "anime.sort.label": {
+    "desc": "Accessible label for Anime Browse sort dropdown"
+  },
+  "anime.sort.newest": {
+    "desc": "Anime Browse sort option ordering by start date descending"
+  },
+  "anime.sort.popularity": {
+    "desc": "Anime Browse sort option ordering by popularity"
+  },
+  "anime.sort.score": {
+    "desc": "Anime Browse sort option ordering by score"
+  },
+  "anime.sort.title": {
+    "desc": "Anime Browse sort option ordering alphabetically by title"
+  },
+  "anime.sort.trending": {
+    "desc": "Anime Browse sort option ordering by trending rank"
+  },
+  "anime.status.cancelled": {
+    "desc": "Anime airing status: Cancelled"
+  },
+  "anime.status.finished": {
+    "desc": "Anime airing status: Finished"
+  },
+  "anime.status.hiatus": {
+    "desc": "Anime airing status: On Hiatus"
+  },
+  "anime.status.notYetReleased": {
+    "desc": "Anime airing status: Not Yet Aired"
+  },
+  "anime.status.releasing": {
+    "desc": "Anime airing status: Airing"
+  },
+  "anime.summary.episodes": {
+    "desc": "Episode count segment in anime franchise summary header",
+    "params": {
+      "count": "int"
+    }
+  },
+  "anime.summary.films": {
+    "desc": "Film count segment in anime franchise summary header",
+    "params": {
+      "count": "int"
+    }
+  },
+  "anime.summary.seasons": {
+    "desc": "Season count segment in anime franchise summary header",
+    "params": {
+      "count": "int"
+    }
+  },
+  "anime.summary.statusComing": {
+    "desc": "Franchise summary status when a part is upcoming",
+    "params": {
+      "label": "string"
+    }
+  },
+  "anime.summary.statusHiatus": {
+    "desc": "Franchise summary status when a part is on hiatus",
+    "params": {
+      "label": "string"
+    }
+  },
+  "anime.summary.statusReleasing": {
+    "desc": "Franchise summary status when a part is currently releasing",
+    "params": {
+      "label": "string"
+    }
+  },
+  "anime.summary.yearsOngoing": {
+    "desc": "Year span in anime franchise summary when still ongoing",
+    "params": {
+      "start": "string"
+    }
+  },
+  "anime.summary.yearsRange": {
+    "desc": "Year span in anime franchise summary between start and end years",
+    "params": {
+      "end": "string",
+      "start": "string"
+    }
+  },
+  "anime.surface.airingIn": {
+    "desc": "Phone airing countdown line on anime title surface",
+    "params": {
+      "episode": "string",
+      "time": "string"
+    }
+  },
+  "anime.surface.downloadEp": {
+    "desc": "Download button label for a specific anime episode on the title surface",
+    "params": {
+      "episode": "int"
+    }
+  },
+  "anime.surface.loadError": {
+    "desc": "Error note when AniList fails to load an anime title surface"
+  },
+  "anime.surface.playEpisode": {
+    "desc": "Primary play CTA on anime title surface for a specific episode",
+    "params": {
+      "episode": "int"
+    }
+  },
+  "anime.surface.playFirstEpisode": {
+    "desc": "Primary play CTA on anime title surface when starting from episode 1"
+  },
+  "anime.surface.resumeAt": {
+    "desc": "Primary resume CTA on anime movie title surface with saved timestamp",
+    "params": {
+      "time": "string"
+    }
+  },
+  "anime.surface.resumeEpisode": {
+    "desc": "Primary resume CTA on anime title surface for an in-progress episode",
+    "params": {
+      "episode": "int"
+    }
+  },
+  "anime.surface.runtimeShort": {
+    "desc": "Compact episode runtime label in minutes on anime title surface",
+    "params": {
+      "minutes": "int"
+    }
+  },
+  "anime.surface.trailers": {
+    "desc": "Trailers tab label on anime title surface"
+  },
+  "anime.tag.cyberpunk": {
+    "desc": "Anime tag display label for Cyberpunk"
+  },
+  "anime.tag.historical": {
+    "desc": "Anime tag display label for Historical"
+  },
+  "anime.tag.idol": {
+    "desc": "Anime tag display label for Idol"
+  },
+  "anime.tag.isekai": {
+    "desc": "Anime tag display label for Isekai"
+  },
+  "anime.tag.iyashikei": {
+    "desc": "Anime tag display label for Iyashikei"
+  },
+  "anime.tag.josei": {
+    "desc": "Anime tag display label for Josei"
+  },
+  "anime.tag.martialArts": {
+    "desc": "Anime tag display label for Martial Arts"
+  },
+  "anime.tag.military": {
+    "desc": "Anime tag display label for Military"
+  },
+  "anime.tag.reincarnation": {
+    "desc": "Anime tag display label for Reincarnation"
+  },
+  "anime.tag.school": {
+    "desc": "Anime tag display label for School"
+  },
+  "anime.tag.seinen": {
+    "desc": "Anime tag display label for Seinen"
+  },
+  "anime.tag.shoujo": {
+    "desc": "Anime tag display label for Shoujo"
+  },
+  "anime.tag.shounen": {
+    "desc": "Anime tag display label for Shounen"
+  },
+  "anime.tag.superPower": {
+    "desc": "Anime tag display label for Super Power"
+  },
+  "anime.tag.survival": {
+    "desc": "Anime tag display label for Survival"
+  },
+  "anime.tag.timeLoop": {
+    "desc": "Anime tag display label for Time Loop"
+  },
+  "anime.tag.vampire": {
+    "desc": "Anime tag display label for Vampire"
+  },
+  "anime.tryAgain": {
+    "desc": "Retry button on Desktop Anime Hub error screen"
+  },
+  "anime.tryAgainLower": {
+    "desc": "Retry button on Classic Anime Hub error screen"
+  },
+  "anime.tv.allShelvesOff": {
+    "desc": "Empty state on TV Anime Hub when all shelves are hidden in Settings"
+  },
+  "anime.tv.notAvailable": {
+    "desc": "Notice on TV when an anime entry cannot be mapped to a playable source"
+  },
+  "anime.watchNow": {
+    "desc": "Primary CTA on the Desktop Anime billboard hero"
+  }
+}

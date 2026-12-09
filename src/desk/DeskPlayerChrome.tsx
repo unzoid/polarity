@@ -9,6 +9,7 @@ import { Spinner } from "../components/Spinner";
 import { SwapIcon } from "../components/SwapIcon";
 import { Tip } from "../components/ui/Tooltip";
 import { WindowControls } from "../components/WindowControls";
+import { useT } from "../lib/i18n";
 import type { LivePreviewProvider } from "../lib/playback";
 import { abLoopStatusLabel, isAbLoopActive, type AbLoopState, type VideoBookmark } from "../lib/playback/bookmarks";
 import { sleepLabel } from "../lib/playback/sleepTimer";
@@ -86,12 +87,13 @@ const DeskAction = memo(function DeskAction({ icon, label, active, tip, shortcut
 });
 
 const RATING_PILLS = [
-  { label: "Not for me", score: 3, match: (r: number) => r <= 4, icon: <IconThumbDown size={18} /> },
-  { label: "I like this", score: 8, match: (r: number) => r >= 5 && r <= 8, icon: <IconThumbUp size={18} /> },
-  { label: "Love this!", score: 10, match: (r: number) => r >= 9, icon: <IconThumbLove size={19} /> },
+  { key: "player.rating.notForMe" as const, score: 3, match: (r: number) => r <= 4, icon: <IconThumbDown size={18} /> },
+  { key: "player.rating.likeThis" as const, score: 8, match: (r: number) => r >= 5 && r <= 8, icon: <IconThumbUp size={18} /> },
+  { key: "player.rating.loveThis" as const, score: 10, match: (r: number) => r >= 9, icon: <IconThumbLove size={19} /> },
 ];
 
 export const DeskPlayerChrome = memo(function DeskPlayerChrome(p: DeskPlayerChromeProps) {
+  const t = useT();
   const episodeHeading = !p.local && p.current ? `S${p.current.season}:E${p.current.episode}${p.current.title?.trim() ? ` “${p.current.title.trim()}”` : ""}` : p.current?.title || p.title;
   const showBookmarks = !p.ytId;
   const showPicture = !p.ytId;
@@ -106,7 +108,7 @@ export const DeskPlayerChrome = memo(function DeskPlayerChrome(p: DeskPlayerChro
   // Pause scrubber & clock completely when chrome is hidden or a sheet covers/dims the HUD;
   // when `tracks` top sheet is open, bottom bar stays visible so keep Scrubber in passive (no-rAF) mode.
   const activeTimeline = p.chromeVisible && (!p.options || p.options === "tracks");
-  const cropActionLabel = p.crop === "fit" ? "Crop" : p.crop === "bars" ? "Crop (Bars)" : "Crop (Fill)";
+  const cropActionLabel = p.crop === "fit" ? t("player.chrome.crop") : p.crop === "bars" ? t("player.chrome.cropBars") : t("player.chrome.cropFill");
   const volValue = p.muted ? 0 : Math.min(p.volume, p.volumeTop);
   const drag = p.pinned ? undefined : true;
 
@@ -125,7 +127,7 @@ export const DeskPlayerChrome = memo(function DeskPlayerChrome(p: DeskPlayerChro
     <>
       <div className="dk-pl-top" data-tauri-drag-region={drag} {...p.controlHover}>
         <div className="dk-pl-top-start" data-tauri-drag-region={drag}>
-          <TopIconBtn tip="Back" shortcut="Esc" className="dk-pl-icon dk-pl-close" onClick={p.onExit}><IconPlayerClose size={24} stroke={1.85} /></TopIconBtn>
+          <TopIconBtn tip={t("common.back")} shortcut="Esc" className="dk-pl-icon dk-pl-close" onClick={p.onExit}><IconPlayerClose size={24} stroke={1.85} /></TopIconBtn>
           <span className="dk-pl-title" data-tauri-drag-region={drag}>{episodeHeading}</span>
         </div>
         <div className="dk-pl-top-center">{!p.local && !p.link && <DeskRatingPills type={p.type} metaId={p.metaId} />}</div>
@@ -133,33 +135,33 @@ export const DeskPlayerChrome = memo(function DeskPlayerChrome(p: DeskPlayerChro
           {p.partyBadge}
           {!p.systemVolume && (
             <div className="dk-pl-vol">
-              <TopIconBtn tip={p.muted ? "Unmute" : "Mute"} shortcut={shortcutText("mute")} onClick={p.onToggleMute}>
+              <TopIconBtn tip={p.muted ? t("player.unmute") : t("player.mute")} shortcut={shortcutText("mute")} onClick={p.onToggleMute}>
                 {p.muted || p.volume === 0 ? <IconVolumeMuted size={22} /> : <IconVolume size={22} />}
               </TopIconBtn>
               {!p.tv && (
                 <span className="dk-pl-vol-pop">
-                  <input type="range" min={0} max={p.volumeTop} step={0.01} value={volValue} onChange={(e) => p.onVolume(Number(e.target.value))} aria-label="Volume" aria-valuetext={`${Math.round(volValue * 100)}%`} style={{ "--value": `${(volValue / p.volumeTop) * 100}%` } as CSSProperties} />
+                  <input type="range" min={0} max={p.volumeTop} step={0.01} value={volValue} onChange={(e) => p.onVolume(Number(e.target.value))} aria-label={t("player.chrome.volume")} aria-valuetext={`${Math.round(volValue * 100)}%`} style={{ "--value": `${(volValue / p.volumeTop) * 100}%` } as CSSProperties} />
                 </span>
               )}
             </div>
           )}
-          <TopIconBtn tip={p.sleepLeft != null ? `Sleep Timer (${sleepLabel(p.sleepLeft)})` : "Sleep Timer"} label="Sleep Timer" active={p.sleepLeft != null} onClick={openSleep}><IconMoon size={20} /></TopIconBtn>
-          {p.canParty && !p.castingAway && <TopIconBtn tip={p.inParty ? `Watch Party (${p.partyMembers})` : "Watch Party"} active={p.inParty} onClick={openParty}><IconParty size={21} /></TopIconBtn>}
+          <TopIconBtn tip={p.sleepLeft != null ? t("player.chrome.sleepTimerActive", { time: sleepLabel(p.sleepLeft) }) : t("player.menu.sleepTimer")} label={t("player.menu.sleepTimer")} active={p.sleepLeft != null} onClick={openSleep}><IconMoon size={20} /></TopIconBtn>
+          {p.canParty && !p.castingAway && <TopIconBtn tip={p.inParty ? t("player.chrome.watchPartyActive", { count: p.partyMembers }) : t("social.watchParty")} active={p.inParty} onClick={openParty}><IconParty size={21} /></TopIconBtn>}
           {p.airplay.available && <TopIconBtn tip="AirPlay" pressed={p.airplay.casting} onClick={p.airplay.pick}><IconAirPlay size={22} /></TopIconBtn>}
           {p.chromecast.available && (
-            <PlayerMenuButton label="Cast to a TV" tipSide="bottom" triggerClass="dk-pl-icon" pressed={!!p.chromecast.casting} icon={<IconCast size={22} />} onOpenChange={p.onMoreOpenChange} sideOffset={8} popupProps={MENU_POPUP_PROPS}>
+            <PlayerMenuButton label={t("player.chrome.castToTv")} tipSide="bottom" triggerClass="dk-pl-icon" pressed={!!p.chromecast.casting} icon={<IconCast size={22} />} onOpenChange={p.onMoreOpenChange} sideOffset={8} popupProps={MENU_POPUP_PROPS}>
               <CastMenuItems chromecast={p.chromecast} />
             </PlayerMenuButton>
           )}
-          {p.canMini && <TopIconBtn tip="Picture in Picture" shortcut={shortcutText("miniPlayer")} pressed={p.mini} onClick={p.onToggleMini}><IconPip size={22} /></TopIconBtn>}
-          {p.touchLockAvailable && <TopIconBtn tip="Lock screen" onClick={p.onTouchLock}><IconLock size={21} /></TopIconBtn>}
+          {p.canMini && <TopIconBtn tip={t("player.shortcuts.pictureInPicture")} shortcut={shortcutText("miniPlayer")} pressed={p.mini} onClick={p.onToggleMini}><IconPip size={22} /></TopIconBtn>}
+          {p.touchLockAvailable && <TopIconBtn tip={t("player.chrome.lockScreen")} onClick={p.onTouchLock}><IconLock size={21} /></TopIconBtn>}
           {p.isDesktop && (
-            <TopIconBtn tip={p.fullscreen ? "Exit Full Screen" : "Full Screen"} shortcut={shortcutText("fullscreen")} pressed={p.fullscreen || undefined} onClick={p.onToggleFullscreen}>
+            <TopIconBtn tip={p.fullscreen ? t("player.exitFullscreen") : t("player.fullscreen")} shortcut={shortcutText("fullscreen")} pressed={p.fullscreen || undefined} onClick={p.onToggleFullscreen}>
               {p.fullscreen ? <IconWindowExitFullscreen size={21} /> : <IconWindowFullscreen size={21} />}
             </TopIconBtn>
           )}
           {hasMoreItems && (
-            <PlayerMenuButton label="More" tipSide="bottom" triggerClass="dk-pl-icon" activeDot={moreActiveDot} icon={<IconMore size={22} />} onOpenChange={p.onMoreOpenChange} sideOffset={8} popupProps={MENU_POPUP_PROPS}>
+            <PlayerMenuButton label={t("common.more")} tipSide="bottom" triggerClass="dk-pl-icon" activeDot={moreActiveDot} icon={<IconMore size={22} />} onOpenChange={p.onMoreOpenChange} sideOffset={8} popupProps={MENU_POPUP_PROPS}>
               <MoreMenuItems
                 showPin={p.canPin && !p.fullscreen} pinned={p.pinned} onTogglePin={p.onTogglePin}
                 showSleep sleepLeft={p.sleepLeft} onSleep={openSleep}
@@ -181,15 +183,15 @@ export const DeskPlayerChrome = memo(function DeskPlayerChrome(p: DeskPlayerChro
 
       {p.ready && p.started && (
         <div className="dk-pl-center">
-          <SkipTransport direction="back" seconds={p.seekStep} kick={p.kicks.back} onSkip={p.onSeekBack} label={`Back ${p.seekStep} seconds`} title={`Back ${p.seekStep}s`} shortcut={shortcutText("seekBack")} {...p.controlHover} />
-          <Tip content={p.paused ? "Play" : "Pause"} shortcut={shortcutText("playPause")} side="top" sideOffset={10}>
-            <button type="button" className="dk-pl-play" onClick={p.onTogglePlay} aria-label={p.paused ? "Play" : "Pause"} {...p.controlHover}>
-              {p.spinner ? <Spinner className="player-spinner" size="calc(48 * var(--pl-pt, 1px))" label="Buffering" /> : (
+          <SkipTransport direction="back" seconds={p.seekStep} kick={p.kicks.back} onSkip={p.onSeekBack} label={t("player.chrome.seekBackAria", { count: p.seekStep })} title={t("player.chrome.seekBackShort", { seconds: p.seekStep })} shortcut={shortcutText("seekBack")} {...p.controlHover} />
+          <Tip content={p.paused ? t("player.play") : t("player.pause")} shortcut={shortcutText("playPause")} side="top" sideOffset={10}>
+            <button type="button" className="dk-pl-play" onClick={p.onTogglePlay} aria-label={p.paused ? t("player.play") : t("player.pause")} {...p.controlHover}>
+              {p.spinner ? <Spinner className="player-spinner" size="calc(48 * var(--pl-pt, 1px))" label={t("player.chrome.buffering")} /> : (
                 <SwapIcon state={p.paused ? "play" : "pause"}>{p.paused ? <IconPlaySolid size={52} className="dk-pl-play-tri" /> : <IconPauseSolid size={50} />}</SwapIcon>
               )}
             </button>
           </Tip>
-          <SkipTransport direction="forward" seconds={p.seekStep} kick={p.kicks.forward} onSkip={p.onSeekForward} label={`Forward ${p.seekStep} seconds`} title={`Forward ${p.seekStep}s`} shortcut={shortcutText("seekForward")} {...p.controlHover} />
+          <SkipTransport direction="forward" seconds={p.seekStep} kick={p.kicks.forward} onSkip={p.onSeekForward} label={t("player.chrome.seekForwardAria", { count: p.seekStep })} title={t("player.chrome.seekForwardShort", { seconds: p.seekStep })} shortcut={shortcutText("seekForward")} {...p.controlHover} />
         </div>
       )}
 
@@ -197,45 +199,45 @@ export const DeskPlayerChrome = memo(function DeskPlayerChrome(p: DeskPlayerChro
         <div className="dk-pl-timeline" inert={!p.started || undefined}>
           <Scrubber media={p.media} previews={p.seekTrack} livePreview={p.livePreview} span={p.segments?.intro} segments={p.segments} abLoop={p.abLoop} bookmarks={p.bookmarks} active={activeTimeline} passive={!!p.options} onSeek={p.onSeekTo} onScrubChange={p.onScrubChange} />
           {hasAbLoop && (
-            <div className="dk-pl-loop-pill tabular" role="status" data-active={abLoopActive || undefined} aria-label={`Loop ${abLabel}`}>
-              <button type="button" className="dk-pl-loop-pill-main" onClick={openBookmarks} aria-label={`Loop ${abLabel}, open loop and bookmarks`}>
+            <div className="dk-pl-loop-pill tabular" role="status" data-active={abLoopActive || undefined} aria-label={t("player.chrome.loopRange", { range: abLabel })}>
+              <button type="button" className="dk-pl-loop-pill-main" onClick={openBookmarks} aria-label={t("player.chrome.loopOpenAria", { range: abLabel })}>
                 <IconLoop size={13} />
-                <span>{`Loop ${abLabel}`}</span>
+                <span>{t("player.chrome.loopRange", { range: abLabel })}</span>
               </button>
               {p.onClearAbLoop && (
                 <>
                   <span className="dk-pl-loop-pill-sep" aria-hidden>·</span>
-                  <button type="button" className="dk-pl-loop-pill-clear" onClick={p.onClearAbLoop} aria-label="Clear A-B loop">
-                    Clear
+                  <button type="button" className="dk-pl-loop-pill-clear" onClick={p.onClearAbLoop} aria-label={t("player.chrome.clearLoopAria")}>
+                    {t("common.clear")}
                   </button>
                 </>
               )}
             </div>
           )}
           {p.sleepLeft != null && (
-            <button type="button" className="dk-pl-sleep-pill tabular" role="timer" aria-label={`Sleep timer: ${sleepLabel(p.sleepLeft)} left`} onClick={openSleep}>
+            <button type="button" className="dk-pl-sleep-pill tabular" role="timer" aria-label={t("player.chrome.sleepTimerLeftAria", { time: sleepLabel(p.sleepLeft) })} onClick={openSleep}>
               <IconMoon size={14} /><span>{sleepLabel(p.sleepLeft)}</span>
             </button>
           )}
           <PlayerClock media={p.media} display={p.timeDisplay} rate={p.inParty ? 1 : p.playRate} onCycle={p.onCycleClock} fps={p.steppingFps} active={activeTimeline} />
         </div>
         <div className="dk-pl-actions">
-          {!p.inParty && <DeskAction icon={ICON_SPEED} label={`Speed (${p.rate}x)`} active={p.options === "speed"} shortcut={shortcutText("speed")} glyph={p.pad?.("speed")} onClick={openSpeed} />}
-          {p.type === "series" && <DeskAction icon={ICON_EPISODES} label={p.local ? "In this folder" : "Episodes"} active={p.options === "episodes"} shortcut={shortcutText("episodes")} glyph={p.pad?.("episodes")} onClick={openEpisodes} />}
-          {(p.chaptersCount ?? 0) > 0 && <DeskAction icon={ICON_CHAPTERS} label="Chapters" active={p.options === "chapters"} onClick={openChapters} />}
-          {!p.ytId && <DeskAction icon={ICON_AUDIO_SUBS} label="Audio & Subtitles" active={p.options === "tracks"} shortcut={shortcutText("tracks")} glyph={p.pad?.("tracks")} onClick={openTracks} />}
-          {!p.link && !p.local && <DeskAction icon={ICON_SOURCES} label="Sources" active={p.options === "sources"} shortcut={shortcutText("sources")} glyph={p.pad?.("sources")} onClick={openSources} />}
+          {!p.inParty && <DeskAction icon={ICON_SPEED} label={t("player.chrome.speedRate", { rate: p.rate })} active={p.options === "speed"} shortcut={shortcutText("speed")} glyph={p.pad?.("speed")} onClick={openSpeed} />}
+          {p.type === "series" && <DeskAction icon={ICON_EPISODES} label={p.local ? t("player.episodes.inThisFolder") : t("player.episodes.title")} active={p.options === "episodes"} shortcut={shortcutText("episodes")} glyph={p.pad?.("episodes")} onClick={openEpisodes} />}
+          {(p.chaptersCount ?? 0) > 0 && <DeskAction icon={ICON_CHAPTERS} label={t("player.chapters.title")} active={p.options === "chapters"} onClick={openChapters} />}
+          {!p.ytId && <DeskAction icon={ICON_AUDIO_SUBS} label={t("player.chrome.audioAndSubtitles")} active={p.options === "tracks"} shortcut={shortcutText("tracks")} glyph={p.pad?.("tracks")} onClick={openTracks} />}
+          {!p.link && !p.local && <DeskAction icon={ICON_SOURCES} label={t("player.sources")} active={p.options === "sources"} shortcut={shortcutText("sources")} glyph={p.pad?.("sources")} onClick={openSources} />}
           {(p.next || p.queuedNextTitle) && (
             <DeskAction
               icon={ICON_NEXT_EPISODE}
-              label={p.queuedNextTitle ? "Play Next" : p.local ? "Next video" : "Next Episode"}
-              tip={p.queuedNextTitle ? `Up Next: ${p.queuedNextTitle}` : undefined}
+              label={p.queuedNextTitle ? t("player.chrome.playNext") : p.local ? t("player.chrome.nextVideo") : t("player.nextEpisode")}
+              tip={p.queuedNextTitle ? t("player.chrome.upNextTitle", { title: p.queuedNextTitle }) : undefined}
               shortcut={shortcutText("nextEpisode")}
               glyph={p.skipActive ? null : p.pad?.("skipOrNext", "nextEpisode")}
               onClick={p.onPlayNext}
             />
           )}
-          {p.showFill && <DeskAction icon={p.crop !== "fit" ? ICON_EXIT_FULLSCREEN : ICON_FULLSCREEN} label={cropActionLabel} active={p.crop !== "fit"} tip={`Crop: ${cropModeLabel(p.crop)}`} shortcut={shortcutText("fill")} glyph={p.pad?.("fill")} onClick={p.onCycleCrop} />}
+          {p.showFill && <DeskAction icon={p.crop !== "fit" ? ICON_EXIT_FULLSCREEN : ICON_FULLSCREEN} label={cropActionLabel} active={p.crop !== "fit"} tip={t("player.menu.cropValue", { mode: cropModeLabel(p.crop) })} shortcut={shortcutText("fill")} glyph={p.pad?.("fill")} onClick={p.onCycleCrop} />}
         </div>
       </div>
     </>
@@ -243,6 +245,7 @@ export const DeskPlayerChrome = memo(function DeskPlayerChrome(p: DeskPlayerChro
 });
 
 const DeskRatingPills = memo(function DeskRatingPills({ type, metaId }: { type: ContentType; metaId: string }) {
+  const t = useT();
   const item = useMemo(() => ({ id: metaId, type }), [metaId, type]);
   const trakt = useTraktRating(item), simkl = useSimklTitle(item);
   if (!trakt && !simkl) return null;
@@ -253,12 +256,15 @@ const DeskRatingPills = memo(function DeskRatingPills({ type, metaId }: { type: 
     simkl?.rate(next);
   };
   return (
-    <div className="dk-pl-ratings" role="group" aria-label="Rate this title">
-      {RATING_PILLS.map((r) => (
-        <Tip key={r.score} content={r.label} side="bottom">
-          <button type="button" className="dk-pl-rate" aria-label={r.label} aria-pressed={current !== null && r.match(current)} onClick={() => pick(r)}>{r.icon}</button>
-        </Tip>
-      ))}
+    <div className="dk-pl-ratings" role="group" aria-label={t("player.rating.rateThisTitle")}>
+      {RATING_PILLS.map((r) => {
+        const label = t(r.key);
+        return (
+          <Tip key={r.score} content={label} side="bottom">
+            <button type="button" className="dk-pl-rate" aria-label={label} aria-pressed={current !== null && r.match(current)} onClick={() => pick(r)}>{r.icon}</button>
+          </Tip>
+        );
+      })}
     </div>
   );
 });
@@ -266,6 +272,7 @@ const DeskRatingPills = memo(function DeskRatingPills({ type, metaId }: { type: 
 const DeskBrightnessBar = memo(function DeskBrightnessBar({ level, onChange, onPointerEnter, onPointerLeave }: {
   level: number; onChange: (n: number) => void; onPointerEnter: (e: { pointerType?: string }) => void; onPointerLeave: () => void;
 }) {
+  const t = useT();
   const rail = useRef<HTMLDivElement>(null);
   const rectRef = useRef<DOMRect | null>(null);
   const pick = (clientY: number) => {
@@ -291,7 +298,7 @@ const DeskBrightnessBar = memo(function DeskBrightnessBar({ level, onChange, onP
     <div className="dk-pl-bright" onPointerEnter={onPointerEnter} onPointerLeave={onPointerLeave}>
       <IconSun size={21} className="dk-pl-bright-icon" />
       <div
-        ref={rail} className="dk-pl-bright-rail" role="slider" tabIndex={0} aria-label="Brightness"
+        ref={rail} className="dk-pl-bright-rail" role="slider" tabIndex={0} aria-label={t("player.chrome.brightness")}
         aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(pct * 100)}
         onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp}
       >

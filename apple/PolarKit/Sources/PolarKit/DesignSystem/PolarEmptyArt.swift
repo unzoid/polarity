@@ -40,6 +40,7 @@ public struct PolarEmptyArtView: View {
     public var compact: Bool = false
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.polarAccent) private var accentColor
 
     public init(kind: PolarEmptyArtKind, compact: Bool = false) {
         self.kind = kind
@@ -51,7 +52,7 @@ public struct PolarEmptyArtView: View {
         let scale: CGFloat = compact ? 0.56 : 0.72
         let width = spec.width * scale
         let height = spec.height * scale
-        let palette = Palette(isLight: colorScheme == .light)
+        let palette = Palette(isLight: colorScheme == .light, accent: accentColor)
 
         Canvas { context, size in
             let sx = size.width / spec.width
@@ -88,7 +89,8 @@ public struct PolarEmptyArtView: View {
         let glare: Color
         let accent: Color
 
-        init(isLight: Bool) {
+        init(isLight: Bool, accent: Color) {
+            self.accent = accent
             if isLight {
                 self.line = Color(polarHex: "#5D5D64")
                 self.detail = Color(polarHex: "#C2C2C8")
@@ -98,18 +100,16 @@ public struct PolarEmptyArtView: View {
                 self.recess = Color(polarHex: "#F7F7F8")
                 self.screen = Color(polarHex: "#E6E6EA")
                 self.glare = Color(polarHex: "#FFFFFF")
-                self.accent = Color.black.opacity(0.18)
             } else {
-                // Deep obsidian isometric ramp matching OLED #000000 canvas.
-                self.line = Color(polarHex: "#7A7A84")
-                self.detail = Color(polarHex: "#42424A")
-                self.top = Color(polarHex: "#18181B")
-                self.left = Color(polarHex: "#121215")
-                self.right = Color(polarHex: "#0E0E10")
-                self.recess = Color(polarHex: "#0A0A0C")
-                self.screen = Color(polarHex: "#060608")
-                self.glare = Color(polarHex: "#2C2C32")
-                self.accent = Color.white.opacity(0.28)
+                // Exact desktop isometric ramp (`empty-scene.css`) balanced for `#0A0A0A` canvas.
+                self.line = Color(polarHex: "#8E8E96")
+                self.detail = Color(polarHex: "#55555C")
+                self.top = Color(polarHex: "#232326")
+                self.left = Color(polarHex: "#1B1B1E")
+                self.right = Color(polarHex: "#161618")
+                self.recess = Color(polarHex: "#121214")
+                self.screen = Color(polarHex: "#0D0D0F")
+                self.glare = Color(polarHex: "#3A3A40")
             }
         }
 

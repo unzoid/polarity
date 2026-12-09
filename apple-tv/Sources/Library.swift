@@ -25,6 +25,7 @@ final class Library: ObservableObject {
     @Published private(set) var continueWatching: [Resume] = []
     @Published private(set) var savedLibrary: [SavedTitle] = []
     @Published private(set) var savedIDs: Set<String> = []
+    @Published private(set) var settings: PolarSettingsDocument = PolarSettingsDocument()
     @Published private(set) var loading = false
 
     /// Counts Home loads so only the latest load's rows are kept.
@@ -147,13 +148,45 @@ final class Library: ObservableObject {
         }
     }
 
-    /// Refreshes Continue Watching and My Library from `PolarClient`.
+    /// Refreshes Continue Watching, My Library, and persisted settings from `PolarClient`.
     func refreshLocalState() {
         guard let client else { return }
         continueWatching = client.continueWatching()
         let saved = client.library()
         savedLibrary = saved
         savedIDs = Set(saved.map(\.id))
+        refreshSettings()
+    }
+
+    /// Loads `PolarSettingsDocument` from `PolarClient` and syncs runtime `PolarL10n`.
+    func refreshSettings() {
+        guard let client else { return }
+        if let json = try? client.settingsJson() {
+            let loaded = PolarSettingsDocument.from(jsonString: json)
+            if settings != loaded {
+                settings = loaded
+            }
+            PolarL10n.shared.apply(settingCode: loaded.displayLanguage)
+        }
+    }
+
+    /// Updates and persists the profile's interface display language (`""` = System default,
+    /// or one of the 25 supported BCP 47 codes), switching runtime localization immediately.
+    func setDisplayLanguage(_ code: String) {
+        var next = settings
+        next.displayLanguage = code
+        settings = next
+        PolarL10n.shared.apply(settingCode: code)
+        guard let client else { return }
+        do {
+            let existing = (try? client.settingsJson()) ?? "{}"
+            let merged = try next.mergedJSON(into: existing)
+            try client.updateSettingsJson(json: merged)
+            try? client.flush()
+            Task { await syncIfSignedIn() }
+        } catch {
+            NSLog("polar: displayLanguage not saved: %@", error.localizedDescription)
+        }
     }
 
     /// Continue Watching again, after something played.

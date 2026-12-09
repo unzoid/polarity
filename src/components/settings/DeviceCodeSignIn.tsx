@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { api } from "../../lib/api";
+import { useT } from "../../lib/i18n";
 import { Button } from "../ui/Button";
 
 export interface ShownCode {
@@ -26,6 +27,7 @@ export interface DeviceCodeSignInProps<Code extends ShownCode, Why extends strin
 }
 
 export function DeviceCodeSignIn<Code extends ShownCode, Why extends string>({ service, intro, start, finish, why }: DeviceCodeSignInProps<Code, Why>) {
+  const t = useT();
   const [step, setStep] = useState<Step<Code, Why>>({ at: "idle" });
   const abort = useRef<AbortController | null>(null);
   useEffect(() => () => abort.current?.abort(), []);
@@ -53,17 +55,24 @@ export function DeviceCodeSignIn<Code extends ShownCode, Why extends string>({ s
 
   if (step.at === "code") {
     const { code } = step;
+    const displayUrl = code.verificationUrl.replace(/^https:\/\//, "");
+    const parts = t("settings.services.deviceCode.instructions", { url: "\u0000url\u0000", service }).split("\u0000url\u0000");
     return (
       <>
         <p className="settings-expand-text">
-          Go to <span className="settings-url">{code.verificationUrl.replace(/^https:\/\//, "")}</span> on any browser or phone, sign in to {service} and enter this code:
+          {parts.map((part, i) => (
+            <Fragment key={i}>
+              {part}
+              {i < parts.length - 1 && <span className="settings-url">{displayUrl}</span>}
+            </Fragment>
+          ))}
         </p>
-        <p className="device-code" aria-label={`${service} code`}>{code.userCode}</p>
+        <p className="device-code" aria-label={t("settings.services.deviceCode.codeAria", { service })}>{code.userCode}</p>
         <div className="settings-expand-form">
-          <Button variant="glass" onClick={() => void api.openExternal(code.openUrl ?? code.verificationUrl)}>Open {service}</Button>
-          <Button variant="glass" onClick={cancel}>Cancel</Button>
+          <Button variant="glass" onClick={() => void api.openExternal(code.openUrl ?? code.verificationUrl)}>{t("settings.services.deviceCode.openService", { service })}</Button>
+          <Button variant="glass" onClick={cancel}>{t("common.cancel")}</Button>
         </div>
-        <p className="settings-expand-text t-caption" role="status">Waiting for you to allow Polarity on {service}…</p>
+        <p className="settings-expand-text t-caption" role="status">{t("settings.services.deviceCode.waiting", { service })}</p>
       </>
     );
   }
@@ -71,10 +80,17 @@ export function DeviceCodeSignIn<Code extends ShownCode, Why extends string>({ s
   const failure =
     step.at === "failed"
       ? step.why === "unreachable"
-        ? (why.unreachable ?? `Couldn't reach ${service}. Check your connection and try again.`)
+        ? (why.unreachable ?? t("settings.services.deviceCode.unreachable", { service }))
         : why[step.why]
       : null;
-  const label = step.at === "asking" ? "Getting a code…" : step.at === "linking" ? "Linking…" : step.at === "failed" ? "Get a new code" : "Get a code";
+  const label =
+    step.at === "asking"
+      ? t("settings.services.deviceCode.asking")
+      : step.at === "linking"
+        ? t("settings.services.linking")
+        : step.at === "failed"
+          ? t("settings.services.deviceCode.getNewCode")
+          : t("settings.services.deviceCode.getCode");
   return (
     <>
       <p className="settings-expand-text">{intro}</p>

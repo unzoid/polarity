@@ -16,7 +16,7 @@ import { rootTab, RouterProvider, useRouter, type Route } from "../../src/lib/ro
 import { setSimklSpace } from "../../src/lib/simkl/simklSync";
 import { setTraktSpace } from "../../src/lib/trakt/traktSync";
 import { setPrefs } from "../../src/lib/settings/prefs";
-import type { Meta, Settings } from "../../src/lib/types";
+import type { Meta, RankedStream, Settings, SkipSegments, StreamsResult } from "../../src/lib/types";
 import { Player } from "../../src/screens/Player";
 import { makeQueryClient, renderWithQuery } from "./helpers";
 import { advanceTimers, byText, click, flushFake, flushMicrotasks, stubFetch, tick, unmountRendered, waitFor } from "./render";
@@ -467,6 +467,209 @@ describe("Player bad-connection resilience", () => {
       expect(container.querySelector("video.player-video")).not.toBeNull();
       expect(container.querySelector(".player-limit")).toBeNull();
 
+      await unmount();
+    } finally {
+      winSpies.forEach((s) => s.mockRestore());
+    }
+  });
+
+  test("clicking Try Next Source after a buffering stall immediately stops previous mpv source and clears buffering on replacement", async () => {
+    jest.useFakeTimers();
+    const winSpies = spyAppWindow();
+    const loads: Record<string, unknown>[] = [];
+    const stops: Record<string, unknown>[] = [];
+    const src1Url = "http://127.0.0.1:9200/stalled-source-1.mkv";
+    const src2Url = "http://127.0.0.1:9200/clean-source-2.mkv";
+    const makeCandidate = (url: string, resolution: number): RankedStream => ({
+      stream: { url },
+      addon: "Example Add-on",
+      quality: { resolution, hdr: false, dolbyVision: false, lowQualitySource: false, direct: true, languages: [], tags: [] },
+      label: `${resolution}p`,
+    });
+    const streamsResult: StreamsResult = {
+      streams: [makeCandidate(src1Url, 1080), makeCandidate(src2Url, 720)],
+      failed: [],
+      asked: ["Example Add-on"],
+      ids: ["tt9100001:1:1"],
+    };
+
+    mockIPC(
+      (cmd, args) => {
+        const payload = (args ?? {}) as Record<string, unknown>;
+        if (cmd === "mpv_available") return true;
+        if (cmd === "mpv_load") {
+          loads.push(payload);
+          return null;
+        }
+        if (cmd === "mpv_stop") {
+          stops.push(payload);
+          return null;
+        }
+        if (cmd === "mpv_set" || cmd === "mpv_command" || cmd === "mpv_tune" || cmd === "player_keep_awake" || cmd === "mpv_warm") {
+          return null;
+        }
+        if (cmd === "streams") return streamsResult;
+        if (cmd === "progress_for" || cmd === "downloads_list" || cmd === "external_players" || cmd === "subtitles") return [];
+        if (cmd === "skip_segments") return {};
+        if (cmd === "meta") return SERIES_META;
+        return null;
+      },
+      { shouldMockEvents: true },
+    );
+
+    const qc = makeQueryClient([
+      [keys.mpv, true],
+      [keys.meta("series", SERIES_META.id), SERIES_META],
+      [keys.streams("series", "tt9100001:1:1"), streamsResult],
+      [keys.progress(SERIES_META.id), []],
+      [keys.settings, {} as Settings],
+    ]);
+
+    try {
+      const { container, unmount } = await renderWithQuery(
+        <RouterProvider initial={[{ name: "home" }, { name: "player", type: "series", metaId: SERIES_META.id, videoId: "tt9100001:1:1" }]}>
+          <Player type="series" metaId={SERIES_META.id} videoId="tt9100001:1:1" />
+        </RouterProvider>,
+        { qc, account: "signed-out" },
+      );
+
+      await flushFake(8);
+      expect(loads).toHaveLength(1);
+      expect(loads[0]!.url).toBe(src1Url);
+      const owner = loads[0]!.owner as number;
+      const turn1 = loads[0]!.turn as number;
+
+      await act(async () => {
+        await emit("mpv://event", { event: "file-loaded", owner, load: 1 });
+        await emit("mpv://event", { event: "playback-restart", owner, load: 1 });
+        await emit("mpv://property", { name: "duration", data: 1800, owner, load: 1 });
+        await emit("mpv://property", { name: "time-pos", data: 120, owner, load: 1 });
+        await emit("mpv://property", { name: "pause", data: false, owner, load: 1 });
+      });
+      await flushFake(4);
+      expect(container.querySelector(".player")?.getAttribute("data-buffering")).toBe("false");
+
+      // Source 1 stalls in buffering past STALL_PROMPT_MS (12s) -> Try Next Source appears.
+      await act(async () => {
+        await emit("mpv://property", { name: "paused-for-cache", data: true, owner, load: 1 });
+      });
+      await advanceTimers(12_500);
+      expect(container.querySelector(".player")?.getAttribute("data-buffering")).toBe("true");
+      const tryNext = byText(container, "button", "Try Next Source");
+      expect(tryNext).not.toBeNull();
+
+      // Clicking Try Next Source MUST immediately stop source 1 (preventing old audio overlap) and load source 2.
+      await click(tryNext);
+      await flushFake(8);
+      expect(stops.length).toBeGreaterThanOrEqual(1);
+      expect(stops[0]!.owner).toBe(owner);
+      expect(Number(stops[0]!.turn)).toBeGreaterThan(turn1);
+      expect(loads).toHaveLength(2);
+      expect(loads[1]!.url).toBe(src2Url);
+      expect(Number(loads[1]!.turn)).toBeGreaterThan(Number(stops[0]!.turn));
+
+      // Replacement source plays cleanly without inheriting load=1's stuck buffering state.
+      await act(async () => {
+        await emit("mpv://event", { event: "file-loaded", owner, load: 2 });
+        await emit("mpv://event", { event: "playback-restart", owner, load: 2 });
+        await emit("mpv://property", { name: "duration", data: 1800, owner, load: 2 });
+        await emit("mpv://property", { name: "time-pos", data: 120, owner, load: 2 });
+        await emit("mpv://property", { name: "pause", data: false, owner, load: 2 });
+      });
+      await flushFake(4);
+      expect(container.querySelector(".player")?.getAttribute("data-started")).toBe("true");
+      expect(container.querySelector(".player")?.getAttribute("data-buffering")).toBe("false");
+
+      await unmount();
+    } finally {
+      winSpies.forEach((s) => s.mockRestore());
+    }
+  });
+
+  test("clicking Skip Intro clears buffering even when seeking=true -> seeking=false arrives before mpv_command resolves", async () => {
+    const winSpies = spyAppWindow();
+    const loads: Record<string, unknown>[] = [];
+    const seeks: unknown[][] = [];
+    let resolveSeek: (() => void) | null = null;
+    const introSegments: SkipSegments = { intro: { start: 10, end: 95 }, recap: null, outro: null, postCredits: null };
+
+    mockIPC(
+      (cmd, args) => {
+        const payload = (args ?? {}) as Record<string, unknown>;
+        if (cmd === "mpv_available") return true;
+        if (cmd === "mpv_load") {
+          loads.push(payload);
+          return null;
+        }
+        if (cmd === "mpv_command") {
+          const a = payload.args as unknown[];
+          if (a?.[0] === "seek") {
+            seeks.push(a);
+            return new Promise<void>((r) => {
+              resolveSeek = r;
+            });
+          }
+          return null;
+        }
+        if (cmd === "mpv_stop" || cmd === "mpv_set" || cmd === "mpv_tune" || cmd === "player_keep_awake" || cmd === "mpv_warm") {
+          return null;
+        }
+        if (cmd === "progress_for" || cmd === "downloads_list" || cmd === "external_players" || cmd === "subtitles") return [];
+        if (cmd === "skip_segments") return introSegments;
+        if (cmd === "meta") return SERIES_META;
+        return null;
+      },
+      { shouldMockEvents: true },
+    );
+
+    const qc = makeQueryClient([
+      [keys.mpv, true],
+      [keys.meta("series", SERIES_META.id), SERIES_META],
+      [keys.skipSegments("tt9100001:1:1"), introSegments],
+      [keys.progress(SERIES_META.id), []],
+      [keys.settings, {} as Settings],
+    ]);
+
+    try {
+      const { container, unmount } = await renderWithQuery(
+        <RouterProvider
+          initial={[
+            { name: "home" },
+            { name: "player", type: "series", metaId: SERIES_META.id, videoId: "tt9100001:1:1", stream: { url: "http://127.0.0.1:9200/ep1.mkv" } },
+          ]}
+        >
+          <Player type="series" metaId={SERIES_META.id} videoId="tt9100001:1:1" stream={{ url: "http://127.0.0.1:9200/ep1.mkv" }} />
+        </RouterProvider>,
+        { qc, account: "signed-out" },
+      );
+
+      await waitFor(() => loads.length === 1);
+      const owner = loads[0]!.owner as number;
+      await emitMpvReady(owner, 1800, 20);
+      await waitFor(() => container.querySelector(".skip-button[data-visible='true']") !== null);
+      expect(container.querySelector(".player")?.getAttribute("data-buffering")).toBe("false");
+
+      const skipBtn = container.querySelector<HTMLButtonElement>(".skip-button[data-visible='true']");
+      expect(skipBtn).not.toBeNull();
+      await click(skipBtn);
+      await waitFor(() => seeks.length === 1);
+      expect(seeks[0]).toEqual(["seek", 95.05, "absolute+exact"]);
+
+      // Simulate fast Tauri event delivery: seeking=true -> seeking=false arrive BEFORE invoke("mpv_command") resolves.
+      await act(async () => {
+        await emit("mpv://property", { name: "seeking", data: true, owner });
+      });
+      expect(container.querySelector(".player")?.getAttribute("data-buffering")).toBe("true");
+
+      await act(async () => {
+        await emit("mpv://property", { name: "seeking", data: false, owner });
+        await emit("mpv://property", { name: "time-pos", data: 95.1, owner });
+      });
+      await tick(20);
+      expect(container.querySelector(".player")?.getAttribute("data-buffering")).toBe("false");
+
+      resolveSeek?.();
+      await tick(10);
       await unmount();
     } finally {
       winSpies.forEach((s) => s.mockRestore());

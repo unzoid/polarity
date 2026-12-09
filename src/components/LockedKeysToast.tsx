@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useAccount, useSecretsLocked } from "../lib/account";
+import { useT } from "../lib/i18n";
 import { Lock } from "./icons";
 import { showWhereStored } from "./settings/secretsNote";
 import { NoticeToast, SAVE_FAILURE_MS } from "./shared/notice";
@@ -7,6 +8,7 @@ import { NoticeToast, SAVE_FAILURE_MS } from "./shared/notice";
 const dismissed = new Set<string>();
 
 export function LockedKeysToast({ tv }: { tv: boolean }) {
+  const t = useT();
   const account = useAccount();
   const space = account.status === "ready" ? (account.profile?.id ?? null) : null;
   const locked = useSecretsLocked(space);
@@ -29,7 +31,7 @@ export function LockedKeysToast({ tv }: { tv: boolean }) {
       dataKind="secrets-locked"
       icon={<Lock className="toast-icon" />}
       action={() => ({
-        label: "Unlock",
+        label: t("profile.lock.unlock"),
         variant: "primary",
         onClick: () => {
           dismiss();
@@ -39,9 +41,9 @@ export function LockedKeysToast({ tv }: { tv: boolean }) {
     >
       {() => (
         <>
-          <strong>Add-ons are locked on this device</strong>
+          <strong>{t("account.lockedKeysTitle")}</strong>
           <span>
-            Your API keys and add-ons are encrypted with your passphrase. Enter it{tv ? " in Settings → Account" : ""} to use them here.
+            {tv ? t("account.lockedKeysBodyTv") : t("account.lockedKeysBody")}
           </span>
         </>
       )}

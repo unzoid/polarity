@@ -4,12 +4,14 @@ import { PhoneSubtitleStyle } from "../../components/settings/PhoneSubtitleStyle
 import { Card, Sections, type SectionProps } from "../../components/settings/rows";
 import { SettingRow } from "../../components/settings/SettingRow";
 import { api } from "../../lib/api";
+import { useT } from "../../lib/i18n";
 import { keys, useSettings, useUpdateSettings } from "../../lib/net";
 import { isDesktop, isTvDevice, os } from "../../lib/platform";
 import { usePrefs } from "../../lib/settings";
 import { useFormFactor } from "../../lib/ui";
 
 export function SubtitlesPage({ section, openSection }: SectionProps) {
+  const t = useT();
   const { data } = useSettings();
   const update = useUpdateSettings();
   const { secondSubtitles } = usePrefs();
@@ -36,7 +38,7 @@ export function SubtitlesPage({ section, openSection }: SectionProps) {
         return (
           <Card>
             <div className="settings-sub-sample" data-setting="subtitleStyle" style={subtitleCueVars(style)} aria-hidden>
-              <span>This is how your subtitles will look.</span>
+              <span>{t("settings.subtitles.sampleText")}</span>
             </div>
             <div className="settings-card-pad">
               <SubtitleSettings style={style} onChange={(patch) => update.mutate({ subtitleStyle: { ...style, ...patch } })} canPosition />
@@ -45,7 +47,7 @@ export function SubtitlesPage({ section, openSection }: SectionProps) {
         );
       case "sound":
         return (
-          <Card footer={hasMpv === false ? "Needs mpv." : undefined}>
+          <Card footer={hasMpv === false ? t("settings.subtitles.needsMpv") : undefined}>
             <SettingRow id="dialogueBoost" disabled={hasMpv === false} />
             <SettingRow id="volumeLeveling" disabled={hasMpv === false} />
             <SettingRow id="drcProfile" disabled={hasMpv === false} />

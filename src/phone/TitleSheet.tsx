@@ -3,6 +3,7 @@ import { memo, startTransition, useCallback, useEffect, useLayoutEffect, useRef,
 import { sheetTransform, unpose, useAnimationTracker, useStackedEntryTransition } from "../components/shared/title/cardMotion";
 import { ErrorBoundary } from "../components/ui/ErrorBoundary";
 import { api } from "../lib/api";
+import { useT } from "../lib/i18n";
 import { keys, prefetchMeta, prefetchStreams, preloadImage, queryClient } from "../lib/net";
 import type { Entry } from "../lib/router";
 import { detailBackdropUrl } from "../lib/ui";
@@ -39,6 +40,7 @@ export const TitleSheet = memo(function TitleSheet({
   onClose: () => void;
   onBack: () => void;
 }) {
+  const tr = useT();
   const layer = useRef<HTMLDivElement>(null);
   const scrim = useRef<HTMLDivElement>(null);
   const sheet = useRef<HTMLDivElement>(null);
@@ -508,7 +510,7 @@ export const TitleSheet = memo(function TitleSheet({
         style={{ willChange: isAnimating ? "transform" : "auto" }}
         role="dialog"
         aria-modal
-        aria-label={(top.route.name === "detail" && top.route.preview?.name) || "Title"}
+        aria-label={(top.route.name === "detail" && top.route.preview?.name) || tr("browse.titleFallback")}
         data-anime={top.route.name === "anime-detail" || undefined}
       >
         <div className="ps-surface" ref={surface} style={{ willChange: isAnimating ? "opacity" : "auto" }} aria-hidden />
@@ -516,7 +518,7 @@ export const TitleSheet = memo(function TitleSheet({
           <SheetSettled.Provider value={settled}>
             {built &&
               entries.map((e, i) => (
-                <ErrorBoundary key={e.key} where="title sheet" action={{ label: "Close", onClick: close }}>
+                <ErrorBoundary key={e.key} where="title sheet" action={{ label: tr("common.close"), onClick: close }}>
                   <SheetPage entry={e} isTop={e === top} active={e === top && !playing} onClose={close} onBack={i > 0 ? back : undefined} />
                 </ErrorBoundary>
               ))}

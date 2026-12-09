@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { Img } from "../components/Img";
 import { EmptyState } from "../components/ui/EmptyState";
 import { bioPreview, filmography, lifeFacts } from "../lib/catalog";
+import { useLocale, useT } from "../lib/i18n";
 import { usePerson } from "../lib/net";
 import { initialsOf } from "../screens/Person";
 import { TvCard, TvRail, TvSkeletonRail } from "./TvRails";
@@ -11,12 +12,14 @@ import { TvCard, TvRail, TvSkeletonRail } from "./TvRails";
  * titles they act in and directed as rails; Enter on a card opens its page.
  */
 export function TvPerson({ id, name }: { id: number; name?: string }) {
+  const t = useT();
+  const { locale } = useLocale();
   const { data: person, isError } = usePerson(id);
   const [whole, setWhole] = useState(false);
   const shownName = person?.name || name || "";
   const bio = useMemo(() => bioPreview(person?.biography, 300), [person?.biography]);
-  const facts = useMemo(() => (person ? lifeFacts(person) : []), [person]);
-  const rows = useMemo(() => (person ? filmography(person) : []), [person]);
+  const facts = useMemo(() => (person ? lifeFacts(person, t) : []), [person, t, locale]);
+  const rows = useMemo(() => (person ? filmography(person, t) : []), [person, t]);
 
   return (
     <div className="tv-person tv-scroll" data-nav-scroll="start">
@@ -30,12 +33,12 @@ export function TvPerson({ id, name }: { id: number; name?: string }) {
           {bio.text && <p className="tv-person-bio">{whole ? person?.biography : bio.text}</p>}
           {bio.more && (
             <button className="tv-more tv-person-more" onClick={() => setWhole((w) => !w)} aria-expanded={whole}>
-              {whole ? "Show Less" : "Read More"}
+              {whole ? t("detail.person.showLessTitle") : t("detail.person.readMore")}
             </button>
           )}
         </div>
       </header>
-      {isError && <EmptyState variant="tv">Couldn't load this page.</EmptyState>}
+      {isError && <EmptyState variant="tv">{t("detail.person.loadFailed")}</EmptyState>}
       {!person && !isError && <TvSkeletonRail shape="poster" />}
       {rows.map((row) => (
           <TvRail key={row.key} title={row.title}>

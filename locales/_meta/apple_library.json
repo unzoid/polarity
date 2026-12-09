@@ -1,0 +1,3611 @@
+{
+  "apple_library.addFromMyList": {
+    "desc": "Button and sheet title for adding titles from My List into a playlist",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.addNamedToMyListA11y": {
+    "desc": "VoiceOver label for adding a specific title to My List",
+    "params": {
+      "title": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.addSelectedToPlaylistA11y": {
+    "desc": "VoiceOver label for adding the currently selected library titles to a playlist",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.addToMyList": {
+    "desc": "Menu action label to save a title to My List",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.addToNamedTitle": {
+    "desc": "Navigation title for the playlist picker sheet adding a specific title",
+    "params": {
+      "name": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.addToPlaylist": {
+    "desc": "Action label to add a title to a playlist",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.addToPlaylistEllipsis": {
+    "desc": "Context menu action opening the Add to Playlist sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.aired": {
+    "desc": "Badge label indicating an episode has already aired",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.allFilters": {
+    "desc": "Button label opening the full anime filter sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.allFiltersActiveA11y": {
+    "desc": "VoiceOver label for the All Filters button when one or more filters are active",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeAiringNewCategory": {
+    "desc": "Shelf heading for currently airing and new anime in a selected category",
+    "params": {
+      "category": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeAiringSchedule": {
+    "desc": "Title and chip label for the anime airing schedule view",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeAllCategories": {
+    "desc": "Option in the anime categories overlay to clear category filtering and show all anime",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeAllCategory": {
+    "desc": "Button and shelf label to view all anime in a selected category",
+    "params": {
+      "category": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeAnySeason": {
+    "desc": "Filter option matching anime from any release season",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeAnyTheme": {
+    "desc": "Filter option matching anime with any theme tag",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeAnyYear": {
+    "desc": "Filter option matching anime from any release year",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeBackToAnime": {
+    "desc": "Action button returning from an anime category view to the main Anime Hub",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeBrowseAllChip": {
+    "desc": "Header chip opening the full anime catalog browse screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeBrowseAllSeasonA11y": {
+    "desc": "VoiceOver label for opening the full browse grid for a specific anime season",
+    "params": {
+      "season": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeBrowseAndFilter": {
+    "desc": "Menu item opening the anime browse and filter screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeBrowseArchiveEllipsis": {
+    "desc": "Season picker chip opening the historical anime season archive sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeBrowseSeasonArchive": {
+    "desc": "Button label opening the historical anime season archive sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeCategoriesTitle": {
+    "desc": "Heading for the full-screen anime genres and themes picker overlay",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeCategoryEmptyMessage": {
+    "desc": "Empty state body text when a selected anime category has no titles",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeCategoryEmptyTitle": {
+    "desc": "Empty state heading when no anime titles exist in the selected category",
+    "params": {
+      "category": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeCategoryFiltersTitle": {
+    "desc": "Sheet title for filtering anime within a specific category",
+    "params": {
+      "category": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeCategoryHeading": {
+    "desc": "Browse header title for a selected anime category",
+    "params": {
+      "category": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeCategoryLoadErrorTitle": {
+    "desc": "Error state heading when loading an anime category fails",
+    "params": {
+      "category": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeCategoryNoMatchesMessage": {
+    "desc": "Empty state body text when search or filters return no results within an anime category",
+    "params": {
+      "category": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeCategorySelectedA11y": {
+    "desc": "VoiceOver label for the anime category selector chip when a category is active",
+    "params": {
+      "category": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeChooseAnotherCategoryHint": {
+    "desc": "VoiceOver hint on the category selector chip when a category is already active",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeChooseCategoryHint": {
+    "desc": "VoiceOver hint on the category selector chip on the main Anime Hub",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeClearCategoryA11y": {
+    "desc": "VoiceOver label for the button that clears the active anime category",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeCloseCategoriesA11y": {
+    "desc": "VoiceOver label for the close button in the Anime Categories overlay",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeComingInSeason": {
+    "desc": "Shelf heading for upcoming anime releasing in the next season",
+    "params": {
+      "season": "string",
+      "year": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeContentHeader": {
+    "desc": "Section header for mature content visibility settings in the anime filter sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeEpAiredAtA11y": {
+    "desc": "VoiceOver summary for an anime schedule row whose episode has already aired",
+    "params": {
+      "episode": "int",
+      "time": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeEpAirsAtA11y": {
+    "desc": "VoiceOver summary for an anime schedule row whose episode airs later",
+    "params": {
+      "episode": "int",
+      "time": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeEpAirsInA11y": {
+    "desc": "VoiceOver summary for an anime schedule row with an upcoming air time and countdown",
+    "params": {
+      "countdown": "string",
+      "episode": "int",
+      "time": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeEpCountdownCaption": {
+    "desc": "Compact subtitle on an anime card showing next episode number and relative countdown",
+    "params": {
+      "countdown": "string",
+      "episode": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeEpInCountdown": {
+    "desc": "Metadata badge on an anime hero banner showing next episode number and countdown",
+    "params": {
+      "countdown": "string",
+      "episode": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeFeaturedA11y": {
+    "desc": "VoiceOver label for a featured anime hero banner",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeFeaturedPositionA11y": {
+    "desc": "VoiceOver label for a paged featured anime hero banner indicating slide position and title",
+    "params": {
+      "index": "int",
+      "title": "string",
+      "total": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeFilterCatalogHeader": {
+    "desc": "Section header for catalog filter controls in the anime filters sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeFormatAll": {
+    "desc": "Filter option matching all anime release formats",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeFormatLabel": {
+    "desc": "Label for the anime format filter picker",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeFormatONA": {
+    "desc": "Anime release format label for Original Net Animation",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeFormatOVA": {
+    "desc": "Anime release format label for Original Video Animation",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeFormatSpecial": {
+    "desc": "Anime release format label for special episodes",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeFormatTV": {
+    "desc": "Short anime format label for television series",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeFormatTVSeries": {
+    "desc": "Full anime format filter option for television series",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeFormatTVShort": {
+    "desc": "Anime release format label for short-form television series",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeGenreAction": {
+    "desc": "Anime genre name: Action",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeGenreAdventure": {
+    "desc": "Anime genre name: Adventure",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeGenreComedy": {
+    "desc": "Anime genre name: Comedy",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeGenreDrama": {
+    "desc": "Anime genre name: Drama",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeGenreFantasy": {
+    "desc": "Anime genre name: Fantasy",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeGenreFilterA11y": {
+    "desc": "VoiceOver label for the anime genre filter menu when no genre is selected",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeGenreHorror": {
+    "desc": "Anime genre name: Horror",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeGenreLabel": {
+    "desc": "Label for the anime genre filter picker",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeGenreMahouShoujo": {
+    "desc": "Anime genre name: Mahou Shoujo (Magical Girl)",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeGenreMecha": {
+    "desc": "Anime genre name: Mecha",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeGenreMusic": {
+    "desc": "Anime genre name: Music",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeGenreMystery": {
+    "desc": "Anime genre name: Mystery",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeGenrePsychological": {
+    "desc": "Anime genre name: Psychological",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeGenreRomance": {
+    "desc": "Anime genre name: Romance",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeGenreSciFi": {
+    "desc": "Anime genre name: Science Fiction",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeGenreSelectedA11y": {
+    "desc": "VoiceOver label for the anime genre filter menu when a genre is selected",
+    "params": {
+      "genre": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeGenreSliceOfLife": {
+    "desc": "Anime genre name: Slice of Life",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeGenreSports": {
+    "desc": "Anime genre name: Sports",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeGenreSupernatural": {
+    "desc": "Anime genre name: Supernatural",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeGenreThriller": {
+    "desc": "Anime genre name: Thriller",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeHighestRatedTitle": {
+    "desc": "Browse title for the highest-rated anime ranking view",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeHubLoadErrorTitle": {
+    "desc": "Error state title when the Anime Hub fails to load",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeHubUnavailableMessage": {
+    "desc": "Empty state body text when Anime Hub seasonal sections are unavailable",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeHubUnavailableTitle": {
+    "desc": "Empty state title when the Anime Hub has no content to display",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeLoadErrorTitle": {
+    "desc": "Error state title when the anime catalog browse screen fails to load",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeMatureA11y": {
+    "desc": "VoiceOver label for the 18+ mature content badge on anime cards",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeMatureBlur": {
+    "desc": "Mature content filter mode that blurs artwork for 18+ anime titles",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeMatureHide": {
+    "desc": "Mature content filter mode that hides 18+ anime titles from results",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeMatureLabel": {
+    "desc": "Label for the mature 18+ anime visibility picker",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeMatureShow": {
+    "desc": "Mature content filter mode that displays 18+ anime titles unblurred",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeMoreOptionsA11y": {
+    "desc": "VoiceOver label for the overflow menu button in the Anime Hub header",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeMostPopularTitle": {
+    "desc": "Browse title for the most popular anime ranking view",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeMovieSingular": {
+    "desc": "Media kind label for an anime film",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeNextSeasonWithYear": {
+    "desc": "Season selector option for the upcoming anime season with its name and year",
+    "params": {
+      "season": "string",
+      "year": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeNoMatchesMessage": {
+    "desc": "Empty state message when anime browse filters or search yield no results",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeNoMatchesRestricted": {
+    "desc": "Empty state message when anime browse results are empty and some titles were hidden by parental viewing limits",
+    "params": {
+      "notice": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeNoMatchesTitle": {
+    "desc": "Empty state heading when anime browse filters or search yield no matches",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animePopularCategory": {
+    "desc": "Shelf heading for popular anime in a selected category",
+    "params": {
+      "category": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeRatedA11y": {
+    "desc": "VoiceOver label reading an anime's score out of 10",
+    "params": {
+      "score": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeResultsInCategory": {
+    "desc": "Section heading for filtered or searched anime results within a selected category",
+    "params": {
+      "category": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeScheduleEmptyMessage": {
+    "desc": "Empty state body text when no anime episodes are scheduled to air on the chosen day",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeScheduleEmptyTitle": {
+    "desc": "Empty state title on the anime schedule screen when no episodes air on the selected day",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeScheduleFilterMyListA11y": {
+    "desc": "VoiceOver label for toggling the anime schedule to show only My List titles",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeScheduleLoadErrorTitle": {
+    "desc": "Error state title when loading the anime airing schedule fails",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeScheduleMyListEmptyMessage": {
+    "desc": "Empty state message when the My List filter is on and none of the user's anime air on the selected day",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeScheduleMyListEmptyTitle": {
+    "desc": "Empty state heading when the My List schedule filter hides all airing episodes for the day",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeScheduleNextSevenDays": {
+    "desc": "Tab label showing all anime episodes airing over the next seven days",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeScheduleSevenDays": {
+    "desc": "Compact pill label representing the 7-day anime schedule overview",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeScheduleShowAllAiring": {
+    "desc": "Action button turning off the My List filter on the anime airing schedule",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeScheduleShowingMyListA11y": {
+    "desc": "VoiceOver label for the active My List filter button on the anime schedule",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeScheduleSlotTodayA11y": {
+    "desc": "VoiceOver label for today's date slot pill in the anime schedule bar",
+    "params": {
+      "day": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeScheduleTodayHeading": {
+    "desc": "Day section header in the anime schedule for today",
+    "params": {
+      "date": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeScheduleTomorrowHeading": {
+    "desc": "Day section header in the anime schedule for tomorrow",
+    "params": {
+      "date": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeSearchCategoryPrompt": {
+    "desc": "Search field placeholder inside a specific anime category",
+    "params": {
+      "category": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeSearchPrompt": {
+    "desc": "Search field placeholder on the anime browse screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeSeasonArchive": {
+    "desc": "Sheet title for picking any historical anime season and year",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeSeasonEmptyNote": {
+    "desc": "Empty state note when a selected anime season has no listed shows",
+    "params": {
+      "season": "string",
+      "year": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeSeasonFall": {
+    "desc": "Anime broadcast season: Fall (autumn)",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeSeasonLabel": {
+    "desc": "Label for the anime broadcast season picker",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeSeasonLoadError": {
+    "desc": "Inline error title when loading a seasonal anime shelf fails",
+    "params": {
+      "season": "string",
+      "year": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeSeasonSelectorA11y": {
+    "desc": "VoiceOver label for the seasonal anime explorer selector button",
+    "params": {
+      "season": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeSeasonSpring": {
+    "desc": "Anime broadcast season: Spring",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeSeasonSummer": {
+    "desc": "Anime broadcast season: Summer",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeSeasonWinter": {
+    "desc": "Anime broadcast season: Winter",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeSeasonYear": {
+    "desc": "Formatted anime broadcast season and year (e.g. Spring 2026)",
+    "params": {
+      "season": "string",
+      "year": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeSeasonYearTitle": {
+    "desc": "Browse screen navigation title for a specific anime season and year",
+    "params": {
+      "season": "string",
+      "year": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeSortHighestRated": {
+    "desc": "Anime sort option ordering titles by highest community rating",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeSortMostPopular": {
+    "desc": "Anime sort option ordering titles by overall popularity",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeSortNewest": {
+    "desc": "Anime sort option ordering titles by most recent release date",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeStatusAiring": {
+    "desc": "Anime broadcast status filter: currently airing",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeStatusAny": {
+    "desc": "Anime broadcast status filter matching all release statuses",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeStatusCancelled": {
+    "desc": "Anime broadcast status filter: cancelled",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeStatusFinished": {
+    "desc": "Anime broadcast status filter: finished airing",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeStatusLabel": {
+    "desc": "Label for the anime broadcast status filter picker",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeStatusOnHiatus": {
+    "desc": "Anime broadcast status filter: on hiatus",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeTagCyberpunk": {
+    "desc": "Anime theme tag: Cyberpunk",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeTagHistorical": {
+    "desc": "Anime theme tag: Historical",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeTagIdol": {
+    "desc": "Anime theme tag: Idol",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeTagIsekai": {
+    "desc": "Anime theme tag: Isekai",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeTagIyashikei": {
+    "desc": "Anime theme tag: Iyashikei (healing slice-of-life)",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeTagJosei": {
+    "desc": "Anime demographic/theme tag: Josei",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeTagMartialArts": {
+    "desc": "Anime theme tag: Martial Arts",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeTagMilitary": {
+    "desc": "Anime theme tag: Military",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeTagReincarnation": {
+    "desc": "Anime theme tag: Reincarnation",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeTagSchool": {
+    "desc": "Anime theme tag: School",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeTagSeinen": {
+    "desc": "Anime demographic/theme tag: Seinen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeTagShoujo": {
+    "desc": "Anime demographic/theme tag: Shoujo",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeTagShounen": {
+    "desc": "Anime demographic/theme tag: Shounen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeTagSuperPower": {
+    "desc": "Anime theme tag: Super Power",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeTagSurvival": {
+    "desc": "Anime theme tag: Survival",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeTagTimeLoop": {
+    "desc": "Anime theme tag: Time Loop",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeTagVampire": {
+    "desc": "Anime theme tag: Vampire",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeThemeLabel": {
+    "desc": "Label for the anime theme tag filter picker",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeThemesHeader": {
+    "desc": "Section heading for theme tags in the Anime Categories overlay",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeThisSeasonWithYear": {
+    "desc": "Season selector option for the current anime season with its name and year",
+    "params": {
+      "season": "string",
+      "year": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeTopRatedCategory": {
+    "desc": "Shelf heading for top-rated anime in a selected category",
+    "params": {
+      "category": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeTrackersMenu": {
+    "desc": "Menu item opening AniList and MyAnimeList tracker settings",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeTrendingNow": {
+    "desc": "Shelf and browse title for currently trending anime",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeWithCategoryA11y": {
+    "desc": "VoiceOver header label when viewing a specific anime category",
+    "params": {
+      "category": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.animeYearLabel": {
+    "desc": "Label for the anime release year picker",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.browseHome": {
+    "desc": "Action button navigating to the Home tab from an empty state",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.calendarBrowseAllDates": {
+    "desc": "Button clearing a single selected date on the Release Calendar",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.calendarClearDateA11y": {
+    "desc": "VoiceOver label for the chip button that clears the selected calendar day",
+    "params": {
+      "date": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.calendarComingUp": {
+    "desc": "Mode tab on the Release Calendar showing upcoming episodes as a list",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.calendarDayWithEpisodesA11y": {
+    "desc": "VoiceOver label for a calendar grid day cell that has scheduled episodes",
+    "params": {
+      "count": "int",
+      "date": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.calendarDiscoverShows": {
+    "desc": "Action button navigating to Discover from the empty Release Calendar",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.calendarEmptyMessage": {
+    "desc": "Empty state body text on the Release Calendar when tracked shows have no recent or upcoming episodes",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.calendarEmptyTitle": {
+    "desc": "Empty state title on the Release Calendar when tracked shows have no scheduled episodes",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.calendarLoadErrorTitle": {
+    "desc": "Error state title when loading the Release Calendar fails",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.calendarMarkEpisodeUnwatched": {
+    "desc": "Context menu action to mark a specific calendar episode as unwatched",
+    "params": {
+      "episode": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.calendarMarkEpisodeWatched": {
+    "desc": "Context menu action to mark a specific calendar episode as watched",
+    "params": {
+      "episode": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.calendarMarkedEpisodeUnwatched": {
+    "desc": "Toast confirmation after marking a calendar episode unwatched",
+    "params": {
+      "episode": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.calendarMarkedEpisodeWatched": {
+    "desc": "Toast confirmation after marking a calendar episode watched",
+    "params": {
+      "episode": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.calendarModeMonth": {
+    "desc": "Mode tab on the Release Calendar showing the monthly calendar grid",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.calendarNextMonth": {
+    "desc": "VoiceOver label for the button navigating to the next month in the calendar grid",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.calendarNoEpisodesInMonth": {
+    "desc": "Empty message inside the Month calendar view when no episodes air in the displayed month",
+    "params": {
+      "month": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.calendarNoEpisodesOnDate": {
+    "desc": "Empty message when a specific calendar date with no scheduled episodes is tapped",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.calendarNoShowsMessage": {
+    "desc": "Empty state body text on the Release Calendar when the user follows no TV shows",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.calendarNoShowsTitle": {
+    "desc": "Empty state title on the Release Calendar when the user has no followed shows",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.calendarOfflineError": {
+    "desc": "Error message shown on the Release Calendar when offline with no cached episodes",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.calendarOfflineMessage": {
+    "desc": "Inline offline banner message on the Release Calendar when showing cached air dates",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.calendarPlayEpisodeA11y": {
+    "desc": "VoiceOver label for the quick-play button on a calendar episode row",
+    "params": {
+      "episode": "string",
+      "show": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.calendarPreviousMonth": {
+    "desc": "VoiceOver label for the button navigating to the previous month in the calendar grid",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.calendarReminders": {
+    "desc": "Card heading prompting the user to enable episode air-date notifications",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.calendarRemindersA11y": {
+    "desc": "VoiceOver label for the toolbar bell button when episode reminders are off",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.calendarRemindersEnabledA11y": {
+    "desc": "VoiceOver label for the toolbar bell button when episode reminders are enabled",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.calendarRemindersHint": {
+    "desc": "VoiceOver hint on the episode reminders card",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.calendarRemindersOn": {
+    "desc": "Card heading when episode air-date notifications are enabled",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.calendarRemindersPrompt": {
+    "desc": "Card body text inviting the user to enable episode reminder notifications",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.calendarRemindersScheduled": {
+    "desc": "Subtitle on the episode reminders card showing how many reminders are scheduled",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.calendarShowWholeMonth": {
+    "desc": "Button clearing the selected date filter to display every episode in the month",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.calendarSubtitle": {
+    "desc": "Descriptive subtitle at the top of the Release Calendar",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.calendarSwipeMonthsHint": {
+    "desc": "VoiceOver hint on the monthly calendar grid header",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.calendarThisMonth": {
+    "desc": "Button jumping the calendar grid back to the current month",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.calendarUpcomingEpisodes": {
+    "desc": "Sidebar section heading for the upcoming episode list on iPad",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.calendarViewPicker": {
+    "desc": "Accessibility label for the segmented Coming Up / Month view picker on Release Calendar",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.calendarViewingLimitEmptyMessage": {
+    "desc": "Empty state body text when all tracked calendar shows are hidden by the profile's viewing limit",
+    "params": {
+      "notice": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.calendarViewingLimitPartial": {
+    "desc": "Banner note on the Release Calendar when some followed shows are hidden by viewing limits",
+    "params": {
+      "notice": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.calendarViewingLimitTitle": {
+    "desc": "Empty state heading on the Release Calendar when all tracked shows exceed the viewing limit",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.calendarWholeMonth": {
+    "desc": "Button clearing the selected date filter in the Month calendar header",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.cancelDownload": {
+    "desc": "Action label to cancel an in-progress offline download",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.cancelTarget": {
+    "desc": "VoiceOver label for cancelling a specific offline download",
+    "params": {
+      "title": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.categories": {
+    "desc": "Chip label opening the Anime Categories picker",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.clearAll": {
+    "desc": "Menu action removing all imported local file entries from Polarity",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.clearAllFilters": {
+    "desc": "Action button clearing every active filter on a filtered screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.clearAllFiltersA11y": {
+    "desc": "VoiceOver label for the Clear All button in the active filter chips bar",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.clearAllLocalFiles": {
+    "desc": "Header option clearing all imported local video entries",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.clearAllLocalFilesConfirmMessage": {
+    "desc": "Confirmation dialog body text before clearing all local file entries",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.clearAllLocalFilesConfirmTitle": {
+    "desc": "Confirmation dialog title before clearing all local file entries",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.clearFilesCount": {
+    "desc": "Destructive confirmation button for clearing all local file entries",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.clearFilterA11y": {
+    "desc": "VoiceOver label for removing a single active filter chip",
+    "params": {
+      "filter": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.clearFilters": {
+    "desc": "Action button resetting active library or playlist filters",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.clearSearch": {
+    "desc": "Action button clearing the active search query",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.clearSearchTermA11y": {
+    "desc": "VoiceOver label for removing an active search term chip",
+    "params": {
+      "query": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.clearSortA11y": {
+    "desc": "VoiceOver label for resetting an active custom sort chip",
+    "params": {
+      "sort": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.collapseEpisodesHint": {
+    "desc": "VoiceOver hint on an expanded downloaded show group header",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.collapseNamedA11y": {
+    "desc": "VoiceOver label for collapsing a downloaded show's episode list",
+    "params": {
+      "title": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.coreUnavailable": {
+    "desc": "Error banner text shown when the underlying Polarity core runtime is unavailable",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.countDownloading": {
+    "desc": "Status pill showing how many offline downloads are actively downloading",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.countFailed": {
+    "desc": "Status pill showing how many offline downloads failed",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.countPaused": {
+    "desc": "Status pill showing how many offline downloads are paused",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.countReadyOffline": {
+    "desc": "Status pill showing how many completed downloads are available offline",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.countWatched": {
+    "desc": "Status chip showing how many titles in a section or playlist are marked watched",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.countdownDaysHours": {
+    "desc": "Compact countdown formatted as days and hours until an episode airs",
+    "params": {
+      "days": "int",
+      "hours": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.countdownHoursMinutes": {
+    "desc": "Compact countdown formatted as hours and minutes until an episode airs",
+    "params": {
+      "hours": "int",
+      "minutes": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.countdownMinutes": {
+    "desc": "Compact countdown formatted as minutes until an episode airs",
+    "params": {
+      "minutes": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.countdownNow": {
+    "desc": "Compact countdown label when an anime episode is airing right now",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.create": {
+    "desc": "Primary confirm button for creating a new playlist",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.createPlaylist": {
+    "desc": "Action button and alert title to create a new playlist",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.createPlaylistPlaceholder": {
+    "desc": "Inline text field placeholder for quickly creating a playlist from the picker sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.deleteAllDownloadsForShowTitle": {
+    "desc": "Confirmation dialog title before deleting all downloaded episodes for a TV series",
+    "params": {
+      "title": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.deleteAllEpisodes": {
+    "desc": "Context menu action removing all downloaded episodes of a series from the device",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.deleteAllEpisodesConfirmMessage": {
+    "desc": "Confirmation dialog body text when deleting all downloaded episodes of a show",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.deleteAllWatchedCount": {
+    "desc": "Overflow menu action deleting all watched offline downloads",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.deleteAllWatchedDownloadsTitle": {
+    "desc": "Confirmation dialog title before removing all watched offline downloads",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.deleteAllWatchedWithSize": {
+    "desc": "Overflow menu action deleting all watched offline downloads along with reclaimable storage size",
+    "params": {
+      "count": "int",
+      "size": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.deleteCount": {
+    "desc": "Compact destructive action label deleting a count of selected items",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.deleteCountFreeSize": {
+    "desc": "Destructive action label deleting selected downloads and showing reclaimed storage size",
+    "params": {
+      "count": "int",
+      "size": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.deleteDownload": {
+    "desc": "Action label deleting an offline download from the device",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.deleteDownloadConfirmMessage": {
+    "desc": "Confirmation dialog body text before deleting a single offline download",
+    "params": {
+      "title": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.deleteDownloadConfirmTitle": {
+    "desc": "Confirmation dialog title before deleting a single offline download",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.deleteDownloads": {
+    "desc": "Confirmation sheet heading for batch-deleting selected offline downloads",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.deleteEpisodesWithSize": {
+    "desc": "Destructive confirmation button deleting downloaded episodes for a show and displaying freed storage",
+    "params": {
+      "count": "int",
+      "size": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.deleteNamedConfirmTitle": {
+    "desc": "Confirmation dialog title before deleting a named playlist",
+    "params": {
+      "name": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.deletePlaylist": {
+    "desc": "Destructive action deleting a playlist",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.deletePlaylistNote": {
+    "desc": "Reassurance note shown when confirming playlist deletion",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.deletePlaylists": {
+    "desc": "Confirmation sheet heading for batch-deleting selected playlists",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.deletePlaylistsCountAction": {
+    "desc": "Primary confirm button for batch-deleting playlists",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.deleteTarget": {
+    "desc": "VoiceOver label for deleting a specific offline download",
+    "params": {
+      "title": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.deleteWatchedCount": {
+    "desc": "Destructive confirmation button removing watched offline downloads",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.deleteWatchedDownloadsMessage": {
+    "desc": "Confirmation dialog body text when deleting watched offline downloads without a known byte total",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.deleteWatchedDownloadsWithSizeMessage": {
+    "desc": "Confirmation dialog body text when deleting watched offline downloads and showing freed storage",
+    "params": {
+      "count": "int",
+      "size": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.deleteWatchedWithSize": {
+    "desc": "Destructive confirmation button removing watched offline downloads and displaying freed storage",
+    "params": {
+      "count": "int",
+      "size": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.deselectAll": {
+    "desc": "Toolbar action clearing the current multi-selection",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.dismissErrorA11y": {
+    "desc": "VoiceOver label for the dismiss button on an inline playlist error banner",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.displayNamePlaceholder": {
+    "desc": "Text field placeholder when renaming an imported local video file",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.downloadFailed": {
+    "desc": "Status title shown when a single offline download fails",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.downloadFailedFallback": {
+    "desc": "Fallback error subtitle on a failed download row when no specific error message is available",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.downloadFilterActive": {
+    "desc": "Downloads section filter chip showing in-progress, paused, and failed downloads",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.downloadGroupA11y": {
+    "desc": "VoiceOver summary for a grouped TV show in Offline Downloads",
+    "params": {
+      "episodes": "string",
+      "size": "string",
+      "title": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.downloadPaused": {
+    "desc": "Status title shown when a single offline download is paused",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.downloadPausedBytes": {
+    "desc": "Subtitle on a paused download row showing downloaded bytes so far",
+    "params": {
+      "bytes": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.downloadStarting": {
+    "desc": "Subtitle on a newly queued download before bytes have started transferring",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.downloadedHeadingCount": {
+    "desc": "Section heading for completed offline downloads with item count",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.downloadingNamed": {
+    "desc": "Status banner title when a single specific title is downloading",
+    "params": {
+      "title": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.downloadingTitlesCount": {
+    "desc": "Status banner title when multiple offline downloads are running simultaneously",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.downloadsEmptyMessage": {
+    "desc": "Empty state body text for the Downloads section of Library",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.downloadsEmptyTitle": {
+    "desc": "Empty state heading for the Downloads section of Library",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.downloadsFailedCount": {
+    "desc": "Status banner heading when one or more offline downloads have failed",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.downloadsPausedCount": {
+    "desc": "Status banner heading when one or more offline downloads are paused",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.empty": {
+    "desc": "Short subtitle on a playlist card containing zero titles",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.emptyPlaylistMessage": {
+    "desc": "Empty state body text inside an empty playlist",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.emptyPlaylistTitle": {
+    "desc": "Empty state heading inside a playlist with no titles",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.episodeShort": {
+    "desc": "Abbreviated episode number label (e.g. Ep 4)",
+    "params": {
+      "episode": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.episodeSingular": {
+    "desc": "Singular label for a TV or anime episode",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.episodesCountLower": {
+    "desc": "Lowercase episode count label used in download groups and stats",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.episodesShortCount": {
+    "desc": "Abbreviated episode count label used on anime cards and watch stats strip",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.excludedFromICloudBackup": {
+    "desc": "Informational note on the Downloads storage card clarifying offline files are excluded from iCloud backups",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.expandEpisodesHint": {
+    "desc": "VoiceOver hint on a collapsed downloaded show group header",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.expandNamedA11y": {
+    "desc": "VoiceOver label for expanding a downloaded show's episode list",
+    "params": {
+      "title": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.filterAll": {
+    "desc": "Filter chip label showing all items without kind/status filtering",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.filterCurrent": {
+    "desc": "Menu button label indicating the currently active filter",
+    "params": {
+      "filter": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.filteredCountDownloads": {
+    "desc": "Result summary counter showing visible vs total offline downloads",
+    "params": {
+      "count": "int",
+      "shown": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.filteredCountFiles": {
+    "desc": "Result summary counter showing visible vs total imported local files",
+    "params": {
+      "count": "int",
+      "shown": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.filteredCountPlaylists": {
+    "desc": "Result summary counter showing visible vs total playlists",
+    "params": {
+      "count": "int",
+      "shown": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.filteredCountTitles": {
+    "desc": "Result summary counter showing visible vs total titles in a library section or playlist",
+    "params": {
+      "count": "int",
+      "shown": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.filtersActiveA11y": {
+    "desc": "VoiceOver label for the Filters button when one or more filters are active",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.filtersTitle": {
+    "desc": "Button and sheet heading for catalog filters",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.goToMovie": {
+    "desc": "Context menu action navigating to a movie's detail screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.goToShow": {
+    "desc": "Context menu action navigating to a TV series detail screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.hideSearchA11y": {
+    "desc": "VoiceOver label for closing the inline search bar in an anime category",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.historyEmptyAction": {
+    "desc": "Primary CTA button on the empty Watched history section",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.historyEmptyMessage": {
+    "desc": "Empty state body text on the Watched history section",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.historyEmptyTitle": {
+    "desc": "Empty state heading on the Watched history section",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.importAction": {
+    "desc": "Compact button label for importing local video files",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.importVideoFiles": {
+    "desc": "Primary action button and menu item opening the iOS Files video importer",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.inCountdown": {
+    "desc": "Relative upcoming time badge on an anime schedule row (e.g. in 2h 15m)",
+    "params": {
+      "countdown": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.inDaysShort": {
+    "desc": "Short badge indicating how many days until an episode airs",
+    "params": {
+      "days": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.inMyList": {
+    "desc": "Badge indicating an anime or series is saved in My List",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.inProgressHeadingCount": {
+    "desc": "Section heading for active/paused/failed offline downloads with count",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.justNow": {
+    "desc": "Relative timestamp shown for events that occurred within the last minute",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.lessThanMinuteLeft": {
+    "desc": "Short remaining playback duration indicator when less than one minute remains",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.libraryOptionsA11y": {
+    "desc": "VoiceOver label for the overflow menu button in the Library header",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.loadingPlaylist": {
+    "desc": "Loading spinner label while a playlist's items are being fetched",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.localFileAccessError": {
+    "desc": "Error message when a security-scoped local video file cannot be opened",
+    "params": {
+      "name": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.localFileReimportError": {
+    "desc": "Error toast when a previously imported local file bookmark is stale and must be re-imported",
+    "params": {
+      "name": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.localFiles": {
+    "desc": "Library section name for video files imported from the iOS Files app",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.localFilesCount": {
+    "desc": "Header count label in the Local Files section",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.localFilesEmptyMessage": {
+    "desc": "Empty state body text for the Local Files section of Library",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.localFilesEmptyTitle": {
+    "desc": "Empty state heading for the Local Files section of Library",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.localFilesUntouchedNote": {
+    "desc": "Reassurance note shown when batch-removing entries from the Local Files list",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.localTimeFallback": {
+    "desc": "Fallback timezone abbreviation label when the system timezone abbreviation is unavailable",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.markCountUnwatched": {
+    "desc": "Compact action label marking a count of selected items as unwatched",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.markSelectedMoviesWatchedA11y": {
+    "desc": "VoiceOver label for the batch button marking selected movies as watched",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.maxPlaylistsReached": {
+    "desc": "Validation note shown when the user cannot create another playlist due to the limit",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.moveDown": {
+    "desc": "Context menu action shifting a playlist item one position lower",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.moveUp": {
+    "desc": "Context menu action shifting a playlist item one position higher",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.moviesCountLower": {
+    "desc": "Lowercase movie count phrase used in playlist summaries and watch stats",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.myList": {
+    "desc": "Library section and filter chip name for the user's saved watchlist",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.myListEmptyTitle": {
+    "desc": "Empty state heading inside the Add from My List sheet when My List has no items",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.newPlaylistEllipsis": {
+    "desc": "Menu item opening the New Playlist creation alert",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.newPlaylistSyncMessage": {
+    "desc": "Alert body text when creating a new custom playlist",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.noMatchingItemsMessage": {
+    "desc": "Empty state body text when a search or filter returns no items in a library section",
+    "params": {
+      "section": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.noMatchingItemsTitle": {
+    "desc": "Empty state heading when search or filters return no items in a library section",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.noMatchingPlaylistsMessage": {
+    "desc": "Empty state body text when searching playlists yields no results",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.noMatchingPlaylistsTitle": {
+    "desc": "Empty state heading when searching playlists yields no results",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.noMatchingTitlesMessage": {
+    "desc": "Empty state body text when searching titles inside a playlist yields no results",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.noMatchingTitlesTitle": {
+    "desc": "Empty state heading when searching titles inside a playlist yields no results",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.noPlaylistsCreateAbove": {
+    "desc": "Placeholder caption in the Add to Playlist picker sheet when the user has no playlists yet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.noPlaylistsMatchQuery": {
+    "desc": "Empty message in the Add to Playlist picker when filtering playlists by search query returns nothing",
+    "params": {
+      "query": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.nounPlaylistPlural": {
+    "desc": "Plural lowercase noun passed to the batch selection trash bar for playlists",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.nounPlaylistSingular": {
+    "desc": "Singular lowercase noun passed to the batch selection trash bar for a single playlist",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.nounTitlePlural": {
+    "desc": "Plural lowercase noun passed to the batch selection trash bar for titles",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.nounTitleSingular": {
+    "desc": "Singular lowercase noun passed to the batch selection trash bar for a single title",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.offlineFileMissingToast": {
+    "desc": "Error toast shown when attempting to play a downloaded title whose local file is missing",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.offlineGuidanceMessage": {
+    "desc": "Banner body text when the device is offline, guiding the user to Downloads and Local Files",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.offlineTitle": {
+    "desc": "Short banner heading when the device has no network connection",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.openDetailsAction": {
+    "desc": "Context menu action opening the detail page for a title",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.opensAnimeDetailsHint": {
+    "desc": "VoiceOver hint on anime schedule rows and featured hero banners",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.opensDownloadsHint": {
+    "desc": "VoiceOver hint on the Library active downloads status banner",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.optionsForNamedA11y": {
+    "desc": "VoiceOver label for the overflow menu button on a specific playlist or row",
+    "params": {
+      "title": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.pauseAll": {
+    "desc": "Action button pausing all active offline downloads",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.pauseDownload": {
+    "desc": "Context menu action pausing an active offline download",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.pauseTarget": {
+    "desc": "VoiceOver label for pausing a specific active download",
+    "params": {
+      "title": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.percentWatchedA11y": {
+    "desc": "VoiceOver announcement for playlist completion percentage",
+    "params": {
+      "percent": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.playOffline": {
+    "desc": "Action label starting playback of a downloaded offline file",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.playTarget": {
+    "desc": "VoiceOver label for playing a specific title or local file",
+    "params": {
+      "title": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.playlistCount": {
+    "desc": "Header count label in the Playlists collection view",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.playlistDeletedMessage": {
+    "desc": "Empty state body text if the currently viewed playlist was deleted",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.playlistDeletedTitle": {
+    "desc": "Empty state heading if the currently viewed playlist no longer exists",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.playlistNameMaxLengthMessage": {
+    "desc": "Alert body text prompting for a new playlist name with max length guidance",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.playlistNamePlaceholder": {
+    "desc": "Text field placeholder for entering a playlist name",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.playlistOptionsA11y": {
+    "desc": "VoiceOver label for the overflow menu button in a playlist detail screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.playlistRenameMaxLengthMessage": {
+    "desc": "Alert body text when renaming an existing playlist",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.playlistSingular": {
+    "desc": "Fallback navigation title for a playlist detail screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.playlistSummaryMoviesAndShows": {
+    "desc": "Combined movie and show count subtitle on a playlist card",
+    "params": {
+      "movies": "string",
+      "shows": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.playlistsCollectionEmptyMessage": {
+    "desc": "Empty state body text on the dedicated Playlists collection screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.playlistsCollectionEmptyTitle": {
+    "desc": "Empty state heading on the dedicated Playlists collection screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.playlistsEmptyMessage": {
+    "desc": "Empty state body text on the Playlists section inside Library",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.playlistsEmptyTitle": {
+    "desc": "Empty state heading on the Playlists section inside Library",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.profileAndSettingsA11y": {
+    "desc": "VoiceOver label for the profile avatar button when no profile name is set",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.profileAndSettingsNamedA11y": {
+    "desc": "VoiceOver label for the profile avatar button including the active profile name",
+    "params": {
+      "name": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.profileStatsTitle": {
+    "desc": "Sheet title for Watch Insights personalized with the active profile's name",
+    "params": {
+      "name": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.readyOffline": {
+    "desc": "Downloads filter chip and badge indicating completed offline files",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.releaseCalendar": {
+    "desc": "Screen title and menu item for the followed-shows Release Calendar",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.reload": {
+    "desc": "Action button reloading an unavailable or failed Anime Hub",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.removeCount": {
+    "desc": "Compact action label removing a count of selected items",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.removeFilesCountAction": {
+    "desc": "Destructive confirm button removing selected entries from Local Files",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.removeFilterA11y": {
+    "desc": "VoiceOver label for dismissing an active filter chip",
+    "params": {
+      "filter": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.removeFromContinueWatching": {
+    "desc": "Context menu action clearing an item from Continue Watching",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.removeFromList": {
+    "desc": "Destructive action removing an imported file entry from Polarity's Local Files list",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.removeFromMyList": {
+    "desc": "Action label removing a title from My List",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.removeFromPlaylist": {
+    "desc": "Action label and confirmation heading for removing titles from a playlist",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.removeFromWatchingTitle": {
+    "desc": "Confirmation dialog heading for batch-removing items from Continue Watching",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.removeItemsCountAction": {
+    "desc": "Destructive confirm button removing selected items from Continue Watching",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.removeLocalFileConfirmMessage": {
+    "desc": "Confirmation dialog body text before removing a single entry from Local Files",
+    "params": {
+      "name": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.removeLocalFileConfirmTitle": {
+    "desc": "Confirmation dialog title before removing a single entry from Local Files",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.removeLocalFileTitle": {
+    "desc": "Destructive swipe/menu label for removing a single local file entry",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.removeLocalFilesTitle": {
+    "desc": "Confirmation sheet heading for batch-removing selected entries from Local Files",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.removeNamedFromMyListA11y": {
+    "desc": "VoiceOver label for removing a specific title from My List",
+    "params": {
+      "title": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.removeTarget": {
+    "desc": "VoiceOver label for removing a specific item from a list or playlist",
+    "params": {
+      "title": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.removeTitlesCountAction": {
+    "desc": "Destructive confirm button removing selected titles from My List or a playlist",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.rename": {
+    "desc": "Primary confirm button and menu label for renaming a playlist or local file",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.renameLocalFile": {
+    "desc": "Alert title for renaming an imported local video file",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.renamePlaylist": {
+    "desc": "Menu action and alert title for renaming a playlist",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.reorderItems": {
+    "desc": "Menu action entering drag-to-reorder edit mode inside a playlist",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.resetAllFilters": {
+    "desc": "Destructive reset button inside the anime filters sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.resetFilters": {
+    "desc": "Action button resetting active anime filters from an empty state",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.restrictedHiddenMessage": {
+    "desc": "Banner or empty-state notice explaining how many titles are hidden and the profile viewing limit reason",
+    "params": {
+      "count": "int",
+      "reason": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.restrictedTitle": {
+    "desc": "Empty state heading when all items in a library section are hidden by the profile's viewing limit",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.resumeAll": {
+    "desc": "Action button resuming all paused offline downloads",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.resumeAtTime": {
+    "desc": "Context menu action resuming playback at a saved timestamp or position",
+    "params": {
+      "time": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.resumeDownload": {
+    "desc": "Context menu action resuming a paused offline download",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.resumeOffline": {
+    "desc": "Action label resuming playback of a partially watched offline download",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.resumeTarget": {
+    "desc": "VoiceOver label for resuming a paused download or playback of a specific title",
+    "params": {
+      "title": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.retryDownload": {
+    "desc": "Context menu action retrying a failed offline download",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.retryFailedCount": {
+    "desc": "Action button retrying all failed offline downloads with failure count",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.retryLoadingMore": {
+    "desc": "Action button retrying pagination when loading the next page of anime results fails",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.retryTarget": {
+    "desc": "VoiceOver label for retrying a specific failed offline download",
+    "params": {
+      "title": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.saveToMyListFirst": {
+    "desc": "Empty state body text in the Add from My List sheet when My List is empty",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.savedEmptyAction": {
+    "desc": "Primary CTA button on the empty My List section in Library",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.savedEmptyMessage": {
+    "desc": "Empty state body text on the My List section in Library",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.savedEmptyTitle": {
+    "desc": "Empty state heading on the My List section in Library",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.searchInNamedPrompt": {
+    "desc": "Search field placeholder inside a specific playlist detail view",
+    "params": {
+      "name": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.searchMyListPrompt": {
+    "desc": "Search field placeholder inside the Add from My List sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.searchPlaylistsPrompt": {
+    "desc": "Search field placeholder on the Playlists collection screen",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.searchSectionPrompt": {
+    "desc": "Search field placeholder for the active Library section",
+    "params": {
+      "section": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.seasonAndEpisodeFull": {
+    "desc": "Spoken full season and episode label used in VoiceOver summaries",
+    "params": {
+      "episode": "int",
+      "season": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.seasonEpisodeCompact": {
+    "desc": "Compact season and episode code displayed on calendar and library episode rows",
+    "params": {
+      "episode": "int",
+      "season": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.seasonEpisodeWatched": {
+    "desc": "Status subtitle on a calendar row indicating the episode is already watched",
+    "params": {
+      "episode": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.selectAll": {
+    "desc": "Toolbar action selecting every visible item in batch selection mode",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.selectItems": {
+    "desc": "Menu action entering batch multi-selection mode in Library",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.selectItemsLower": {
+    "desc": "Placeholder status text in the batch selection bar when zero items are selected",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.selectPlaylists": {
+    "desc": "Menu action entering batch selection mode in the Playlists collection",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.selectTitles": {
+    "desc": "Menu action entering batch selection mode inside a playlist",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.selectedCount": {
+    "desc": "Header count label showing how many items are selected in batch mode",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.selectedCountLower": {
+    "desc": "Lowercase selection count badge in the Add from My List sheet",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.share": {
+    "desc": "Context menu action sharing a title link",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.shareList": {
+    "desc": "Menu action sharing a playlist summary as text",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.showAction": {
+    "desc": "Action button in an inline notice (such as viewing limit banner)",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.showFallback": {
+    "desc": "Fallback title used when a TV show's name is missing in an offline download group",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.shows": {
+    "desc": "Kind filter chip label for TV series",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.showsCountLower": {
+    "desc": "Lowercase show count phrase used in playlist summaries and watch stats",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.sizeLeft": {
+    "desc": "Subtitle suffix on an active download showing remaining bytes to download",
+    "params": {
+      "size": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.sortByValueA11y": {
+    "desc": "VoiceOver label for the sort picker chip showing the active sort option",
+    "params": {
+      "sort": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.sortCurrent": {
+    "desc": "Menu label displaying the active sort mode",
+    "params": {
+      "sort": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.sortCustomOrder": {
+    "desc": "Playlist sort mode preserving the user's manually arranged item order",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.sortLabel": {
+    "desc": "Label for the sort picker menu",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.sortLargestFirst": {
+    "desc": "Downloads sort mode ordering files from largest byte size to smallest",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.sortMostRecent": {
+    "desc": "Library sort mode ordering items by most recently added or watched",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.sortTitleAsc": {
+    "desc": "Alphabetical ascending sort mode for titles or playlists",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.sortTitleDesc": {
+    "desc": "Alphabetical descending sort mode for titles or playlists",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.sortUnwatchedFirst": {
+    "desc": "Library and playlist sort mode placing unwatched titles ahead of watched ones",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.statsAcrossShows": {
+    "desc": "Subtitle under Episodes Watched in Watch Insights showing how many distinct shows were watched",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.statsEpisodesWatched": {
+    "desc": "Metric tile title in the Watch Insights sheet",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.statsInProgressCount": {
+    "desc": "Subtitle under Total Watch Time in Watch Insights showing how many titles are currently in progress",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.statsItemsReadyOffline": {
+    "desc": "Subtitle under Offline Storage in Watch Insights showing how many downloaded items are ready offline",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.statsManageOfflineDownloads": {
+    "desc": "Shortcut row in Watch Insights jumping to the Library Downloads section",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.statsMyListProgress": {
+    "desc": "Card heading in Watch Insights showing completion progress across My List",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.statsOfflineStorage": {
+    "desc": "Metric tile title in Watch Insights showing total disk space used by downloads",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.statsProgressSummary": {
+    "desc": "Completion summary for My List Progress in Watch Insights",
+    "params": {
+      "completed": "int",
+      "percent": "int",
+      "total": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.statsTotalWatchTime": {
+    "desc": "Metric tile title in Watch Insights showing cumulative tracked playback time",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.statsTrackedPlayback": {
+    "desc": "Fallback subtitle under Total Watch Time when no titles are currently in progress",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.statsViewWatchedHistory": {
+    "desc": "Shortcut row in Watch Insights jumping to the Library Watched section",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.statsWatchedTitles": {
+    "desc": "Metric tile title in Watch Insights showing total completed movies and shows",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.storageFreeSize": {
+    "desc": "Available device storage suffix displayed on the Downloads storage bar",
+    "params": {
+      "size": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.storageOtherCount": {
+    "desc": "Legend label aggregating smaller downloaded shows in the Downloads storage breakdown",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.switchToGridView": {
+    "desc": "VoiceOver label for switching a library or playlist layout from list view to poster grid",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.switchToListView": {
+    "desc": "VoiceOver label for switching a library or playlist layout from poster grid to list view",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.syncPassphraseNeededHint": {
+    "desc": "VoiceOver hint on the locked sync passphrase banner in Library",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.syncPassphraseNeededMessage": {
+    "desc": "Banner body text prompting the user to unlock their end-to-end encrypted sync passphrase",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.syncPassphraseNeededTitle": {
+    "desc": "Banner heading shown in Library when encrypted sync data is locked",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.syncingLibrary": {
+    "desc": "Loading spinner label while the user's library is syncing from Polarity core",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.tba": {
+    "desc": "Abbreviation for 'To Be Announced' when an episode title or air date is unknown",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.titlesReadyOfflineWithSize": {
+    "desc": "Summary subtitle on the Downloads storage card showing completed count and total size",
+    "params": {
+      "count": "int",
+      "size": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.toastAddedLocalFiles": {
+    "desc": "Toast confirmation after importing local video files",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.toastAddedNamed": {
+    "desc": "Toast confirmation after adding a named title or creating/adding a single named item",
+    "params": {
+      "name": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.toastAddedTitlesToPlaylist": {
+    "desc": "Toast confirmation after adding titles to a playlist",
+    "params": {
+      "count": "int",
+      "name": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.toastAddedToMyList": {
+    "desc": "Toast confirmation after saving a title to My List",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.toastAlreadyInPlaylist": {
+    "desc": "Toast message when attempting to add a title that is already present in a playlist",
+    "params": {
+      "name": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.toastClearedLocalFiles": {
+    "desc": "Toast confirmation after clearing all entries from Local Files",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.toastCreatedNamed": {
+    "desc": "Toast confirmation after creating a new playlist",
+    "params": {
+      "name": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.toastDeletedDownloadsCount": {
+    "desc": "Toast confirmation after deleting offline downloads",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.toastDeletedNamed": {
+    "desc": "Toast confirmation after deleting a named playlist",
+    "params": {
+      "name": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.toastDeletedPlaylistsCount": {
+    "desc": "Toast confirmation after batch-deleting playlists",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.toastFreedSize": {
+    "desc": "Secondary toast detail showing how much device storage was reclaimed",
+    "params": {
+      "size": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.toastMarkedCountUnwatched": {
+    "desc": "Toast confirmation after batch-marking items as unwatched",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.toastMarkedCountWatched": {
+    "desc": "Toast confirmation after batch-marking items as watched",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.toastMarkedMoviesWatched": {
+    "desc": "Toast confirmation after marking selected movies as watched",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.toastMarkedUnwatched": {
+    "desc": "Toast confirmation after marking a single title as unwatched",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.toastMarkedWatched": {
+    "desc": "Toast confirmation after marking a single title as watched",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.toastRemovedCountFromContinueWatching": {
+    "desc": "Toast confirmation after batch-removing items from Continue Watching",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.toastRemovedCountFromMyList": {
+    "desc": "Toast confirmation after batch-removing items from My List",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.toastRemovedCountFromPlaylist": {
+    "desc": "Toast confirmation after batch-removing titles from a playlist",
+    "params": {
+      "count": "int",
+      "name": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.toastRemovedDownload": {
+    "desc": "Toast confirmation after removing a single offline download",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.toastRemovedFromContinueWatching": {
+    "desc": "Toast confirmation after removing a single item from Continue Watching",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.toastRemovedFromMyList": {
+    "desc": "Toast confirmation after removing a single title from My List",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.toastRemovedLocalFilesCount": {
+    "desc": "Toast confirmation after removing entries from Local Files",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.toastRemovedTitleFromPlaylist": {
+    "desc": "Toast confirmation after removing a single title from a playlist",
+    "params": {
+      "playlist": "string",
+      "title": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.toastRenamedNamed": {
+    "desc": "Toast confirmation after renaming a playlist or local file",
+    "params": {
+      "name": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.today": {
+    "desc": "Relative day label for today in calendar and anime schedule views",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.toggleAllEpisodesSelectionHint": {
+    "desc": "VoiceOver hint on a downloaded show group header during batch selection mode",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.tomorrow": {
+    "desc": "Relative day label for tomorrow in calendar and anime schedule views",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.tomorrowShort": {
+    "desc": "Abbreviated day label for tomorrow on compact anime schedule date pills",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.trashDeleteDownloadsBody": {
+    "desc": "Confirmation overlay body text before batch-deleting selected offline downloads",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.trashDeletePlaylistsBody": {
+    "desc": "Confirmation overlay body text before batch-deleting selected playlists",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.trashRemoveFromPlaylistBody": {
+    "desc": "Confirmation overlay body text before batch-removing selected titles from a playlist",
+    "params": {
+      "count": "int",
+      "name": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.trashRemoveFromPlaylistNote": {
+    "desc": "Reassurance note shown when confirming removal of titles from a playlist",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.trashRemoveLocalFilesBody": {
+    "desc": "Confirmation overlay body text before batch-removing selected entries from Local Files",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.trashRemoveSavedBody": {
+    "desc": "Confirmation overlay body text before batch-removing selected titles from My List",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.trashRemoveSavedNote": {
+    "desc": "Reassurance note shown when confirming batch removal from My List",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.trashRemoveWatchingBody": {
+    "desc": "Confirmation overlay body text before batch-removing selected items from Continue Watching",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.trashUnwatchHistoryBody": {
+    "desc": "Confirmation overlay body text before batch-clearing selected items from Watched history",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.tryAgain": {
+    "desc": "Retry button label shown in inline error states",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.tryAnotherSearchTerm": {
+    "desc": "Empty state suggestion when searching My List in the playlist sheet returns no results",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.unwatchAction": {
+    "desc": "Batch action verb for marking watched history items as unwatched",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.unwatchItemsCountAction": {
+    "desc": "Destructive confirm button clearing selected items from Watched history",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.viewAsGrid": {
+    "desc": "Menu action switching a library section or playlist to poster grid layout",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.viewAsList": {
+    "desc": "Menu action switching a library section or playlist to list layout",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.viewingLimitHiddenFootnote": {
+    "desc": "Compact footnote noting how many titles are hidden by the profile's viewing limit",
+    "params": {
+      "count": "int",
+      "reason": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.viewingLimitHiddenMessage": {
+    "desc": "Notice stating how many titles are hidden by the active profile's parental viewing limit",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.watchInsights": {
+    "desc": "Title for the Watch Insights statistics sheet and menu item",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.watchStatsStripA11y": {
+    "desc": "VoiceOver summary for the compact Watch Stats strip in Library",
+    "params": {
+      "duration": "string",
+      "episodes": "string",
+      "watched": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.watchStatsStripHint": {
+    "desc": "VoiceOver hint on the compact Watch Stats strip in Library",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.watchTime": {
+    "desc": "Short caption label on the compact Watch Stats strip in Library",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.watched": {
+    "desc": "Library section name and status badge for watched movies and episodes",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.watchedCountInline": {
+    "desc": "Inline subtitle suffix on a downloaded TV show row indicating how many downloaded episodes are watched",
+    "params": {
+      "count": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.watching": {
+    "desc": "Library section name for in-progress Continue Watching titles",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.watchingEmptyMessage": {
+    "desc": "Empty state body text for the Watching section of Library",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.watchingEmptyTitle": {
+    "desc": "Empty state heading for the Watching section of Library",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.yesterday": {
+    "desc": "Relative day label for yesterday in Release Calendar",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.yourPlaylists": {
+    "desc": "Section heading listing the user's playlists in the Add to Playlist picker",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.yourPlaylistsFiltered": {
+    "desc": "Section heading showing visible vs total playlists when searching in the Add to Playlist picker",
+    "params": {
+      "shown": "int",
+      "total": "int"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_library.youreOffline": {
+    "desc": "Banner heading shown on Release Calendar when viewing cached data without network",
+    "platforms": [
+      "apple"
+    ]
+  }
+}

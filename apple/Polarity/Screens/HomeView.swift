@@ -47,7 +47,9 @@ func polarQuickPlayRequest(for card: Card, model: AppModel) async -> SourceSheet
         let resumeAt = target.resumeAt ?? 0
         let savedDuration = model.continueWatching.first { $0.videoId == target.videoId && $0.duration > 0 }?.duration
         let runtimeSec = savedDuration ?? polarParseRuntimeSeconds(meta?.runtime)
-        let code = target.season.flatMap { s in target.episode.map { "S\(s):E\($0)" } }
+        let code = target.season.flatMap { s in
+            target.episode.map { L10n.Media.seasonEpisode(season: Int(s), episode: Int($0)) }
+        }
         return SourceSheetRequest(
             card: card,
             videoId: target.videoId,
@@ -105,9 +107,9 @@ struct HomeView: View {
         var badgeTitle: String? {
             switch self {
             case .all: return nil
-            case .shows: return "Shows"
-            case .movies: return "Movies"
-            case .genre(let g, _): return g
+            case .shows: return PolarL10n.string("apple_browse.shows", defaultValue: "Shows")
+            case .movies: return L10n.Nav.movies
+            case .genre(let g, _): return PolarCatalogL10n.genreLabel(g)
             }
         }
 
@@ -123,11 +125,21 @@ struct HomeView: View {
 
     @Bindable var model: AppModel
     @Environment(\.titleDrawer) private var drawer
+    @Environment(\.polarToast) private var polarToast
     @Environment(\.motionReduced) private var reduceMotion
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.polarL10n) private var polarL10n
 
     @State private var filter: BrowseFilter = .all
     @State private var featured: [Card] = []
     @State private var selectedHeroIndex = 0
+    @State private var selectedHeroID: String?
+    @State private var isAutoplayAdvancing = false
+    @State private var isHeroDragging = false
+    @State private var isHeroOnScreen = true
+    @State private var isHeroScrolledOffScreen = false
     @State private var loadingFeatured = true
     @State private var featuredError: String?
     @State private var refreshNonce = 0
@@ -139,21 +151,91 @@ struct HomeView: View {
     @State private var pageWidth: CGFloat = 393
     @State private var pageHeight: CGFloat = 852
     @Namespace private var chipGlass
-    /// Total scroll view top content inset (`safeAreaTop + 106pt`) so ambient wash starts behind status bar.
-    @State private var topInset: CGFloat = 165
+    /// Total scroll view top content inset (`safeAreaTop + headerExpandedHeight`) so ambient wash starts behind status bar.
+    @State private var topInset: CGFloat = 177
+    /// Clamped vertical scroll offset driving the full-bleed ambient art-tint wash behind `ScrollView`.
+    @State private var washScrollY: CGFloat = 0
     /// Frosted backdrop opacity (0 at top, 1 scrolled).
     @State private var headerFill: Double = 0
-    /// Direction-gated Netflix header collapse state (44pt hysteresis).
+    /// Direction-gated header collapse state (44pt hysteresis).
     @State private var isHeaderCollapsed = false
     @State private var showingNotifications = false
     @State private var openSettingsOnDismiss = false
+    /// Viewing-limit-filtered Continue Watching video IDs for restricted profiles.
+    @State private var viewingAllowedCWVideoIDs: Set<String> = []
+    @State private var viewingCWCacheKey = ""
 
-    /// Exact Netflix tall portrait hero proportion (`345 : 499`), inset 24 pt,
-    /// capped in compact landscape so it never blows up to 2× viewport height.
+    /// True on iPad regular-width + regular-height layouts (excludes iPhone Max landscape where `verticalSizeClass == .compact`).
+    private var isRegular: Bool {
+        horizontalSizeClass == .regular && verticalSizeClass != .compact
+    }
+
+    private var isPhoneLandscape: Bool {
+        !isRegular && (verticalSizeClass == .compact || (pageWidth > pageHeight && pageWidth >= 480))
+    }
+
+    private var browseHeaderHeight: CGFloat {
+        if isRegular { return 0 }
+        return isPhoneLandscape
+            ? PolarCollapsingBrowseHeader<EmptyView, EmptyView, EmptyView>.compactLandscapeHeight
+            : PolarCollapsingBrowseHeader<EmptyView, EmptyView, EmptyView>.expandedHeight
+    }
+
+    private var browseHeaderIndicatorInset: CGFloat {
+        if isRegular { return 0 }
+        return isPhoneLandscape
+            ? PolarCollapsingBrowseHeader<EmptyView, EmptyView, EmptyView>.compactLandscapeHeight
+            : PolarCollapsingBrowseHeader<EmptyView, EmptyView, EmptyView>.collapsedHeight
+    }
+
+    private var usesBillboardHero: Bool {
+        isRegular || isPhoneLandscape
+    }
+
+    private var contentGutter: CGFloat {
+        isRegular ? 26 : 12
+    }
+
+    private var heroHorizontalInset: CGFloat {
+        if usesBillboardHero { return isPhoneLandscape ? 16 : 24 }
+        return pageWidth < 375 ? 20 : 24
+    }
+
+    /// Phone Portrait: `345:498` aspect inset 24/20.
+    /// iPad (`.regular`) & Phone Landscape: widescreen `2.353` Billboard (max 60% height, min 330 on iPad;
+    /// compact height capped so the hero and next shelf peek comfortably above the tab bar on phone landscape).
     private var heroHeight: CGFloat {
-        let width = min(pageWidth, 560) - 48
-        let portraitHeight = max(300, (width * 499 / 345).rounded())
+        if usesBillboardHero {
+            let width = max(320, pageWidth - heroHorizontalInset * 2)
+            let aspectHeight = (width / 2.353).rounded()
+            if isRegular {
+                let maxBillboard = max(330, (pageHeight * 0.60).rounded())
+                return min(max(330, aspectHeight), maxBillboard)
+            } else {
+                // Compact phone landscape: fit comfortably below single-row 54pt header & above tab bar.
+                let compactCap = min(228, max(176, (pageHeight - 104).rounded()))
+                return min(max(176, aspectHeight), compactCap)
+            }
+        }
+        let width = max(240, min(pageWidth, 560) - heroHorizontalInset * 2)
+        let portraitHeight = max(300, (width * 498.0 / 345.0).rounded())
         return min(portraitHeight, max(280, (pageHeight * 0.72).rounded()))
+    }
+
+    private var heroCornerRadius: CGFloat {
+        usesBillboardHero ? PolarRadii.billboard : PolarRadii.heroCard
+    }
+
+    private var heroWashReach: CGFloat {
+        max((pageHeight * 0.78).rounded(), heroHeight + topInset + 96)
+    }
+
+    private var continueWatchingCardWidth: CGFloat {
+        if isRegular {
+            let available = pageWidth - contentGutter * 2 - 32
+            return min(332, max(254, (available / 3.0).rounded()))
+        }
+        return min(276, max(254, pageWidth - 56))
     }
 
     private static let fallbackGenres = [
@@ -171,7 +253,10 @@ struct HomeView: View {
         var seen = Set<String>()
         let merged = (client.browseGenres(kind: "series") + client.browseGenres(kind: "movie"))
             .filter { seen.insert($0).inserted }
-            .sorted()
+            .sorted {
+                PolarCatalogL10n.genreLabel($0)
+                    .localizedCaseInsensitiveCompare(PolarCatalogL10n.genreLabel($1)) == .orderedAscending
+            }
         return merged.isEmpty ? Self.fallbackGenres : merged
     }
 
@@ -194,10 +279,13 @@ struct HomeView: View {
     private var currentHeroCard: Card? {
         let list = displayedFeatured
         guard !list.isEmpty else { return nil }
+        if let selectedHeroID, let match = list.first(where: { $0.id == selectedHeroID }) {
+            return match
+        }
         return list[min(selectedHeroIndex, list.count - 1)]
     }
 
-    /// Netflix mobile rhythm: predominantly crisp vertical poster shelves; cap horizontal landscape shelves to at most 1.
+    /// Mobile rhythm: predominantly crisp vertical poster shelves; cap horizontal landscape shelves to at most 1.
     private var displayedShelves: [Shelf] {
         let raw: [Shelf]
         switch filter {
@@ -227,7 +315,7 @@ struct HomeView: View {
             return shelves
         }
 
-        // Keep at most 1 landscape shelf on Home (preferring the first "Because you watched…" shelf) so Home stays crisp & vertical like Netflix.
+        // Keep at most 1 landscape shelf on Home (preferring the first "Because you watched…" shelf) so Home stays crisp & vertical.
         var usedLandscape = false
         return raw.map { shelf in
             guard shelf.shape == .landscape else { return shelf }
@@ -272,7 +360,7 @@ struct HomeView: View {
         model.downloads.contains { $0.state == .downloading }
     }
 
-    private var filteredContinueWatching: [Resume] {
+    private var rawContinueWatchingForFilter: [Resume] {
         switch filter {
         case .all:
             return model.continueWatching
@@ -285,12 +373,41 @@ struct HomeView: View {
         }
     }
 
+    private func continueWatchingViewingKey(items: [Resume], viewing: ViewingLimit) -> String {
+        let ids = items.map(\.videoId).joined(separator: ",")
+        return "\(viewing.cacheKey)|\(model.accountStatus.activeProfileId ?? "")|\(ids)"
+    }
+
+    /// Continue Watching filtered by active browse filter AND active profile `ViewingLimit` (#12 P0.3).
+    private var filteredContinueWatching: [Resume] {
+        let base = rawContinueWatchingForFilter
+        let viewing = ViewingLimit.active(for: model)
+        guard viewing.isRestricted else { return base }
+
+        let key = continueWatchingViewingKey(items: model.continueWatching, viewing: viewing)
+        if viewingCWCacheKey == key {
+            return base.filter { viewingAllowedCWVideoIDs.contains($0.videoId) }
+        }
+        // Fast synchronous fallback using already-cached certifications so restricted titles never flash.
+        return base.filter { item in
+            if item.metaId.hasPrefix("local:") { return true }
+            guard let cached = ViewingLimitCertificationResolver.shared.cachedCertification(for: item.metaId) else {
+                return false
+            }
+            return viewing.isAllowed(certification: cached)
+        }
+    }
+
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 20) {
+            LazyVStack(alignment: .leading, spacing: isRegular ? 24 : 16) {
+                if isRegular {
+                    regularBrowseHeaderRow
+                }
+
                 if model.accountStatus.hasUnopenedSecrets {
                     lockedSecretsBanner
-                        .padding(.horizontal, 12)
+                        .padding(.horizontal, contentGutter)
                 }
 
                 heroSection
@@ -310,17 +427,22 @@ struct HomeView: View {
                     )
                 }
             }
-            .padding(.top, 14)
+            .padding(.top, isRegular ? 6 : (isPhoneLandscape ? 8 : 10))
             .padding(.bottom, PolarSpacing.xl)
             .background(alignment: .top) {
-                // Seamless Netflix top-right radial wash starting behind status bar + header, fading to OLED #000000.
-                ArtTintWashView(tint: activeTint, reach: heroHeight + 240, overscroll: 240)
-                    .offset(y: -240 - topInset)
+                BrowseHeaderScrollOffsetProbe()
             }
         }
-        .contentMargins(.top, 106, for: .scrollContent)
-        .contentMargins(.top, 52, for: .scrollIndicators)
+        .contentMargins(.top, browseHeaderHeight, for: .scrollContent)
+        .contentMargins(.top, browseHeaderIndicatorInset, for: .scrollIndicators)
+        .modifier(SoftTopScrollEdgeModifier())
         .scrollContentBackground(.hidden)
+        .background(alignment: .top) {
+            // Full-bleed top-right radial art-tint wash spanning edge-to-edge behind status bar & landscape safe areas.
+            ArtTintWashView(tint: activeTint, reach: heroWashReach, overscroll: 240)
+                .offset(y: -240 - washScrollY)
+                .ignoresSafeArea(edges: [.top, .horizontal])
+        }
         .background(PolarColors.canvas.ignoresSafeArea())
         .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
             pageWidth = size.width
@@ -329,48 +451,92 @@ struct HomeView: View {
         .modifier(BrowseHeaderScrollTracker(
             backdropFill: $headerFill,
             isCollapsed: $isHeaderCollapsed,
-            contentTopInset: $topInset
+            contentTopInset: $topInset,
+            headerExpandedHeight: browseHeaderHeight,
+            disableCollapse: isRegular || isPhoneLandscape,
+            onScrollYChange: { scrollY in
+                let clampedWash = max(-240, min(heroWashReach + 64, scrollY))
+                if abs(clampedWash - washScrollY) > 0.5 {
+                    washScrollY = clampedWash
+                }
+                let offScreen = scrollY > heroHeight * 0.85
+                if offScreen != isHeroScrolledOffScreen {
+                    isHeroScrolledOffScreen = offScreen
+                }
+            }
         ))
         .overlay(alignment: .top) {
-            PolarCollapsingBrowseHeader(
-                isCollapsed: isHeaderCollapsed,
-                backdropFill: headerFill,
-                leading: {
-                    HStack(spacing: 10) {
-                        PolarWordmark()
-                            .frame(height: filter.badgeTitle == nil ? 36 : 28)
-                            .accessibilityLabel("Polarity")
-                        if let subtitle = filter.badgeTitle {
-                            Text(subtitle)
-                                .font(.polar(22, weight: .bold))
-                                .foregroundStyle(PolarColors.ink)
-                                .lineLimit(1)
-                                .transition(.opacity)
+            if !isRegular {
+                PolarCollapsingBrowseHeader(
+                    isCollapsed: isHeaderCollapsed,
+                    backdropFill: headerFill,
+                    tint: activeTint,
+                    singleRow: isPhoneLandscape,
+                    leading: {
+                        PolarWordmark(height: isPhoneLandscape ? 21 : 24, sectionTitle: filter.badgeTitle)
+                            .animation(reduceMotion ? PolarMotion.reduced : PolarMotion.quick, value: filter.badgeTitle)
+                    },
+                    trailing: {
+                        HStack(spacing: isPhoneLandscape ? 2 : 4) {
+                            BrowseHeaderIconButton(icon: "arrow.down.to.line", label: L10n.Nav.downloads, badge: hasActiveDownloads) {
+                                model.pendingLibrarySection = "Downloads"
+                                model.selectedTab = .library
+                            }
+                            BrowseHeaderIconButton(
+                                icon: "bell",
+                                label: model.unreadNotificationCount > 0
+                                    ? PolarL10n.format(
+                                        "apple_browse.a11yNotificationsUnread",
+                                        defaultValue: "Notifications, %1$lld unread",
+                                        Int64(model.unreadNotificationCount)
+                                    )
+                                    : L10n.Nav.notifications,
+                                badge: model.unreadNotificationCount > 0
+                            ) {
+                                showingNotifications = true
+                            }
+                            BrowseHeaderProfileButton(model: model, inToolbar: false)
                         }
+                    },
+                    pills: {
+                        browseChipsBar(horizontalPadding: isPhoneLandscape ? 4 : 12)
                     }
-                    .animation(.easeOut(duration: 0.18), value: filter.badgeTitle)
-                },
-                trailing: {
-                    HStack(spacing: 8) {
-                        BrowseHeaderIconButton(icon: "arrow.down.to.line", label: "Downloads", badge: hasActiveDownloads) {
-                            model.pendingLibrarySection = "Downloads"
-                            model.selectedTab = .library
-                        }
-                        BrowseHeaderIconButton(icon: "bell", label: "Notifications") {
-                            showingNotifications = true
-                        }
-                        BrowseHeaderIconButton(icon: "gearshape", label: "Settings") {
-                            model.showingSettings = true
-                        }
-                        .accessibilityIdentifier("nav.settings")
-                    }
-                },
-                pills: {
-                    browseChipsBar
-                }
-            )
+                )
+            }
         }
-        .toolbar(.hidden, for: .navigationBar)
+        .navigationTitle("")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(isRegular ? .visible : .hidden, for: .navigationBar)
+        .toolbar {
+            if isRegular {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    BrowseHeaderIconButton(
+                        icon: "arrow.down.to.line",
+                        label: L10n.Nav.downloads,
+                        badge: hasActiveDownloads,
+                        inToolbar: true
+                    ) {
+                        model.pendingLibrarySection = "Downloads"
+                        model.selectedTab = .library
+                    }
+                    BrowseHeaderIconButton(
+                        icon: "bell",
+                        label: model.unreadNotificationCount > 0
+                            ? PolarL10n.format(
+                                "apple_browse.a11yNotificationsUnread",
+                                defaultValue: "Notifications, %1$lld unread",
+                                Int64(model.unreadNotificationCount)
+                            )
+                            : L10n.Nav.notifications,
+                        badge: model.unreadNotificationCount > 0,
+                        inToolbar: true
+                    ) {
+                        showingNotifications = true
+                    }
+                    BrowseHeaderProfileButton(model: model, inToolbar: true)
+                }
+            }
+        }
         .sheet(isPresented: $showingNotifications, onDismiss: {
             if openSettingsOnDismiss {
                 openSettingsOnDismiss = false
@@ -380,32 +546,72 @@ struct HomeView: View {
             NotificationsSheetView(model: model) {
                 openSettingsOnDismiss = true
             }
+            .polarityPreferences(model.settings)
+            .environment(\.polarToast, polarToast)
             .presentationDetents([.large])
             .presentationDragIndicator(.visible)
+            .presentationBackground(PolarColors.sheet)
             .preferredColorScheme(model.settings.resolvedColorScheme)
         }
         .refreshable {
             refreshNonce += 1
             await model.syncNow()
             model.reloadLocalState()
-            await loadFeatured()
+            async let featuredTask: Void = loadFeatured()
+            async let inboxTask: Void = model.refreshNotificationInbox()
+            _ = await (featuredTask, inboxTask)
         }
         .onChange(of: model.pendingHomeFilter, initial: true) { _, start in
             guard let start else { return }
             filter = start == "series" ? .shows : .movies
             model.pendingHomeFilter = nil
         }
+        .onChange(of: displayedFeatured.map(\.id)) { _, _ in
+            syncHeroSelection(to: displayedFeatured)
+        }
+        .task(id: "\(model.accountStatus.activeProfileId ?? "")|\(model.library.count)|\(model.downloads.count)") {
+            await model.refreshNotificationInbox()
+        }
+        .task(id: continueWatchingViewingKey(items: model.continueWatching, viewing: ViewingLimit.active(for: model))) {
+            let viewing = ViewingLimit.active(for: model)
+            let snapshot = model.continueWatching
+            let key = continueWatchingViewingKey(items: snapshot, viewing: viewing)
+            guard viewing.isRestricted else {
+                viewingAllowedCWVideoIDs = Set(snapshot.map(\.videoId))
+                viewingCWCacheKey = key
+                return
+            }
+            let nonLocalCards = snapshot.filter { !$0.metaId.hasPrefix("local:") }.map(\.asCard)
+            let allowedCards = await ViewingLimitCertificationResolver.shared.filterCards(
+                nonLocalCards,
+                limit: viewing,
+                client: model.client
+            )
+            guard !Task.isCancelled else { return }
+            let allowedMetaIDs = Set(allowedCards.map(\.id))
+            viewingAllowedCWVideoIDs = Set(
+                snapshot.compactMap { item in
+                    (item.metaId.hasPrefix("local:") || allowedMetaIDs.contains(item.metaId)) ? item.videoId : nil
+                }
+            )
+            viewingCWCacheKey = key
+        }
         .task(id: "\(model.indexSource)|\(filter.queryKey)|\(model.accountStatus.activeProfileId ?? "")|\(ViewingLimit.active(for: model).cacheKey)") {
             selectedHeroIndex = 0
+            selectedHeroID = nil
             await loadFeatured()
         }
         .task(id: currentHeroCard?.id) {
             guard let card = currentHeroCard else { return }
             let cardId = card.id
             let artURL = card.background ?? card.poster
-            if let extracted = await ArtTintExtractor.shared.tint(for: artURL) {
+            async let tintTask: ArtTint? = ArtTintExtractor.shared.tint(for: artURL)
+            if let logoURL = card.logo, !logoURL.isEmpty {
+                _ = await ImagePipeline.shared.load(urlString: logoURL, maxPixelSize: 640)
+            }
+            if let extracted = await tintTask {
                 guard !Task.isCancelled, currentHeroCard?.id == cardId else { return }
-                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.85)) {
+                withAnimation(reduceMotion ? PolarMotion.reduced : .easeInOut(duration: 0.9)) {
                     activeTint = extracted
                 }
             }
@@ -413,22 +619,27 @@ struct HomeView: View {
             let list = displayedFeatured
             if list.count > 1 {
                 let nextIndex = (selectedHeroIndex + 1) % list.count
-                if let nextURL = list[nextIndex].background ?? list[nextIndex].poster {
-                    _ = await ImagePipeline.shared.load(urlString: nextURL, maxPixelSize: 1200)
+                let nextCard = list[nextIndex]
+                if let nextURL = nextCard.background ?? nextCard.poster {
+                    let prefetchPixels: Int = usesBillboardHero ? 1600 : 1200
+                    _ = await ImagePipeline.shared.load(urlString: nextURL, maxPixelSize: prefetchPixels)
+                }
+                if let nextLogo = nextCard.logo, !nextLogo.isEmpty {
+                    _ = await ImagePipeline.shared.load(urlString: nextLogo, maxPixelSize: 640)
                 }
             }
         }
         .fullScreenCover(isPresented: $showingCategories) {
             CategoriesGlassOverlay(
                 title: filter.contentType == "series"
-                    ? "Show Categories"
+                    ? PolarL10n.string("apple_browse.showCategories", defaultValue: "Show Categories")
                     : filter.contentType == "movie"
-                        ? "Movie Categories"
-                        : "Categories",
+                        ? PolarL10n.string("apple_browse.movieCategories", defaultValue: "Movie Categories")
+                        : PolarL10n.string("apple_browse.categories", defaultValue: "Categories"),
                 genres: availableGenres,
                 selected: filter.activeGenre,
                 onPick: { genre in
-                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
+                    withAnimation(reduceMotion ? PolarMotion.reduced : PolarMotion.ui) {
                         if let genre {
                             filter = .genre(genre, contentType: filter.contentType)
                         } else if let scopedType = filter.contentType {
@@ -443,6 +654,8 @@ struct HomeView: View {
                     showingCategories = false
                 }
             )
+            .polarityPreferences(model.settings)
+            .preferredColorScheme(model.settings.resolvedColorScheme)
             .presentationBackground(.clear)
         }
         .fullScreenCover(item: $quickPlayRequest, onDismiss: {
@@ -456,29 +669,51 @@ struct HomeView: View {
                 model: model,
                 onRequestSettings: { openSettingsAfterSourcesDismiss = true }
             )
+            .polarityPreferences(model.settings)
+            .environment(\.polarToast, polarToast)
         }
+    }
+
+    // MARK: iPad Regular In-Scroll Header Row (Harmonious with iPadOS .sidebarAdaptable)
+
+    private var regularBrowseHeaderRow: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .center, spacing: 16) {
+                PolarWordmark(height: 28, sectionTitle: filter.badgeTitle)
+                    .animation(reduceMotion ? PolarMotion.reduced : PolarMotion.quick, value: filter.badgeTitle)
+                Spacer(minLength: 12)
+                browseChipsBar(horizontalPadding: 0)
+            }
+
+            VStack(alignment: .leading, spacing: 10) {
+                PolarWordmark(height: 28, sectionTitle: filter.badgeTitle)
+                    .animation(reduceMotion ? PolarMotion.reduced : PolarMotion.quick, value: filter.badgeTitle)
+                browseChipsBar(horizontalPadding: 0)
+            }
+        }
+        .padding(.horizontal, contentGutter)
     }
 
     // MARK: Browse Filter Chips (Shows · Movies · Categories ▾)
 
-    private var browseChipsBar: some View {
+    private func browseChipsBar(horizontalPadding: CGFloat) -> some View {
         let activeGenre = filter.activeGenre
         let scopedKind = filter.contentType
         return ScrollView(.horizontal, showsIndicators: false) {
-            GlassChipGroup {
+            PolarGlassChipGroup {
                 if filter != .all {
-                    GlassChip(active: false, square: true, glass: ("clear", chipGlass), action: {
-                        withAnimation(reduceMotion ? nil : PolarMotion.snappy) { filter = .all }
+                    PolarGlassChip(active: false, square: true, glassID: ("clear", chipGlass), action: {
+                        withAnimation(reduceMotion ? PolarMotion.reduced : PolarMotion.snappy) { filter = .all }
                     }) {
                         Image(systemName: "xmark")
-                            .font(.polar(15, weight: .semibold))
+                            .font(.polar(15, weight: .semibold, relativeTo: .subheadline))
                     }
-                    .accessibilityLabel("Clear filter")
+                    .accessibilityLabel(PolarL10n.string("apple_browse.clearFilter", defaultValue: "Clear filter"))
                 }
 
                 if filter == .all || scopedKind == "series" {
-                    GlassChip(active: scopedKind == "series", glass: ("shows", chipGlass), action: {
-                        withAnimation(reduceMotion ? nil : PolarMotion.snappy) {
+                    PolarGlassChip(active: scopedKind == "series", glassID: ("shows", chipGlass), action: {
+                        withAnimation(reduceMotion ? PolarMotion.reduced : PolarMotion.snappy) {
                             switch filter {
                             case .shows:
                                 filter = .all
@@ -489,13 +724,13 @@ struct HomeView: View {
                             }
                         }
                     }) {
-                        Text("Shows")
+                        Text(PolarL10n.string("apple_browse.shows", defaultValue: "Shows"))
                     }
                 }
 
                 if filter == .all || scopedKind == "movie" {
-                    GlassChip(active: scopedKind == "movie", glass: ("movies", chipGlass), action: {
-                        withAnimation(reduceMotion ? nil : PolarMotion.snappy) {
+                    PolarGlassChip(active: scopedKind == "movie", glassID: ("movies", chipGlass), action: {
+                        withAnimation(reduceMotion ? PolarMotion.reduced : PolarMotion.snappy) {
                             switch filter {
                             case .movies:
                                 filter = .all
@@ -506,23 +741,28 @@ struct HomeView: View {
                             }
                         }
                     }) {
-                        Text("Movies")
+                        Text(L10n.Nav.movies)
                     }
                 }
 
-                GlassChip(active: activeGenre != nil, glass: ("categories", chipGlass), action: {
-                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { showingCategories = true }
+                PolarGlassChip(active: activeGenre != nil, glassID: ("categories", chipGlass), action: {
+                    withAnimation(reduceMotion ? PolarMotion.reduced : PolarMotion.quick) { showingCategories = true }
                 }) {
-                    Text(activeGenre ?? "Categories")
+                    Text(
+                        activeGenre.map(PolarCatalogL10n.genreLabel)
+                            ?? PolarL10n.string("apple_browse.categories", defaultValue: "Categories")
+                    )
                         .contentTransition(.interpolate)
                     Image(systemName: "chevron.down")
-                        .font(.polar(11, weight: .bold))
+                        .font(.polar(11, weight: .bold, relativeTo: .caption2))
                 }
             }
-            .padding(.horizontal, 12)
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, horizontalPadding)
             .padding(.vertical, 4)
         }
-        .scrollClipDisabled()
+        .scrollClipDisabled(!isPhoneLandscape)
+        .id(polarL10n.layoutDirection)
         .sensoryFeedback(.selection, trigger: filter)
     }
 
@@ -530,42 +770,37 @@ struct HomeView: View {
         Button {
             model.showingSettings = true
         } label: {
-            HStack(spacing: 10) {
-                Image(systemName: "lock.trianglebadge.exclamationmark.fill")
-                    .foregroundStyle(.orange)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Sealed Keys & Add-ons Locked")
-                        .font(.polar(.subheadline, weight: .semibold))
-                        .foregroundStyle(PolarColors.ink)
-                    Text("Enter your passphrase in Settings → Account to unlock your synced add-ons.")
-                        .font(.polar(.caption))
-                        .foregroundStyle(PolarColors.inkSecondary)
-                }
-                Spacer()
-                Image(systemName: "chevron.right")
+            PolarNoticeCard(
+                icon: "lock.trianglebadge.exclamationmark.fill",
+                title: PolarL10n.string("apple_browse.syncLockedTitle", defaultValue: "Account Sync Locked"),
+                message: PolarL10n.string(
+                    "apple_browse.syncLockedMessage",
+                    defaultValue: "Enter your passphrase in Settings → Account to unlock your synced add-ons and keys."
+                ),
+                tint: PolarColors.warning
+            ) {
+                Image(systemName: "chevron.forward")
                     .font(.polar(.caption, weight: .semibold))
-                    .foregroundStyle(PolarColors.inkSecondary)
+                    .foregroundStyle(PolarColors.inkTertiary)
+                    .padding(.top, 2)
             }
-            .padding(12)
-            .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(PolarColors.surface)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(Color.orange.opacity(0.32), lineWidth: 0.75)
-            )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PolarCardPressStyle())
     }
 
-    // MARK: Netflix Tall Portrait Hero Card (Zero Carousel Dots)
+    // MARK: Hero / Billboard Stage (Zero Carousel Dots, 8s Autoplay Paused on Drag / Off-Screen / Reduce Motion)
 
-    private var heroAutoplayAllowed: Bool {
+    /// Autoplay conditions safe to observe in `HomeView.body`.
+    /// Deliberately excludes `drawer?.isPresented` so opening/closing the Title Drawer never invalidates
+    /// `HomeView.body` and all its shelves; drawer presentation is checked inside the autoplay loop instead.
+    private var heroAutoplayBaseAllowed: Bool {
         model.settings.heroAutoplay
             && !reduceMotion
+            && scenePhase == .active
             && model.selectedTab == .home
-            && drawer?.isPresented != true
+            && isHeroOnScreen
+            && !isHeroScrolledOffScreen
+            && !isHeroDragging
             && !showingCategories
             && !showingNotifications
             && !model.showingSettings
@@ -573,61 +808,133 @@ struct HomeView: View {
     }
 
     private func heroAutoplayKey(count: Int) -> String {
-        "\(heroAutoplayAllowed)|\(count)|\(selectedHeroIndex)"
+        "\(heroAutoplayBaseAllowed)|\(count)|\(selectedHeroIndex)"
+    }
+
+    private func syncHeroSelection(to items: [Card]) {
+        guard !items.isEmpty else {
+            selectedHeroID = nil
+            selectedHeroIndex = 0
+            return
+        }
+        if let currentID = selectedHeroID,
+           let idx = items.firstIndex(where: { $0.id == currentID }) {
+            selectedHeroIndex = idx
+        } else {
+            selectedHeroIndex = 0
+            selectedHeroID = items[0].id
+        }
     }
 
     @ViewBuilder
     private var heroSection: some View {
         let items = displayedFeatured
         if !items.isEmpty {
-            TabView(selection: $selectedHeroIndex) {
-                ForEach(Array(items.enumerated()), id: \.element.id) { index, card in
-                    NetflixHeroCard(
-                        card: card,
-                        model: model,
-                        genreTag: filter.activeGenre,
-                        isResumable: model.continueWatching.contains { $0.metaId == card.id },
-                        isQuickPlaying: quickPlayingId == card.id,
-                        onQuickPlay: {
-                            Task { await quickPlay(card) }
-                        }
-                    )
-                    .padding(.horizontal, 24)
-                    .tag(index)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 0) {
+                    ForEach(items, id: \.id) { card in
+                        NetflixHeroCard(
+                            card: card,
+                            model: model,
+                            genreTag: filter.activeGenre,
+                            isResumable: model.continueWatching.contains { $0.metaId == card.id },
+                            isQuickPlaying: quickPlayingId == card.id,
+                            layout: usesBillboardHero ? .billboard : .portrait,
+                            onQuickPlay: {
+                                Task { await quickPlay(card) }
+                            }
+                        )
+                        .frame(height: heroHeight)
+                        .padding(.horizontal, heroHorizontalInset)
+                        .frame(width: max(280, pageWidth))
+                        .id(card.id)
+                    }
+                }
+                .scrollTargetLayout()
+            }
+            .scrollTargetBehavior(.viewAligned(limitBehavior: .always))
+            .scrollPosition(id: $selectedHeroID)
+            .scrollClipDisabled(!isPhoneLandscape)
+            .frame(width: isPhoneLandscape ? max(280, pageWidth) : nil, height: heroHeight)
+            .mask {
+                if isPhoneLandscape {
+                    Rectangle().padding(.vertical, -24)
+                } else {
+                    Rectangle().padding(-48)
                 }
             }
-            .tabViewStyle(.page(indexDisplayMode: .never))
-            .frame(height: heroHeight)
+            .id(polarL10n.layoutDirection)
+            .modifier(HeroScrollPhaseTracker(isDragging: $isHeroDragging))
+            .onAppear {
+                isHeroOnScreen = true
+                syncHeroSelection(to: items)
+            }
+            .onDisappear {
+                isHeroOnScreen = false
+            }
+            .onChange(of: selectedHeroID) { oldID, newID in
+                guard let newID,
+                      let idx = displayedFeatured.firstIndex(where: { $0.id == newID }) else { return }
+                if selectedHeroIndex != idx {
+                    selectedHeroIndex = idx
+                }
+                if isAutoplayAdvancing {
+                    isAutoplayAdvancing = false
+                } else if oldID != nil, oldID != newID {
+                    PolarHaptics.impact(.soft)
+                }
+            }
             .accessibilityAdjustableAction { direction in
                 guard items.count > 1 else { return }
-                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.35)) {
-                    switch direction {
-                    case .increment:
-                        selectedHeroIndex = (selectedHeroIndex + 1) % items.count
-                    case .decrement:
-                        selectedHeroIndex = (selectedHeroIndex - 1 + items.count) % items.count
-                    @unknown default:
-                        break
-                    }
+                let nextIdx: Int
+                switch direction {
+                case .increment:
+                    nextIdx = (selectedHeroIndex + 1) % items.count
+                case .decrement:
+                    nextIdx = (selectedHeroIndex - 1 + items.count) % items.count
+                @unknown default:
+                    return
+                }
+                withAnimation(reduceMotion ? PolarMotion.reduced : PolarMotion.ui) {
+                    selectedHeroIndex = nextIdx
+                    selectedHeroID = items[nextIdx].id
                 }
             }
             .task(id: heroAutoplayKey(count: items.count)) {
-                guard heroAutoplayAllowed, items.count > 1 else { return }
+                guard heroAutoplayBaseAllowed, items.count > 1 else { return }
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(8))
-                    guard !Task.isCancelled else { return }
-                    withAnimation(.easeInOut(duration: 0.45)) {
-                        selectedHeroIndex = (selectedHeroIndex + 1) % items.count
+                    guard !Task.isCancelled, heroAutoplayBaseAllowed else {
+                        isAutoplayAdvancing = false
+                        return
+                    }
+                    if drawer?.isPresented == true {
+                        while !Task.isCancelled && drawer?.isPresented == true {
+                            try? await Task.sleep(for: .seconds(1))
+                        }
+                        continue
+                    }
+                    let currentItems = displayedFeatured
+                    guard currentItems.count > 1 else {
+                        isAutoplayAdvancing = false
+                        return
+                    }
+                    let nextIdx = (selectedHeroIndex + 1) % currentItems.count
+                    let nextID = currentItems[nextIdx].id
+                    isAutoplayAdvancing = true
+                    withAnimation(reduceMotion ? PolarMotion.reduced : PolarMotion.heroArt) {
+                        selectedHeroIndex = nextIdx
+                        selectedHeroID = nextID
                     }
                 }
             }
         } else if loadingFeatured {
-            PolarSkeleton(cornerRadius: PolarRadii.hero)
+            PolarSkeleton(cornerRadius: heroCornerRadius)
                 .frame(height: heroHeight)
-                .padding(.horizontal, 24)
+                .padding(.horizontal, heroHorizontalInset)
         } else if let featuredError {
             PolarErrorState(
-                title: "Couldn't Load Featured Titles",
+                title: PolarL10n.string("apple_browse.loadFeaturedFailed", defaultValue: "Couldn't Load Featured Titles"),
                 message: featuredError,
                 icon: "wifi.exclamationmark",
                 isRetrying: loadingFeatured,
@@ -635,12 +942,12 @@ struct HomeView: View {
                     Task { await loadFeatured() }
                 }
             )
-            .background(PolarColors.surface, in: RoundedRectangle(cornerRadius: PolarRadii.hero, style: .continuous))
+            .background(PolarColors.surface, in: RoundedRectangle(cornerRadius: heroCornerRadius, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: PolarRadii.hero, style: .continuous)
+                RoundedRectangle(cornerRadius: heroCornerRadius, style: .continuous)
                     .strokeBorder(PolarColors.hairline, lineWidth: 0.5)
             )
-            .padding(.horizontal, 24)
+            .padding(.horizontal, heroHorizontalInset)
         }
     }
 
@@ -648,18 +955,18 @@ struct HomeView: View {
 
     private var continueWatchingSection: some View {
         let items = filteredContinueWatching
+        let cardWidth = continueWatchingCardWidth
         return VStack(alignment: .leading, spacing: 10) {
-            Text("Continue Watching")
-                .font(.polar(19, weight: .bold))
-                .foregroundStyle(PolarColors.ink)
-                .padding(.horizontal, 12)
+            PolarSectionHeader(L10n.Browse.continueWatching)
+                .padding(.horizontal, contentGutter)
 
             ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(spacing: 12) {
+                LazyHStack(spacing: isRegular ? 16 : 12) {
                     ForEach(items, id: \.videoId) { item in
                         ContinueWatchingCard(
                             item: item,
                             model: model,
+                            cardWidth: cardWidth,
                             isLaunching: quickPlayingId == item.videoId,
                             onResume: {
                                 Task { await quickPlayResume(item) }
@@ -667,8 +974,9 @@ struct HomeView: View {
                         )
                     }
                 }
-                .padding(.horizontal, 12)
+                .padding(.horizontal, contentGutter)
             }
+            .id(polarL10n.layoutDirection)
         }
     }
 
@@ -696,7 +1004,9 @@ struct HomeView: View {
         }
         let episodes = item.kind == "series" ? (meta?.episodes ?? []) : []
         let runtimeSec = item.duration > 0 ? item.duration : polarParseRuntimeSeconds(meta?.runtime)
-        let code = item.season.flatMap { s in item.episode.map { "S\(s):E\($0)" } }
+        let code = item.season.flatMap { s in
+            item.episode.map { L10n.Media.seasonEpisode(season: Int(s), episode: Int($0)) }
+        }
         quickPlayRequest = SourceSheetRequest(
             card: item.asCard,
             videoId: item.videoId,
@@ -766,6 +1076,7 @@ struct HomeView: View {
                     featured = []
                 }
             }
+            syncHeroSelection(to: displayedFeatured)
             loadingFeatured = false
             return
         }
@@ -794,6 +1105,7 @@ struct HomeView: View {
         } else {
             featured = []
         }
+        syncHeroSelection(to: displayedFeatured)
         loadingFeatured = false
     }
 
@@ -820,16 +1132,43 @@ struct HomeView: View {
     }
 }
 
-// MARK: - Continue Watching Card (Apple TV progressive-blur card with Title Logo & `•••` menu)
+private struct SoftTopScrollEdgeModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.scrollEdgeEffectStyle(.soft, for: .top)
+        } else {
+            content
+        }
+    }
+}
+
+private struct HeroScrollPhaseTracker: ViewModifier {
+    @Binding var isDragging: Bool
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.onScrollPhaseChange { _, newPhase in
+                let dragging = newPhase == .interacting || newPhase == .decelerating
+                if dragging != isDragging {
+                    isDragging = dragging
+                }
+            }
+        } else {
+            content
+        }
+    }
+}
+
+// MARK: - Continue Watching Card (Unified r12 Widescreen Card with Title Logo & `•••` Menu)
 
 private struct ContinueWatchingCard: View {
     let item: Resume
     @Bindable var model: AppModel
+    var cardWidth: CGFloat = 276
     let isLaunching: Bool
     let onResume: () -> Void
 
     @Environment(\.titleDrawer) private var drawer
-    @State private var hapticCount = 0
     @State private var resolvedLogoURL: String?
     @State private var box = ScreenFrameBox()
 
@@ -860,25 +1199,25 @@ private struct ContinueWatchingCard: View {
                     onQuickPlay: onResume
                 )
             }
-            .frame(width: 276)
+            .frame(width: cardWidth)
 
             if isLaunching {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(Color.black.opacity(0.42))
+                RoundedRectangle(cornerRadius: PolarRadii.card, style: .continuous)
+                    .fill(PolarColors.onArtworkCanvas.opacity(0.45))
                     .overlay(
                         ProgressView()
                             .controlSize(.regular)
-                            .tint(.white)
+                            .tint(PolarColors.onArtworkInk)
                     )
                     .allowsHitTesting(false)
             }
         }
-        .frame(width: 276)
+        .frame(width: cardWidth)
         .trackScreenFrame(box)
-        .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: PolarRadii.card, style: .continuous))
         .onTapGesture {
             guard !isLaunching else { return }
-            hapticCount += 1
+            PolarHaptics.impact(.light)
             onResume()
         }
         .contextMenu {
@@ -890,16 +1229,24 @@ private struct ContinueWatchingCard: View {
             )
         }
         .accessibilityElement(children: .contain)
-        .accessibilityAction(named: "Resume \(item.name)") {
+        .accessibilityAction(
+            named: PolarL10n.format("apple_browse.a11yResumeTitle", defaultValue: "Resume %1$@", item.name)
+        ) {
             guard !isLaunching else { return }
             onResume()
         }
-        .accessibilityAction(named: "Open Details") {
+        .accessibilityAction(named: PolarL10n.string("apple_browse.openDetails", defaultValue: "Open Details")) {
             let frame = box.frame
             let origin = frame.width > 1
-                ? TitleDrawerOrigin(frame: frame, imageURL: artURL, cornerRadius: 16, box: box)
+                ? TitleDrawerOrigin(frame: frame, imageURL: artURL, cornerRadius: PolarRadii.card, box: box)
                 : nil
-            drawer?.open(card: item.asCard, origin: origin)
+            drawer?.open(
+                card: item.asCard,
+                origin: origin,
+                initialSeason: item.season.map(Int.init),
+                initialEpisode: item.episode.map(Int.init),
+                initialVideoId: item.videoId
+            )
         }
         .opacity(box.hidden ? 0 : 1)
         .task(id: item.metaId) {
@@ -909,12 +1256,19 @@ private struct ContinueWatchingCard: View {
                 resolvedLogoURL = logo
             }
         }
-        .sensoryFeedback(.impact(flexibility: .soft), trigger: hapticCount)
     }
 }
 
-/// Shared Netflix-exact tall portrait hero card (`345:499`, `14pt` radius, `0.75pt` white@20% border,
-/// `40pt` capsule Play & My List pills, centered title logo) used by Home, Discover, Genre Sections, and Anime.
+// MARK: - Hero / Billboard Card
+
+enum HeroCardLayout: Equatable {
+    case portrait
+    case billboard
+}
+
+/// Shared Hero card supporting Phone Portrait (`345:498`, `r16`, centered logo with `PolarLogoSpot.heroCentered`,
+/// lighter bottom shade, equal `40pt` capsule CTAs) and iPad / Phone Landscape Widescreen Billboard (`2.353`,
+/// `r12`, left-aligned body with 40% right inset, 3-line description, left + bottom shade, `236×40` primary CTA).
 struct NetflixHeroCard: View {
     let card: Card
     @Bindable var model: AppModel
@@ -922,129 +1276,70 @@ struct NetflixHeroCard: View {
     var genreTag: String? = nil
     var isResumable: Bool = false
     var isQuickPlaying: Bool = false
+    var layout: HeroCardLayout = .portrait
     let onQuickPlay: () -> Void
 
     @Environment(\.titleDrawer) private var drawer
-    @State private var hapticCount = 0
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.polarFontFamily) private var fontFamily
     @State private var box = ScreenFrameBox()
+    @State private var cardWidth: CGFloat = 345
     @State private var heroRatings: TitleRatings?
     @State private var heroRatingsCardId: String?
+    @State private var heroDescription: String?
+    @State private var heroGenres: [String] = []
+    @State private var heroMetaLogoURL: String?
+    @State private var heroMetaCardId: String?
+
+    private var cornerRadius: CGFloat {
+        layout == .billboard ? PolarRadii.billboard : PolarRadii.heroCard
+    }
+
+    private var isCompactLandscapeBillboard: Bool {
+        layout == .billboard && (horizontalSizeClass != .regular || verticalSizeClass == .compact)
+    }
+
+    private var resolvedLogoURL: String? {
+        if let direct = card.logo, !direct.isEmpty { return direct }
+        if let animeLogo = anime?.logo, !animeLogo.isEmpty { return animeLogo }
+        if heroMetaCardId == card.id, let metaLogo = heroMetaLogoURL, !metaLogo.isEmpty {
+            return metaLogo
+        }
+        return nil
+    }
 
     var body: some View {
         let saved = model.isSaved(card.id)
         let artURL = card.background ?? card.poster
-        let playTitle = isResumable
-            ? "Resume"
-            : (card.kind == "series" ? "Play Show" : "Play Movie")
+        let playTitle = isResumable ? L10n.Detail.resume : L10n.Detail.play
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
 
-        ZStack(alignment: .bottom) {
-            PolarImage(url: artURL, maxPixelSize: 1200)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .clipped()
-
-            LinearGradient(
-                stops: [
-                    .init(color: .clear, location: 0.42),
-                    .init(color: Color.black.opacity(0.42), location: 0.66),
-                    .init(color: Color.black.opacity(0.78), location: 0.85),
-                    .init(color: Color.black.opacity(0.92), location: 1.00),
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-
-            VStack(spacing: 14) {
-                PolarTitleLogo(
-                    logoURL: card.logo,
-                    backdropURL: artURL,
-                    title: card.name,
-                    spot: .hero,
-                    maxHeight: 96,
-                    alignment: .center
-                )
-                .frame(maxWidth: 268, alignment: .center)
-
-                HStack(spacing: 7) {
-                    Text(card.kind == "series" ? "Show" : "Movie")
-                        .fontWeight(.bold)
-                    if let genreTag, !genreTag.isEmpty {
-                        Text("•").foregroundStyle(.white.opacity(0.55))
-                        Text(genreTag)
-                    }
-                    if let year = card.releaseInfo, !year.isEmpty {
-                        Text("•").foregroundStyle(.white.opacity(0.55))
-                        Text(year)
-                            .monospacedDigit()
-                    }
-                    if model.settings.ratingsEnabled, model.settings.ratingsImdb, let rating = card.rating, !rating.isEmpty {
-                        Text("•").foregroundStyle(.white.opacity(0.55))
-                        HStack(spacing: 3) {
-                            Image(systemName: "star.fill")
-                                .font(.polar(10))
-                                .foregroundStyle(PolarColors.imdbGold)
-                            Text(rating)
-                                .fontWeight(.semibold)
-                                .monospacedDigit()
-                        }
-                    }
-                }
-                .font(.polar(14, weight: .regular))
-                .foregroundStyle(.white.opacity(0.92))
-                .lineLimit(1)
-
-                if model.settings.ratingsEnabled,
-                   model.settings.ratingsOnHero,
-                   heroRatingsCardId == card.id,
-                   let heroRatings {
-                    RatingPillsRow(ratings: heroRatings, settings: model.settings, onArtwork: true)
-                        .frame(maxWidth: .infinity)
-                }
-
-                HStack(spacing: 8) {
-                    HeroGlassButton(prominent: true, action: {
-                        hapticCount += 1
-                        onQuickPlay()
-                    }) {
-                        if isQuickPlaying {
-                            ProgressView()
-                                .controlSize(.small)
-                                .tint(.black)
-                        } else {
-                            Image(systemName: "play.fill")
-                                .font(.polar(15, weight: .bold))
-                        }
-                        Text(playTitle)
-                            .font(.polar(15.5, weight: .semibold))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
-                    }
-                    .disabled(isQuickPlaying)
-                    .accessibilityLabel("\(playTitle) \(card.name)")
-
-                    HeroGlassButton(prominent: false, action: {
-                        hapticCount += 1
-                        model.toggleLibrary(card: card)
-                    }) {
-                        Image(systemName: saved ? "checkmark" : "plus")
-                            .font(.polar(16, weight: .semibold))
-                            .contentTransition(.symbolEffect(.replace))
-                        Text("My List")
-                            .font(.polar(15.5, weight: .semibold))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
-                    }
-                    .accessibilityLabel(saved ? "Remove \(card.name) from My List" : "Add \(card.name) to My List")
-                }
+        Group {
+            if layout == .billboard {
+                billboardContent(artURL: artURL, saved: saved, playTitle: playTitle)
+            } else {
+                portraitContent(artURL: artURL, saved: saved, playTitle: playTitle)
             }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 16)
         }
-        .clipShape(RoundedRectangle(cornerRadius: PolarRadii.hero, style: .continuous))
+        .environment(\.colorScheme, .dark)
+        .clipShape(shape)
         .overlay(
-            RoundedRectangle(cornerRadius: PolarRadii.hero, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.20), lineWidth: 0.75)
+            shape.strokeBorder(
+                Color.white.opacity(layout == .billboard ? 0.16 : 0.22),
+                lineWidth: 1
+            )
         )
-        .shadow(color: .black.opacity(0.42), radius: 14, y: 8)
+        .shadow(
+            color: .black.opacity(layout == .billboard ? 0.38 : 0.40),
+            radius: layout == .billboard ? 14 : 15,
+            y: layout == .billboard ? 8 : 10
+        )
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+            if width > 1, abs(width - cardWidth) > 0.5 {
+                cardWidth = width
+            }
+        }
         .trackScreenFrame(box)
         .task(id: "\(card.id)|\(model.settings.ratingsOnHero && model.settings.ratingsEnabled)") {
             let targetId = card.id
@@ -1062,42 +1357,373 @@ struct NetflixHeroCard: View {
             heroRatings = fetched
             heroRatingsCardId = targetId
         }
-        .contentShape(RoundedRectangle(cornerRadius: PolarRadii.hero, style: .continuous))
+        .task(id: "\(card.id)|\(layout == .billboard)|\((card.logo ?? anime?.logo ?? "").isEmpty)") {
+            let needsLogo = (card.logo ?? anime?.logo ?? "").isEmpty
+            guard layout == .billboard || needsLogo, let client = model.client else { return }
+            let targetId = card.id
+            if heroMetaCardId != targetId {
+                heroDescription = nil
+                heroGenres = []
+                heroMetaLogoURL = nil
+                heroMetaCardId = nil
+            }
+            guard heroMetaCardId != targetId else { return }
+            if let meta = try? await client.meta(kind: card.kind, id: targetId) {
+                guard !Task.isCancelled, card.id == targetId else { return }
+                let trimmed = meta.description?.trimmingCharacters(in: .whitespacesAndNewlines)
+                heroDescription = (trimmed?.isEmpty == false) ? trimmed : nil
+                heroGenres = Array(meta.genres.prefix(2))
+                if let fetchedLogo = meta.card.logo, !fetchedLogo.isEmpty {
+                    heroMetaLogoURL = fetchedLogo
+                }
+                heroMetaCardId = targetId
+            }
+        }
+        .contentShape(shape)
+        .contentShape(.hoverEffect, shape)
+        .hoverEffect(.highlight)
         .onTapGesture {
             openDrawer(artURL: artURL)
         }
         .contextMenu {
-            CardContextMenu(card: card, model: model, onQuickPlay: onQuickPlay)
+            CardContextMenu(card: card, model: model, onQuickPlay: onQuickPlay, anime: anime)
         }
         .accessibilityElement(children: .contain)
-        .accessibilityAction(named: "Open Details") {
+        .accessibilityAction(named: PolarL10n.string("apple_browse.openDetails", defaultValue: "Open Details")) {
             openDrawer(artURL: artURL)
         }
         .opacity(box.hidden ? 0 : 1)
-        .sensoryFeedback(.impact(flexibility: .soft), trigger: hapticCount)
+    }
+
+    @ViewBuilder
+    private func portraitContent(artURL: String?, saved: Bool, playTitle: String) -> some View {
+        ZStack(alignment: .bottom) {
+            PolarImage(url: artURL, maxPixelSize: 1200)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .clipped()
+
+            // Lighter calibrated bottom shade (`clear -> 42%`, `.28@64%`, `.80@100%`) — eliminates heavy dark band.
+            LinearGradient(
+                stops: [
+                    .init(color: .clear, location: 0.42),
+                    .init(color: Color.black.opacity(0.28), location: 0.64),
+                    .init(color: Color.black.opacity(0.80), location: 1.00),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .allowsHitTesting(false)
+
+            VStack(spacing: 14) {
+                PolarTitleLogo(
+                    logoURL: resolvedLogoURL,
+                    backdropURL: artURL,
+                    title: card.name,
+                    spot: .heroCentered,
+                    maxHeight: 104,
+                    alignment: .center,
+                    fallbackFont: .polar(34, weight: .heavy, relativeTo: .largeTitle)
+                )
+                .frame(maxWidth: max(200, (cardWidth * 0.84).rounded()), alignment: .center)
+
+                heroMetadataLine(extraGenres: [])
+
+                if model.settings.ratingsEnabled,
+                   model.settings.ratingsOnHero,
+                   heroRatingsCardId == card.id,
+                   let heroRatings {
+                    RatingPillsRow(ratings: heroRatings, settings: model.settings, onArtwork: true)
+                        .frame(maxWidth: .infinity)
+                }
+
+                HStack(spacing: 8) {
+                    PolarHeroGlassButton(prominent: true, height: 40) {
+                        PolarHaptics.impact(.light)
+                        onQuickPlay()
+                    } label: {
+                        if isQuickPlaying {
+                            ProgressView()
+                                .controlSize(.small)
+                                .tint(PolarColors.onArtworkPillInk)
+                        } else {
+                            Image(systemName: "play.fill")
+                                .font(.polar(14, weight: .bold, relativeTo: .subheadline))
+                        }
+                        Text(playTitle)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                    }
+                    .disabled(isQuickPlaying)
+                    .accessibilityLabel(
+                        isResumable
+                            ? PolarL10n.format("apple_browse.a11yResumeTitle", defaultValue: "Resume %1$@", card.name)
+                            : PolarL10n.format("apple_browse.a11yPlayTitle", defaultValue: "Play %1$@", card.name)
+                    )
+
+                    PolarHeroGlassButton(prominent: false, height: 40) {
+                        PolarHaptics.impact(.light)
+                        model.toggleLibrary(card: card)
+                    } label: {
+                        Image(systemName: saved ? "checkmark" : "plus")
+                            .font(.polar(15, weight: .semibold, relativeTo: .subheadline))
+                            .contentTransition(.symbolEffect(.replace))
+                        Text(PolarL10n.string("apple_browse.myList", defaultValue: "My List"))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                    }
+                    .accessibilityLabel(
+                        saved
+                            ? PolarL10n.format("apple_browse.a11yRemoveFromMyList", defaultValue: "Remove %1$@ from My List", card.name)
+                            : PolarL10n.format("apple_browse.a11yAddToMyList", defaultValue: "Add %1$@ to My List", card.name)
+                    )
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 16)
+        }
+    }
+
+    @ViewBuilder
+    private func billboardContent(artURL: String?, saved: Bool, playTitle: String) -> some View {
+        let compact = isCompactLandscapeBillboard
+        let rightInset = max(16, (cardWidth * 0.40).rounded())
+        let maxLogoWidth = min(452, max(200, cardWidth - rightInset - 16))
+        let targetButtonWidth: CGFloat = compact ? 164 : 236
+        let buttonWidth = min(targetButtonWidth, max(120, floor((cardWidth - 32 - 10) / 2.0)))
+        let displayGenres: [String] = genreTag.map { [$0] } ?? heroGenres
+
+        ZStack(alignment: .bottomLeading) {
+            PolarImage(url: artURL, maxPixelSize: 1600)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .clipped()
+
+            // Left editorial shade (`.62 -> .36@30% -> clear@58%`)
+            LinearGradient(
+                stops: [
+                    .init(color: Color.black.opacity(0.62), location: 0.00),
+                    .init(color: Color.black.opacity(0.36), location: 0.30),
+                    .init(color: .clear, location: 0.58),
+                ],
+                startPoint: .leading,
+                endPoint: .trailing
+            )
+            .allowsHitTesting(false)
+
+            // Bottom editorial shade (`clear@45% -> .56@100%`)
+            LinearGradient(
+                stops: [
+                    .init(color: .clear, location: 0.45),
+                    .init(color: Color.black.opacity(0.56), location: 1.00),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .allowsHitTesting(false)
+
+            VStack(alignment: .leading, spacing: compact ? 6 : 12) {
+                VStack(alignment: .leading, spacing: compact ? 5 : 12) {
+                    PolarTitleLogo(
+                        logoURL: resolvedLogoURL,
+                        backdropURL: artURL,
+                        title: card.name,
+                        spot: .hero,
+                        maxHeight: compact ? 54 : 130,
+                        alignment: .leading,
+                        fallbackFont: .polar(compact ? 26 : 48, weight: .heavy, relativeTo: .largeTitle)
+                    )
+                    .frame(maxWidth: maxLogoWidth, alignment: .leading)
+
+                    heroMetadataLine(extraGenres: displayGenres)
+
+                    if model.settings.ratingsEnabled,
+                       model.settings.ratingsOnHero,
+                       heroRatingsCardId == card.id,
+                       let heroRatings {
+                        RatingPillsRow(ratings: heroRatings, settings: model.settings, onArtwork: true)
+                    }
+
+                    if !compact, let description = heroDescription, !description.isEmpty {
+                        Text(description)
+                            .polarText(.body)
+                            .foregroundStyle(PolarColors.onArtworkInk.opacity(0.86))
+                            .lineLimit(3)
+                            .multilineTextAlignment(.leading)
+                            .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+                    }
+                }
+                .padding(.trailing, max(0, rightInset - 16))
+
+                HStack(spacing: 10) {
+                    PolarHeroGlassButton(prominent: true, height: compact ? 36 : 40) {
+                        PolarHaptics.impact(.light)
+                        onQuickPlay()
+                    } label: {
+                        if isQuickPlaying {
+                            ProgressView()
+                                .controlSize(.small)
+                                .tint(PolarColors.onArtworkPillInk)
+                        } else {
+                            Image(systemName: "play.fill")
+                                .font(.polar(14, weight: .bold, relativeTo: .subheadline))
+                        }
+                        Text(playTitle)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                    }
+                    .frame(width: buttonWidth)
+                    .disabled(isQuickPlaying)
+                    .accessibilityLabel(
+                        isResumable
+                            ? PolarL10n.format("apple_browse.a11yResumeTitle", defaultValue: "Resume %1$@", card.name)
+                            : PolarL10n.format("apple_browse.a11yPlayTitle", defaultValue: "Play %1$@", card.name)
+                    )
+
+                    PolarHeroGlassButton(prominent: false, height: compact ? 36 : 40) {
+                        PolarHaptics.impact(.light)
+                        model.toggleLibrary(card: card)
+                    } label: {
+                        Image(systemName: saved ? "checkmark" : "plus")
+                            .font(.polar(15, weight: .semibold, relativeTo: .subheadline))
+                            .contentTransition(.symbolEffect(.replace))
+                        Text(PolarL10n.string("apple_browse.myList", defaultValue: "My List"))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                    }
+                    .frame(width: buttonWidth)
+                    .accessibilityLabel(
+                        saved
+                            ? PolarL10n.format("apple_browse.a11yRemoveFromMyList", defaultValue: "Remove %1$@ from My List", card.name)
+                            : PolarL10n.format("apple_browse.a11yAddToMyList", defaultValue: "Add %1$@ to My List", card.name)
+                    )
+                }
+                .padding(.top, compact ? 2 : 4)
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, compact ? 12 : 16)
+        }
+    }
+
+    private func heroMetadataLine(extraGenres: [String]) -> some View {
+        let genres: [String] = if !extraGenres.isEmpty {
+            extraGenres
+        } else if let genreTag, !genreTag.isEmpty {
+            [genreTag]
+        } else {
+            []
+        }
+
+        return HStack(spacing: 7) {
+            Text(PolarCatalogL10n.mediaKindLabel(card.kind))
+                .font(.polar(14.5, weight: .bold, relativeTo: .subheadline, family: fontFamily))
+            ForEach(genres, id: \.self) { genre in
+                heroDotSeparator
+                Text(PolarCatalogL10n.genreLabel(genre))
+            }
+            if let year = card.releaseInfo, !year.isEmpty {
+                heroDotSeparator
+                Text(year)
+                    .monospacedDigit()
+            }
+            if model.settings.ratingsEnabled, model.settings.ratingsImdb, let rating = card.rating, !rating.isEmpty {
+                heroDotSeparator
+                HStack(spacing: 3) {
+                    Image(systemName: "star.fill")
+                        .font(.polar(10, weight: .bold, relativeTo: .caption2, family: fontFamily))
+                        .foregroundStyle(PolarColors.imdbGold)
+                    Text(rating)
+                        .font(.polar(14.5, weight: .semibold, relativeTo: .subheadline, family: fontFamily).monospacedDigit())
+                }
+            }
+        }
+        .polarText(.meta)
+        .foregroundStyle(PolarColors.onArtworkInk.opacity(0.92))
+        .lineLimit(1)
+        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+    }
+
+    private var heroDotSeparator: some View {
+        Text("•")
+            .font(.polar(9, weight: .bold, relativeTo: .caption2))
+            .foregroundStyle(PolarColors.onArtworkSecondary)
+            .accessibilityHidden(true)
     }
 
     private func openDrawer(artURL: String?) {
         let frame = box.frame
         let origin = frame.width > 1
-            ? TitleDrawerOrigin(frame: frame, imageURL: artURL, cornerRadius: PolarRadii.hero, box: box)
+            ? TitleDrawerOrigin(frame: frame, imageURL: artURL, cornerRadius: cornerRadius, box: box)
             : nil
         drawer?.open(card: card, anime: anime, origin: origin)
     }
 }
 
-// MARK: - Netflix Collapsing Browse Header (`#129` 60fps Sub-Pixel Spec)
+// MARK: - Collapsing Browse Header & Scroll Tracker (iOS 17 PreferenceKey Fallback + iOS 18+ ScrollGeometry)
 
-/// Direction-gated, hysteresis-switched (`44pt`) Netflix header scroll state machine.
+struct BrowseHeaderScrollMetrics: Equatable, Sendable {
+    let minY: CGFloat
+    let contentHeight: CGFloat
+}
+
+struct BrowseHeaderScrollOffsetKey: PreferenceKey {
+    static let defaultValue: BrowseHeaderScrollMetrics? = nil
+    static func reduce(value: inout BrowseHeaderScrollMetrics?, nextValue: () -> BrowseHeaderScrollMetrics?) {
+        if let next = nextValue() {
+            value = next
+        }
+    }
+}
+
+private struct BrowseHeaderSafeAreaTopKey: PreferenceKey {
+    static let defaultValue: CGFloat? = nil
+    static func reduce(value: inout CGFloat?, nextValue: () -> CGFloat?) {
+        if let next = nextValue() {
+            value = next
+        }
+    }
+}
+
+/// Zero-layout-impact iOS 17 scroll-offset probe mounted inside scroll content (`LazyVStack.background`)
+/// so `BrowseHeaderScrollTracker` drives header backdrop fill & collapse on iOS 17. No-op on iOS 18+.
+struct BrowseHeaderScrollOffsetProbe: View {
+    var body: some View {
+        if #available(iOS 18.0, *) {
+            EmptyView()
+        } else {
+            GeometryReader { proxy in
+                Color.clear
+                    .preference(
+                        key: BrowseHeaderScrollOffsetKey.self,
+                        value: BrowseHeaderScrollMetrics(
+                            minY: proxy.frame(in: .named(BrowseHeaderScrollTracker.coordinateSpaceName)).minY,
+                            contentHeight: proxy.size.height
+                        )
+                    )
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+    }
+}
+
+/// Direction-gated, hysteresis-switched (`44pt`) browse header scroll state machine.
 /// Drives `backdropFill` (0→1 over `y = 6..40pt`), `isCollapsed` (44pt scroll delta), and `contentTopInset`.
+/// Uses `onScrollGeometryChange` on iOS 18+ and `PreferenceKey` + `GeometryReader` fallback on iOS 17.
 struct BrowseHeaderScrollTracker: ViewModifier {
+    static let coordinateSpaceName = "polarBrowseHeaderScroll"
+
     @Binding var backdropFill: Double
     @Binding var isCollapsed: Bool
     @Binding var contentTopInset: CGFloat
+    var headerExpandedHeight: CGFloat = 118
+    var disableCollapse: Bool = false
+    var onScrollYChange: ((CGFloat) -> Void)? = nil
 
     @State private var lastScrollY: CGFloat = 0
     @State private var direction: Int = 0 // +1 down, -1 up
     @State private var directionAnchorY: CGFloat = 0
+    @State private var legacyBaselineMinY: CGFloat?
+    @State private var legacySafeAreaTop: CGFloat = 0
+    @State private var legacyViewportHeight: CGFloat = 0
 
     private struct Metrics: Equatable {
         let scrollY: CGFloat
@@ -1107,61 +1733,139 @@ struct BrowseHeaderScrollTracker: ViewModifier {
 
     func body(content: Content) -> some View {
         if #available(iOS 18.0, *) {
-            content.onScrollGeometryChange(for: Metrics.self) { geo in
-                let scrollY = geo.contentOffset.y + geo.contentInsets.top
-                let maxY = max(0, geo.contentSize.height - geo.containerSize.height + geo.contentInsets.top + geo.contentInsets.bottom)
-                return Metrics(scrollY: scrollY, maxScrollY: maxY, topInset: geo.contentInsets.top)
-            } action: { _, m in
-                if abs(m.topInset - contentTopInset) > 0.5 { contentTopInset = m.topInset }
-
-                let nextFill = min(1.0, max(0.0, Double(m.scrollY - 6) / 34.0))
-                if abs(nextFill - backdropFill) > 0.015 || nextFill == 0 || nextFill == 1 {
-                    backdropFill = nextFill
-                }
-
-                // Always expand near top and during pull-to-refresh.
-                if m.scrollY <= 12 {
-                    if isCollapsed { isCollapsed = false }
-                    direction = 0
-                    directionAnchorY = max(0, m.scrollY)
-                    lastScrollY = m.scrollY
-                    return
-                }
-
-                // Ignore bottom rubber-band bounce so hitting page bottom never pops header open.
-                if m.scrollY >= m.maxScrollY - 2 && m.maxScrollY > 80 {
-                    lastScrollY = m.scrollY
-                    return
-                }
-
-                let step = m.scrollY - lastScrollY
-                if step > 0.5 {
-                    if direction != 1 { direction = 1; directionAnchorY = lastScrollY }
-                    if !isCollapsed, m.scrollY > 44, (m.scrollY - directionAnchorY) >= 44 {
-                        isCollapsed = true
-                        directionAnchorY = m.scrollY
+            content
+                .onScrollGeometryChange(for: Metrics.self) { geo in
+                    let scrollY = geo.contentOffset.y + geo.contentInsets.top
+                    let maxY = max(0, geo.contentSize.height - geo.containerSize.height + geo.contentInsets.top + geo.contentInsets.bottom)
+                    return Metrics(scrollY: scrollY, maxScrollY: maxY, topInset: geo.contentInsets.top)
+                } action: { _, m in
+                    if abs(m.topInset - contentTopInset) > 0.5 {
+                        contentTopInset = m.topInset
                     }
-                } else if step < -0.5 {
-                    if direction != -1 { direction = -1; directionAnchorY = lastScrollY }
-                    if isCollapsed, (directionAnchorY - m.scrollY) >= 44 {
+                    applyScrollMetrics(scrollY: m.scrollY, maxScrollY: m.maxScrollY)
+                }
+                .onChange(of: disableCollapse) { _, disabled in
+                    if disabled && isCollapsed {
                         isCollapsed = false
-                        directionAnchorY = m.scrollY
                     }
                 }
-                lastScrollY = m.scrollY
-            }
         } else {
             content
+                .coordinateSpace(name: Self.coordinateSpaceName)
+                .background {
+                    GeometryReader { proxy in
+                        Color.clear
+                            .preference(key: BrowseHeaderSafeAreaTopKey.self, value: proxy.safeAreaInsets.top)
+                            .onAppear {
+                                legacyViewportHeight = proxy.size.height
+                            }
+                            .onChange(of: proxy.size.height) { _, newHeight in
+                                legacyViewportHeight = newHeight
+                            }
+                    }
+                    .allowsHitTesting(false)
+                }
+                .onPreferenceChange(BrowseHeaderSafeAreaTopKey.self) { safeTop in
+                    guard let safeTop else { return }
+                    let totalInset = safeTop + headerExpandedHeight
+                    if abs(totalInset - contentTopInset) > 0.5 {
+                        contentTopInset = totalInset
+                    }
+                    if abs(safeTop - legacySafeAreaTop) > 0.5 {
+                        legacySafeAreaTop = safeTop
+                        legacyBaselineMinY = nil
+                    }
+                }
+                .onChange(of: headerExpandedHeight) { _, newHeight in
+                    legacyBaselineMinY = nil
+                    let totalInset = legacySafeAreaTop + newHeight
+                    if abs(totalInset - contentTopInset) > 0.5 {
+                        contentTopInset = totalInset
+                    }
+                }
+                .onChange(of: disableCollapse) { _, disabled in
+                    if disabled && isCollapsed {
+                        isCollapsed = false
+                    }
+                }
+                .onPreferenceChange(BrowseHeaderScrollOffsetKey.self) { metrics in
+                    guard let metrics else { return }
+                    if legacyBaselineMinY == nil {
+                        legacyBaselineMinY = metrics.minY
+                    }
+                    let baseline = legacyBaselineMinY ?? metrics.minY
+                    let scrollY = baseline - metrics.minY
+                    let maxY = max(0, metrics.contentHeight - max(1, legacyViewportHeight) + headerExpandedHeight)
+                    applyScrollMetrics(scrollY: scrollY, maxScrollY: maxY)
+                }
         }
+    }
+
+    private func applyScrollMetrics(scrollY: CGFloat, maxScrollY: CGFloat) {
+        onScrollYChange?(scrollY)
+
+        let nextFill = min(1.0, max(0.0, Double(scrollY - 6) / 34.0))
+        if abs(nextFill - backdropFill) > 0.015 || nextFill == 0 || nextFill == 1 {
+            backdropFill = nextFill
+        }
+
+        if disableCollapse {
+            if isCollapsed { isCollapsed = false }
+            lastScrollY = scrollY
+            return
+        }
+
+        // Always expand near top and during pull-to-refresh.
+        if scrollY <= 12 {
+            if isCollapsed { isCollapsed = false }
+            direction = 0
+            directionAnchorY = max(0, scrollY)
+            lastScrollY = scrollY
+            return
+        }
+
+        // Ignore bottom rubber-band bounce so hitting page bottom never pops header open.
+        if scrollY >= maxScrollY - 2 && maxScrollY > 80 {
+            lastScrollY = scrollY
+            return
+        }
+
+        let step = scrollY - lastScrollY
+        if step > 0.5 {
+            if direction != 1 {
+                direction = 1
+                directionAnchorY = lastScrollY
+            }
+            if !isCollapsed, scrollY > 44, (scrollY - directionAnchorY) >= 44 {
+                isCollapsed = true
+                directionAnchorY = scrollY
+            }
+        } else if step < -0.5 {
+            if direction != -1 {
+                direction = -1
+                directionAnchorY = lastScrollY
+            }
+            if isCollapsed, (directionAnchorY - scrollY) >= 44 {
+                isCollapsed = false
+                directionAnchorY = scrollY
+            }
+        }
+        lastScrollY = scrollY
     }
 }
 
-/// Shared Netflix-exact collapsing header overlay (`106pt` expanded ↔ `52pt` collapsed below safe area).
-/// Top row scales `1.0 → 0.93` anchored to top-leading/top-trailing; pills tuck `-48pt` upward behind the top row
-/// at `0.85` scale with asymmetric opacity (`0.18s` collapse / `0.24s + 0.06s` expand) on a `.spring(duration: 0.60, bounce: 0.0)` curve.
+/// Shared collapsing browse header overlay (`118pt` expanded portrait ↔ `52pt` collapsed;
+/// `54pt` single-row in phone landscape). Frosted backdrop tints smoothly with the active hero
+/// `ArtTint` on scroll (`#20 Sec 2`) and bleeds edge-to-edge across top + horizontal safe areas.
 struct PolarCollapsingBrowseHeader<Leading: View, Trailing: View, Pills: View>: View {
+    static var expandedHeight: CGFloat { 118 }
+    static var collapsedHeight: CGFloat { 52 }
+    static var compactLandscapeHeight: CGFloat { 54 }
+
     let isCollapsed: Bool
     let backdropFill: Double
+    let tint: ArtTint?
+    let singleRow: Bool
     @ViewBuilder let leading: () -> Leading
     @ViewBuilder let trailing: () -> Trailing
     @ViewBuilder let pills: () -> Pills
@@ -1170,325 +1874,405 @@ struct PolarCollapsingBrowseHeader<Leading: View, Trailing: View, Pills: View>: 
     @Environment(\.motionReduced) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
+    init(
+        isCollapsed: Bool,
+        backdropFill: Double,
+        tint: ArtTint? = nil,
+        singleRow: Bool = false,
+        @ViewBuilder leading: @escaping () -> Leading,
+        @ViewBuilder trailing: @escaping () -> Trailing,
+        @ViewBuilder pills: @escaping () -> Pills
+    ) {
+        self.isCollapsed = isCollapsed
+        self.backdropFill = backdropFill
+        self.tint = tint
+        self.singleRow = singleRow
+        self.leading = leading
+        self.trailing = trailing
+        self.pills = pills
+    }
+
     private var geometryAnimation: Animation {
-        reduceMotion ? .easeInOut(duration: 0.15) : .spring(duration: 0.60, bounce: 0.0)
+        reduceMotion ? PolarMotion.reduced : .spring(duration: 0.60, bounce: 0.0)
     }
 
     private var pillsOpacityAnimation: Animation {
-        if reduceMotion { return .easeInOut(duration: 0.15) }
+        if reduceMotion { return PolarMotion.reduced }
         return isCollapsed
             ? .easeOut(duration: 0.18)
             : .easeOut(duration: 0.24).delay(0.06)
     }
 
+    private var activeBackdropHeight: CGFloat {
+        if singleRow { return Self.compactLandscapeHeight }
+        return isCollapsed ? Self.collapsedHeight : Self.expandedHeight
+    }
+
     var body: some View {
+        let tintFill = tint?.color(for: colorScheme) ?? PolarColors.canvas
+
         ZStack(alignment: .top) {
-            // Frosted neutral OLED backdrop (`zIndex 0`):
-            // The `Color.clear` spacer anchors inside the top safe area (`52pt` collapsed / `106pt` expanded),
-            // while its `.background` ignores the top safe area so the frosted bar spans seamlessly from
-            // `y = 0` (behind Dynamic Island / status bar) down to the exact bottom edge of the header.
+            // Art-tinted frosted backdrop (`zIndex 0`) spanning seamlessly behind status bar, Dynamic Island,
+            // and landscape horizontal safe areas.
             Color.clear
-                .frame(height: isCollapsed ? 52 : 106)
+                .frame(height: activeBackdropHeight)
                 .frame(maxWidth: .infinity)
                 .background {
                     Group {
                         if reduceTransparency {
-                            PolarColors.canvas
+                            tintFill
                         } else {
                             ZStack {
                                 Rectangle().fill(.ultraThinMaterial)
-                                Color.black.opacity(colorScheme == .dark ? 0.74 : 0)
-                                if colorScheme == .light {
-                                    PolarColors.canvas.opacity(0.90)
-                                }
+                                tintFill.opacity(colorScheme == .dark ? 0.78 : 0.84)
                             }
                         }
                     }
+                    .animation(reduceMotion ? PolarMotion.reduced : .easeInOut(duration: 0.9), value: tint)
                     .opacity(backdropFill)
-                    .ignoresSafeArea(edges: .top)
+                    .ignoresSafeArea(edges: [.top, .horizontal])
                 }
                 .animation(geometryAnimation, value: isCollapsed)
+                .animation(geometryAnimation, value: singleRow)
                 .allowsHitTesting(false)
                 .zIndex(0)
 
-            // Filter pills row (`zIndex 1`): tucks cleanly BEHIND the top row as header collapses.
-            pills()
-                .frame(height: 54, alignment: .center)
-                .padding(.top, 52)
-                .offset(y: (isCollapsed && !reduceMotion) ? -48 : 0)
-                .scaleEffect((isCollapsed && !reduceMotion) ? 0.85 : 1.0, anchor: .top)
-                .animation(geometryAnimation, value: isCollapsed)
-                .opacity(isCollapsed ? 0 : 1)
-                .animation(pillsOpacityAnimation, value: isCollapsed)
-                .allowsHitTesting(!isCollapsed)
-                .zIndex(1)
+            if singleRow {
+                // Phone landscape single-row chrome: wordmark + scrollable category pills + monochrome actions.
+                HStack(alignment: .center, spacing: 10) {
+                    leading()
+                        .fixedSize(horizontal: true, vertical: false)
+                    pills()
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    trailing()
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                .padding(.leading, 16)
+                .padding(.trailing, 10)
+                .frame(height: Self.compactLandscapeHeight)
+                .zIndex(2)
+            } else {
+                // Filter pills row (`zIndex 1`): tucks cleanly BEHIND the top row as header collapses,
+                // with generous bottom breathing room (`12pt`) below the category chips.
+                pills()
+                    .frame(height: 54, alignment: .center)
+                    .padding(.top, 52)
+                    .padding(.bottom, 12)
+                    .offset(y: (isCollapsed && !reduceMotion) ? -54 : 0)
+                    .scaleEffect((isCollapsed && !reduceMotion) ? 0.85 : 1.0, anchor: .top)
+                    .animation(geometryAnimation, value: isCollapsed)
+                    .opacity(isCollapsed ? 0 : 1)
+                    .animation(pillsOpacityAnimation, value: isCollapsed)
+                    .allowsHitTesting(!isCollapsed)
+                    .zIndex(1)
 
-            // Top chrome row (`zIndex 2`): wordmark/title + monochrome action icons scale 1.0 → 0.93.
-            HStack(alignment: .center, spacing: 8) {
-                leading()
-                    .scaleEffect((isCollapsed && !reduceMotion) ? 0.93 : 1.0, anchor: .topLeading)
-                Spacer(minLength: 8)
-                trailing()
-                    .scaleEffect((isCollapsed && !reduceMotion) ? 0.93 : 1.0, anchor: .topTrailing)
+                // Top chrome row (`zIndex 2`): wordmark/title + monochrome action glyphs scale 1.0 → 0.93.
+                HStack(alignment: .center, spacing: 8) {
+                    leading()
+                        .scaleEffect((isCollapsed && !reduceMotion) ? 0.93 : 1.0, anchor: .topLeading)
+                    Spacer(minLength: 8)
+                    trailing()
+                        .scaleEffect((isCollapsed && !reduceMotion) ? 0.93 : 1.0, anchor: .topTrailing)
+                }
+                .padding(.leading, 16)
+                .padding(.trailing, 10)
+                .frame(height: 52)
+                .animation(geometryAnimation, value: isCollapsed)
+                .zIndex(2)
             }
-            .padding(.leading, 16)
-            .padding(.trailing, 10)
-            .frame(height: 52)
-            .animation(geometryAnimation, value: isCollapsed)
-            .zIndex(2)
         }
     }
 }
 
-/// Monochrome `44×44` browse header icon button matching Netflix's `21pt` regular glyph proportions.
+/// Monochrome `44×44` bare browse header icon button with optional unread/activity dot badge.
 struct BrowseHeaderIconButton: View {
     let icon: String
     let label: String
     var badge: Bool = false
+    var inToolbar: Bool = false
     let action: () -> Void
 
     @Environment(\.polarAccent) private var accent
+    @Environment(\.layoutDirection) private var layoutDirection
 
     var body: some View {
+        let dotOffsetX: CGFloat = (layoutDirection == .rightToLeft ? 1 : -1) * (inToolbar ? 3 : 9)
         Button(action: action) {
             ZStack(alignment: .topTrailing) {
                 Image(systemName: icon)
-                    .font(.polar(21, weight: .regular))
+                    .font(.polar(inToolbar ? 18 : 21, weight: .regular, relativeTo: .title3))
                     .foregroundStyle(PolarColors.ink)
-                    .frame(width: 44, height: 44)
+                    .frame(width: inToolbar ? 32 : 44, height: inToolbar ? 32 : 44)
                     .contentShape(Rectangle())
                 if badge {
                     Circle()
                         .fill(accent)
                         .frame(width: 7, height: 7)
-                        .offset(x: -9, y: 10)
+                        .offset(x: dotOffsetX, y: inToolbar ? 4 : 10)
+                        .accessibilityHidden(true)
                 }
             }
         }
-        .buttonStyle(PolarPressStyle())
+        .buttonStyle(PolarIconPressStyle())
         .accessibilityLabel(label)
     }
 }
 
-/// The Polarity wordmark bundled with the app (tightly trimmed 3× Retina PNG adapted to light/dark appearance).
-struct PolarWordmark: View {
-    private static let image: UIImage? = Bundle.main.path(forResource: "polarity-white", ofType: "png").flatMap(UIImage.init(contentsOfFile:))
+/// Trailing browse-header profile avatar (`ProfileAvatarView`, `28×28`, `r6` continuous corners
+/// inside a bare `44×44` HIG hit target) opening Profiles & Settings (replacing the generic gear icon per `#28 #2`, `#94 P1 #4`).
+struct BrowseHeaderProfileButton: View {
+    @Bindable var model: AppModel
+    var inToolbar: Bool = false
+
+    @Environment(\.layoutDirection) private var layoutDirection
+
+    private var accessibilityText: String {
+        if let profile = model.activeProfile, !profile.name.isEmpty {
+            return PolarL10n.format(
+                "apple_browse.a11yProfileAndSettingsNamed",
+                defaultValue: "%1$@, Profile and Settings",
+                profile.name
+            )
+        }
+        return PolarL10n.string("apple_browse.a11yProfileAndSettings", defaultValue: "Profile and Settings")
+    }
 
     var body: some View {
-        if let image = Self.image {
-            Image(uiImage: image)
-                .renderingMode(.template)
-                .resizable()
-                .aspectRatio(contentMode: .fit)
-                .foregroundStyle(PolarColors.ink)
-        } else {
-            Text("Polarity")
-                .font(.polar(26, weight: .heavy))
-                .foregroundStyle(PolarColors.ink)
+        Button {
+            PolarHaptics.selection()
+            model.showingProfileSwitcher = true
+        } label: {
+            avatarHitTarget
+        }
+        .buttonStyle(PolarIconPressStyle())
+        .accessibilityLabel(accessibilityText)
+        .accessibilityIdentifier("nav.settings")
+    }
+
+    private var avatarHitTarget: some View {
+        let active = model.activeProfile
+        let dotOffsetX: CGFloat = (layoutDirection == .rightToLeft ? 1 : -1) * (inToolbar ? 1 : 6)
+        return ZStack(alignment: .topTrailing) {
+            ProfileAvatarView(
+                avatarID: active?.avatar,
+                name: active?.name ?? L10n.Account.guestMode,
+                size: 28,
+                showBorder: false,
+                cornerRadius: 6
+            )
+            .frame(width: inToolbar ? 32 : 44, height: inToolbar ? 32 : 44)
+            .contentShape(Rectangle())
+
+            if model.accountStatus.hasUnopenedSecrets {
+                Circle()
+                    .fill(PolarColors.warning)
+                    .frame(width: 7, height: 7)
+                    .offset(x: dotOffsetX, y: inToolbar ? 1 : 6)
+                    .accessibilityHidden(true)
+            }
         }
     }
 }
 
-/// Browse chips in Liquid Glass (iOS 26+) or deep-veiled frosted pill on earlier iOS (`11pt` radius, `44pt` height).
+/// Backward-compatible alias delegating directly to `PolarKit.PolarGlassChip`.
 struct GlassChip<Label: View>: View {
     let active: Bool
     var square: Bool = false
     var glass: (String, Namespace.ID)? = nil
     let action: () -> Void
     @ViewBuilder let label: () -> Label
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: PolarRadii.chip, style: .continuous)
-        let content = HStack(spacing: 5) { label() }
-            .font(.polar(15, weight: .semibold))
-            .foregroundStyle(PolarColors.ink)
-            .padding(.horizontal, square ? 0 : 15)
-            .frame(minWidth: square ? 44 : nil, minHeight: 44)
-            .contentShape(shape)
-
-        if #available(iOS 26.0, *), !reduceTransparency {
-            Button(action: action) { content }
-                .buttonStyle(.plain)
-                .glassEffect(active ? .regular.tint(PolarColors.ink.opacity(0.22)).interactive() : .regular.interactive(), in: shape)
-                .modifier(GlassIdentity(glass: glass))
-                .accessibilityAddTraits(active ? .isSelected : [])
-        } else {
-            Button(action: action) {
-                content.background {
-                    shape.fill(.ultraThinMaterial)
-                        .overlay(shape.fill(colorScheme == .dark ? Color.black.opacity(0.45) : Color.clear))
-                        .overlay(shape.fill(PolarColors.ink.opacity(active ? 0.22 : 0.08)))
-                        .overlay(shape.strokeBorder(PolarColors.ink.opacity(active ? 0.42 : 0.22), lineWidth: 0.75))
-                }
-            }
-            .buttonStyle(PosterPressStyle())
-            .accessibilityAddTraits(active ? .isSelected : [])
-        }
+        PolarGlassChip(active: active, square: square, glassID: glass, action: action, label: label)
     }
 }
 
+/// Backward-compatible alias delegating directly to `PolarKit.PolarGlassChipGroup`.
 struct GlassChipGroup<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        if #available(iOS 26.0, *) {
-            GlassEffectContainer(spacing: 8) {
-                HStack(spacing: 8) { content() }
-            }
-        } else {
-            HStack(spacing: 8) { content() }
-        }
+        PolarGlassChipGroup(content: content)
     }
 }
 
-private struct GlassIdentity: ViewModifier {
-    let glass: (String, Namespace.ID)?
+// MARK: - Full-Screen Categories Glass Overlay (Light & Dark Mode Adaptive + Tap-to-Dismiss + Esc)
 
-    func body(content: Content) -> some View {
-        if #available(iOS 26.0, *), let glass {
-            content.glassEffectID(glass.0, in: glass.1)
-        } else {
-            content
-        }
-    }
-}
-
-private struct HeroGlassButton<Label: View>: View {
-    let prominent: Bool
-    let action: () -> Void
-    @ViewBuilder let label: () -> Label
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-
-    var body: some View {
-        let content = HStack(spacing: 7) { label() }
-            .foregroundStyle(prominent ? Color.black : Color.white)
-            .frame(maxWidth: .infinity)
-            .frame(height: 40)
-            .contentShape(Capsule())
-
-        if #available(iOS 26.0, *), !reduceTransparency {
-            Button(action: action) { content }
-                .buttonStyle(.plain)
-                .glassEffect(prominent ? .regular.tint(.white).interactive() : .regular.interactive(), in: Capsule())
-        } else {
-            Button(action: action) {
-                content.background {
-                    if prominent {
-                        Capsule().fill(Color.white)
-                    } else {
-                        Capsule().fill(.ultraThinMaterial)
-                            .overlay(Capsule().fill(Color.black.opacity(0.42)))
-                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.22), lineWidth: 0.75))
-                    }
-                }
-            }
-            .buttonStyle(PosterPressStyle())
-        }
-    }
-}
-
-/// Full-screen deep OLED dark blurred-glass Categories chooser matching `ListOverlay.tsx` and Netflix iOS.
 struct CategoriesGlassOverlay: View {
     let title: String
     let genres: [String]
     let selected: String?
     let onPick: (String?) -> Void
     let onClose: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var pickCount = 0
 
-    var body: some View {
-        ScrollView(showsIndicators: false) {
-            VStack(spacing: 4) {
-                Text(title.uppercased())
-                    .font(.polar(.caption, weight: .bold))
-                    .tracking(1.4)
-                    .foregroundStyle(.white.opacity(0.48))
-                    .padding(.bottom, 10)
+    private var isCompactHeight: Bool {
+        verticalSizeClass == .compact
+    }
 
-                categoryButton("All Categories", isSelected: selected == nil) {
-                    pickCount += 1
-                    onPick(nil)
-                }
-                ForEach(genres, id: \.self) { genre in
-                    categoryButton(genre, isSelected: selected == genre) {
-                        pickCount += 1
-                        onPick(genre)
+    var body: some View {
+        GeometryReader { proxy in
+            ZStack {
+                backdropView
+                    .ignoresSafeArea()
+                    .onTapGesture(perform: onClose)
+
+                ScrollView(showsIndicators: false) {
+                    if isCompactHeight {
+                        VStack(spacing: 12) {
+                            HStack {
+                                Text(title)
+                                    .polarText(.micro)
+                                    .foregroundStyle(PolarColors.inkTertiary)
+                                Spacer()
+                                Button(action: onClose) {
+                                    Image(systemName: "xmark")
+                                        .font(.polar(15, weight: .semibold, relativeTo: .callout))
+                                        .foregroundStyle(PolarColors.pillInk)
+                                        .frame(width: 36, height: 36)
+                                        .background(PolarColors.pillLight, in: Circle())
+                                }
+                                .buttonStyle(PolarPressStyle())
+                                .accessibilityLabel(PolarL10n.string("apple_browse.closeCategories", defaultValue: "Close Categories"))
+                            }
+                            .padding(.horizontal, 20)
+
+                            LazyVGrid(
+                                columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)],
+                                spacing: 4
+                            ) {
+                                categoryButton(
+                                    PolarL10n.string("apple_browse.allCategories", defaultValue: "All Categories"),
+                                    isSelected: selected == nil
+                                ) {
+                                    pickCount += 1
+                                    onPick(nil)
+                                }
+                                ForEach(genres, id: \.self) { genre in
+                                    categoryButton(PolarCatalogL10n.genreLabel(genre), isSelected: selected == genre) {
+                                        pickCount += 1
+                                        onPick(genre)
+                                    }
+                                }
+                            }
+                            .padding(.horizontal, 20)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: max(0, proxy.size.height - 32), alignment: .top)
+                        .padding(.top, 14)
+                        .padding(.bottom, 20)
+                        .contentShape(Rectangle())
+                        .onTapGesture(perform: onClose)
+                    } else {
+                        VStack(spacing: 4) {
+                            Text(title)
+                                .polarText(.micro)
+                                .foregroundStyle(PolarColors.inkTertiary)
+                                .padding(.bottom, 10)
+
+                            categoryButton(
+                                PolarL10n.string("apple_browse.allCategories", defaultValue: "All Categories"),
+                                isSelected: selected == nil
+                            ) {
+                                pickCount += 1
+                                onPick(nil)
+                            }
+                            ForEach(genres, id: \.self) { genre in
+                                categoryButton(PolarCatalogL10n.genreLabel(genre), isSelected: selected == genre) {
+                                    pickCount += 1
+                                    onPick(genre)
+                                }
+                            }
+                        }
+                        .frame(maxWidth: .infinity, minHeight: max(0, proxy.size.height - 110), alignment: .top)
+                        .padding(.top, 56)
+                        .padding(.bottom, 24)
+                        .contentShape(Rectangle())
+                        .onTapGesture(perform: onClose)
                     }
                 }
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.top, 56)
-            .padding(.bottom, 24)
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            VStack(spacing: 0) {
-                Button(action: onClose) {
-                    Image(systemName: "xmark")
-                        .font(.polar(22, weight: .semibold))
-                        .foregroundStyle(.black)
-                        .frame(width: 58, height: 58)
-                        .background(Color.white, in: Circle())
-                        .shadow(color: .black.opacity(0.35), radius: 14, y: 6)
+
+                // Hardware keyboard Escape closes the categories overlay on iPadOS.
+                Button("") {
+                    onClose()
                 }
-                .buttonStyle(PosterPressStyle())
-                .padding(.top, 20)
-                .padding(.bottom, 16)
-                .accessibilityLabel("Close Categories")
+                .keyboardShortcut(.escape, modifiers: [])
+                .frame(width: 0, height: 0)
+                .opacity(0.001)
+                .accessibilityHidden(true)
             }
-            .frame(maxWidth: .infinity)
-            .background(
-                LinearGradient(
-                    stops: [
-                        .init(color: .clear, location: 0),
-                        .init(color: Color.black.opacity(0.78), location: 0.35),
-                        .init(color: Color.black.opacity(0.96), location: 1),
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .ignoresSafeArea(edges: .bottom)
-            )
-        }
-        .background {
-            Group {
-                if reduceTransparency {
-                    Color.black
-                } else {
-                    Rectangle()
-                        .fill(.ultraThinMaterial)
-                        .overlay(Color.black.opacity(0.86))
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if !isCompactHeight {
+                    VStack(spacing: 0) {
+                        Button(action: onClose) {
+                            Image(systemName: "xmark")
+                                .font(.polar(22, weight: .semibold, relativeTo: .title3))
+                                .foregroundStyle(PolarColors.pillInk)
+                                .frame(width: 58, height: 58)
+                                .background(PolarColors.pillLight, in: Circle())
+                                .shadow(color: .black.opacity(colorScheme == .dark ? 0.35 : 0.16), radius: 14, y: 6)
+                        }
+                        .buttonStyle(PolarPressStyle())
+                        .padding(.top, 20)
+                        .padding(.bottom, 16)
+                        .accessibilityLabel(PolarL10n.string("apple_browse.closeCategories", defaultValue: "Close Categories"))
+                    }
+                    .frame(maxWidth: .infinity)
+                    .background(
+                        LinearGradient(
+                            stops: [
+                                .init(color: PolarColors.sheet.opacity(0), location: 0),
+                                .init(color: PolarColors.sheet.opacity(0.78), location: 0.35),
+                                .init(color: PolarColors.sheet.opacity(0.96), location: 1),
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                        .ignoresSafeArea(edges: [.bottom, .horizontal])
+                    )
                 }
             }
-            .ignoresSafeArea()
-            .onTapGesture(perform: onClose)
         }
         .accessibilityAddTraits(.isModal)
         .sensoryFeedback(.selection, trigger: pickCount)
+    }
+
+    @ViewBuilder
+    private var backdropView: some View {
+        if reduceTransparency {
+            PolarColors.sheet
+        } else {
+            Rectangle()
+                .fill(.ultraThinMaterial)
+                .overlay(PolarColors.sheet.opacity(colorScheme == .dark ? 0.82 : 0.86))
+        }
     }
 
     private func categoryButton(_ label: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 8) {
                 Text(label)
-                    .font(.polar(isSelected ? 24 : 19, weight: isSelected ? .bold : .medium))
-                    .foregroundStyle(isSelected ? .white : .white.opacity(0.60))
+                    .font(.polar(isSelected ? 24 : 19, weight: isSelected ? .bold : .medium, relativeTo: .title3))
+                    .foregroundStyle(isSelected ? PolarColors.ink : PolarColors.inkSecondary)
                 if isSelected {
                     Image(systemName: "checkmark")
-                        .font(.polar(16, weight: .bold))
-                        .foregroundStyle(.white)
+                        .font(.polar(16, weight: .bold, relativeTo: .headline))
+                        .foregroundStyle(PolarColors.ink)
                 }
             }
             .padding(.vertical, 11)
             .padding(.horizontal, 24)
             .frame(minHeight: 44)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PolarPressStyle())
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
+
+// MARK: - Home Shelf Row
 
 struct HomeShelfRow: View {
     let shelf: Shelf
@@ -1497,11 +2281,39 @@ struct HomeShelfRow: View {
     var showSeeAll: Bool = true
     var excludeIds: Set<String> = []
     var onQuickPlay: ((Card) -> Void)? = nil
+
     @Environment(\.polarCardStyle) private var cardStyle
     @Environment(\.motionReduced) private var reduceMotion
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.polarL10n) private var polarL10n
 
     @State private var cards: [Card] = []
     @State private var loaded = false
+
+    private var isRegular: Bool {
+        horizontalSizeClass == .regular && verticalSizeClass != .compact
+    }
+
+    private var gutter: CGFloat {
+        isRegular ? 26 : 12
+    }
+
+    private var itemGap: CGFloat {
+        isRegular ? 16 : 8
+    }
+
+    /// Honors user's Small/Standard/Large card size on compact (`94/110/132`) and scales around `164pt` on iPad `.regular`.
+    private var effectivePosterWidth: CGFloat {
+        guard isRegular else { return cardStyle.posterWidth }
+        if cardStyle.posterWidth <= 96 { return 144 }
+        if cardStyle.posterWidth >= 130 { return 188 }
+        return 164
+    }
+
+    private var effectiveLandscapeWidth: CGFloat {
+        isRegular ? 300 : 236
+    }
 
     private var displayedCards: [Card] {
         guard !excludeIds.isEmpty else { return cards }
@@ -1510,46 +2322,23 @@ struct HomeShelfRow: View {
     }
 
     var body: some View {
+        let posterWidth = effectivePosterWidth
+        let landscapeWidth = effectiveLandscapeWidth
+
         Group {
             if !loaded || !displayedCards.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        Text(shelf.title)
-                            .font(.polar(19, weight: .bold))
-                            .foregroundStyle(PolarColors.ink)
-                            .lineLimit(1)
-                        Spacer()
-                        if showSeeAll, shelf.kind == .catalog {
-                            NavigationLink(
-                                value: CatalogDestination(
-                                    title: shelf.title,
-                                    contentType: shelf.contentType,
-                                    catalogId: shelf.catalogId,
-                                    genre: shelf.genre
-                                )
-                            ) {
-                                HStack(spacing: 3) {
-                                    Text("See All")
-                                    Image(systemName: "chevron.right")
-                                        .font(.polar(.caption, weight: .semibold))
-                                }
-                                .font(.polar(.subheadline, weight: .medium))
-                                .foregroundStyle(PolarColors.inkSecondary)
-                                .frame(minHeight: 36)
-                            }
-                            .accessibilityLabel("See all \(shelf.title)")
-                        }
-                    }
-                    .padding(.horizontal, 12)
+                    shelfHeader
+                        .padding(.horizontal, gutter)
 
                     ScrollView(.horizontal, showsIndicators: false) {
-                        LazyHStack(alignment: .top, spacing: 8) {
+                        LazyHStack(alignment: .top, spacing: itemGap) {
                             if !loaded {
                                 ForEach(0..<5, id: \.self) { _ in
                                     PolarSkeleton(cornerRadius: shelf.shape == .landscape ? PolarRadii.card : PolarRadii.poster)
                                         .frame(
-                                            width: shelf.shape == .landscape ? 228 : cardStyle.posterWidth,
-                                            height: shelf.shape == .landscape ? 128 : (cardStyle.posterWidth * 1.5).rounded()
+                                            width: shelf.shape == .landscape ? landscapeWidth : posterWidth,
+                                            height: shelf.shape == .landscape ? (landscapeWidth * 9.0 / 16.0).rounded() : (posterWidth * 1.5).rounded()
                                         )
                                 }
                             } else {
@@ -1567,16 +2356,15 @@ struct HomeShelfRow: View {
                                                 logoURL: card.logo,
                                                 rating: card.rating
                                             )
-                                            .frame(width: 236)
+                                            .frame(width: landscapeWidth)
                                         } else {
                                             PosterCard(
                                                 card: card,
                                                 isSaved: model.isSaved(card.id)
                                             )
-                                            .frame(width: cardStyle.posterWidth)
+                                            .frame(width: posterWidth)
                                         }
                                     }
-                                    .accessibilityLabel(cardAccessibilityLabel(card))
                                     .contextMenu {
                                         CardContextMenu(
                                             card: card,
@@ -1587,8 +2375,9 @@ struct HomeShelfRow: View {
                                 }
                             }
                         }
-                        .padding(.horizontal, 12)
+                        .padding(.horizontal, gutter)
                     }
+                    .id(polarL10n.layoutDirection)
                 }
             }
         }
@@ -1623,104 +2412,206 @@ struct HomeShelfRow: View {
                 cards = []
             }
             guard !Task.isCancelled else { return }
-            withAnimation(reduceMotion ? nil : .smooth(duration: 0.3)) { loaded = true }
+            withAnimation(reduceMotion ? PolarMotion.reduced : PolarMotion.gentle) { loaded = true }
         }
     }
 
-    private func cardAccessibilityLabel(_ card: Card) -> String {
-        var parts = [card.name]
-        if let year = card.releaseInfo, !year.isEmpty { parts.append(year) }
-        if let rating = card.rating, !rating.isEmpty { parts.append("Rating \(rating)") }
-        return parts.joined(separator: ", ")
+    /// 20pt Bold section heading; when navigable (`showSeeAll && .catalog`), the title itself is a 44pt button
+    /// with an inline chevron at `ink 0.50` (matching `PolarSectionHeader` and dropping separate `"See All"` text).
+    @ViewBuilder
+    private var shelfHeader: some View {
+        let shelfTitle = PolarCatalogL10n.shelfTitle(shelf)
+        if showSeeAll, shelf.kind == .catalog {
+            HStack(alignment: .firstTextBaseline, spacing: PolarSpacing.xs) {
+                NavigationLink(
+                    value: CatalogDestination(
+                        title: shelf.title,
+                        contentType: shelf.contentType,
+                        catalogId: shelf.catalogId,
+                        genre: shelf.genre
+                    )
+                ) {
+                    HStack(alignment: .firstTextBaseline, spacing: 7) {
+                        Text(shelfTitle)
+                            .polarText(.section)
+                            .foregroundStyle(PolarColors.ink)
+                            .lineLimit(1)
+                        Image(systemName: "chevron.forward")
+                            .font(.polar(14, weight: .bold, relativeTo: .subheadline))
+                            .foregroundStyle(PolarColors.ink.opacity(0.50))
+                            .accessibilityHidden(true)
+                    }
+                    .frame(minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PolarPressStyle(scale: 0.98, pressedOpacity: 0.78))
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityLabel(shelfTitle)
+                .accessibilityHint(
+                    PolarL10n.format("apple_browse.a11yShowsAll", defaultValue: "Shows all %1$@", shelfTitle)
+                )
+
+                Spacer(minLength: PolarSpacing.xs)
+            }
+        } else {
+            PolarSectionHeader(shelfTitle)
+        }
     }
 }
 
+// MARK: - Shared Card Context Menu
+
 /// Shared native context menu for poster, landscape, hero, and Continue Watching cards.
+/// Exact order: `Play/Resume · My List · Watched · Add to Playlist… · Go to Show · Share (text-only) · divider · Remove from CW (destructive)`.
 struct CardContextMenu: View {
     let card: Card
     @Bindable var model: AppModel
     var resume: Resume? = nil
     var onQuickPlay: (() -> Void)? = nil
+    var anime: AnimeCard? = nil
+    var showRemoveFromCW: Bool? = nil
+    var showWatchedAction: Bool = true
+    var onAddToPlaylist: (() -> Void)? = nil
 
     @Environment(\.titleDrawer) private var drawer
-    @Environment(\.openURL) private var openURL
+    @Environment(\.polarToast) private var polarToast
+
+    private var isWatched: Bool {
+        if let resume {
+            return resume.duration > 0 && resume.progressFraction >= PolarWatched.threshold
+        }
+        if card.kind == "movie" {
+            return model.watchHistory.contains { entry in
+                entry.metaId == card.id
+                    && entry.duration > 0
+                    && entry.progressFraction >= PolarWatched.threshold
+            }
+        }
+        return false
+    }
+
+    private var shouldShowRemoveFromCW: Bool {
+        if let showRemoveFromCW { return showRemoveFromCW }
+        guard let resume else { return false }
+        return !isWatched && resume.position > 0
+    }
+
+    private var shareText: String {
+        if let year = card.releaseInfo?.trimmingCharacters(in: .whitespacesAndNewlines), !year.isEmpty {
+            return "\(card.name) (\(year))"
+        }
+        return card.name
+    }
 
     var body: some View {
         let saved = model.isSaved(card.id)
+        let resumable = resume != nil || model.continueWatching.contains { $0.metaId == card.id }
 
+        // 1. Play / Resume
         if let onQuickPlay {
             Button {
                 onQuickPlay()
             } label: {
-                Label(resume != nil ? "Resume" : "Play", systemImage: "play.fill")
+                Label(resumable ? L10n.Detail.resume : L10n.Detail.play, systemImage: "play.fill")
             }
         }
 
-        if let drawer {
-            Button {
-                drawer.open(card: card)
-            } label: {
-                Label(card.kind == "series" ? "Go to Show" : "Go to Movie", systemImage: "info.circle")
-            }
-        }
-
-        Divider()
-
-        if let resume {
-            Button {
-                model.markWatched(resume: resume)
-            } label: {
-                Label("Mark as Watched", systemImage: "checkmark.circle")
-            }
-
-            Button(role: .destructive) {
-                model.removeFromContinueWatching(metaId: resume.metaId)
-            } label: {
-                Label("Remove from Continue Watching", systemImage: "xmark.circle")
-            }
-
-            Divider()
-        } else if card.kind == "movie" {
-            let watched = model.watchHistory.contains { $0.metaId == card.id }
-            Button {
-                if watched {
-                    model.markUnwatched(videoId: card.id)
-                } else {
-                    let entry = Resume(
-                        metaId: card.id,
-                        videoId: card.id,
-                        kind: card.kind,
-                        name: card.name,
-                        poster: card.poster,
-                        background: card.background,
-                        season: nil,
-                        episode: nil,
-                        episodeTitle: nil,
-                        position: 1,
-                        duration: 1,
-                        streamJson: "",
-                        updatedAt: UInt64(Date().timeIntervalSince1970 * 1000)
-                    )
-                    model.markWatched(resume: entry)
-                }
-            } label: {
-                Label(
-                    watched ? "Mark as Unwatched" : "Mark as Watched",
-                    systemImage: watched ? "arrow.uturn.backward.circle" : "checkmark.circle"
-                )
-            }
-        }
-
+        // 2. My List
         Button(role: saved ? .destructive : nil) {
             model.toggleLibrary(card: card)
         } label: {
             Label(
-                saved ? "Remove from Watchlist" : "Add to Watchlist",
-                systemImage: saved ? "bookmark.slash" : "bookmark"
+                saved
+                    ? PolarL10n.string("apple_browse.removeFromMyList", defaultValue: "Remove from My List")
+                    : PolarL10n.string("apple_browse.addToMyList", defaultValue: "Add to My List"),
+                systemImage: saved ? "minus.circle" : "plus.circle"
             )
         }
 
-        if !model.playlists.isEmpty {
+        // 3. Watched / Unwatched (strictly checked against PolarWatched.threshold; Undo toast on CW & movie toggles)
+        if showWatchedAction {
+            if let resume {
+                if isWatched {
+                    Button {
+                        let snapshot = [resume]
+                        model.markUnwatched(videoId: resume.videoId)
+                        polarToast?.showUndo(
+                            PolarL10n.string("apple_browse.markedAsUnwatched", defaultValue: "Marked as Unwatched")
+                        ) {
+                            model.restoreResumes(snapshot)
+                        }
+                    } label: {
+                        Label(L10n.Detail.markUnwatched, systemImage: "arrow.uturn.backward.circle")
+                    }
+                } else {
+                    Button {
+                        let snapshot = [resume]
+                        model.markWatched(resume: resume)
+                        polarToast?.showUndo(
+                            PolarL10n.string("apple_browse.markedAsWatched", defaultValue: "Marked as Watched")
+                        ) {
+                            model.restoreResumes(snapshot)
+                        }
+                    } label: {
+                        Label(L10n.Detail.markWatched, systemImage: "checkmark.circle")
+                    }
+                }
+            } else if card.kind == "movie" {
+                let watched = isWatched
+                Button {
+                    if watched {
+                        let prior = model.watchHistory.first { entry in
+                            entry.metaId == card.id && entry.duration > 0 && entry.progressFraction >= PolarWatched.threshold
+                        }
+                        model.markUnwatched(videoId: prior?.videoId ?? card.id)
+                        if let prior {
+                            polarToast?.showUndo(
+                                PolarL10n.string("apple_browse.markedAsUnwatched", defaultValue: "Marked as Unwatched")
+                            ) {
+                                model.restoreResumes([prior])
+                            }
+                        }
+                    } else {
+                        let priorInProgress = model.continueWatching.first { $0.metaId == card.id }
+                        let entry = Resume(
+                            metaId: card.id,
+                            videoId: priorInProgress?.videoId ?? card.id,
+                            kind: card.kind,
+                            name: card.name,
+                            poster: card.poster,
+                            background: card.background,
+                            season: nil,
+                            episode: nil,
+                            episodeTitle: nil,
+                            position: max(priorInProgress?.duration ?? 0, 1),
+                            duration: max(priorInProgress?.duration ?? 0, 1),
+                            streamJson: priorInProgress?.streamJson ?? "",
+                            updatedAt: UInt64(Date().timeIntervalSince1970 * 1000)
+                        )
+                        model.markWatched(resume: entry)
+                        if let priorInProgress {
+                            polarToast?.showUndo(
+                                PolarL10n.string("apple_browse.markedAsWatched", defaultValue: "Marked as Watched")
+                            ) {
+                                model.restoreResumes([priorInProgress])
+                            }
+                        }
+                    }
+                } label: {
+                    Label(
+                        watched ? L10n.Detail.markUnwatched : L10n.Detail.markWatched,
+                        systemImage: watched ? "arrow.uturn.backward.circle" : "checkmark.circle"
+                    )
+                }
+            }
+        }
+
+        // 4. Add to Playlist… (deduplicated: external sheet callback OR inline playlist checklist submenu)
+        if let onAddToPlaylist {
+            Button(action: onAddToPlaylist) {
+                Label(PolarL10n.string("apple_browse.addToPlaylist", defaultValue: "Add to Playlist…"), systemImage: "text.badge.plus")
+            }
+        } else if !model.playlists.isEmpty {
             Menu {
                 ForEach(model.playlists, id: \.id) { playlist in
                     let included = playlist.items.contains { $0.id == card.id }
@@ -1735,28 +2626,51 @@ struct CardContextMenu: View {
                     }
                 }
             } label: {
-                Label("Playlists", systemImage: "text.badge.plus")
+                Label(PolarL10n.string("apple_browse.addToPlaylist", defaultValue: "Add to Playlist…"), systemImage: "text.badge.plus")
             }
         }
 
-        if card.id.hasPrefix("tt") {
-            Divider()
-            if let imdbURL = URL(string: "https://www.imdb.com/title/\(card.id)/") {
-                ShareLink(item: imdbURL, subject: Text(card.name)) {
-                    Label("Share", systemImage: "square.and.arrow.up")
-                }
-                Button {
-                    openURL(imdbURL)
-                } label: {
-                    Label("Open on IMDb", systemImage: "arrow.up.right.square")
-                }
+        // 5. Go to Show / Go to Movie
+        if let drawer {
+            Button {
+                drawer.open(
+                    card: card,
+                    anime: anime,
+                    initialSeason: resume?.season.map(Int.init),
+                    initialEpisode: resume?.episode.map(Int.init),
+                    initialVideoId: resume?.videoId
+                )
+            } label: {
+                Label(
+                    card.kind == "series"
+                        ? PolarL10n.string("apple_browse.goToShow", defaultValue: "Go to Show")
+                        : PolarL10n.string("apple_browse.goToMovie", defaultValue: "Go to Movie"),
+                    systemImage: "info.circle"
+                )
             }
-            if card.kind == "movie", let lbURL = URL(string: "https://letterboxd.com/imdb/\(card.id)/") {
-                Button {
-                    openURL(lbURL)
-                } label: {
-                    Label("Open on Letterboxd", systemImage: "arrow.up.right.square")
+        }
+
+        // 6. Share (text-only title & year — never URLs or source links)
+        ShareLink(item: shareText) {
+            Label(PolarL10n.string("apple_browse.share", defaultValue: "Share"), systemImage: "square.and.arrow.up")
+        }
+
+        // 7. Divider + Remove from Continue Watching (destructive, single videoId + Undo toast)
+        if let resume, shouldShowRemoveFromCW {
+            Divider()
+            Button(role: .destructive) {
+                let snapshot = model.removeFromContinueWatching(videoId: resume.videoId, metaId: resume.metaId)
+                let restore = snapshot.isEmpty ? [resume] : snapshot
+                polarToast?.showUndo(
+                    PolarL10n.string("apple_browse.removedFromContinueWatching", defaultValue: "Removed from Continue Watching")
+                ) {
+                    model.restoreResumes(restore)
                 }
+            } label: {
+                Label(
+                    PolarL10n.string("apple_browse.removeFromContinueWatching", defaultValue: "Remove from Continue Watching"),
+                    systemImage: "xmark.circle"
+                )
             }
         }
     }

@@ -355,7 +355,7 @@ export function streams(): StreamsResult {
 export const settings: Settings = {
   tmdbKey: null, tmdbEnabled: true, tmdbAnimeCatalogs: true,
   tmdbModules: { trailers: true, artwork: true, basicInfo: true, details: true, credits: true, productions: true, networks: true, episodes: true, moreLikeThis: true, collections: true },
-  language: "en-US", autoplayNext: true, seekrKey: null, seekPreviews: true, autoSkip: false,
+  language: "en-US", displayLanguage: "", autoplayNext: true, seekrKey: null, seekPreviews: true, autoSkip: false,
   audioLanguage: "", subtitleLanguage: "", animeAudioLanguage: "same", animeSubtitleLanguage: "same",
   seekStep: 10, autoPickSource: true, showCardTitles: false, showCardDetails: false, showCardRatings: false,
   ratingColors: false, episodeLayout: "row", uiFont: "polarity",

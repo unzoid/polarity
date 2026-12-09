@@ -5,8 +5,9 @@ import { TitleHeading } from "../components/title/TitleHeading";
 import { Download as DownloadIcon, Info, Pause, Play, Trash, Watched } from "../components/icons";
 import { EmptyState } from "../components/ui/EmptyState";
 import { useBesideAnchor } from "../components/shared/cardMenu";
-import { OverallProgressBar, activeHeading, downloadPreview, downloadStateLine, groupFacts, plural, seasonName, useDownloadsModel } from "../components/shared/downloads";
+import { OverallProgressBar, activeHeading, downloadFilterLabel, downloadPreview, downloadSortLabel, downloadStateLine, groupFacts, seasonName, useDownloadsModel } from "../components/shared/downloads";
 import { episodeCode, formatBytes } from "../lib/format";
+import { useT } from "../lib/i18n";
 import { DOWNLOAD_SORTS, bytesOnDisk, downloadFraction, pauseDownload, removeDownloads, resumeDownload, watchedIds, type Download, type DownloadFilter, type DownloadTitle } from "../lib/library";
 import { useNavigation } from "../lib/router";
 import { detailBackdropUrl } from "../lib/ui";
@@ -16,7 +17,7 @@ import { playSound } from "./sounds";
 import { focusWhenReady } from "./spatial";
 import { TvBackdrop } from "./TvStage";
 
-const TV_FILTERS: { value: DownloadFilter; label: string }[] = [{ value: "all", label: "All" }, { value: "movie", label: "Movies" }, { value: "series", label: "Shows" }];
+const TV_FILTER_VALUES: readonly DownloadFilter[] = ["all", "movie", "series"];
 interface Told { art?: string; kicker: string; title: string; text?: string }
 interface MenuAction { label: string; icon: ReactNode; onPick: () => void; confirm?: string }
 interface MenuTarget { title: string; sub?: string; anchor: HTMLElement; actions: MenuAction[] }
@@ -56,6 +57,7 @@ function createToldStore(): ToldStore {
 const BACKDROP_SETTLE_MS = 200;
 const BACKDROP_HELD_MS = 260;
 export function TvDownloads() {
+  const t = useT();
   const dl = useDownloadsModel({ allowActiveFilter: false, withSelection: false });
   const { navigate } = useNavigation();
   const toldStore = useRef<ToldStore>(undefined);
@@ -101,8 +103,8 @@ export function TvDownloads() {
   if (dl.data?.length === 0) {
     return (
       <div className="tv-note">
-        <h1 className="tv-heading">Downloads</h1>
-        <EmptyState variant="tv">Download a movie or an episode from its page, and it's here to watch without a connection.</EmptyState>
+        <h1 className="tv-heading">{t("library.downloads")}</h1>
+        <EmptyState variant="tv">{t("library.dl.emptyBodyTv")}</EmptyState>
       </div>
     );
   }
@@ -114,34 +116,34 @@ export function TvDownloads() {
     anchor,
     actions: [
       d.state === "downloading"
-        ? { label: "Pause Download", icon: <Pause size={24} fill="currentColor" />, onPick: () => void pauseDownload(d.id) }
-        : { label: d.state === "failed" ? "Try Again" : "Resume Download", icon: <DownloadIcon size={24} />, onPick: () => void resumeDownload(d.id) },
-      { label: d.type === "series" ? "Go to Show" : "Go to Movie", icon: <Info size={24} />, onPick: () => goTo(d) },
-      { label: "Cancel Download", icon: <Trash size={24} />, confirm: "Press Again to Cancel", onPick: () => remove([d.id]) },
+        ? { label: t("library.dl.pauseDownload"), icon: <Pause size={24} fill="currentColor" />, onPick: () => void pauseDownload(d.id) }
+        : { label: d.state === "failed" ? t("library.dl.tryAgain") : t("library.dl.resumeDownload"), icon: <DownloadIcon size={24} />, onPick: () => void resumeDownload(d.id) },
+      { label: d.type === "series" ? t("library.dl.tv.goToShow") : t("library.dl.tv.goToMovie"), icon: <Info size={24} />, onPick: () => goTo(d) },
+      { label: t("library.dl.cancelDownload"), icon: <Trash size={24} />, confirm: t("library.dl.tv.pressAgainCancel"), onPick: () => remove([d.id]) },
     ],
   });
 
-  const titleMenu = (t: DownloadTitle, anchor: HTMLElement): MenuTarget => {
-    const ids = t.items.map((d) => d.id);
-    const watchedHere = watchedIds(t.items, dl.watched);
-    const series = t.type === "series";
+  const titleMenu = (title: DownloadTitle, anchor: HTMLElement): MenuTarget => {
+    const ids = title.items.map((d) => d.id);
+    const watchedHere = watchedIds(title.items, dl.watched);
+    const series = title.type === "series";
     return {
-      title: t.name,
-      sub: [plural(t.items.length, series ? "episode" : "file"), formatBytes(t.bytes)].join(" · "),
+      title: title.name,
+      sub: [series ? t("library.dl.episodeCount", { count: title.items.length }) : t("library.dl.fileCount", { count: title.items.length }), formatBytes(title.bytes)].join(" · "),
       anchor,
       actions: series
         ? [
-            { label: "Open", icon: <Play size={24} fill="currentColor" />, onPick: () => setOpenKey(t.key) },
-            { label: "Go to Show", icon: <Info size={24} />, onPick: () => goTo(t) },
+            { label: t("library.dl.tv.open"), icon: <Play size={24} fill="currentColor" />, onPick: () => setOpenKey(title.key) },
+            { label: t("library.dl.tv.goToShow"), icon: <Info size={24} />, onPick: () => goTo(title) },
             ...(watchedHere.length && watchedHere.length < ids.length
-              ? [{ label: `Delete Watched (${watchedHere.length})`, icon: <Trash size={24} />, confirm: "Press Again to Delete", onPick: () => remove(watchedHere) }]
+              ? [{ label: t("library.dl.deleteWatchedCount", { count: watchedHere.length }), icon: <Trash size={24} />, confirm: t("library.dl.tv.pressAgainDelete"), onPick: () => remove(watchedHere) }]
               : []),
-            { label: "Delete All", icon: <Trash size={24} />, confirm: `Press Again to Delete ${plural(ids.length, "Episode")}`, onPick: () => remove(ids) },
+            { label: t("library.dl.deleteAll"), icon: <Trash size={24} />, confirm: t("library.dl.tv.pressAgainDeleteEpisodes", { count: ids.length }), onPick: () => remove(ids) },
           ]
         : [
-            { label: "Play", icon: <Play size={24} fill="currentColor" />, onPick: () => t.items[0] && dl.play(t.items[0]) },
-            { label: "Go to Movie", icon: <Info size={24} />, onPick: () => goTo(t) },
-            { label: "Delete Download", icon: <Trash size={24} />, confirm: "Press Again to Delete", onPick: () => remove(ids) },
+            { label: t("detail.play"), icon: <Play size={24} fill="currentColor" />, onPick: () => title.items[0] && dl.play(title.items[0]) },
+            { label: t("library.dl.tv.goToMovie"), icon: <Info size={24} />, onPick: () => goTo(title) },
+            { label: t("library.dl.deleteDownload"), icon: <Trash size={24} />, confirm: t("library.dl.tv.pressAgainDelete"), onPick: () => remove(ids) },
           ],
     };
   };
@@ -155,27 +157,27 @@ export function TvDownloads() {
         <>
           <header className="tv-dl-head">
             <div>
-              <h1 className="tv-heading">Downloads</h1>
+              <h1 className="tv-heading">{t("library.downloads")}</h1>
               <p className="tv-dl-summary tabular">{dl.summaryLine}</p>
             </div>
             <div className="tv-dl-tools" data-nav-row>
-              {TV_FILTERS.map((f) => (
-                <button key={f.value} className="tv-dl-pill" aria-pressed={dl.filter === f.value} onClick={() => dl.update({ filter: f.value })}>{f.label}</button>
+              {TV_FILTER_VALUES.map((val) => (
+                <button key={val} className="tv-dl-pill" aria-pressed={dl.filter === val} onClick={() => dl.update({ filter: val })}>{downloadFilterLabel(t, val)}</button>
               ))}
               <button
                 className="tv-dl-pill tv-dl-sort"
                 onClick={() => dl.update({ sort: DOWNLOAD_SORTS[(DOWNLOAD_SORTS.findIndex((s) => s.value === dl.view.sort) + 1) % DOWNLOAD_SORTS.length].value })}
               >
-                <span>Sort</span> {DOWNLOAD_SORTS.find((s) => s.value === dl.view.sort)?.label}
+                <span>{t("library.dl.sortLabel")}</span> {downloadSortLabel(t, dl.view.sort)}
               </button>
             </div>
           </header>
 
           <div className="tv-dl-body" ref={body} data-nav-scroll="center" data-nav-memory>
             {dl.shownActive.length > 0 && (
-              <section className="tv-dl-section" aria-label="Downloading">
+              <section className="tv-dl-section" aria-label={t("library.dl.downloading")}>
                 <div className="tv-dl-active-head">
-                  <h2 className="tv-dl-section-title">{activeHeading(dl.shownActive)}</h2>
+                  <h2 className="tv-dl-section-title">{activeHeading(dl.shownActive, t)}</h2>
                   <OverallProgressBar list={dl.shownActive} className="tv-dl-bar" />
                 </div>
                 <div className="tv-dl-grid">
@@ -187,11 +189,11 @@ export function TvDownloads() {
                       fallbackBg={d.background}
                       fallbackPoster={d.poster}
                       name={d.name}
-                      line={[epCode(d), downloadStateLine(d)].filter(Boolean).join(" · ")}
+                      line={[epCode(d), downloadStateLine(d, t)].filter(Boolean).join(" · ")}
                       fraction={downloadFraction(d)}
                       state={d.state}
                       first={i === 0}
-                      onFocus={() => setTold({ art: d.background, kicker: downloadStateLine(d), title: d.episodeTitle ? `${d.name} · ${d.episodeTitle}` : d.name, text: d.state === "failed" ? d.error : undefined })}
+                      onFocus={() => setTold({ art: d.background, kicker: downloadStateLine(d, t), title: d.episodeTitle ? `${d.name} · ${d.episodeTitle}` : d.name, text: d.state === "failed" ? d.error : undefined })}
                       onPick={(el) => setMenu(activeMenu(d, el))}
                       onMenu={(el) => setMenu(activeMenu(d, el))}
                     />
@@ -201,33 +203,33 @@ export function TvDownloads() {
             )}
 
             {dl.shownTitles.length > 0 && (
-              <section className="tv-dl-section" aria-label="Downloaded">
-                {dl.shownActive.length > 0 && <h2 className="tv-dl-section-title">Downloaded</h2>}
+              <section className="tv-dl-section" aria-label={t("library.dl.downloaded")}>
+                {dl.shownActive.length > 0 && <h2 className="tv-dl-section-title">{t("library.dl.downloaded")}</h2>}
                 <div className="tv-dl-grid">
-                  {dl.shownTitles.map((t, i) => {
-                    const series = t.type === "series";
+                  {dl.shownTitles.map((title, i) => {
+                    const series = title.type === "series";
                     return (
                       <Card
-                        key={t.key}
-                        dlKey={t.key}
-                        art={t.background}
-                        fallbackPoster={t.poster}
-                        name={t.name}
-                        line={(series ? [plural(t.items.length, "episode"), formatBytes(t.bytes)] : [t.items[0]?.quality, formatBytes(t.bytes)]).filter(Boolean).join(" · ")}
-                        watched={!t.unwatched}
-                        badge={series && t.unwatched ? `${t.unwatched} new` : undefined}
+                        key={title.key}
+                        dlKey={title.key}
+                        art={title.background}
+                        fallbackPoster={title.poster}
+                        name={title.name}
+                        line={(series ? [t("library.dl.episodeCount", { count: title.items.length }), formatBytes(title.bytes)] : [title.items[0]?.quality, formatBytes(title.bytes)]).filter(Boolean).join(" · ")}
+                        watched={!title.unwatched}
+                        badge={series && title.unwatched ? t("library.dl.tv.newCount", { count: title.unwatched }) : undefined}
                         first={!dl.shownActive.length && i === 0}
                         onFocus={() =>
                           setTold({
-                            art: t.background,
+                            art: title.background,
                             kicker: series
-                              ? groupFacts(t.items.length, t.bytes, t.unwatched)
-                              : ["Movie", t.items[0]?.quality, formatBytes(t.bytes), t.unwatched ? null : "Watched"].filter(Boolean).join(" · "),
-                            title: t.name,
+                              ? groupFacts(title.items.length, title.bytes, title.unwatched, t)
+                              : [t("media.movie"), title.items[0]?.quality, formatBytes(title.bytes), title.unwatched ? null : t("library.watched")].filter(Boolean).join(" · "),
+                            title: title.name,
                           })
                         }
-                        onPick={() => (series ? (playSound("select"), setOpenKey(t.key)) : t.items[0] && dl.play(t.items[0]))}
-                        onMenu={(el) => setMenu(titleMenu(t, el))}
+                        onPick={() => (series ? (playSound("select"), setOpenKey(title.key)) : title.items[0] && dl.play(title.items[0]))}
+                        onMenu={(el) => setMenu(titleMenu(title, el))}
                       />
                     );
                   })}
@@ -236,7 +238,7 @@ export function TvDownloads() {
             )}
 
             {!dl.shownActive.length && !dl.shownTitles.length && (
-              <p className="tv-dl-none">{dl.filter === "movie" ? "No movies downloaded." : dl.filter === "series" ? "No shows downloaded." : "Nothing downloaded."}</p>
+              <p className="tv-dl-none">{dl.filter === "movie" ? t("library.dl.emptyMoviesTv") : dl.filter === "series" ? t("library.dl.emptyShowsTv") : t("library.dl.emptyAllTv")}</p>
             )}
           </div>
 
@@ -284,17 +286,18 @@ const Card = memo(function Card({
   onPick: (el: HTMLElement) => void;
   onMenu: (el: HTMLElement) => void;
 }) {
+  const t = useT();
   const fallbacks = useMemo(
     () => [fallbackBg, fallbackPoster].filter((f): f is string => !!f),
     [fallbackBg, fallbackPoster],
   );
   return (
-    <button className="tv-dl-card" data-dl-key={dlKey} data-state={state} data-nav-default={first || undefined} aria-label={`${name}, ${line}${watched ? ", watched" : ""}`} onFocus={onFocus} onClick={(e) => onPick(e.currentTarget)} {...menuProps(onMenu)}>
+    <button className="tv-dl-card" data-dl-key={dlKey} data-state={state} data-nav-default={first || undefined} aria-label={watched ? t("library.dl.tv.cardWatchedAria", { name, line }) : t("library.dl.tv.cardAria", { name, line })} onFocus={onFocus} onClick={(e) => onPick(e.currentTarget)} {...menuProps(onMenu)}>
       <span className="tv-dl-card-art">
         <Img src={art} fallbacks={fallbacks} alt="" />
         {!art && !fallbacks.length && <StillPlaceholder />}
         {badge && <span className="tv-dl-badge">{badge}</span>}
-        {watched && <span className="tv-dl-watched" aria-label="Watched"><Watched size={20} /></span>}
+        {watched && <span className="tv-dl-watched" aria-label={t("library.watched")}><Watched size={20} /></span>}
         {fraction != null && <span className="tv-dl-progress" aria-hidden><span style={{ transform: `scaleX(${fraction})` }} /></span>}
       </span>
       <span className="tv-dl-card-name">{name}</span>
@@ -325,6 +328,7 @@ function DownloadsBackdrop({ store, openedBg }: { store: ToldStore; openedBg?: s
 
 /** What's focused, told along the bottom (isolated leaf so focus moves never re-render the downloads grid). */
 function DownloadsFooter({ store }: { store: ToldStore }) {
+  const t = useT();
   const told = useSyncExternalStore(store.subscribe, store.get, store.get);
   return (
     <footer className="tv-dl-detail" aria-live="polite">
@@ -335,7 +339,7 @@ function DownloadsFooter({ store }: { store: ToldStore }) {
           {told.text && <p className="tv-dl-detail-text">{told.text}</p>}
         </>
       ) : (
-        <span className="tv-dl-detail-kicker">Movies and episodes saved on this device, to watch without a connection.</span>
+        <span className="tv-dl-detail-kicker">{t("library.dl.tv.footerHint")}</span>
       )}
     </footer>
   );
@@ -345,6 +349,7 @@ function ShowView({ title, watched, onBack, onPlay, onDelete, onTell, onMenu, on
   title: DownloadTitle; watched: Set<string>; onBack: () => void; onPlay: (d: Download) => void;
   onDelete: (ids: string[]) => void; onTell: (t: Told | null) => void; onMenu: (m: MenuTarget) => void; onGoTo: () => void;
 }) {
+  const t = useT();
   useBack(true, onBack);
   const root = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => focusWhenReady(root.current), []);
@@ -359,25 +364,25 @@ function ShowView({ title, watched, onBack, onPlay, onDelete, onTell, onMenu, on
     <div className="tv-dl-show" ref={root}>
       <header className="tv-dl-show-head">
         <TitleHeading name={title.name} logo={title.logo} backdrop={detailBackdropUrl(title.background, false)} look="tv-stage" />
-        <p className="tv-dl-summary tabular">{groupFacts(title.items.length, title.bytes, title.unwatched)}</p>
+        <p className="tv-dl-summary tabular">{groupFacts(title.items.length, title.bytes, title.unwatched, t)}</p>
         <div className="tv-dl-show-actions" data-nav-row>
           {next && (
             <button className="tv-dl-pill tv-dl-play" data-nav-default onClick={() => onPlay(next)}>
               <Play size={20} fill="currentColor" />
-              {epCode(next) ? `Play ${epCode(next)}` : "Play"}
+              {epCode(next) ? t("library.dl.tv.playCode", { code: epCode(next)! }) : t("detail.play")}
             </button>
           )}
-          {watchedHere.length > 0 && watchedHere.length < ids.length && <ConfirmPill label={`Delete Watched (${watchedHere.length})`} onConfirm={() => onDelete(watchedHere)} />}
-          <ConfirmPill label="Delete All" onConfirm={() => onDelete(ids)} />
-          <button className="tv-dl-pill" onClick={onGoTo}><Info size={20} />Go to Show</button>
+          {watchedHere.length > 0 && watchedHere.length < ids.length && <ConfirmPill label={t("library.dl.deleteWatchedCount", { count: watchedHere.length })} onConfirm={() => onDelete(watchedHere)} />}
+          <ConfirmPill label={t("library.dl.deleteAll")} onConfirm={() => onDelete(ids)} />
+          <button className="tv-dl-pill" onClick={onGoTo}><Info size={20} />{t("library.dl.tv.goToShow")}</button>
         </div>
       </header>
 
       {seasons.length > 1 && (
-        <div className="tv-dl-seasons" data-nav-row role="tablist" aria-label="Seasons">
+        <div className="tv-dl-seasons" data-nav-row role="tablist" aria-label={t("library.dl.tv.seasonsAria")}>
           {seasons.map((s, i) => (
             <button key={s.key} className="tv-dl-pill" role="tab" aria-selected={i === season} onClick={() => setSeason(i)}>
-              {seasonName(s.season)}
+              {seasonName(s.season, t)}
               <span className="tv-dl-pill-count tabular">{s.items.length}</span>
             </button>
           ))}
@@ -387,14 +392,14 @@ function ShowView({ title, watched, onBack, onPlay, onDelete, onTell, onMenu, on
       <ul className="tv-dl-eps" data-nav-scroll="center" data-nav-memory>
         {items.map((d) => {
           const seen = watched.has(d.id);
-          const name = d.episodeTitle ?? (d.episode != null ? `Episode ${d.episode}` : d.name);
+          const name = d.episodeTitle ?? (d.episode != null ? t("media.episodeNumber", { episode: d.episode }) : d.name);
           const code = epCode(d);
           return (
             <li key={d.id}>
               <button
                 className="tv-dl-ep"
                 data-watched={seen || undefined}
-                onFocus={() => onTell({ art: title.background, kicker: [code, d.quality, formatBytes(bytesOnDisk(d)), seen ? "Watched" : null].filter(Boolean).join(" · "), title: name })}
+                onFocus={() => onTell({ art: title.background, kicker: [code, d.quality, formatBytes(bytesOnDisk(d)), seen ? t("library.watched") : null].filter(Boolean).join(" · "), title: name })}
                 onClick={() => onPlay(d)}
                 {...menuProps((el) =>
                   onMenu({
@@ -402,8 +407,8 @@ function ShowView({ title, watched, onBack, onPlay, onDelete, onTell, onMenu, on
                     sub: [code, name].filter(Boolean).join(" · "),
                     anchor: el.querySelector<HTMLElement>(".tv-dl-ep-still") ?? el,
                     actions: [
-                      { label: "Play", icon: <Play size={24} fill="currentColor" />, onPick: () => onPlay(d) },
-                      { label: "Delete Episode", icon: <Trash size={24} />, confirm: "Press Again to Delete", onPick: () => onDelete([d.id]) },
+                      { label: t("detail.play"), icon: <Play size={24} fill="currentColor" />, onPick: () => onPlay(d) },
+                      { label: t("library.dl.deleteEpisode"), icon: <Trash size={24} />, confirm: t("library.dl.tv.pressAgainDelete"), onPick: () => onDelete([d.id]) },
                     ],
                   }),
                 )}
@@ -417,7 +422,7 @@ function ShowView({ title, watched, onBack, onPlay, onDelete, onTell, onMenu, on
                   <strong className="tv-dl-ep-name">{name}</strong>
                   <span className="tv-dl-ep-line tabular">{[d.quality, formatBytes(bytesOnDisk(d))].filter(Boolean).join(" · ")}</span>
                 </span>
-                {seen && <span className="tv-dl-ep-watched"><Watched size={20} /> Watched</span>}
+                {seen && <span className="tv-dl-ep-watched"><Watched size={20} /> {t("library.watched")}</span>}
               </button>
             </li>
           );
@@ -428,16 +433,18 @@ function ShowView({ title, watched, onBack, onPlay, onDelete, onTell, onMenu, on
 }
 
 function ConfirmPill({ label, onConfirm }: { label: string; onConfirm: () => void }) {
+  const t = useT();
   const [armed, setArmed] = useState(false);
   return (
     <button className="tv-dl-pill tv-dl-delete" data-armed={armed || undefined} onBlur={() => setArmed(false)} onClick={() => (armed ? onConfirm() : (playSound("select"), setArmed(true)))}>
       <Trash size={20} />
-      {armed ? "Press Again to Delete" : label}
+      {armed ? t("library.dl.tv.pressAgainDelete") : label}
     </button>
   );
 }
 
 function OptionsMenu({ target, onClose }: { target: MenuTarget; onClose: () => void }) {
+  const t = useT();
   const ref = useRef<HTMLDivElement>(null);
   useFocusTrap(ref);
   useBack(true, onClose);
@@ -451,7 +458,7 @@ function OptionsMenu({ target, onClose }: { target: MenuTarget; onClose: () => v
         className="tv-card-menu"
         data-nav-scope
         role="menu"
-        aria-label={`${target.title} options`}
+        aria-label={t("library.dl.tv.optionsAria", { title: target.title })}
         style={place ? { left: place.left, top: place.top } : { visibility: "hidden" }}
         onKeyDown={(e) => isMenuKey(e) && (e.preventDefault(), playSound("back"), onClose())}
       >

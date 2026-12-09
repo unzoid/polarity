@@ -3,6 +3,7 @@ import { hasTvCode, offerTvCode, takeTvCode, useAccount } from "../lib/account";
 import { anilistForMal } from "../lib/anime";
 import { api } from "../lib/api";
 import { offerAddon, openStremioLink, parseDeepLink, showLinkNote, titleRoute } from "../lib/deepLink";
+import { useT } from "../lib/i18n";
 import { joinFromLink, offerTogether } from "../lib/party";
 import { onDeepLinks, setStremioLinks } from "../lib/platform";
 import { useNavigation } from "../lib/router";
@@ -82,15 +83,16 @@ export function DeepLinks({ tv }: { tv: boolean }) {
 }
 
 function LinkProblem({ text, onClose }: { text: string; onClose: () => void }) {
+  const t = useT();
   const root = useRef<HTMLDivElement>(null);
   useLayer(root, true, onClose);
   return (
     <div className="party-link-confirm" role="alertdialog" aria-modal="true" aria-labelledby="deep-link-problem" ref={root} tabIndex={-1} data-layer data-nav-scope>
       <div className="party-link-card">
-        <h2 id="deep-link-problem" className="t-title2">Couldn't open that title</h2>
+        <h2 id="deep-link-problem" className="t-title2">{t("errors.couldntOpenTitle")}</h2>
         <p className="t-callout" data-testid="deep-link-problem">{text}</p>
         <div className="player-status-actions">
-          <Button variant="primary" onClick={onClose} autoFocus>OK</Button>
+          <Button variant="primary" onClick={onClose} autoFocus>{t("common.ok")}</Button>
         </div>
       </div>
     </div>

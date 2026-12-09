@@ -17,6 +17,7 @@
 .party-code {
   display: flex; gap: 0.375rem;
   margin-top: -0.375rem;
+  direction: ltr;
   -webkit-user-select: text; user-select: text;
   & > span {
     display: grid; place-items: center;
@@ -71,6 +72,7 @@
   border: 1px solid var(--hairline-strong); border-radius: var(--r-sm);
   background: var(--fill-1); color: var(--text);
   font: inherit; font-size: var(--fs-lg); font-weight: 600; letter-spacing: 0.24em; text-transform: uppercase;
+  direction: ltr;
   outline: none;
   transition: border-color var(--dur-fast) var(--ease-std);
   &::placeholder {
@@ -127,14 +129,14 @@
 .party-face {
   display: block;
   width: 28px;
-  & + .party-face { margin-left: -8px; }
+  & + .party-face { margin-inline-start: -8px; }
   & .avatar {
     width: 100%;
     border-radius: var(--r-pill); box-shadow: 0 0 0 2px rgb(0 0 0 / 0.55), inset 0 0 0 1px rgb(var(--ink) / 0.12);
   }
 }
 .party-extra {
-  margin-left: 0.375rem;
+  margin-inline-start: 0.375rem;
   font-size: var(--fs-sm); font-weight: 600;
   color: var(--text-2);
 }
@@ -150,7 +152,7 @@
   z-index: 3;
   display: flex; align-items: center; gap: 0.5rem;
   max-width: calc(100% - 2rem - var(--safe-left) - var(--safe-right));
-  padding: var(--pill-py) calc(var(--pill-px) + var(--pill) * var(--pill-curve)) var(--pill-py) var(--pill-py);
+  padding-block: var(--pill-py); padding-inline: var(--pill-py) calc(var(--pill-px) + var(--pill) * var(--pill-curve));
   border-radius: var(--pill);
   background: var(--surface-float);
   box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.14), inset 0 0 0 1px rgb(255 255 255 / 0.08), 0 0.75rem 2rem -0.75rem rgb(0 0 0 / 0.6);
@@ -167,20 +169,22 @@
 
 /* --- Activity notes: bottom-left, clear of the controls while they show */
 .party-notes {
-  position: absolute; left: max(1.5rem, calc(1rem + var(--safe-left))); bottom: calc(9.5rem + var(--safe-bottom));
+  position: absolute; inset-inline-start: max(1.5rem, calc(1rem + var(--safe-left))); bottom: calc(9.5rem + var(--safe-bottom));
   z-index: 3;
   display: flex; flex-direction: column; align-items: flex-start; gap: 0.5rem;
   max-width: calc(100% - 3rem - var(--safe-left) - var(--safe-right));
   pointer-events: none;
   transition: transform var(--dur-slow) var(--ease-drawer);
 }
+:root[dir="rtl"] .party-notes { inset-inline-start: max(1.5rem, calc(1rem + var(--safe-right))); }
 .player[data-chrome="false"] .party-notes { transform: translateY(7rem); }
 :root[data-form="phone"] {
   & .player .party-notes {
-    left: max(1.25rem, var(--safe-left)); bottom: calc(6.25rem + max(0.25rem, calc(var(--safe-bottom) - 0.75rem)));
+    inset-inline-start: max(1.25rem, var(--safe-left)); bottom: calc(6.25rem + max(0.25rem, calc(var(--safe-bottom) - 0.75rem)));
   }
   & .player[data-chrome="false"] .party-notes { transform: translateY(4.75rem); }
 }
+:root[dir="rtl"][data-form="phone"] .player .party-notes { inset-inline-start: max(1.25rem, var(--safe-right)); }
 .player[data-options="true"] .party-notes, .party-dialog-scrim[data-starting-style], .party-dialog-scrim[data-ending-style] {
   opacity: 0;
 }
@@ -189,7 +193,7 @@
   --pill-px: 0.75rem;
   --pill: calc(var(--pill-py) + 0.8125rem);
   display: flex; align-items: center; gap: 0.625rem;
-  padding: var(--pill-py) calc(var(--pill-px) + var(--pill) * var(--pill-curve)) var(--pill-py) var(--pill-py);
+  padding-block: var(--pill-py); padding-inline: var(--pill-py) calc(var(--pill-px) + var(--pill) * var(--pill-curve));
   border-radius: var(--pill);
   background: var(--surface-float);
   box-shadow: 0 0.75rem 2rem -0.75rem rgb(0 0 0 / 0.6);
@@ -199,11 +203,12 @@
   & .avatar { width: 1.625rem; border-radius: var(--r-pill); }
 }
 .party-float {
-  position: fixed; left: max(1.5rem, calc(1rem + var(--safe-left)));
+  position: fixed; inset-inline-start: max(1.5rem, calc(1rem + var(--safe-left)));
   bottom: max(1.5rem, calc(1rem + var(--safe-bottom))); z-index: var(--z-popover);
   pointer-events: none;
   & .party-notes { position: static; max-width: calc(100vw - 3rem - var(--safe-left) - var(--safe-right)); }
 }
+:root[dir="rtl"] .party-float { inset-inline-start: max(1.5rem, calc(1rem + var(--safe-right))); }
 .party-members, .party-badge { position: relative; }
 .party-dialog-scrim {
   position: fixed; inset: 0; z-index: var(--z-sheet);
@@ -241,10 +246,10 @@
 .party-dialog-text { margin: 0.375rem 0 1.5rem; font-size: var(--fs-md); color: var(--text-2); }
 .party-dialog {
   & .party-or { margin: 0 0 0.875rem; }
-  & .party-join-error { margin-left: 0; text-align: center; }
+  & .party-join-error { margin-inline-start: 0; text-align: center; }
 }
 .party-dialog-close {
-  position: absolute; top: 0.75rem; right: 0.75rem;
+  position: absolute; top: 0.75rem; inset-inline-end: 0.75rem;
   display: grid; place-items: center;
   width: 32px; height: 32px;
   border-radius: var(--r-pill);
@@ -353,7 +358,7 @@
   --outer-p: 0.5rem;
   display: flex; align-items: center; align-self: stretch; gap: 0.5rem;
   height: 3rem;
-  padding: 0 var(--outer-p) 0 1rem;
+  padding-block: 0; padding-inline: 1rem var(--outer-p);
   border-radius: var(--outer-r);
   background: var(--fill-2);
   box-shadow: inset 0 0 0 1px var(--hairline);
@@ -385,7 +390,7 @@
   width: calc(100% + 1.25rem);
   margin: 0 -0.625rem; padding: 0.625rem;
   border-radius: var(--r-md);
-  font-weight: 500; text-align: left;
+  font-weight: 500; text-align: start;
   transition: background-color var(--dur-fast) var(--ease-out);
   &:focus-visible, &:active { background: var(--fill-2); }
 }
@@ -399,8 +404,8 @@
   --pill-px: 0.625rem;
   --pill: calc(var(--pill-py) + 0.5lh);
   align-self: flex-start; display: inline-flex; align-items: center; gap: 0.25rem;
-  margin: -0.375rem 0 0.25rem -0.5rem;
-  padding: var(--pill-py) calc(var(--pill-px) + var(--pill) * var(--pill-curve)) var(--pill-py) var(--pill-py);
+  margin-block: -0.375rem 0.25rem; margin-inline: -0.5rem 0;
+  padding-block: var(--pill-py); padding-inline: var(--pill-py) calc(var(--pill-px) + var(--pill) * var(--pill-curve));
   border-radius: var(--pill);
   font-weight: 600;
   color: var(--text-2);
@@ -460,7 +465,7 @@
 }
 .btn.btn.party-end { color: var(--danger); background: color-mix(in srgb, var(--danger) 14%, transparent); }
 .party-knock-dot {
-  position: absolute; top: 7px; right: 4px;
+  position: absolute; top: 7px; inset-inline-end: 4px;
   width: 9px; height: 9px;
   border-radius: var(--r-round);
   background: var(--accent);
@@ -477,7 +482,7 @@
 }
 .party-dialog-ok { margin-top: 1.25rem; min-width: 7rem; }
 .btn.party-mini { height: 2rem; padding: 0 0.875rem; font-size: var(--fs-sm); }
-.party-note[data-system] { padding-left: 0.875rem; }
+.party-note[data-system] { padding-inline-start: 0.875rem; }
 html[data-player="mpv"] :is(.party-link-card, .party-popover, .party-dialog),
 body:has(.player[data-started="true"]) :is(.party-link-card, .party-popover) {
   -webkit-backdrop-filter: none; backdrop-filter: none;
@@ -521,6 +526,7 @@ body:has(.player[data-started="true"]) :is(.party-link-card, .party-popover) {
   position: relative;
   display: block;
   min-width: 0;
+  direction: ltr;
   cursor: text;
 }
 .party-join-input.party-slots-input {
@@ -563,7 +569,7 @@ body:has(.player[data-started="true"]) :is(.party-link-card, .party-popover) {
 .options-overlay[data-place="dock"] {
   & .options-column:has(.party-start-pane) { width: 360px; }
   & .options-column:has(.party-column) .options-custom { padding: 2px 6px 8px; }
-  & .options-column + .options-column:has(.party-column) .options-custom { padding: 2px 8px 8px 6px; }
+  & .options-column + .options-column:has(.party-column) .options-custom { padding-block: 2px 8px; padding-inline: 6px 8px; }
   & .party-code > span {
     width: 2.875rem; height: 3.375rem;
     border-radius: 12px;
@@ -676,15 +682,16 @@ body:has(.player[data-started="true"]) :is(.party-link-card, .party-popover) {
   padding: 0;
   border: 0;
   background: none; color: var(--accent);
-  font: inherit; font-size: inherit; text-align: left;
+  font: inherit; font-size: inherit; text-align: start;
   cursor: pointer;
   max-width: 100%;
 }
 .party-reactions-stage {
-  position: absolute; right: max(1.5rem, env(safe-area-inset-right)); bottom: 6.5rem; z-index: 6;
+  position: absolute; inset-inline-end: max(1.5rem, env(safe-area-inset-right)); bottom: 6.5rem; z-index: 6;
   pointer-events: none;
   display: flex; flex-direction: column; align-items: flex-end; gap: 0.35rem;
 }
+:root[dir="rtl"] .party-reactions-stage { inset-inline-end: max(1.5rem, env(safe-area-inset-left)); }
 .party-reaction-float {
   display: inline-flex; align-items: center; gap: 0.4rem;
   padding: 0.3rem 0.65rem;
@@ -718,4 +725,8 @@ body:has(.player[data-started="true"]) :is(.party-link-card, .party-popover) {
   .party-notes { transition: none; }
   .party-hold, .party-hold[data-shown="false"], .party-swap { transform: none; filter: none; }
   .party-dialog[data-starting-style], .party-dialog[data-ending-style] { transform: none; }
+}
+:root[dir="rtl"] :is(.party-menu-back svg, .party-menu-row > svg:last-child:not(:first-child)) { transform: scaleX(-1); }
+:root[dir="rtl"] :is(.party-kicker, .party-dialog-title, .party-start-title, .options-overlay[data-place="dock"] .party-kicker) {
+  letter-spacing: 0;
 }

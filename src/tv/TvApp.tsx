@@ -13,6 +13,7 @@ import { ShellNoticeToasts, shellCardAttrs } from "../components/shared/shell";
 import { TrailerHost } from "../components/Trailer";
 import { ErrorBoundary } from "../components/ui/ErrorBoundary";
 import { useFriendsOpen } from "../lib/friends";
+import { useT } from "../lib/i18n";
 import { useSettings } from "../lib/net";
 import { useJoinPartyOpen, usePartyMenuOpen } from "../lib/party";
 import { leaveApp, systemBack } from "../lib/platform";
@@ -61,6 +62,7 @@ const TvScreen = memo(function TvScreen({ route }: { route: Route }) {
 const CURSOR_IDLE_MS = 2500;
 
 export function TvApp() {
+  const t = useT();
   const { stack, current, back, tab } = useRouter();
   const { playing, player, leaving } = usePlayerLayer(current);
   const pages = stack.filter((e) => e.route.name !== "player");
@@ -202,9 +204,9 @@ export function TvApp() {
         {/* Sections are for the top level; a title page is a place of its own. */}
         {atRoot && <TvNav onMenu={openMenu} />}
         {!atRoot && !playing && !menuOpen && (
-          <button className="tv-back" tabIndex={-1} aria-label="Back" onClick={() => !dismissTop() && (playSound("back"), goBack())}>
+          <button className="tv-back" tabIndex={-1} aria-label={t("nav.back")} onClick={() => !dismissTop() && (playSound("back"), goBack())}>
             <ArrowLeft size={20} />
-            Back
+            {t("nav.back")}
           </button>
         )}
         {!playing && <TvCardMenuHost />}
@@ -217,7 +219,7 @@ export function TvApp() {
         {!playing && (
           <button className="tv-exit" tabIndex={-1} onClick={() => setTvMode(false)}>
             <Desktop size={20} />
-            Exit TV Mode
+            {t("nav.tv.exitTvMode")}
             {shortcutText("toggleTv") && <kbd>{shortcutText("toggleTv")}</kbd>}
           </button>
         )}

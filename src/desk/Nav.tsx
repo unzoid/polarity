@@ -3,6 +3,7 @@ import logo from "../assets/polarity-white.png";
 import { Tip } from "../components/ui/Tooltip";
 import { WindowControls } from "../components/WindowControls";
 import { addRecentSearch, clearSearchPivot, setSearchText, useSearchActivity, useSearchPivot, useSearchText } from "../lib/catalog";
+import { useT } from "../lib/i18n";
 import { useSettings } from "../lib/net";
 import { useRouter, type Entry } from "../lib/router";
 import { shortcutText, usePrefs } from "../lib/settings";
@@ -24,6 +25,7 @@ export const focusNavSearch = () => window.dispatchEvent(new Event("dk-search"))
  * the page scrolls under it, it takes the page's colour (`--c`, set by DeskApp).
  */
 export const NavBar = memo(function NavBar({ root, pages, homeView, onHomeView, z, inert = false }: { root: Entry; pages: Entry[]; homeView: HomeView; onHomeView: (v: HomeView) => void; z: number; inert?: boolean }) {
+  const t = useT();
   const { tab, backTo } = useRouter();
   const { animeEnabled } = usePrefs();
   const { data: settings } = useSettings();
@@ -57,21 +59,21 @@ export const NavBar = memo(function NavBar({ root, pages, homeView, onHomeView, 
     : null
     : at === "home" ? (homeView.kind === "all" ? "all" : (homeView.type ?? "all")) : at;
   const links = [
-    { id: "home", label: "Home", current: activeTab === "all", go: () => home({ kind: "all" }) },
-    { id: "series", label: "Shows", current: activeTab === "series", go: () => home({ kind: "type", type: "series" }) },
-    { id: "movie", label: "Movies", current: activeTab === "movie", go: () => home({ kind: "type", type: "movie" }) },
-    ...(animeEnabled ? [{ id: "anime", label: "Anime", current: activeTab === "anime", go: () => section("anime") }] : []),
-    { id: "library", label: "Library", current: activeTab === "library", go: () => section("library") },
-    ...(settings?.showCalendar ? [{ id: "calendar", label: "Calendar", current: activeTab === "calendar", go: () => section("calendar") }] : []),
+    { id: "home", label: t("nav.home"), current: activeTab === "all", go: () => home({ kind: "all" }) },
+    { id: "series", label: t("nav.shows"), current: activeTab === "series", go: () => home({ kind: "type", type: "series" }) },
+    { id: "movie", label: t("nav.movies"), current: activeTab === "movie", go: () => home({ kind: "type", type: "movie" }) },
+    ...(animeEnabled ? [{ id: "anime", label: t("nav.anime"), current: activeTab === "anime", go: () => section("anime") }] : []),
+    { id: "library", label: t("nav.library"), current: activeTab === "library", go: () => section("library") },
+    ...(settings?.showCalendar ? [{ id: "calendar", label: t("nav.calendar"), current: activeTab === "calendar", go: () => section("calendar") }] : []),
   ];
   return (
     <header className="dk-nav" style={{ zIndex: z } as CSSProperties} inert={inert || undefined} data-tauri-drag-region>
       <div className="dk-nav-blur" aria-hidden />
       <div className="dk-nav-bg" aria-hidden />
-      <button type="button" className="dk-nav-logo" aria-label="Polarity, Home" onClick={() => home({ kind: "all" })}>
+      <button type="button" className="dk-nav-logo" aria-label={t("nav.brandHome")} onClick={() => home({ kind: "all" })}>
         <img src={logo} alt="" draggable={false} />
       </button>
-      <nav className="dk-nav-links" aria-label="Sections">
+      <nav className="dk-nav-links" aria-label={t("nav.sections")}>
         {links.map((l) => (
           <button key={l.id} type="button" className="dk-nav-link" aria-current={l.current ? "page" : undefined} onClick={l.go}>{l.label}</button>
         ))}
@@ -91,6 +93,7 @@ export const NavBar = memo(function NavBar({ root, pages, homeView, onHomeView, 
 });
 
 export function NavSearch({ onSearch }: { onSearch: boolean }) {
+  const t = useT();
   const text = useSearchText();
   const pivot = useSearchPivot();
   const activity = useSearchActivity();
@@ -140,8 +143,8 @@ export function NavSearch({ onSearch }: { onSearch: boolean }) {
     if (onSearch) tab({ name: "home" });
   };
   const placeholder = pivot?.anchorTitle
-    ? `Refine like ${pivot.anchorTitle}…`
-    : "Titles, vibes, or describe a plot…";
+    ? t("nav.searchBar.refineLike", { title: pivot.anchorTitle })
+    : t("nav.searchBar.placeholder");
   return (
     <div
       ref={wrap}
@@ -154,9 +157,9 @@ export function NavSearch({ onSearch }: { onSearch: boolean }) {
       {ringSeq > 0 && (
         <span key={ringSeq} className="dk-search-done-ring" onAnimationEnd={() => setRingSeq(0)} aria-hidden />
       )}
-      <Tip content="Search" shortcut={shortcutText("search")} side="bottom" disabled={shown}>
+      <Tip content={t("nav.search")} shortcut={shortcutText("search")} side="bottom" disabled={shown}>
         <button
-          type="button" className="dk-nav-search-btn" aria-label={shown ? "Focus search" : "Search"} aria-expanded={shown}
+          type="button" className="dk-nav-search-btn" aria-label={shown ? t("nav.searchBar.focus") : t("nav.search")} aria-expanded={shown}
           onClick={() => {
             if (!onSearch) tab({ name: "search" });
             if (!shown) { setOpen(true); requestAnimationFrame(() => input.current?.focus()); }
@@ -169,7 +172,7 @@ export function NavSearch({ onSearch }: { onSearch: boolean }) {
       <input
         ref={input}
         type="search"
-        aria-label="Search"
+        aria-label={t("nav.search")}
         autoComplete="off"
         spellCheck={false}
         placeholder={placeholder}
@@ -205,11 +208,11 @@ export function NavSearch({ onSearch }: { onSearch: boolean }) {
           else leave();
         }}
       />
-      <Tip content="Close search" shortcut="Esc" side="bottom" disabled={!canClear}>
+      <Tip content={t("nav.searchBar.close")} shortcut="Esc" side="bottom" disabled={!canClear}>
         <button
           type="button"
           className="dk-nav-search-clear"
-          aria-label="Close search"
+          aria-label={t("nav.searchBar.close")}
           tabIndex={canClear ? 0 : -1}
           data-visible={canClear ? "" : undefined}
           onPointerDown={(e) => e.preventDefault()}

@@ -31,6 +31,7 @@ import {
   rememberEpisodeBatchUndo,
 } from "../lib/anime/bingePlan";
 import { isReleased } from "../lib/format";
+import { useT } from "../lib/i18n";
 import {
   batchFraction,
   batchKey,
@@ -153,23 +154,24 @@ export const EpisodeLayoutSwitch = memo(function EpisodeLayoutSwitch({
   allowGrid: boolean;
   onChange: (next: EpisodeLayout) => void;
 }) {
+  const t = useT();
   const effective: EpisodeLayout = value === "grid" && !allowGrid ? "row" : value;
   return (
-    <SegmentedControl className="dk-eps-radios" aria-label="Episode layout" value={effective} onValueChange={(next) => { if (next === "row" || next === "list" || next === "grid") onChange(next); }}>
+    <SegmentedControl className="dk-eps-radios" aria-label={t("detail.episode.layout")} value={effective} onValueChange={(next) => { if (next === "row" || next === "list" || next === "grid") onChange(next); }}>
       <SegmentedControlIndicator className="dk-eps-seg-ind" />
-      <Tip content="Side by side" side="top">
-        <SegmentedControlItem value="row" className="dk-eps-seg-btn" aria-label="Side by side">
+      <Tip content={t("detail.episode.sideBySide")} side="top">
+        <SegmentedControlItem value="row" className="dk-eps-seg-btn" aria-label={t("detail.episode.sideBySide")}>
           <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden><rect x="2" y="5" width="7" height="10" rx="2" fill="currentColor" /><rect x="11" y="5" width="7" height="10" rx="2" fill="currentColor" opacity="0.55" /></svg>
         </SegmentedControlItem>
       </Tip>
-      <Tip content="Listed" side="top">
-        <SegmentedControlItem value="list" className="dk-eps-seg-btn" aria-label="Listed">
+      <Tip content={t("detail.episode.listed")} side="top">
+        <SegmentedControlItem value="list" className="dk-eps-seg-btn" aria-label={t("detail.episode.listed")}>
           <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden><rect x="2" y="3.5" width="16" height="5.5" rx="1.8" fill="currentColor" /><rect x="2" y="11" width="16" height="5.5" rx="1.8" fill="currentColor" opacity="0.55" /></svg>
         </SegmentedControlItem>
       </Tip>
       {allowGrid && (
-        <Tip content="Compact grid" side="top">
-          <SegmentedControlItem value="grid" className="dk-eps-seg-btn" aria-label="Compact grid">
+        <Tip content={t("detail.episode.compactGrid")} side="top">
+          <SegmentedControlItem value="grid" className="dk-eps-seg-btn" aria-label={t("detail.episode.compactGrid")}>
             <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden>{GRID_CELLS.map(([x, y, o], i) => <rect key={i} x={x} y={y} width="4.2" height="4.2" rx="1.2" fill="currentColor" opacity={o === 1 ? undefined : o} />)}</svg>
           </SegmentedControlItem>
         </Tip>
@@ -206,6 +208,7 @@ function EpisodeGridInner({
   onPlay,
   downloads,
 }: EpisodeGridProps & { downloads: readonly Download[] }) {
+  const tr = useT();
   const [reversed, setReversed] = useState(false);
   const [hideFiller, setHideFiller] = useState(false);
   const [hideWatched, setHideWatched] = useState(false);
@@ -349,14 +352,14 @@ function EpisodeGridInner({
     prevBatchStateRef.current = activeBatch?.state;
     if (activeBatch && prev && prev !== activeBatch.state && activeBatch.state === "finished") {
       if (activeBatch.failed > 0 && activeBatch.done === 0) {
-        showFeedback(`${activeBatch.failed} ${activeBatch.failed === 1 ? "download" : "downloads"} failed`);
+        showFeedback(tr("detail.episode.downloadsFailedFeedback", { count: activeBatch.failed }));
       } else if (activeBatch.failed > 0) {
-        showFeedback(`Downloaded ${activeBatch.done} · ${activeBatch.failed} failed`);
+        showFeedback(tr("detail.episode.downloadedPartialFeedback", { done: activeBatch.done, failed: activeBatch.failed }));
       } else if (activeBatch.done > 0) {
-        showFeedback(`Downloaded ${activeBatch.done} ${activeBatch.done === 1 ? "episode" : "episodes"}`);
+        showFeedback(tr("detail.episode.downloadedCountFeedback", { count: activeBatch.done }));
       }
     }
-  }, [activeBatch, showFeedback]);
+  }, [activeBatch, showFeedback, tr]);
 
   useEffect(() => {
     return () => {
@@ -684,11 +687,15 @@ function EpisodeGridInner({
     try {
       const entries = selectedTiles.map((t) => episodeEntry(meta, t.video, t.progress));
       await markWatched(entries, markAsWatched);
-      showFeedback(`Marked ${entries.length} ${markAsWatched ? "watched" : "unwatched"}`);
+      showFeedback(
+        markAsWatched
+          ? tr("detail.episode.markedCountWatched", { count: entries.length })
+          : tr("detail.episode.markedCountUnwatched", { count: entries.length }),
+      );
     } finally {
       setBusyWatched(false);
     }
-  }, [meta, selectedTiles, busyWatched, summary.unwatchedCount, showFeedback]);
+  }, [meta, selectedTiles, busyWatched, summary.unwatchedCount, showFeedback, tr]);
 
   const handleBatchRemoveDownloads = useCallback(async () => {
     if (downloadedSelectedIds.length === 0 || busyRemove) return;
@@ -696,11 +703,11 @@ function EpisodeGridInner({
     try {
       const count = downloadedSelectedIds.length;
       await removeDownloads(downloadedSelectedIds);
-      showFeedback(`Removed ${count} ${count === 1 ? "download" : "downloads"}`);
+      showFeedback(tr("detail.episode.removedDownloadsFeedback", { count }));
     } finally {
       setBusyRemove(false);
     }
-  }, [downloadedSelectedIds, busyRemove, showFeedback]);
+  }, [downloadedSelectedIds, busyRemove, showFeedback, tr]);
 
   const triggerJumpMiss = useCallback((hint: string) => {
     if (jumpMissTimerRef.current) clearTimeout(jumpMissTimerRef.current);
@@ -741,7 +748,7 @@ function EpisodeGridInner({
       if (!raw) return;
       const targetNum = Number.parseInt(raw, 10);
       if (!Number.isFinite(targetNum) || targetNum <= 0) {
-        triggerJumpMiss("Enter a valid episode number");
+        triggerJumpMiss(tr("detail.episode.jumpInvalid"));
         return;
       }
       const list = visibleRef.current;
@@ -749,7 +756,11 @@ function EpisodeGridInner({
       if (idx < 0) idx = list.findIndex((t) => t.video.episode === targetNum);
       if (idx < 0) {
         const hiddenByFilter = tiles.some((t) => t.number === targetNum || t.video.episode === targetNum);
-        triggerJumpMiss(hiddenByFilter ? `Ep ${targetNum} hidden by filters` : `Ep ${targetNum} not in this range`);
+        triggerJumpMiss(
+          hiddenByFilter
+            ? tr("detail.episode.jumpHiddenByFilter", { episode: targetNum })
+            : tr("detail.episode.jumpNotInRange", { episode: targetNum }),
+        );
         return;
       }
       const found = list[idx];
@@ -769,7 +780,7 @@ function EpisodeGridInner({
         setJumpTarget({ id: found.video.id, index: idx, seq });
       }
     },
-    [jumpValue, tiles, triggerJumpMiss, scheduleJumpHighlightClear],
+    [jumpValue, tiles, triggerJumpMiss, scheduleJumpHighlightClear, tr],
   );
 
   const handleJumpKeyDown = useCallback((e: ReactKeyboardEvent<HTMLInputElement>) => {
@@ -798,34 +809,34 @@ function EpisodeGridInner({
   const upNextInSlice = !!upNextId && tiles.some((t) => t.isUpNext);
   const upNextProg = upNextId ? progress.get(upNextId) : undefined;
   const upNextFrac = upNextProg && upNextProg.duration > 0 ? upNextProg.position / upNextProg.duration : 0;
-  const activeLabel = upNextFrac > 0 && upNextFrac < watchedFraction() ? "Watching" : "Up next";
+  const activeLabel = upNextFrac > 0 && upNextFrac < watchedFraction() ? tr("detail.episode.watching") : tr("player.upNext");
   const legend = [
     upNextInSlice && { kind: "next", text: activeLabel },
-    watchedInSlice > 0 && { kind: "watched", text: "Watched" },
-    downloadedInSlice > 0 && { kind: "downloaded", text: "Downloaded" },
-    fillerCount > 0 && { kind: "filler", text: `Filler (${fillerCount})` },
-    recapCount > 0 && { kind: "recap", text: `Recap (${recapCount})` },
-    upcomingCount > 0 && { kind: "upcoming", text: "Upcoming" },
+    watchedInSlice > 0 && { kind: "watched", text: tr("detail.episode.watched") },
+    downloadedInSlice > 0 && { kind: "downloaded", text: tr("detail.downloaded") },
+    fillerCount > 0 && { kind: "filler", text: tr("detail.episode.fillerCount", { count: fillerCount }) },
+    recapCount > 0 && { kind: "recap", text: tr("detail.episode.recapCount", { count: recapCount }) },
+    upcomingCount > 0 && { kind: "upcoming", text: tr("anime.upcoming") },
   ].filter((x): x is { kind: string; text: string } => !!x);
 
   const showDock = selecting || batchRunning;
   const markAsWatched = summary.unwatchedCount > 0;
   const downloadDisabled = summary.count === 0 || !meta || downloadableSelected.length === 0;
   const downloadTip = !meta
-    ? "Downloads are unavailable for this title"
+    ? tr("detail.episode.downloadsUnavailable")
     : summary.count === 0
-      ? "Select episodes to download"
+      ? tr("detail.episode.selectToDownload")
       : downloadableSelected.length === 0
-        ? "All selected episodes are already downloaded"
-        : `Download ${downloadableSelected.length} ${downloadableSelected.length === 1 ? "episode" : "episodes"}`;
+        ? tr("detail.episode.downloadedAllAlready")
+        : tr("detail.episode.downloadCountTip", { count: downloadableSelected.length });
   const watchedDisabled = summary.count === 0 || !meta || busyWatched;
   const watchedTip = !meta
-    ? "Watch status is unavailable for this title"
+    ? tr("detail.episode.watchStatusUnavailable")
     : summary.count === 0
-      ? "Select episodes first"
+      ? tr("detail.episode.selectFirst")
       : markAsWatched
-        ? `Mark ${summary.count} ${summary.count === 1 ? "episode" : "episodes"} watched`
-        : `Mark ${summary.count} ${summary.count === 1 ? "episode" : "episodes"} unwatched`;
+        ? tr("detail.episode.markCountWatchedTip", { count: summary.count })
+        : tr("detail.episode.markCountUnwatchedTip", { count: summary.count });
 
   return (
     <div
@@ -839,24 +850,24 @@ function EpisodeGridInner({
         <div className="dk-epg-summary">
           {watchedTotal > 0 ? (
             <>
-              <span className="dk-epg-stat tabular"><strong>{watchedTotal.toLocaleString()}</strong> / {total.toLocaleString()} watched</span>
+              <span className="dk-epg-stat tabular">{tr("detail.episode.watchedProgress", { watched: watchedTotal, total })}</span>
               <span className="dk-epg-bar" aria-hidden><i style={{ transform: `scaleX(${pct / 100})` }} /></span>
             </>
-          ) : <span className="dk-epg-stat tabular">{total.toLocaleString()} episodes</span>}
+          ) : <span className="dk-epg-stat tabular">{tr("detail.episode.countLower", { count: total })}</span>}
           {binge.remainingEpisodes > 0 && minutesPerEpisode > 0 && (
             <span className="dk-epg-binge tabular" data-testid="binge-estimate">
               <span className="dk-epg-binge-sep" aria-hidden>·</span>
-              <span>~{formatBingeMinutes(binge.remainingMinutes)} left</span>
+              <span>{tr("detail.episode.bingeTimeLeft", { time: formatBingeMinutes(binge.remainingMinutes) })}</span>
               {hideFiller && binge.fillerSkippedCount > 0 && binge.fillerMinutesSaved > 0 && (
                 <span className="dk-epg-binge-saved" data-testid="binge-filler-saved">
                   <span className="dk-epg-binge-sep" aria-hidden>·</span>
-                  <span>{formatBingeMinutes(binge.fillerMinutesSaved)} filler skipped</span>
+                  <span>{tr("detail.episode.bingeFillerSaved", { time: formatBingeMinutes(binge.fillerMinutesSaved) })}</span>
                 </span>
               )}
             </span>
           )}
           {onJumpUpNext && upNextNumber != null && !upNextInSlice && (
-            <button type="button" className="dk-epg-jump" onClick={onJumpUpNext}><IconPlay size={10} /><span>{activeLabel} · Ep {upNextNumber}</span></button>
+            <button type="button" className="dk-epg-jump" onClick={onJumpUpNext}><IconPlay size={10} /><span>{tr("detail.episode.jumpToUpNext", { label: activeLabel, episode: upNextNumber })}</span></button>
           )}
         </div>
         <div className="dk-epg-tools">
@@ -873,8 +884,8 @@ function EpisodeGridInner({
                 inputMode="numeric"
                 pattern="[0-9]*"
                 className="dk-epg-goto-input tabular"
-                placeholder="Ep"
-                aria-label="Jump to episode number"
+                placeholder={tr("detail.episode.jumpPlaceholder")}
+                aria-label={tr("detail.episode.jumpAria")}
                 value={jumpValue}
                 onChange={(e) => {
                   const clean = e.target.value.replace(/[^\d]/g, "").slice(0, 5);
@@ -892,38 +903,38 @@ function EpisodeGridInner({
             </span>
           )}
           {playableCount > 0 && (
-            <Tip content="Select episodes (or Shift+click a range)" side="top">
+            <Tip content={tr("detail.episode.selectTip")} side="top">
               <Toggle
                 className="dk-epg-toggle"
                 pressed={selecting}
                 onPressedChange={handleToggleSelectMode}
-                aria-label={selecting ? "Exit episode selection" : "Select episodes"}
+                aria-label={selecting ? tr("detail.episode.exitSelectionAria") : tr("detail.episode.selectEpisodes")}
               >
                 <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
                   <rect x="2.5" y="2.5" width="11" height="11" rx="3" />
                   <path d="M5.4 8.1l1.8 1.8 3.4-3.6" />
                 </svg>
-                <span>Select</span>
+                <span>{tr("detail.episode.select")}</span>
               </Toggle>
             </Tip>
           )}
           {fillerCount > 0 && (
-            <Toggle className="dk-epg-toggle" pressed={hideFiller} onPressedChange={setHideFiller} aria-label={hideFiller ? "Show filler episodes" : "Hide filler episodes"}>
-              <span className="dk-epg-dot" data-kind="filler" aria-hidden /><span>{hideFiller ? "Filler hidden" : "Hide filler"}</span>
+            <Toggle className="dk-epg-toggle" pressed={hideFiller} onPressedChange={setHideFiller} aria-label={hideFiller ? tr("detail.episode.showFillerAria") : tr("detail.episode.hideFillerAria")}>
+              <span className="dk-epg-dot" data-kind="filler" aria-hidden /><span>{hideFiller ? tr("detail.episode.fillerHidden") : tr("detail.episode.hideFiller")}</span>
             </Toggle>
           )}
           {watchedInSlice > 0 && (
-            <Tip content={hideWatched ? "Show watched episodes" : "Hide watched episodes"} side="top">
-              <Toggle className="dk-epg-toggle" pressed={hideWatched} onPressedChange={setHideWatched} aria-label={hideWatched ? "Show watched episodes" : "Hide watched episodes"}>
+            <Tip content={hideWatched ? tr("detail.episode.showWatchedAria") : tr("detail.episode.hideWatchedAria")} side="top">
+              <Toggle className="dk-epg-toggle" pressed={hideWatched} onPressedChange={setHideWatched} aria-label={hideWatched ? tr("detail.episode.showWatchedAria") : tr("detail.episode.hideWatchedAria")}>
                 <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
                   <path d="M2 8s2.4-4 6-4 6 4 6 4-2.4 4-6 4-6-4-6-4z" />{hideWatched ? <path d="M2.5 2.5l11 11" /> : <circle cx="8" cy="8" r="1.8" />}
                 </svg>
-                <span>{hideWatched ? "Unwatched" : "Hide watched"}</span>
+                <span>{hideWatched ? tr("detail.episode.unwatched") : tr("detail.episode.hideWatched")}</span>
               </Toggle>
             </Tip>
           )}
-          <Tip content={reversed ? "Oldest first" : "Newest first"} side="top">
-            <Toggle className="dk-epg-toggle dk-epg-toggle-ico" pressed={reversed} onPressedChange={setReversed} aria-label={reversed ? "Sort ascending" : "Sort descending"}>
+          <Tip content={reversed ? tr("detail.episode.oldestFirst") : tr("detail.episode.newestFirst")} side="top">
+            <Toggle className="dk-epg-toggle dk-epg-toggle-ico" pressed={reversed} onPressedChange={setReversed} aria-label={reversed ? tr("detail.episode.sortAsc") : tr("detail.episode.sortDesc")}>
               <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="M5 3v10M2.8 5.2L5 3l2.2 2.2M11 13V3M8.8 10.8L11 13l2.2-2.2" /></svg>
             </Toggle>
           </Tip>
@@ -931,7 +942,7 @@ function EpisodeGridInner({
       </div>
 
       {visible.length === 0 ? (
-        <p className="dk-t-empty">No episodes match the active filters in this range.</p>
+        <p className="dk-t-empty">{tr("detail.episode.noFilterMatch")}</p>
       ) : (
         <Tooltip delay={200} closeDelay={60} type="description" disabled={dragPainting || shiftHeld}>
           {visible.length > WINDOW_THRESHOLD ? (
@@ -950,7 +961,7 @@ function EpisodeGridInner({
               onContextMenu={handleContextMenu}
             />
           ) : (
-            <ol className="dk-epg-grid" aria-label="Episodes" onContextMenu={handleContextMenu}>
+            <ol className="dk-epg-grid" aria-label={tr("detail.episodes")} onContextMenu={handleContextMenu}>
               {visible.map((tile, idx) => (
                 <EpisodeTile
                   key={tile.video.id}
@@ -984,10 +995,10 @@ function EpisodeGridInner({
 
       {showDock && (
         <div className="dk-epg-dock-wrap">
-          <div className="dk-epg-dock" role="toolbar" aria-label="Episode batch actions">
+          <div className="dk-epg-dock" role="toolbar" aria-label={tr("detail.episode.batchActions")}>
             <div className="dk-epg-dock-meta">
               <span className="dk-epg-dock-count tabular" aria-live="polite">
-                {feedback ?? (summary.count > 0 ? `${summary.count.toLocaleString()} selected` : "Select episodes")}
+                {feedback ?? (summary.count > 0 ? tr("browse.continue.selectedCount", { count: summary.count }) : tr("detail.episode.selectEpisodes"))}
               </span>
               {selecting && (
                 <>
@@ -999,7 +1010,7 @@ function EpisodeGridInner({
                       disabled={summary.unwatchedVisibleCount === 0}
                       onClick={() => setSelection((prev) => selectUnwatched(prev, selectableVisible))}
                     >
-                      Unwatched
+                      {tr("detail.episode.unwatched")}
                     </button>
                     {!summary.allVisibleSelected && (
                       <button
@@ -1008,7 +1019,7 @@ function EpisodeGridInner({
                         disabled={summary.selectableVisibleCount === 0}
                         onClick={() => setSelection((prev) => selectAllSelectable(prev, selectableVisible))}
                       >
-                        All
+                        {tr("browse.all")}
                       </button>
                     )}
                     {summary.count > 0 && (
@@ -1017,7 +1028,7 @@ function EpisodeGridInner({
                         className="dk-epg-pick"
                         onClick={() => setSelection(clearSelection({ keepActive: true }))}
                       >
-                        None
+                        {tr("common.none")}
                       </button>
                     )}
                   </div>
@@ -1040,8 +1051,8 @@ function EpisodeGridInner({
                       <IconDownload size={14} stroke={2} />
                       <span>
                         {downloadableSelected.length > 0 && downloadableSelected.length < summary.count
-                          ? `Download (${downloadableSelected.length})`
-                          : "Download"}
+                          ? tr("detail.episode.downloadCountBtn", { count: downloadableSelected.length })
+                          : tr("detail.download")}
                       </span>
                     </button>
                   </span>
@@ -1058,14 +1069,14 @@ function EpisodeGridInner({
                       onClick={() => void handleBatchWatched()}
                     >
                       <IconCheck size={14} stroke={2.4} />
-                      <span>{markAsWatched ? "Mark watched" : "Mark unwatched"}</span>
+                      <span>{markAsWatched ? tr("detail.episode.markBatchWatched") : tr("detail.episode.markBatchUnwatched")}</span>
                     </button>
                   </span>
                 </Tip>
               )}
 
               {selecting && downloadedSelectedIds.length > 0 && (
-                <Tip content={`Remove ${downloadedSelectedIds.length} downloaded ${downloadedSelectedIds.length === 1 ? "episode" : "episodes"}`} side="top">
+                <Tip content={tr("detail.episode.removeDownloadsTip", { count: downloadedSelectedIds.length })} side="top">
                   <button
                     type="button"
                     className="dk-epg-act dk-epg-act-danger"
@@ -1073,20 +1084,20 @@ function EpisodeGridInner({
                     onClick={() => void handleBatchRemoveDownloads()}
                   >
                     <Trash size={14} />
-                    <span>Remove downloads</span>
+                    <span>{tr("detail.episode.removeDownloads")}</span>
                   </button>
                 </Tip>
               )}
 
               {selecting && (
-                <Tip content="Exit selection" shortcut="Esc" side="top">
+                <Tip content={tr("detail.episode.exitSelection")} shortcut="Esc" side="top">
                   <button
                     type="button"
                     className="dk-epg-act dk-epg-act-ghost"
-                    aria-label="Done selecting"
+                    aria-label={tr("detail.episode.doneSelecting")}
                     onClick={() => setSelection(EMPTY_SELECTION)}
                   >
-                    <span>Done</span>
+                    <span>{tr("common.done")}</span>
                   </button>
                 </Tip>
               )}
@@ -1115,35 +1126,36 @@ function BatchDockProgress({
   total: number;
   fraction: number;
 }) {
+  const t = useT();
   const paused = state === "paused";
   const pct = Math.round(fraction * 100);
   const status = paused
-    ? `Paused · ${done}/${total}`
-    : `Downloading ${Math.min(done + failed + 1, total)}/${total} · ${pct}%`;
+    ? t("detail.episode.batchPaused", { done, total })
+    : t("detail.episode.batchDownloading", { current: Math.min(done + failed + 1, total), total, percent: pct });
 
   return (
-    <div className="dk-epg-batch" data-state={state} role="group" aria-label="Selected episodes download">
+    <div className="dk-epg-batch" data-state={state} role="group" aria-label={t("detail.episode.batchDownloadLabel")}>
       <div className="dk-epg-batch-info">
         <span className="dk-epg-batch-status tabular" aria-live="polite">{status}</span>
         <span className="dk-epg-batch-track" aria-hidden>
           <i style={{ transform: `scaleX(${Math.max(0, Math.min(1, fraction))})` }} />
         </span>
       </div>
-      <Tip content={paused ? "Resume batch download" : "Pause batch download"} side="top">
+      <Tip content={paused ? t("detail.episode.batchResume") : t("detail.episode.batchPause")} side="top">
         <button
           type="button"
           className="dk-epg-act dk-epg-act-ico"
-          aria-label={paused ? "Resume batch download" : "Pause batch download"}
+          aria-label={paused ? t("detail.episode.batchResume") : t("detail.episode.batchPause")}
           onClick={() => (paused ? resumeBatch(batchKeyId) : pauseBatch(batchKeyId))}
         >
           {paused ? <IconPlay size={12} /> : <Pause size={13} />}
         </button>
       </Tip>
-      <Tip content="Cancel batch download" side="top">
+      <Tip content={t("detail.episode.batchCancel")} side="top">
         <button
           type="button"
           className="dk-epg-act dk-epg-act-ico"
-          aria-label="Cancel batch download"
+          aria-label={t("detail.episode.batchCancel")}
           onClick={() => cancelBatch(batchKeyId)}
         >
           <IconClose size={14} stroke={2.2} />
@@ -1181,6 +1193,7 @@ const VirtualizedTileGrid = memo(function VirtualizedTileGrid({
   onTileFocus: (tile: TilePayload) => void;
   onContextMenu: (e: ReactMouseEvent<HTMLElement>) => void;
 }) {
+  const t = useT();
   const rowsRef = useRef<HTMLDivElement>(null);
   const lastFocusedSeqRef = useRef(0);
   const [cols, setCols] = useState(10);
@@ -1242,7 +1255,7 @@ const VirtualizedTileGrid = memo(function VirtualizedTileGrid({
   }, [jumpTarget, rowIndices, hasScroller, onJumpFocused]);
 
   return (
-    <div ref={rowsRef} className="dk-epg-rows" role="list" aria-label="Episodes" onContextMenu={onContextMenu}>
+    <div ref={rowsRef} className="dk-epg-rows" role="list" aria-label={t("detail.episodes")} onContextMenu={onContextMenu}>
       {win.topPx > 0 && <div data-spacer aria-hidden style={{ height: win.topPx }} />}
       {rowIndices.map((rowIdx) => {
         const start = rowIdx * cols;
@@ -1295,15 +1308,20 @@ const EpisodeTile = memo(function EpisodeTile({
   onTilePointerLeave: () => void;
   onTileFocus: (tile: TilePayload) => void;
 }) {
+  const t = useT();
   const { video: v, number, flag, s, isUpNext, downloaded, downloading } = tile;
   const label = [
-    selecting ? `${selected ? "Deselect" : "Select"} episode ${number}` : `Play episode ${number}`,
+    selecting
+      ? selected
+        ? t("detail.episode.deselectEpisode", { episode: number })
+        : t("detail.episode.selectEpisode", { episode: number })
+      : t("detail.episode.playEpisode", { episode: number }),
     v.title?.trim(),
-    flag?.filler && "Filler",
-    flag?.recap && "Recap",
-    s.watched && "Watched",
-    downloaded && "Downloaded",
-    s.unreleased && "Upcoming",
+    flag?.filler && t("anime.filler"),
+    flag?.recap && t("anime.recap"),
+    s.watched && t("detail.episode.watched"),
+    downloaded && t("detail.downloaded"),
+    s.unreleased && t("anime.upcoming"),
   ].filter(Boolean).join(" · ");
 
   return (
@@ -1343,6 +1361,7 @@ const EpisodeTile = memo(function EpisodeTile({
 });
 
 function EpisodeTilePreview({ payload }: { payload: TilePayload }) {
+  const t = useT();
   const { video: v, number, flag, s, downloaded, fallbackStill } = payload;
   const still = v.thumbnail ? sizedArt(v.thumbnail, "w300") : fallbackStill;
   return (
@@ -1355,17 +1374,17 @@ function EpisodeTilePreview({ payload }: { payload: TilePayload }) {
       )}
       <div className="dk-epg-preview-body">
         <div className="dk-epg-preview-meta tabular">
-          <span>EPISODE {number}</span>
-          {flag?.filler && <span className="dk-ep-badge" data-kind="filler">Filler</span>}
-          {flag?.recap && <span className="dk-ep-badge" data-kind="recap">Recap</span>}
-          {s.watched && <span className="dk-ep-badge" data-kind="watched">Watched</span>}
-          {downloaded && <span className="dk-ep-badge" data-kind="downloaded">Downloaded</span>}
-          {s.unreleased && <span className="dk-ep-badge">Upcoming</span>}
+          <span>{t("detail.episode.kickerUpper", { episode: number })}</span>
+          {flag?.filler && <span className="dk-ep-badge" data-kind="filler">{t("anime.filler")}</span>}
+          {flag?.recap && <span className="dk-ep-badge" data-kind="recap">{t("anime.recap")}</span>}
+          {s.watched && <span className="dk-ep-badge" data-kind="watched">{t("detail.episode.watched")}</span>}
+          {downloaded && <span className="dk-ep-badge" data-kind="downloaded">{t("detail.downloaded")}</span>}
+          {s.unreleased && <span className="dk-ep-badge">{t("anime.upcoming")}</span>}
         </div>
-        <strong className="dk-epg-preview-title">{v.title?.trim() || `Episode ${number}`}</strong>
+        <strong className="dk-epg-preview-title">{v.title?.trim() || t("media.episodeNumber", { episode: number })}</strong>
         {(s.fullDate || s.timeLabel) && (
           <span className="dk-epg-preview-sub tabular">
-            {[s.unreleased && s.fullDate ? (isReleased(v) ? s.fullDate : `Coming ${s.fullDate}`) : s.fullDate, !s.unreleased ? s.timeLabel : undefined].filter(Boolean).join(" · ")}
+            {[s.unreleased && s.fullDate ? (isReleased(v) ? s.fullDate : t("detail.comingDate", { date: s.fullDate })) : s.fullDate, !s.unreleased ? s.timeLabel : undefined].filter(Boolean).join(" · ")}
           </span>
         )}
       </div>

@@ -18,7 +18,7 @@
     padding: 0 0.875rem;
     border: 1px solid var(--hairline);
     background: rgb(var(--ink) / 0.02); color: var(--text);
-    text-align: left;
+    text-align: start;
     transition: border-color 150ms var(--ease-std);
     &::placeholder { color: var(--text-3); opacity: 1; }
     &:focus { border-color: rgb(var(--ink) / 0.22); box-shadow: 0 0 0 3px rgb(var(--ink) / 0.05); }

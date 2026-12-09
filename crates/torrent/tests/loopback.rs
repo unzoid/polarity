@@ -700,8 +700,8 @@ async fn disabling_keep_sharing_drains_kept_torrents_and_enforces_upload_and_gen
     let root_a = scratch("media6-a");
     let root_b = scratch("media6-b");
     let cache = scratch("media6-cache");
-    let (_sa, _ha, peer_a, hash_a) = season_pack_sharer(&root_a, &[("a.mkv", &film_a)]).await;
-    let (_sb, _hb, peer_b, hash_b) = season_pack_sharer(&root_b, &[("b.mkv", &film_b)]).await;
+    let (_sa, ha, peer_a, hash_a) = season_pack_sharer(&root_a, &[("a.mkv", &film_a)]).await;
+    let (_sb, hb, peer_b, hash_b) = season_pack_sharer(&root_b, &[("b.mkv", &film_b)]).await;
 
     // 1. Default Options disables upload.
     let default_cache = scratch("media6-default");
@@ -754,6 +754,8 @@ async fn disabling_keep_sharing_drains_kept_torrents_and_enforces_upload_and_gen
 
     // Disable keep_sharing and call close(): BOTH playing B and previously kept A must be removed!
     engine.close(no_share).await;
+    wait_sharer_idle(&ha).await;
+    wait_sharer_idle(&hb).await;
     assert!(!cache.join(&hash_a).exists(), "previously kept Torrent A must be drained on close(!keep_sharing)");
     assert!(!cache.join(&hash_b).exists(), "playing Torrent B must be removed on close(!keep_sharing)");
 

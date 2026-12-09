@@ -469,6 +469,10 @@ pub struct Mpv {
     /// Bumped on every `mpv_load`, so autocrop measures each load afresh
     /// (the same URL played again included) and `read_loop` tags events with the active load.
     pub(super) loads: Arc<AtomicU64>,
+    /// Set to `load` right before `loadfile` is sent and cleared by `read_loop` once mpv emits
+    /// `start-file` for that load, preventing trailing events/properties from the previous file
+    /// from being stamped with the new `owner`/`load`.
+    pub(super) awaiting_start_load: Arc<AtomicU64>,
     /// Which player asked for a load last and whose file mpv has, so a player
     /// that was left can't load over or stop its successor (`polar_player::turns`).
     turns: polar_player::turns::Turns,
@@ -813,6 +817,7 @@ impl Mpv {
         self.zoom_nonzero.store(false, Ordering::Relaxed);
         self.loadfile_modern.store(used_modern, Ordering::Release);
         self.buffering.store(false, Ordering::Release);
+        self.awaiting_start_load.store(0, Ordering::Release);
         self.conn_gen.store(my_gen, Ordering::Release);
         tokio::spawn(read_loop(
             app.clone(),
@@ -825,6 +830,7 @@ impl Mpv {
             self.crop_active.clone(),
             self.active_owner.clone(),
             self.loads.clone(),
+            self.awaiting_start_load.clone(),
             self.buffering.clone(),
         ));
 
@@ -880,6 +886,7 @@ impl Mpv {
     /// Tears down a connection whose pipe write timed out (possibly leaving partial JSON framing)
     /// so no subsequent request writes onto a desynced stream and `is_connected()` immediately clears.
     fn teardown_poisoned(&self, guard: &mut Option<Conn>) {
+        self.awaiting_start_load.store(0, Ordering::Release);
         if let Some(conn) = guard.take() {
             conn.closed.store(true, Ordering::Release);
             self.conn_gen.store(0, Ordering::Release);
@@ -889,6 +896,22 @@ impl Mpv {
             conn.quiet.store(true, Ordering::Release);
             conn.pending.locked().clear();
             conn.engine.kill();
+        }
+    }
+
+    /// Forcefully destroys the active mpv instance (used when `stop` fails or times out so a
+    /// wedged engine can never continue playing audio in the background).
+    pub(super) async fn force_teardown(&self) {
+        let mut guard = self.conn.lock().await;
+        self.teardown_poisoned(&mut guard);
+    }
+
+    /// Destroys any lingering `Conn` whose IPC reader has already exited so no orphaned engine
+    /// survives a stop.
+    pub(super) async fn teardown_disconnected(&self) {
+        let mut guard = self.conn.lock().await;
+        if guard.as_ref().is_some_and(|c| c.closed.load(Ordering::Acquire) || !self.is_connected()) {
+            self.teardown_poisoned(&mut guard);
         }
     }
 
@@ -1078,6 +1101,7 @@ impl Mpv {
     pub fn kill(&self) {
         self.conn_gen.store(0, Ordering::Release);
         self.active_owner.store(0, Ordering::Release);
+        self.awaiting_start_load.store(0, Ordering::Release);
         self.buffering.store(false, Ordering::Release);
         crate::keep_awake::set_native_mpv(false);
         preroll::stop_ahead(self);
@@ -1541,6 +1565,7 @@ impl IpcFilter {
             }
             "start-file" => {
                 self.positive_duration_emitted = false;
+                self.buffering = false;
                 self.last_emit.remove("duration");
                 self.last_emit.remove("time-pos");
                 self.last_tracks = None;
@@ -1648,6 +1673,81 @@ fn clear_conn_gen(conn_gen: &AtomicU64, my_gen: u64) -> bool {
     conn_gen.compare_exchange(my_gen, 0, Ordering::AcqRel, Ordering::Relaxed).is_ok()
 }
 
+fn is_file_scoped_property(name: &str) -> bool {
+    matches!(
+        name,
+        "time-pos"
+            | "duration"
+            | "paused-for-cache"
+            | "seeking"
+            | "eof-reached"
+            | "demuxer-cache-time"
+            | "cache-buffering-state"
+            | "file-format"
+            | "track-list"
+            | "chapter-list"
+            | "aid"
+            | "sid"
+    )
+}
+
+fn is_file_scoped_event(event: &str) -> bool {
+    matches!(event, "file-loaded" | "playback-restart" | "end-file")
+}
+
+/// Suppresses trailing properties/events from a previous file while a newly issued `loadfile`
+/// is waiting for mpv's matching `start-file` event, so old-source buffering/EOF/time updates
+/// are never stamped with the replacement source's `owner` and `load`.
+#[derive(Default)]
+struct StartFileGate {
+    gated_load: u64,
+    min_entry: u64,
+    last_reply_entry: u64,
+}
+
+impl StartFileGate {
+    fn sync(&mut self, awaiting_start_load: &AtomicU64, load: u64) -> bool {
+        if load == 0 {
+            self.gated_load = 0;
+            return false;
+        }
+        let awaiting = awaiting_start_load.load(Ordering::Acquire);
+        if awaiting != load {
+            if awaiting == 0 {
+                self.gated_load = 0;
+            }
+            return false;
+        }
+        if self.gated_load != load {
+            self.gated_load = load;
+            self.min_entry = self.last_reply_entry.saturating_add(1);
+        }
+        true
+    }
+
+    fn observe_reply(&mut self, data: Option<&Value>, awaiting_start_load: &AtomicU64, load: u64) {
+        // Latch `min_entry` BEFORE updating `last_reply_entry` so the current load's own
+        // `playlist_entry_id` matches `min_entry` while any earlier load's id is `< min_entry`.
+        let _ = self.sync(awaiting_start_load, load);
+        if let Some(eid) = data.and_then(|d| d.get("playlist_entry_id")).and_then(Value::as_u64) {
+            self.last_reply_entry = self.last_reply_entry.max(eid);
+        }
+    }
+
+    fn on_start_file(&mut self, msg: &Value, awaiting_start_load: &AtomicU64, load: u64) -> bool {
+        if !self.sync(awaiting_start_load, load) {
+            return true;
+        }
+        let ev_entry = msg.get("playlist_entry_id").and_then(Value::as_u64);
+        if ev_entry.is_some_and(|e| e < self.min_entry) {
+            return false;
+        }
+        self.gated_load = 0;
+        let _ = awaiting_start_load.compare_exchange(load, 0, Ordering::AcqRel, Ordering::Relaxed);
+        true
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn read_loop(
     app: AppHandle,
@@ -1660,10 +1760,12 @@ async fn read_loop(
     crop_active: Arc<AtomicU64>,
     active_owner: Arc<AtomicU64>,
     loads: Arc<AtomicU64>,
+    awaiting_start_load: Arc<AtomicU64>,
     buffering: Arc<AtomicBool>,
 ) {
     let mut filter = IpcFilter::default();
     let mut awake = NativeAwakeTracker::default();
+    let mut start_gate = StartFileGate::default();
     let mut paused_for_cache = false;
     let mut seeking_now = false;
     let mut raw = Vec::with_capacity(512);
@@ -1687,8 +1789,12 @@ async fn read_loop(
         let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
 
         if let Some(id) = msg.get("request_id").and_then(Value::as_u64) {
+            let ok = msg.get("error").and_then(Value::as_str) == Some("success");
+            if ok {
+                let load_now = loads.load(Ordering::Acquire);
+                start_gate.observe_reply(msg.get("data"), &awaiting_start_load, load_now);
+            }
             if let Some(tx) = pending.locked().remove(&id) {
-                let ok = msg.get("error").and_then(Value::as_str) == Some("success");
                 let result = if ok {
                     Ok(msg.get("data").cloned().unwrap_or(Value::Null))
                 } else {
@@ -1719,6 +1825,9 @@ async fn read_loop(
                 }
                 let name = msg.get("name").and_then(Value::as_str).unwrap_or_default();
                 let data = msg.get("data");
+                if start_gate.sync(&awaiting_start_load, load) && is_file_scoped_property(name) {
+                    continue;
+                }
                 if name == "paused-for-cache" || name == "seeking" {
                     if name == "paused-for-cache" {
                         paused_for_cache = data.and_then(Value::as_bool).unwrap_or(false);
@@ -1794,6 +1903,13 @@ async fn read_loop(
                 let _ = app.emit("mpv://property", json!({ "name": name, "data": data, "owner": owner, "load": load }));
             }
             Some(event) => {
+                if event == "start-file" {
+                    if !start_gate.on_start_file(&msg, &awaiting_start_load, load) {
+                        continue;
+                    }
+                } else if start_gate.sync(&awaiting_start_load, load) && is_file_scoped_event(event) {
+                    continue;
+                }
                 if event == "video-reconfig" && !VIDEO_PATH_PENDING.swap(true, Ordering::AcqRel) {
                     tokio::spawn(log_video_path(app.clone()));
                 }
@@ -1810,7 +1926,13 @@ async fn read_loop(
                 if let Some(on) = awake.on_event(event, owner != 0) {
                     crate::keep_awake::set_native_mpv(on);
                 }
-                if matches!(event, "playback-restart" | "start-file" | "end-file") && seeking_now {
+                if matches!(event, "start-file" | "end-file") {
+                    paused_for_cache = false;
+                    seeking_now = false;
+                    if buffering.swap(false, Ordering::AcqRel) {
+                        app.state::<AppState>().mpv.ahead_notify.notify_one();
+                    }
+                } else if event == "playback-restart" && seeking_now {
                     seeking_now = false;
                     if !paused_for_cache && buffering.swap(false, Ordering::AcqRel) {
                         app.state::<AppState>().mpv.ahead_notify.notify_one();
@@ -1853,9 +1975,87 @@ async fn read_loop(
     }
 }
 
+#[cfg(all(test, unix))]
+fn make_test_conn(closed_init: bool) -> (Conn, tokio::net::UnixStream, Pending) {
+    let (client, peer) = tokio::net::UnixStream::pair().unwrap();
+    let (_reader, writer) = tokio::io::split(client);
+    let child = std::process::Command::new("sleep")
+        .arg("60")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let pending: Pending = Arc::default();
+    let conn = Conn {
+        user_config: false,
+        engine: Engine::Process(Arc::new(StdMutex::new(child))),
+        _ipc: ipc::EndpointGuard::new(String::new()),
+        writer,
+        pending: pending.clone(),
+        quiet: Arc::new(AtomicBool::new(false)),
+        closed: Arc::new(AtomicBool::new(closed_init)),
+    };
+    (conn, peer, pending)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn start_file_gate_suppresses_stale_file_events_until_matching_entry_starts() {
+        let mut gate = StartFileGate::default();
+        let awaiting = AtomicU64::new(1);
+
+        // Load 1: gated until start-file for playlist_entry_id >= 1 arrives.
+        assert!(is_file_scoped_property("paused-for-cache"));
+        assert!(is_file_scoped_property("seeking"));
+        assert!(is_file_scoped_property("time-pos"));
+        assert!(!is_file_scoped_property("pause"));
+        assert!(is_file_scoped_event("end-file"));
+        assert!(is_file_scoped_event("playback-restart"));
+        assert!(is_file_scoped_event("file-loaded"));
+        assert!(!is_file_scoped_event("shutdown"));
+
+        assert!(gate.sync(&awaiting, 1));
+        gate.observe_reply(Some(&json!({ "playlist_entry_id": 1 })), &awaiting, 1);
+        assert!(gate.sync(&awaiting, 1));
+        assert!(gate.on_start_file(&json!({ "event": "start-file", "playlist_entry_id": 1 }), &awaiting, 1));
+        assert_eq!(awaiting.load(Ordering::Acquire), 0);
+        assert!(!gate.sync(&awaiting, 1));
+
+        // Load 2: delayed start-file for older entry 1 MUST stay gated until entry 2 starts.
+        awaiting.store(2, Ordering::Release);
+        assert!(gate.sync(&awaiting, 2));
+        assert!(!gate.on_start_file(&json!({ "event": "start-file", "playlist_entry_id": 1 }), &awaiting, 2));
+        assert_eq!(awaiting.load(Ordering::Acquire), 2);
+        assert!(gate.sync(&awaiting, 2));
+
+        gate.observe_reply(Some(&json!({ "playlist_entry_id": 2 })), &awaiting, 2);
+        assert!(gate.on_start_file(&json!({ "event": "start-file", "playlist_entry_id": 2 }), &awaiting, 2));
+        assert_eq!(awaiting.load(Ordering::Acquire), 0);
+        assert!(!gate.sync(&awaiting, 2));
+
+        // Load 3 (pre-0.38 mpv without playlist_entry_id): start-file still ungates cleanly.
+        awaiting.store(3, Ordering::Release);
+        assert!(gate.sync(&awaiting, 3));
+        assert!(gate.on_start_file(&json!({ "event": "start-file" }), &awaiting, 3));
+        assert_eq!(awaiting.load(Ordering::Acquire), 0);
+        assert!(!gate.sync(&awaiting, 3));
+    }
+
+    #[test]
+    fn ipc_filter_start_file_clears_buffering_latch() {
+        let mut filter = IpcFilter::default();
+        let t0 = Instant::now();
+        assert!(filter.accept_property("paused-for-cache", Some(&json!(true)), t0));
+        assert!(filter.buffering);
+        filter.on_event("start-file");
+        assert!(!filter.buffering);
+        assert!(filter.accept_property("cache-buffering-state", Some(&json!(100)), t0));
+        assert!(!filter.accept_property("cache-buffering-state", Some(&json!(100)), t0));
+    }
 
     #[test]
     fn project_track_list_keeps_only_ui_fields() {
@@ -2101,33 +2301,10 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn closed_conn_rejects_requests_and_write_timeout_tears_down_poisoned_conn() {
-        fn make_conn(closed_init: bool) -> (Conn, tokio::net::UnixStream, Pending) {
-            let (client, peer) = tokio::net::UnixStream::pair().unwrap();
-            let (_reader, writer) = tokio::io::split(client);
-            let child = std::process::Command::new("sleep")
-                .arg("60")
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-                .unwrap();
-            let pending: Pending = Arc::default();
-            let conn = Conn {
-                user_config: false,
-                engine: Engine::Process(Arc::new(StdMutex::new(child))),
-                _ipc: ipc::EndpointGuard::new(String::new()),
-                writer,
-                pending: pending.clone(),
-                quiet: Arc::new(AtomicBool::new(false)),
-                closed: Arc::new(AtomicBool::new(closed_init)),
-            };
-            (conn, peer, pending)
-        }
-
         // 1. A conn already marked `closed` must reject writes immediately.
         let mpv = Mpv::default();
         {
-            let (conn, _peer, _) = make_conn(true);
+            let (conn, _peer, _) = make_test_conn(true);
             *mpv.conn.lock().await = Some(conn);
             mpv.conn_gen.store(1, Ordering::Release);
             let err1 = mpv.request_with_timeout(json!(["get_property", "pause"]), Duration::from_secs(1)).await;
@@ -2139,7 +2316,7 @@ mod tests {
 
         // 2. A write_all timeout on a wedged peer must tear down the poisoned Conn immediately.
         {
-            let (conn, _unreadable_peer, pending) = make_conn(false);
+            let (conn, _unreadable_peer, pending) = make_test_conn(false);
             let (waiter_tx, waiter_rx) = oneshot::channel();
             pending.locked().insert(999, waiter_tx);
             *mpv.conn.lock().await = Some(conn);
@@ -2152,6 +2329,48 @@ mod tests {
             assert!(!mpv.is_connected(), "conn_gen must be cleared on write timeout");
             assert!(mpv.conn.lock().await.is_none(), "poisoned Conn must be removed immediately");
             assert!(waiter_rx.await.is_err(), "in-flight waiters must be failed immediately");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn teardown_disconnected_and_force_teardown_kill_lingering_conn() {
+        let mpv = Mpv::default();
+
+        // 1. Lingering Conn with conn_gen == 0 is torn down by teardown_disconnected().
+        {
+            let (conn, _peer, _) = make_test_conn(false);
+            *mpv.conn.lock().await = Some(conn);
+            mpv.conn_gen.store(0, Ordering::Release);
+            mpv.awaiting_start_load.store(4, Ordering::Release);
+            mpv.buffering.store(true, Ordering::Release);
+
+            mpv.teardown_disconnected().await;
+            assert!(mpv.conn.lock().await.is_none());
+            assert_eq!(mpv.awaiting_start_load.load(Ordering::Acquire), 0);
+            assert!(!mpv.buffering.load(Ordering::Acquire));
+        }
+
+        // 2. Healthy connected Conn is preserved by teardown_disconnected(), but killed by force_teardown().
+        {
+            let (conn, _peer, pending) = make_test_conn(false);
+            let (waiter_tx, waiter_rx) = oneshot::channel();
+            pending.locked().insert(7, waiter_tx);
+            *mpv.conn.lock().await = Some(conn);
+            mpv.conn_gen.store(3, Ordering::Release);
+            mpv.awaiting_start_load.store(5, Ordering::Release);
+            mpv.buffering.store(true, Ordering::Release);
+
+            mpv.teardown_disconnected().await;
+            assert!(mpv.conn.lock().await.is_some(), "healthy connected Conn must not be torn down");
+            assert!(mpv.is_connected());
+
+            mpv.force_teardown().await;
+            assert!(mpv.conn.lock().await.is_none());
+            assert!(!mpv.is_connected());
+            assert_eq!(mpv.awaiting_start_load.load(Ordering::Acquire), 0);
+            assert!(!mpv.buffering.load(Ordering::Acquire));
+            assert!(waiter_rx.await.is_err());
         }
     }
 }

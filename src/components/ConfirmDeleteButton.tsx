@@ -1,4 +1,5 @@
 import { useEffect, useState, type ButtonHTMLAttributes } from "react";
+import { useT } from "../lib/i18n";
 import { iconLength } from "./icons";
 import { IconButton } from "./ui/Button";
 import { Tip } from "./ui/Tooltip";
@@ -29,12 +30,13 @@ export function useConfirmDelete(onConfirm: () => void, _action = "Delete") {
 }
 
 export function ConfirmDeleteButton({ label, onConfirm, className = "" }: { label: string; onConfirm: () => void; className?: string }) {
+  const t = useT();
   const { armed, props } = useConfirmDelete(onConfirm, `Delete ${label[0].toUpperCase()}${label.slice(1)}`);
   return (
-    <Tip content={armed ? "Click again to delete" : `Delete ${label}`} closeOnPress={false} side="top">
+    <Tip content={armed ? t("common.clickAgainToDelete") : t("common.deleteNamed", { name: label })} closeOnPress={false} side="top">
       <IconButton
         className={className ? `confirm-delete quiet-btn ${className}` : "confirm-delete quiet-btn"}
-        label={armed ? `Click again to delete ${label}` : `Delete ${label}`}
+        label={armed ? t("common.clickAgainToDeleteNamed", { name: label }) : t("common.deleteNamed", { name: label })}
         {...props}
       >
         <TrashLid />

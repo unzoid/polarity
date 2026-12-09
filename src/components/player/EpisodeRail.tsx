@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { episodeState, watchedFraction } from "../../lib/library";
 import { airLabel, formatRemaining, shortRuntime } from "../../lib/format";
+import { useT } from "../../lib/i18n";
 import type { Meta, Progress, Video } from "../../lib/types";
 import { DownloadButton } from "../DownloadButton";
 import { buttonClass } from "../ui/Button";
@@ -35,6 +36,7 @@ export function EpisodeRail({
   still: (v: Video) => string | undefined;
   onPlay: (id: string) => void;
 }) {
+  const t = useT();
   const rail = useRef<HTMLDivElement>(null);
   const [edges, setEdges] = useState<Edges>({ start: true, end: true });
   const season = episodes[0]?.id;
@@ -79,7 +81,7 @@ export function EpisodeRail({
   const page = (dir: 1 | -1) =>
     rail.current?.scrollBy({ left: dir * rail.current.clientWidth * 0.85, behavior: prefersReducedMotion() ? "auto" : "smooth" });
 
-  if (!episodes.length) return <p className="options-empty">No episodes in this season yet.</p>;
+  if (!episodes.length) return <p className="options-empty">{t("player.episodes.noneInSeason")}</p>;
 
   return (
     <div className="row-viewport episode-rail-viewport" data-start={edges.start} data-end={edges.end}>
@@ -100,13 +102,13 @@ export function EpisodeRail({
                 disabled={!openable}
                 aria-disabled={current || undefined}
                 onClick={() => !current && onPlay(v.id)}
-                aria-label={`${num}. ${v.title}${current ? ", playing" : ""}`}
+                aria-label={current ? t("player.episodes.itemAriaPlaying", { number: num ?? 0, title: v.title }) : t("player.episodes.itemAria", { number: num ?? 0, title: v.title })}
               >
                 <span className="episode-rail-still">
                   {img ? <Img src={img} alt="" /> : <StillPlaceholder />}
                   {!current && openable && <span className="episode-rail-play" aria-hidden><Play size={20} fill="currentColor" strokeWidth={0} /></span>}
-                  {current && <span className="episode-rail-now t-micro">Playing</span>}
-                  {watched && !current && <span className="episode-rail-watched" aria-label="Watched"><Check size={12} strokeWidth={3} /></span>}
+                  {current && <span className="episode-rail-now t-micro">{t("player.sources.playing")}</span>}
+                  {watched && !current && <span className="episode-rail-watched" aria-label={t("player.episodes.watched")}><Check size={12} strokeWidth={3} /></span>}
                   {!watched && fraction > 0 && (
                     <span className="progress-track" aria-hidden>
                       <span className="progress-fill" style={{ transform: `scaleX(${fraction})` }} />

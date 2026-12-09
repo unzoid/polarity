@@ -1,11 +1,68 @@
 import PolarKit
 import SwiftUI
 
+// MARK: - Player Panel Surfaces
+
+private enum PlayerPanelPalette {
+    /// Clean dark cinema frost tint matching `PlayerTracksPanel` and `SourcesOverlayView`.
+    static let darkFrostTint = Color.black.opacity(0.78)
+    /// Speed bottom sheet gradient stops matching the calm monochrome cinema aesthetic.
+    static let speedSheetTop = Color(red: 0.055, green: 0.055, blue: 0.063, opacity: 0.96)
+    static let speedSheetBottom = Color(red: 0.024, green: 0.024, blue: 0.031, opacity: 0.98)
+    /// Reduce Transparency solid fallback.
+    static let solidFallback = Color.black.opacity(0.94)
+    /// Reduce Transparency solid fallback for floating sheets / HUDs.
+    static let solidSheetFallback = Color(red: 18.0 / 255.0, green: 18.0 / 255.0, blue: 20.0 / 255.0)
+    /// Outside tap-to-dismiss video scrim behind right-docked panels.
+    static let backdropScrim = Color.black.opacity(0.42)
+    /// Speed bottom sheet top corner radius.
+    static let speedSheetRadius: CGFloat = 18
+}
+
+private struct PlayerPanelSurface: View {
+    enum Style {
+        case rightPanel
+        case speedSheet
+    }
+
+    let style: Style
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    var body: some View {
+        if reduceTransparency {
+            switch style {
+            case .rightPanel:
+                PlayerPanelPalette.solidFallback
+            case .speedSheet:
+                PlayerPanelPalette.solidSheetFallback
+            }
+        } else {
+            switch style {
+            case .rightPanel:
+                ZStack {
+                    Rectangle().fill(.ultraThinMaterial)
+                    PlayerPanelPalette.darkFrostTint
+                }
+            case .speedSheet:
+                ZStack {
+                    Rectangle().fill(.ultraThinMaterial)
+                    LinearGradient(
+                        colors: [PlayerPanelPalette.speedSheetTop, PlayerPanelPalette.speedSheetBottom],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                }
+            }
+        }
+    }
+}
+
 /// The player's "choose something" moments (`src/components/player/OptionsOverlay.tsx`): Speed, Audio &
-/// Subtitles, Options and Episodes all open over the playing video the same way. The picture frosts and
-/// darkens behind (it keeps playing), the panel's columns rise in, and a close sits at the top right.
+/// Subtitles, Options and Episodes open over the playing video with clean frosted dark cinema glass that
+/// falls back cleanly to solid opaque charcoal under Reduce Transparency.
 struct PlayerPanelShell<Content: View>: View {
     let title: String?
+    let dockTrailing: Bool
     let onClose: () -> Void
     @ViewBuilder let content: () -> Content
 
@@ -13,72 +70,145 @@ struct PlayerPanelShell<Content: View>: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var shown = false
 
+    init(
+        title: String?,
+        dockTrailing: Bool = true,
+        onClose: @escaping () -> Void,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        self.title = title
+        self.dockTrailing = dockTrailing
+        self.onClose = onClose
+        self.content = content
+    }
+
     var body: some View {
-        ZStack(alignment: .topTrailing) {
-            Group {
-                if reduceTransparency {
-                    Color.black.opacity(0.94)
-                } else {
-                    ZStack {
-                        Rectangle().fill(.ultraThinMaterial)
-                        Color.black.opacity(0.78)
+        GeometryReader { geo in
+            let isDockedRight = dockTrailing && geo.size.width > geo.size.height
+
+            if isDockedRight {
+                let panelWidth = min(max(geo.size.width * 0.54, 380), 520)
+
+                ZStack(alignment: .trailing) {
+                    (reduceTransparency ? Color.black.opacity(0.55) : PlayerPanelPalette.backdropScrim)
+                        .ignoresSafeArea()
+                        .contentShape(Rectangle())
+                        .onTapGesture(perform: onClose)
+
+                    ZStack(alignment: .topTrailing) {
+                        VStack(spacing: 0) {
+                            if let title {
+                                HStack(spacing: 12) {
+                                    Text(title)
+                                        .polarText(.section)
+                                        .foregroundStyle(PolarColors.onArtworkInk)
+                                        .lineLimit(1)
+                                    Spacer(minLength: 8)
+                                    closeButton
+                                }
+                                .padding(.leading, 20)
+                                .padding(.trailing, 10)
+                                .padding(.top, 10)
+                                .padding(.bottom, 8)
+
+                                Rectangle()
+                                    .fill(Color.white.opacity(0.14))
+                                    .frame(height: 0.75)
+                            }
+
+                            content()
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        }
+
+                        if title == nil {
+                            closeButton
+                                .padding(.top, 10)
+                                .padding(.trailing, 14)
+                        }
                     }
+                    .frame(width: panelWidth)
+                    .frame(maxHeight: .infinity)
+                    .background {
+                        PlayerPanelSurface(style: .rightPanel)
+                            .ignoresSafeArea(edges: [.vertical, .trailing])
+                    }
+                    .overlay(alignment: .leading) {
+                        Rectangle()
+                            .fill(Color.white.opacity(0.14))
+                            .frame(width: 0.75)
+                            .ignoresSafeArea(edges: .vertical)
+                    }
+                    .offset(x: shown || reduceMotion ? 0 : 24)
+                    .opacity(shown ? 1 : 0)
+                }
+            } else {
+                ZStack(alignment: .topTrailing) {
+                    PlayerPanelSurface(style: .rightPanel)
+                        .ignoresSafeArea()
+                        .contentShape(Rectangle())
+                        .onTapGesture(perform: onClose)
+
+                    VStack(spacing: 0) {
+                        if let title {
+                            Text(title)
+                                .font(.polar(22, weight: .bold, relativeTo: .title2))
+                                .tracking(-0.3)
+                                .foregroundStyle(.white)
+                                .padding(.top, 18)
+                                .padding(.bottom, 6)
+                        }
+                        content()
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                    .offset(y: shown || reduceMotion ? 0 : 10)
+                    .opacity(shown ? 1 : 0)
+
+                    closeButton
+                        .padding(.top, 10)
+                        .padding(.trailing, 14)
                 }
             }
-            .ignoresSafeArea()
-            .contentShape(Rectangle())
-            .onTapGesture(perform: onClose)
-
-            VStack(spacing: 0) {
-                if let title {
-                    Text(title)
-                        .font(.polar(22, weight: .bold))
-                        .tracking(-0.3)
-                        .foregroundStyle(.white)
-                        .padding(.top, 18)
-                        .padding(.bottom, 6)
-                }
-                content()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-            .offset(y: shown || reduceMotion ? 0 : 10)
-            .opacity(shown ? 1 : 0)
-
-            Button(action: onClose) {
-                Image(systemName: "xmark")
-                    .font(.polar(16, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 34, height: 34)
-                    .background(Color.black.opacity(0.55), in: Circle())
-                    .overlay(Circle().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.75))
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .padding(.top, 8)
-            .padding(.trailing, 14)
-            .accessibilityLabel("Close")
         }
+        .preferredColorScheme(.dark)
         .onAppear {
             if reduceMotion {
                 shown = true
             } else {
-                withAnimation(.spring(duration: 0.45, bounce: 0)) { shown = true }
+                withAnimation(.spring(duration: 0.38, bounce: 0)) { shown = true }
             }
         }
+    }
+
+    private var closeButton: some View {
+        Button(action: onClose) {
+            Image(systemName: "xmark")
+                .font(.polar(22, weight: .light, relativeTo: .title3))
+                .foregroundStyle(.white)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(L10n.Common.close)
     }
 }
 
 // MARK: - Speed
 
-/// Playback speed (0.25x–3x): a sheet that rises over the foot of the picture (the video and the
-/// top of the controls stay in view), a thin track filled white up to a white capsule knob, the speeds under it,
-/// the chosen one bold with "Normal" beneath 1x, and a close beside the track. Tap or drag; it snaps to a speed.
+/// Playback speed (0.25x–3x): a calm monochrome bottom sheet rising over the foot of the picture with a
+/// crisp white-filled track, white capsule knob, and monospaced speed labels.
 struct PlayerSpeedSheet: View {
     @Bindable var controller: PolarPlayerController
     let onClose: () -> Void
 
     static let speeds: [Double] = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3]
+
+    private var sheetShape: UnevenRoundedRectangle {
+        UnevenRoundedRectangle(
+            topLeadingRadius: PlayerPanelPalette.speedSheetRadius,
+            topTrailingRadius: PlayerPanelPalette.speedSheetRadius,
+            style: .continuous
+        )
+    }
 
     var body: some View {
         GeometryReader { geo in
@@ -87,49 +217,48 @@ struct PlayerSpeedSheet: View {
             VStack(spacing: 0) {
                 Spacer(minLength: 0)
                 ZStack(alignment: .top) {
-                    LinearGradient(
-                        colors: [Color(red: 0.051, green: 0.051, blue: 0.059), Color(red: 0.020, green: 0.020, blue: 0.027)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                    .opacity(0.98)
-                    .clipShape(UnevenRoundedRectangle(topLeadingRadius: 18, topTrailingRadius: 18, style: .continuous))
-                    .overlay(
-                        UnevenRoundedRectangle(topLeadingRadius: 18, topTrailingRadius: 18, style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.75)
-                    )
-                    .ignoresSafeArea(edges: [.bottom, .horizontal])
+                    PlayerPanelSurface(style: .speedSheet)
+                        .clipShape(sheetShape)
+                        .overlay(
+                            sheetShape
+                                .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.75)
+                        )
+                        .ignoresSafeArea(edges: [.bottom, .horizontal])
 
                     VStack(spacing: 4) {
-                        HStack {
-                            Text("Playback Speed")
-                                .font(.polar(14, weight: .semibold))
+                        HStack(spacing: 10) {
+                            Text(L10n.Player.speed)
+                                .font(.polar(14, weight: .semibold, relativeTo: .subheadline))
                                 .foregroundStyle(.white.opacity(0.7))
                             Spacer()
                             if abs(controller.speed - 1.0) > 0.01 {
                                 Button {
                                     controller.setSpeed(1.0)
                                 } label: {
-                                    Text("Reset 1x")
-                                        .font(.polar(13, weight: .semibold))
+                                    Text(PolarL10n.string("apple_player.resetSpeed1x", defaultValue: "Reset 1x"))
+                                        .font(.polar(13, weight: .semibold, relativeTo: .caption).monospacedDigit())
                                         .foregroundStyle(.white)
                                         .padding(.horizontal, 12)
-                                        .frame(minHeight: 32)
+                                        .frame(height: 32)
                                         .background(Color.white.opacity(0.14), in: Capsule())
-                                        .frame(minHeight: 44)
+                                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.75))
+                                        .frame(minWidth: 44, minHeight: 44)
                                         .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityLabel(
+                                    PolarL10n.string("apple_player.a11yResetSpeed1x", defaultValue: "Reset playback speed to 1x")
+                                )
                             }
                             Button(action: onClose) {
                                 Image(systemName: "xmark")
-                                    .font(.polar(18, weight: .medium))
+                                    .font(.polar(18, weight: .medium, relativeTo: .body))
                                     .foregroundStyle(.white)
                                     .frame(width: 44, height: 44)
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                            .accessibilityLabel("Close playback speed")
+                            .accessibilityLabel(PolarL10n.string("apple_player.a11yCloseSpeed", defaultValue: "Close playback speed"))
                         }
                         .padding(.horizontal, wide ? max(24, (geo.size.width - trackWidth) / 2) : 16)
                         .padding(.top, 8)
@@ -144,10 +273,11 @@ struct PlayerSpeedSheet: View {
                 .frame(minHeight: 158, maxHeight: min(176, geo.size.height * 0.44))
             }
         }
+        .preferredColorScheme(.dark)
     }
 }
 
-/// The speed track itself (the knob rides the white fill's end; labels sit under each stop).
+/// The speed track itself (the knob rides the white fill's end; monospaced labels sit under each stop).
 struct SpeedTrack: View {
     let speeds: [Double]
     let value: Double
@@ -177,26 +307,26 @@ struct SpeedTrack: View {
             let last = max(speeds.count - 1, 1)
             let x: (Int) -> CGFloat = { inset + run * CGFloat($0) / CGFloat(last) }
             ZStack(alignment: .topLeading) {
-                // Track and fill.
+                // Track and white fill.
                 Capsule().fill(Color.white.opacity(0.28))
                     .frame(width: run, height: 4)
                     .position(x: inset + run / 2, y: 16)
-                Capsule().fill(Color.white)
+                Capsule().fill(PolarColors.progress)
                     .frame(width: max(0, x(index) - inset), height: 4)
                     .position(x: inset + (x(index) - inset) / 2, y: 16)
 
                 // Stop dots
                 ForEach(Array(speeds.enumerated()), id: \.offset) { i, _ in
                     Circle()
-                        .fill(i <= index ? Color.white : Color.white.opacity(0.45))
+                        .fill(i <= index ? PolarColors.progress : Color.white.opacity(0.45))
                         .frame(width: 6, height: 6)
                         .position(x: x(i), y: 16)
                 }
 
                 // Knob.
-                Capsule().fill(Color.white)
+                Capsule().fill(PolarColors.progress)
                     .frame(width: dragging ? 38 : 34, height: dragging ? 28 : 24)
-                    .shadow(color: .black.opacity(0.28), radius: 3, y: 1)
+                    .shadow(color: Color.black.opacity(0.28), radius: 3, y: 1)
                     .position(x: x(index), y: 16)
 
                 // Labels.
@@ -206,11 +336,18 @@ struct SpeedTrack: View {
                     if showLabel {
                         VStack(spacing: 4) {
                             Text(formatSpeed(s))
-                                .font(.polar(compact ? (isSelected ? 14 : 11.5) : (isSelected ? 16 : 14), weight: isSelected ? .bold : .regular).monospacedDigit())
+                                .font(
+                                    .polar(
+                                        compact ? (isSelected ? 14 : 11.5) : (isSelected ? 16 : 14),
+                                        weight: isSelected ? .bold : .regular,
+                                        relativeTo: .subheadline
+                                    )
+                                    .monospacedDigit()
+                                )
                                 .foregroundStyle(isSelected ? .white : .white.opacity(0.55))
                             if s == 1 {
-                                Text("Normal")
-                                    .font(.polar(compact ? 11 : 13, weight: .regular))
+                                Text(PolarL10n.string("apple_player.speedNormal", defaultValue: "Normal"))
+                                    .font(.polar(compact ? 11 : 13, weight: .regular, relativeTo: .caption))
                                     .foregroundStyle(.white.opacity(isSelected ? 0.95 : 0.5))
                             }
                         }
@@ -233,11 +370,16 @@ struct SpeedTrack: View {
             .animation(reduceMotion ? nil : .spring(duration: 0.28, bounce: 0.05), value: index)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: dragging)
         }
+        .environment(\.layoutDirection, .leftToRight)
         .frame(height: 90)
         .sensoryFeedback(.selection, trigger: index)
         .accessibilityElement()
-        .accessibilityLabel("Playback speed")
-        .accessibilityValue(value == 1 ? "Normal" : formatSpeed(value))
+        .accessibilityLabel(L10n.Player.speed)
+        .accessibilityValue(
+            value == 1
+                ? PolarL10n.string("apple_player.speedNormal", defaultValue: "Normal")
+                : formatSpeed(value)
+        )
         .accessibilityAdjustableAction { dir in
             let i = dir == .increment ? min(speeds.count - 1, index + 1) : max(0, index - 1)
             onChange(speeds[i])
@@ -254,9 +396,9 @@ struct SpeedTrack: View {
 
 // MARK: - Audio & Subtitles
 
-/// Audio and Subtitles as Netflix's player lays them out: the picture frosted dark behind, two columns under bold
-/// headings, a check beside what's on, the languages you're most likely to want first, a rule, then the rest.
-/// Narrow (portrait) the headings become tabs over one list. Subtitle style is a row at the foot of Subtitles.
+/// Audio and Subtitles in Polarity's clean monochrome cinema layout: the picture frosted dark behind,
+/// two columns under bold headings, a crisp white check beside what's on, preferred languages above the
+/// rule, portrait tabs over one list, and Subtitle Style & Sync controls.
 struct PlayerTracksPanel: View {
     @Bindable var controller: PolarPlayerController
     @Bindable var model: AppModel
@@ -264,7 +406,6 @@ struct PlayerTracksPanel: View {
     let onClose: () -> Void
 
     @Environment(\.motionReduced) private var reduceMotion
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var tab = 0
     @State private var styling = false
     @State private var shown = false
@@ -272,9 +413,10 @@ struct PlayerTracksPanel: View {
     private var audioTracks: [PlaybackTrack] { controller.tracks.filter { $0.kind == "audio" } }
     private var subtitleTracks: [PlaybackTrack] { controller.tracks.filter { $0.kind == "sub" } }
 
-    /// The device's language and English: what goes above the rule.
+    /// The active interface language, device language, and English: what goes above the rule.
     private var preferred: Set<String> {
         var out: Set<String> = ["en"]
+        if let lang = PolarL10n.shared.locale.language.languageCode?.identifier { out.insert(lang) }
         if let lang = Locale.current.language.languageCode?.identifier { out.insert(lang) }
         return out
     }
@@ -289,33 +431,29 @@ struct PlayerTracksPanel: View {
         GeometryReader { geo in
             let wide = geo.size.width > 600
             ZStack(alignment: .topTrailing) {
-                Group {
-                    if reduceTransparency {
-                        Color.black.opacity(0.94)
-                    } else {
-                        ZStack {
-                            Rectangle().fill(.ultraThinMaterial)
-                            Color.black.opacity(0.78)
-                        }
-                    }
-                }
-                .ignoresSafeArea()
-                .contentShape(Rectangle())
-                .onTapGesture(perform: onClose)
+                PlayerPanelSurface(style: .rightPanel)
+                    .ignoresSafeArea()
+                    .contentShape(Rectangle())
+                    .onTapGesture(perform: onClose)
 
                 Group {
                     if wide {
                         HStack(alignment: .top, spacing: geo.size.width * 0.04) {
-                            column(heading: "Audio", active: true) { audioRows }
-                            column(heading: styling ? "Subtitle Style" : "Subtitles", active: true) { subtitleRows }
+                            column(heading: L10n.Player.audio, active: true) { audioRows }
+                            column(
+                                heading: styling
+                                    ? PolarL10n.string("apple_player.subtitleStyle", defaultValue: "Subtitle Style")
+                                    : L10n.Player.subtitles,
+                                active: true
+                            ) { subtitleRows }
                         }
                         .padding(.leading, max(28, geo.size.width * 0.08))
                         .padding(.trailing, 76)
                     } else {
                         VStack(alignment: .leading, spacing: 18) {
                             HStack(spacing: 26) {
-                                tabHeading("Audio", index: 0)
-                                tabHeading("Subtitles", index: 1)
+                                tabHeading(L10n.Player.audio, index: 0)
+                                tabHeading(L10n.Player.subtitles, index: 1)
                             }
                             .padding(.top, 6)
                             list { if tab == 0 { audioRows } else { subtitleRows } }
@@ -331,7 +469,7 @@ struct PlayerTracksPanel: View {
 
                 Button(action: onClose) {
                     Image(systemName: "xmark")
-                        .font(.polar(22, weight: .light))
+                        .font(.polar(22, weight: .light, relativeTo: .title3))
                         .foregroundStyle(.white)
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
@@ -339,15 +477,19 @@ struct PlayerTracksPanel: View {
                 .buttonStyle(.plain)
                 .padding(.top, 10)
                 .padding(.trailing, 14)
-                .accessibilityLabel("Close")
+                .accessibilityLabel(L10n.Common.close)
             }
         }
+        .preferredColorScheme(.dark)
         .onAppear {
             if reduceMotion {
                 shown = true
             } else {
                 withAnimation(.spring(duration: 0.4, bounce: 0)) { shown = true }
             }
+        }
+        .onDisappear {
+            model.flushPendingSettingsWrite()
         }
     }
 
@@ -360,7 +502,7 @@ struct PlayerTracksPanel: View {
             }
         } label: {
             Text(title)
-                .font(.polar(24, weight: .bold))
+                .font(.polar(24, weight: .bold, relativeTo: .title2))
                 .foregroundStyle(tab == index ? .white : .white.opacity(0.4))
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
@@ -372,7 +514,7 @@ struct PlayerTracksPanel: View {
     private func column<Rows: View>(heading: String, active: Bool, @ViewBuilder rows: () -> Rows) -> some View {
         VStack(alignment: .leading, spacing: 18) {
             Text(heading)
-                .font(.polar(24, weight: .bold))
+                .font(.polar(24, weight: .bold, relativeTo: .title2))
                 .foregroundStyle(.white)
                 .padding(.leading, 2)
             list(rows)
@@ -391,13 +533,13 @@ struct PlayerTracksPanel: View {
     @ViewBuilder
     private var audioRows: some View {
         if audioTracks.isEmpty {
-            TrackRow(label: "Default", selected: true) {}
+            TrackRow(label: L10n.Common.default, selected: true) {}
         } else {
             let first = audioTracks.filter { $0.selected || isPreferred($0.lang) }
             let rest = audioTracks.filter { !($0.selected || isPreferred($0.lang)) }
             ForEach(first) { t in
                 TrackRow(
-                    label: t.label,
+                    label: t.localizedLabel,
                     detail: t.detailBadges.isEmpty ? nil : t.detailBadges.joined(separator: " · "),
                     selected: t.selected
                 ) {
@@ -408,7 +550,7 @@ struct PlayerTracksPanel: View {
                 TrackDivider()
                 ForEach(rest) { t in
                     TrackRow(
-                        label: t.label,
+                        label: t.localizedLabel,
                         detail: t.detailBadges.isEmpty ? nil : t.detailBadges.joined(separator: " · "),
                         selected: t.selected
                     ) {
@@ -422,7 +564,7 @@ struct PlayerTracksPanel: View {
     @ViewBuilder
     private var subtitleRows: some View {
         if styling {
-            TrackRow(label: "Subtitles", icon: "chevron.left", selected: false) {
+            TrackRow(label: L10n.Player.subtitles, icon: "chevron.backward", selected: false) {
                 if reduceMotion {
                     styling = false
                 } else {
@@ -432,19 +574,19 @@ struct PlayerTracksPanel: View {
             TrackDivider()
             SubtitleStyleControls(controller: controller, model: model, isAnime: isAnime)
             TrackDivider()
-            TrackRow(label: "Reset to Default", icon: "arrow.counterclockwise", selected: false) {
+            TrackRow(label: PolarL10n.string("apple_player.resetToDefault", defaultValue: "Reset to Default"), icon: "arrow.counterclockwise", selected: false) {
                 resetSubtitleStyle()
             }
         } else {
             let first = subtitleTracks.filter { $0.selected || isPreferred($0.lang) }
             let rest = subtitleTracks.filter { !($0.selected || isPreferred($0.lang)) }
             let noneSelected = subtitleTracks.allSatisfy { !$0.selected } && controller.selectedExternalSubtitleURL == nil
-            TrackRow(label: "Off", selected: noneSelected) {
+            TrackRow(label: L10n.Player.subtitlesOff, selected: noneSelected) {
                 controller.selectSubtitleTrack(nil)
             }
             ForEach(first) { t in
                 TrackRow(
-                    label: t.label,
+                    label: t.localizedLabel,
                     detail: t.detailBadges.isEmpty ? nil : t.detailBadges.joined(separator: " · "),
                     selected: t.selected
                 ) {
@@ -455,7 +597,7 @@ struct PlayerTracksPanel: View {
                 TrackDivider()
                 ForEach(rest) { t in
                     TrackRow(
-                        label: t.label,
+                        label: t.localizedLabel,
                         detail: t.detailBadges.isEmpty ? nil : t.detailBadges.joined(separator: " · "),
                         selected: t.selected
                     ) {
@@ -463,14 +605,27 @@ struct PlayerTracksPanel: View {
                     }
                 }
             }
-            if !controller.externalSubtitles.isEmpty && controller.engineKind == .libmpv {
+            if controller.engineKind == .libmpv && (controller.isLoadingExternalSubtitles || !controller.externalSubtitles.isEmpty) {
                 TrackDivider()
-                Text("ONLINE SUBTITLES")
-                    .font(.polar(11, weight: .bold))
-                    .tracking(0.8)
+                Text(PolarL10n.string("apple_player.onlineSubtitles", defaultValue: "Online Subtitles"))
+                    .font(.polar(11, weight: .bold, relativeTo: .caption2))
+                    .textCase(PolarL10n.isArabicScriptActive ? nil : .uppercase)
+                    .tracking(PolarL10n.isArabicScriptActive ? 0 : 0.8)
                     .foregroundStyle(.white.opacity(0.45))
                     .padding(.leading, 40)
                     .padding(.bottom, 6)
+                if controller.isLoadingExternalSubtitles {
+                    HStack(spacing: 10) {
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(.white.opacity(0.75))
+                        Text(PolarL10n.string("apple_player.searchingOnlineSubtitles", defaultValue: "Searching online subtitles…"))
+                            .font(.polar(13, weight: .medium, relativeTo: .footnote))
+                            .foregroundStyle(.white.opacity(0.55))
+                    }
+                    .padding(.leading, 40)
+                    .frame(minHeight: 38)
+                }
                 ForEach(controller.externalSubtitles, id: \.url) { sub in
                     let isSelected = controller.selectedExternalSubtitleURL == sub.url
                     TrackRow(label: languageName(sub.lang), detail: sub.addon, selected: isSelected) {
@@ -481,9 +636,18 @@ struct PlayerTracksPanel: View {
             if controller.engineKind == .libmpv {
                 TrackDivider()
                 let delayDetail: String? = abs(controller.subtitleAppearance.delaySeconds) > 0.01
-                    ? String(format: "Delay %+.1fs", controller.subtitleAppearance.delaySeconds)
+                    ? PolarL10n.format(
+                        "apple_player.subtitleDelayBadge",
+                        defaultValue: "Delay %1$@",
+                        String(format: "%+.1fs", controller.subtitleAppearance.delaySeconds)
+                    )
                     : nil
-                TrackRow(label: "Subtitle Style & Sync", detail: delayDetail, icon: "textformat.size", selected: false) {
+                TrackRow(
+                    label: PolarL10n.string("apple_player.subtitleStyleAndSync", defaultValue: "Subtitle Style & Sync"),
+                    detail: delayDetail,
+                    icon: "textformat.size",
+                    selected: false
+                ) {
                     if reduceMotion {
                         styling = true
                     } else {
@@ -495,7 +659,8 @@ struct PlayerTracksPanel: View {
     }
 
     private func languageName(_ code: String) -> String {
-        Locale.current.localizedString(forLanguageCode: code) ?? code.uppercased()
+        let resolved = PolarL10n.shared.languageDisplayName(for: code)
+        return resolved.isEmpty ? code.uppercased() : resolved
     }
 
     /// Subtitle Style's defaults (`DEFAULT_SUBTITLE_STYLE`), and no delay.
@@ -519,7 +684,8 @@ struct PlayerTracksPanel: View {
     }
 }
 
-/// A row in Netflix's track lists: a check beside the one that's on (bold, white), the rest quieter.
+/// A clean monochrome row in the player's track lists: a crisp white checkmark beside the active track
+/// (bold, white), with inactive tracks quieter and zero heavy boxes or colored borders.
 private struct TrackRow: View {
     let label: String
     var detail: String? = nil
@@ -532,19 +698,22 @@ private struct TrackRow: View {
             HStack(spacing: 14) {
                 Group {
                     if let icon {
-                        Image(systemName: icon).font(.polar(17, weight: .regular))
+                        Image(systemName: icon)
+                            .font(.polar(17, weight: .regular, relativeTo: .body))
                     } else {
-                        Image(systemName: "checkmark").font(.polar(20, weight: .semibold)).opacity(selected ? 1 : 0)
+                        Image(systemName: "checkmark")
+                            .font(.polar(20, weight: .semibold, relativeTo: .title3))
+                            .opacity(selected ? 1 : 0)
                     }
                 }
                 .frame(width: 26)
                 HStack(spacing: 8) {
                     Text(label)
-                        .font(.polar(17, weight: selected ? .bold : .regular))
+                        .font(.polar(17, weight: selected ? .bold : .regular, relativeTo: .body))
                         .lineLimit(1)
                     if let detail {
                         Text(detail)
-                            .font(.polar(13))
+                            .font(.polar(13, relativeTo: .footnote).monospacedDigit())
                             .foregroundStyle(.white.opacity(0.45))
                             .lineLimit(1)
                     }
@@ -576,46 +745,201 @@ enum SubtitleStyleOptions {
     /// the default here), the iOS faces libass finds, and the bundled OpenDyslexic.
     static func fonts(current: String) -> [(String, String)] {
         let platformDefault = PlayerPreferences.platformDefaultFonts.contains(current) ? current : "Helvetica Neue"
-        let list = [(platformDefault, "Default")]
+        let list = [(platformDefault, L10n.Common.default)]
             + ["OpenDyslexic", "Polarity Sans", "Avenir Next", "Futura", "Georgia", "Times New Roman", "Menlo"].map { ($0, $0) }
         return list.contains { $0.0 == current } ? list : list + [(current, current)]
     }
 
-    static let colors: [(String, String)] = [
-        ("#FFFFFF", "White"), ("#FFE45C", "Yellow"), ("#6BE3FF", "Cyan"), ("#7CF29A", "Green"), ("#FF8AD8", "Pink"),
-    ]
-    static let outlineColors: [(String, String)] = [("#000000", "Black"), ("#4A4A4A", "Grey"), ("#FFFFFF", "White")]
-    static let outlines: [(String, String)] = [("none", "None"), ("thin", "Thin"), ("medium", "Medium"), ("thick", "Thick")]
-    static let backgrounds: [(Int, String)] = [(0, "None"), (40, "Light"), (75, "Dark")]
+    static var colors: [(String, String)] {
+        [
+            ("#FFFFFF", PolarL10n.string("apple_player.colorWhite", defaultValue: "White")),
+            ("#FFE45C", PolarL10n.string("apple_player.colorYellow", defaultValue: "Yellow")),
+            ("#6BE3FF", PolarL10n.string("apple_player.colorCyan", defaultValue: "Cyan")),
+            ("#7CF29A", PolarL10n.string("apple_player.colorGreen", defaultValue: "Green")),
+            ("#FF8AD8", PolarL10n.string("apple_player.colorPink", defaultValue: "Pink")),
+        ]
+    }
+
+    static var outlineColors: [(String, String)] {
+        [
+            ("#000000", PolarL10n.string("apple_player.colorBlack", defaultValue: "Black")),
+            ("#4A4A4A", PolarL10n.string("apple_player.colorGrey", defaultValue: "Grey")),
+            ("#FFFFFF", PolarL10n.string("apple_player.colorWhite", defaultValue: "White")),
+        ]
+    }
+
+    static var outlines: [(String, String)] {
+        [
+            ("none", L10n.Common.none),
+            ("thin", PolarL10n.string("apple_player.outlineThin", defaultValue: "Thin")),
+            ("medium", PolarL10n.string("apple_player.outlineMedium", defaultValue: "Medium")),
+            ("thick", PolarL10n.string("apple_player.outlineThick", defaultValue: "Thick")),
+        ]
+    }
+
+    static var backgrounds: [(Int, String)] {
+        [
+            (0, L10n.Common.none),
+            (40, PolarL10n.string("apple_player.backgroundLight", defaultValue: "Light")),
+            (75, PolarL10n.string("apple_player.backgroundDark", defaultValue: "Dark")),
+        ]
+    }
+
     static let defaults = PolarSettingsDocument()
 }
 
-/// Subtitle Style (`PhoneSubtitleStyle.tsx`): a line drawn the way subtitles will be, then the font, size,
-/// position, colour, opacity, outline and background, each applied at once and kept for every title; the
-/// delay is for this video only.
+/// Subtitle Style (`PhoneSubtitleStyle.tsx` / `DeskSubtitleStyle.tsx`): live preview, `-30s...30s` delay slider
+/// + `Previous Line` / `Next Line` quick step controls, widened `50...200%` size slider, font, position, color,
+/// opacity, outline, and background.
 private struct SubtitleStyleControls: View {
     @Bindable var controller: PolarPlayerController
     @Bindable var model: AppModel
     let isAnime: Bool
 
     @Environment(\.motionReduced) private var reduceMotion
+    @State private var lineStepHapticCount = 0
+
     private var style: PolarSettingsDocument { model.settings }
 
+    private var delayBinding: Binding<Double> {
+        Binding(
+            get: { min(30.0, max(-30.0, controller.subtitleAppearance.delaySeconds)) },
+            set: { setDelay($0) }
+        )
+    }
+
+    private var sizeBinding: Binding<Double> {
+        Binding(
+            get: { Double(min(200, max(50, style.subtitleSize))) },
+            set: { raw in
+                let snapped = min(200, max(50, Int((raw / 5.0).rounded()) * 5))
+                changeDebounced { $0.subtitleSize = snapped }
+            }
+        )
+    }
+
+    private var delayHint: String {
+        let d = controller.subtitleAppearance.delaySeconds
+        if abs(d) < 0.05 { return PolarL10n.string("apple_player.subtitleInSync", defaultValue: "In sync") }
+        return d > 0
+            ? PolarL10n.string("apple_player.subtitleLater", defaultValue: "Subtitles later")
+            : PolarL10n.string("apple_player.subtitleEarlier", defaultValue: "Subtitles earlier")
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: 6) {
             SubtitlePreview(style: style)
-                .padding(.bottom, 14)
+                .padding(.bottom, 10)
 
-            stepper("Delay", value: String(format: "%+.1fs", controller.subtitleAppearance.delaySeconds),
-                    minus: { delay(-0.1) }, plus: { delay(0.1) },
-                    reset: abs(controller.subtitleAppearance.delaySeconds) > 0.01 ? { resetDelay() } : nil)
+            // Delay slider (-30s ... +30s) + fine ±0.1s steppers
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(PolarL10n.string("apple_player.delay", defaultValue: "Delay"))
+                            .font(.polar(17, relativeTo: .body))
+                            .foregroundStyle(.white.opacity(0.75))
+                        Text(delayHint)
+                            .font(.polar(12, weight: .medium, relativeTo: .caption))
+                            .foregroundStyle(.white.opacity(0.45))
+                    }
+                    Spacer(minLength: 8)
+                    if abs(controller.subtitleAppearance.delaySeconds) > 0.01 {
+                        Button(action: resetDelay) {
+                            Image(systemName: "arrow.counterclockwise")
+                                .font(.polar(12, weight: .semibold, relativeTo: .caption))
+                                .foregroundStyle(.white.opacity(0.75))
+                                .frame(width: 44, height: 44)
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(PolarL10n.string("apple_player.a11yResetSubtitleDelay", defaultValue: "Reset subtitle delay"))
+                    }
+                    Text(String(format: "%+.1fs", controller.subtitleAppearance.delaySeconds))
+                        .font(.polar(16, weight: .bold, relativeTo: .headline).monospacedDigit())
+                        .foregroundStyle(.white)
+                        .frame(minWidth: 62, alignment: .trailing)
+                        .contentTransition(.numericText())
+                }
 
-            row("Font") {
+                HStack(spacing: 8) {
+                    stepButton(
+                        "minus",
+                        label: PolarL10n.string("apple_player.a11yDecreaseSubtitleDelay", defaultValue: "Decrease subtitle delay"),
+                        action: controller.subtitleAppearance.delaySeconds > -30.0 ? { adjustDelay(-0.1) } : nil
+                    )
+                    Slider(value: delayBinding, in: -30...30, step: 0.1)
+                        .tint(.white)
+                        .accessibilityLabel(PolarL10n.string("apple_player.a11ySubtitleDelay", defaultValue: "Subtitle delay"))
+                        .accessibilityValue(
+                            PolarL10n.format(
+                                "apple_player.a11ySecondsOffset",
+                                defaultValue: "%1$@ seconds",
+                                String(format: "%+.1f", controller.subtitleAppearance.delaySeconds)
+                            )
+                        )
+                    stepButton(
+                        "plus",
+                        label: PolarL10n.string("apple_player.a11yIncreaseSubtitleDelay", defaultValue: "Increase subtitle delay"),
+                        action: controller.subtitleAppearance.delaySeconds < 30.0 ? { adjustDelay(0.1) } : nil
+                    )
+                }
+
+                // Quick subtitle line step controls (mpv `sub-step` ±1)
+                HStack(spacing: 8) {
+                    Button {
+                        controller.stepSubtitleLine(by: -1)
+                        lineStepHapticCount += 1
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "chevron.backward")
+                                .font(.polar(11, weight: .bold, relativeTo: .caption2))
+                            Text(PolarL10n.string("apple_player.previousLine", defaultValue: "Previous Line"))
+                                .font(.polar(13, weight: .semibold, relativeTo: .caption))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(.white.opacity(0.9))
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 36)
+                        .background(Color.white.opacity(0.10), in: Capsule())
+                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.75))
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(PosterPressStyle())
+                    .accessibilityLabel(PolarL10n.string("apple_player.previousLine", defaultValue: "Previous Line"))
+
+                    Button {
+                        controller.stepSubtitleLine(by: 1)
+                        lineStepHapticCount += 1
+                    } label: {
+                        HStack(spacing: 5) {
+                            Text(PolarL10n.string("apple_player.nextLine", defaultValue: "Next Line"))
+                                .font(.polar(13, weight: .semibold, relativeTo: .caption))
+                                .lineLimit(1)
+                            Image(systemName: "chevron.forward")
+                                .font(.polar(11, weight: .bold, relativeTo: .caption2))
+                        }
+                        .foregroundStyle(.white.opacity(0.9))
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 36)
+                        .background(Color.white.opacity(0.10), in: Capsule())
+                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.75))
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(PosterPressStyle())
+                    .accessibilityLabel(PolarL10n.string("apple_player.nextLine", defaultValue: "Next Line"))
+                }
+            }
+            .padding(.bottom, 4)
+
+            row(PolarL10n.string("apple_player.subtitleFont", defaultValue: "Font")) {
                 Menu {
                     Button {
                         change { $0.subtitleFontFromSubtitles = true }
                     } label: {
-                        if style.subtitleFontFromSubtitles { Label("From the Subtitles", systemImage: "checkmark") } else { Text("From the Subtitles") }
+                        let fromSubs = PolarL10n.string("apple_player.fontFromSubtitles", defaultValue: "From the Subtitles")
+                        if style.subtitleFontFromSubtitles { Label(fromSubs, systemImage: "checkmark") } else { Text(fromSubs) }
                     }
                     Divider()
                     ForEach(SubtitleStyleOptions.fonts(current: style.subtitleFont), id: \.0) { font, label in
@@ -632,49 +956,94 @@ private struct SubtitleStyleControls: View {
                 } label: {
                     HStack(spacing: 6) {
                         Text(fontLabel).lineLimit(1)
-                        Image(systemName: "chevron.up.chevron.down").font(.polar(12, weight: .semibold))
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.polar(12, weight: .semibold, relativeTo: .caption2))
                     }
-                    .font(.polar(15, weight: .semibold))
+                    .font(.polar(15, weight: .semibold, relativeTo: .subheadline))
                     .foregroundStyle(.white)
                     .padding(.horizontal, 14)
-                    .frame(minHeight: 44)
+                    .frame(height: 36)
                     .background(Color.white.opacity(0.12), in: Capsule())
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
                 }
             }
-            stepper("Size", value: "\(style.subtitleSize)%",
-                    minus: style.subtitleSize > 60 ? { change { $0.subtitleSize = max(60, $0.subtitleSize - 10) } } : nil,
-                    plus: style.subtitleSize < 180 ? { change { $0.subtitleSize = min(180, $0.subtitleSize + 10) } } : nil)
-            stepper("Position", value: style.subtitleRaise == 0 ? "Bottom" : "+\(style.subtitleRaise)%",
-                    minus: style.subtitleRaise > 0 ? { change { $0.subtitleRaise = max(0, $0.subtitleRaise - 5) } } : nil,
-                    plus: style.subtitleRaise < 40 ? { change { $0.subtitleRaise = min(40, $0.subtitleRaise + 5) } } : nil)
-            row("Color") {
+
+            // Size slider (50% ... 200%) + steppers
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 8) {
+                    Text(PolarL10n.string("apple_player.subtitleSize", defaultValue: "Size"))
+                        .font(.polar(17, relativeTo: .body))
+                        .foregroundStyle(.white.opacity(0.75))
+                    Spacer(minLength: 8)
+                    Text("\(style.subtitleSize)%")
+                        .font(.polar(16, weight: .bold, relativeTo: .headline).monospacedDigit())
+                        .foregroundStyle(.white)
+                        .contentTransition(.numericText())
+                }
+                HStack(spacing: 8) {
+                    stepButton(
+                        "minus",
+                        label: PolarL10n.string("apple_player.a11ySmallerSubtitles", defaultValue: "Smaller subtitles"),
+                        action: style.subtitleSize > 50 ? { change { $0.subtitleSize = max(50, $0.subtitleSize - 10) } } : nil
+                    )
+                    Slider(value: sizeBinding, in: 50...200, step: 5)
+                        .tint(.white)
+                        .accessibilityLabel(PolarL10n.string("apple_player.a11ySubtitleSize", defaultValue: "Subtitle size"))
+                        .accessibilityValue(
+                            PolarL10n.format("apple_player.a11yPercent", defaultValue: "%1$lld percent", Int64(style.subtitleSize))
+                        )
+                    stepButton(
+                        "plus",
+                        label: PolarL10n.string("apple_player.a11yLargerSubtitles", defaultValue: "Larger subtitles"),
+                        action: style.subtitleSize < 200 ? { change { $0.subtitleSize = min(200, $0.subtitleSize + 10) } } : nil
+                    )
+                }
+            }
+            .padding(.vertical, 2)
+
+            stepper(
+                PolarL10n.string("apple_player.subtitlePosition", defaultValue: "Position"),
+                value: style.subtitleRaise == 0
+                    ? PolarL10n.string("apple_player.positionBottom", defaultValue: "Bottom")
+                    : "+\(style.subtitleRaise)%",
+                minus: style.subtitleRaise > 0 ? { change { $0.subtitleRaise = max(0, $0.subtitleRaise - 5) } } : nil,
+                plus: style.subtitleRaise < 40 ? { change { $0.subtitleRaise = min(40, $0.subtitleRaise + 5) } } : nil
+            )
+            row(PolarL10n.string("apple_player.subtitleColor", defaultValue: "Color")) {
                 swatches(SubtitleStyleOptions.colors, selected: style.subtitleColor) { hex in change { $0.subtitleColor = hex } }
             }
-            stepper("Opacity", value: "\(style.subtitleOpacity)%",
-                    minus: style.subtitleOpacity > 30 ? { change { $0.subtitleOpacity = max(30, $0.subtitleOpacity - 10) } } : nil,
-                    plus: style.subtitleOpacity < 100 ? { change { $0.subtitleOpacity = min(100, $0.subtitleOpacity + 10) } } : nil)
-            row("Outline") {
+            stepper(
+                PolarL10n.string("apple_player.subtitleOpacity", defaultValue: "Opacity"),
+                value: "\(style.subtitleOpacity)%",
+                minus: style.subtitleOpacity > 20 ? { change { $0.subtitleOpacity = max(20, $0.subtitleOpacity - 10) } } : nil,
+                plus: style.subtitleOpacity < 100 ? { change { $0.subtitleOpacity = min(100, $0.subtitleOpacity + 10) } } : nil
+            )
+            row(PolarL10n.string("apple_player.subtitleOutline", defaultValue: "Outline")) {
                 chips(SubtitleStyleOptions.outlines, selected: style.subtitleOutline) { v in change { $0.subtitleOutline = v } }
             }
             if style.subtitleOutline != "none" {
-                row("Outline Color") {
+                row(PolarL10n.string("apple_player.subtitleOutlineColor", defaultValue: "Outline Color")) {
                     swatches(SubtitleStyleOptions.outlineColors, selected: style.subtitleOutlineColor) { hex in change { $0.subtitleOutlineColor = hex } }
                 }
                 .transition(.opacity)
             }
-            row("Background") {
+            row(PolarL10n.string("apple_player.subtitleBackground", defaultValue: "Background")) {
                 chips(SubtitleStyleOptions.backgrounds, selected: style.subtitleBackground) { v in change { $0.subtitleBackground = v } }
             }
         }
+        .sensoryFeedback(.selection, trigger: lineStepHapticCount)
         .animation(reduceMotion ? nil : .spring(duration: 0.3, bounce: 0), value: style.subtitleOutline)
     }
 
     private var fontLabel: String {
-        if style.subtitleFontFromSubtitles { return "From the Subtitles" }
+        if style.subtitleFontFromSubtitles {
+            return PolarL10n.string("apple_player.fontFromSubtitles", defaultValue: "From the Subtitles")
+        }
         return SubtitleStyleOptions.fonts(current: style.subtitleFont).first { $0.0 == style.subtitleFont }?.1 ?? style.subtitleFont
     }
 
-    /// Saves a change for every title and restyles what's showing now.
+    /// Saves a change immediately for discrete taps and restyles live playback.
     private func change(_ edit: (inout PolarSettingsDocument) -> Void) {
         var next = model.settings
         edit(&next)
@@ -683,10 +1052,24 @@ private struct SubtitleStyleControls: View {
         controller.applySubtitleStyle(from: next.playerPreferences(isAnime: isAnime))
     }
 
-    private func delay(_ by: Double) {
+    /// Applies live subtitle restyling at 60fps during slider drags while debouncing disk persistence.
+    private func changeDebounced(_ edit: (inout PolarSettingsDocument) -> Void) {
+        var next = model.settings
+        edit(&next)
+        guard next != model.settings else { return }
+        model.saveSettingsDebounced(next)
+        controller.applySubtitleStyle(from: next.playerPreferences(isAnime: isAnime))
+    }
+
+    private func setDelay(_ seconds: Double) {
         var next = controller.subtitleAppearance
-        next.delaySeconds = min(10, max(-10, ((next.delaySeconds + by) * 10).rounded() / 10))
+        let clamped = min(30.0, max(-30.0, (seconds * 10.0).rounded() / 10.0))
+        next.delaySeconds = abs(clamped) < 0.05 ? 0 : clamped
         controller.applySubtitleAppearance(next)
+    }
+
+    private func adjustDelay(_ by: Double) {
+        setDelay(controller.subtitleAppearance.delaySeconds + by)
     }
 
     private func resetDelay() {
@@ -699,7 +1082,7 @@ private struct SubtitleStyleControls: View {
     private func row<Control: View>(_ label: String, @ViewBuilder control: () -> Control) -> some View {
         let control = control()
         let title = Text(label)
-            .font(.polar(17))
+            .font(.polar(17, relativeTo: .body))
             .foregroundStyle(.white.opacity(0.75))
             .lineLimit(1)
             .fixedSize()
@@ -733,22 +1116,30 @@ private struct SubtitleStyleControls: View {
                 if let reset {
                     Button(action: reset) {
                         Image(systemName: "arrow.counterclockwise")
-                            .font(.polar(12, weight: .semibold))
+                            .font(.polar(12, weight: .semibold, relativeTo: .caption))
                             .foregroundStyle(.white.opacity(0.75))
                             .frame(width: 44, height: 44)
                             .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Reset \(label.lowercased())")
+                    .accessibilityLabel(PolarL10n.format("apple_player.a11yResetSetting", defaultValue: "Reset %1$@", label))
                 }
-                stepButton("minus", label: "Less \(label.lowercased())", action: minus)
+                stepButton(
+                    "minus",
+                    label: PolarL10n.format("apple_player.a11yDecreaseSetting", defaultValue: "Less %1$@", label),
+                    action: minus
+                )
                 Text(value)
-                    .font(.polar(16, weight: .bold).monospacedDigit())
+                    .font(.polar(16, weight: .bold, relativeTo: .headline).monospacedDigit())
                     .foregroundStyle(.white)
                     .frame(minWidth: 64)
                     .contentTransition(.numericText())
                     .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: value)
-                stepButton("plus", label: "More \(label.lowercased())", action: plus)
+                stepButton(
+                    "plus",
+                    label: PolarL10n.format("apple_player.a11yIncreaseSetting", defaultValue: "More %1$@", label),
+                    action: plus
+                )
             }
         }
         .accessibilityElement(children: .contain)
@@ -757,7 +1148,7 @@ private struct SubtitleStyleControls: View {
     private func stepButton(_ icon: String, label: String, action: (() -> Void)?) -> some View {
         Button { action?() } label: {
             Image(systemName: icon)
-                .font(.polar(13, weight: .semibold))
+                .font(.polar(13, weight: .semibold, relativeTo: .caption))
                 .foregroundStyle(.white)
                 .frame(width: 32, height: 32)
                 .overlay(Circle().strokeBorder(Color.white.opacity(0.4), lineWidth: 1.2))
@@ -798,11 +1189,11 @@ private struct SubtitleStyleControls: View {
                 let on = value == selected
                 Button { pick(value) } label: {
                     Text(name)
-                        .font(.polar(14, weight: .semibold))
-                        .foregroundStyle(on ? .black : .white.opacity(0.85))
+                        .font(.polar(14, weight: .semibold, relativeTo: .subheadline))
+                        .foregroundStyle(on ? PolarColors.onArtworkPillInk : .white.opacity(0.85))
                         .padding(.horizontal, 11)
                         .frame(height: 32)
-                        .background(on ? Color.white : Color.white.opacity(0.12), in: Capsule())
+                        .background(on ? PolarColors.onArtworkPillLight : Color.white.opacity(0.12), in: Capsule())
                         .frame(minHeight: 44)
                         .contentShape(Rectangle())
                 }
@@ -814,38 +1205,82 @@ private struct SubtitleStyleControls: View {
     }
 }
 
-/// A line drawn as subtitles will be: their font, size, colour, opacity, outline and background box.
+/// A line drawn as subtitles will be: their font (including crisp OpenDyslexic), size (`50...200%`),
+/// colour, opacity, outline, and background box.
 private struct SubtitlePreview: View {
     let style: PolarSettingsDocument
 
     @Environment(\.motionReduced) private var reduceMotion
 
+    private var isOpenDyslexic: Bool {
+        !style.subtitleFontFromSubtitles && style.subtitleFont == "OpenDyslexic"
+    }
+
+    private var activeFontBadge: String? {
+        if style.subtitleFontFromSubtitles { return nil }
+        if isOpenDyslexic { return "OpenDyslexic" }
+        if PlayerPreferences.platformDefaultFonts.contains(style.subtitleFont) { return nil }
+        return style.subtitleFont
+    }
+
     var body: some View {
-        let size = 17 * Double(style.subtitleSize) / 100
-        let outline: CGFloat = ["thin": 0.8, "medium": 1.3, "thick": 1.9][style.subtitleOutline] ?? 0
+        let clampedPct = Double(min(200, max(50, style.subtitleSize)))
+        // Scale smoothly across 50...200% while preventing vertical overflow in the preview box.
+        let size = min(28, max(10, 15.5 * clampedPct / 100.0))
+        let outline: CGFloat = ["thin": 0.9, "medium": 1.4, "thick": 2.0][style.subtitleOutline] ?? 0
+        let diagonal = outline * 0.72
         let ink = Color(polarHex: style.subtitleOutlineColor)
+        let maxLift: CGFloat = 34
+        let liftOffset = min(maxLift, CGFloat(min(40, max(0, style.subtitleRaise))) * 0.85)
+
         ZStack {
-            LinearGradient(colors: [Color(white: 0.08), Color(white: 0.03)], startPoint: .top, endPoint: .bottom)
-            Text("Subtitles will look like this.")
+            LinearGradient(
+                colors: [Color(white: 0.08), Color(white: 0.03)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+
+            Text(
+                isOpenDyslexic
+                    ? PolarL10n.string("apple_player.subtitlePreviewReadable", defaultValue: "Readable subtitles look like this.")
+                    : PolarL10n.string("apple_player.subtitlePreviewSample", defaultValue: "Subtitles will look like this.")
+            )
                 .font(font(size: size))
+                .tracking((isOpenDyslexic && !PolarL10n.isArabicScriptActive) ? 0.35 : 0)
+                .lineSpacing(isOpenDyslexic ? 2.5 : 1)
                 .foregroundStyle(Color(polarHex: style.subtitleColor).opacity(Double(style.subtitleOpacity) / 100))
                 .shadow(color: outline > 0 ? ink : .clear, radius: 0, x: outline, y: 0)
                 .shadow(color: outline > 0 ? ink : .clear, radius: 0, x: -outline, y: 0)
                 .shadow(color: outline > 0 ? ink : .clear, radius: 0, x: 0, y: outline)
                 .shadow(color: outline > 0 ? ink : .clear, radius: 0, x: 0, y: -outline)
-                .shadow(color: .black.opacity(outline > 0 || style.subtitleBackground > 0 ? 0.6 : 0), radius: 1, y: 1)
-                .padding(.horizontal, style.subtitleBackground > 0 ? 8 : 0)
-                .padding(.vertical, style.subtitleBackground > 0 ? 3 : 0)
-                .background(Color.black.opacity(Double(style.subtitleBackground) / 100), in: RoundedRectangle(cornerRadius: 3))
+                .shadow(color: outline > 0 ? ink : .clear, radius: 0, x: diagonal, y: diagonal)
+                .shadow(color: outline > 0 ? ink : .clear, radius: 0, x: -diagonal, y: -diagonal)
+                .shadow(color: Color.black.opacity(outline > 0 || style.subtitleBackground > 0 ? 0.65 : 0.25), radius: 1.2, y: 1)
+                .padding(.horizontal, style.subtitleBackground > 0 ? 9 : 2)
+                .padding(.vertical, style.subtitleBackground > 0 ? 4 : 1)
+                .background(Color.black.opacity(Double(style.subtitleBackground) / 100), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                 .multilineTextAlignment(.center)
-                .frame(maxHeight: .infinity, alignment: .bottom)
-                .padding(.bottom, 12 + CGFloat(style.subtitleRaise) * 0.9)
+                .lineLimit(2)
+                .minimumScaleFactor(0.72)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                .padding(.bottom, 12 + liftOffset)
                 .padding(.horizontal, 12)
         }
-        .frame(height: 118)
+        .overlay(alignment: .topTrailing) {
+            if let badge = activeFontBadge {
+                Text(badge)
+                    .polarText(.micro)
+                    .foregroundStyle(.white.opacity(0.75))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Color.white.opacity(0.10), in: Capsule())
+                    .padding(8)
+            }
+        }
+        .frame(height: 120)
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.white.opacity(0.1), lineWidth: 0.75))
-        .animation(reduceMotion ? nil : .spring(duration: 0.3, bounce: 0), value: style)
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.white.opacity(0.12), lineWidth: 0.75))
+        .animation(reduceMotion ? nil : .spring(duration: 0.28, bounce: 0), value: style)
         .accessibilityHidden(true)
     }
 
@@ -854,10 +1289,10 @@ private struct SubtitlePreview: View {
             return .custom("Helvetica Neue", size: size).weight(.semibold)
         }
         if style.subtitleFont == "OpenDyslexic" {
-            return .custom(PolarFont.openDyslexicFaceName(bold: false), size: size)
+            return .openDyslexic(size, bold: false)
         }
         if style.subtitleFont == "Polarity Sans" {
-            return .custom(PolarFont.faceName(for: .regular), size: size)
+            return .polar(size, weight: .semibold)
         }
         return .custom(style.subtitleFont, size: size)
     }
@@ -865,24 +1300,49 @@ private struct SubtitlePreview: View {
 
 // MARK: - Options
 
-/// Sound, picture, sleep timer, stats-for-nerds, and switching to another source.
+/// Sound, picture, sleep timer, stats-for-nerds, and switching to another source — styled in the same
+/// clean cardless monochrome cinema language as `PlayerTracksPanel` and `SourcesOverlayView`.
 struct PlayerOptionsPanel: View {
     @Bindable var controller: PolarPlayerController
     @Binding var showStats: Bool
+    let isSeries: Bool?
     let onSwitchSource: () -> Void
     let onClose: () -> Void
 
-    @Environment(\.polarAccent) private var accentColor
+    @Environment(\.motionReduced) private var reduceMotion
+
+    init(
+        controller: PolarPlayerController,
+        showStats: Binding<Bool>,
+        isSeries: Bool? = nil,
+        onSwitchSource: @escaping () -> Void,
+        onClose: @escaping () -> Void
+    ) {
+        self._controller = Bindable(wrappedValue: controller)
+        self._showStats = showStats
+        self.isSeries = isSeries
+        self.onSwitchSource = onSwitchSource
+        self.onClose = onClose
+    }
+
+    private var resolvedIsSeries: Bool {
+        if let isSeries { return isSeries }
+        guard let req = controller.activeRequest else { return false }
+        if !req.episodes.isEmpty || req.season != nil || req.episode != nil {
+            return true
+        }
+        return req.card.kind.lowercased() == "series"
+    }
 
     var body: some View {
-        PlayerPanelShell(title: nil, onClose: onClose) {
+        PlayerPanelShell(title: nil, dockTrailing: false, onClose: onClose) {
             GeometryReader { geo in
                 let wide = geo.size.width > 640
                 ScrollView(showsIndicators: false) {
                     Group {
                         if wide {
-                            HStack(alignment: .top, spacing: 28) {
-                                VStack(alignment: .leading, spacing: 24) {
+                            HStack(alignment: .top, spacing: max(32, geo.size.width * 0.045)) {
+                                VStack(alignment: .leading, spacing: 28) {
                                     if controller.engineKind == .libmpv {
                                         soundSection
                                     }
@@ -890,13 +1350,13 @@ struct PlayerOptionsPanel: View {
                                 }
                                 .frame(maxWidth: .infinity, alignment: .leading)
 
-                                VStack(alignment: .leading, spacing: 24) {
+                                VStack(alignment: .leading, spacing: 28) {
                                     pictureSection
                                 }
                                 .frame(maxWidth: .infinity, alignment: .leading)
                             }
                         } else {
-                            VStack(alignment: .leading, spacing: 24) {
+                            VStack(alignment: .leading, spacing: 28) {
                                 if controller.engineKind == .libmpv {
                                     soundSection
                                 }
@@ -905,50 +1365,98 @@ struct PlayerOptionsPanel: View {
                             }
                         }
                     }
-                    .frame(maxWidth: 840)
-                    .padding(.horizontal, 24)
-                    .padding(.top, 52)
+                    .frame(maxWidth: 880)
+                    .padding(.leading, wide ? max(28, geo.size.width * 0.06) : 24)
+                    .padding(.trailing, wide ? 76 : 24)
+                    .padding(.top, 24)
                     .padding(.bottom, max(44, geo.safeAreaInsets.bottom + 32))
                     .frame(maxWidth: .infinity)
                 }
+                .mask(
+                    LinearGradient(
+                        stops: [
+                            .init(color: .black, location: 0),
+                            .init(color: .black, location: 0.90),
+                            .init(color: .clear, location: 1),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
                 .frame(width: geo.size.width, height: geo.size.height)
             }
         }
     }
 
     private var soundSection: some View {
-        section("Sound") {
-            toggleRow("Dialogue Boost", detail: "Lifts voices over music and effects", on: tune(\.dialogueBoost))
-            toggleRow("Volume Leveling", detail: "Evens out loud and quiet scenes", on: tune(\.volumeLeveling))
+        section(PolarL10n.string("apple_player.sectionSound", defaultValue: "Sound")) {
+            toggleRow(
+                PolarL10n.string("apple_player.dialogueBoost", defaultValue: "Dialogue Boost"),
+                detail: PolarL10n.string("apple_player.dialogueBoostDetail", defaultValue: "Lifts voices over music and effects"),
+                on: tune(\.dialogueBoost)
+            )
+            optionHairline
+            toggleRow(
+                PolarL10n.string("apple_player.volumeLeveling", defaultValue: "Volume Leveling"),
+                detail: PolarL10n.string("apple_player.volumeLevelingDetail", defaultValue: "Evens out loud and quiet scenes"),
+                on: tune(\.volumeLeveling)
+            )
+            optionHairline
             choiceRow(
-                "Dynamic Range",
-                options: [("Pure", PlayerDrcProfile.pure), ("Living Room", .livingRoom), ("Late Night", .lateNight)],
+                PolarL10n.string("apple_player.dynamicRange", defaultValue: "Dynamic Range"),
+                options: [
+                    (PolarL10n.string("apple_player.drcPure", defaultValue: "Pure"), PlayerDrcProfile.pure),
+                    (PolarL10n.string("apple_player.drcLivingRoom", defaultValue: "Living Room"), .livingRoom),
+                    (PolarL10n.string("apple_player.drcLateNight", defaultValue: "Late Night"), .lateNight),
+                ],
                 value: tune(\.drcProfile)
             )
             if controller.engineKind == .libmpv {
+                optionHairline
                 audioDelayRow
             }
         }
     }
 
     private var pictureSection: some View {
-        section("Picture") {
+        section(PolarL10n.string("apple_player.sectionPicture", defaultValue: "Picture")) {
             aspectRatioRow
             if controller.engineKind == .libmpv {
-                toggleRow("Deinterlace", detail: "Smooths interlaced broadcast video", on: tune(\.deinterlace))
+                optionHairline
+                toggleRow(
+                    PolarL10n.string("apple_player.deinterlace", defaultValue: "Deinterlace"),
+                    detail: PolarL10n.string("apple_player.deinterlaceDetail", defaultValue: "Smooths interlaced broadcast video"),
+                    on: tune(\.deinterlace)
+                )
+                optionHairline
                 choiceRow(
-                    "HDR Output",
-                    options: [("Auto", VideoHdrMode.auto), ("HDR", .hdr), ("SDR", .sdr)],
+                    PolarL10n.string("apple_player.hdrOutput", defaultValue: "HDR Output"),
+                    options: [
+                        (PolarL10n.string("apple_player.auto", defaultValue: "Auto"), VideoHdrMode.auto),
+                        ("HDR", .hdr),
+                        ("SDR", .sdr),
+                    ],
                     value: tune(\.hdrMode)
                 )
+                optionHairline
                 choiceRow(
-                    "Deband",
-                    options: [("Off", PlayerDebandMode.off), ("Auto", .auto), ("On", .on)],
+                    PolarL10n.string("apple_player.deband", defaultValue: "Deband"),
+                    options: [
+                        (L10n.Common.off, PlayerDebandMode.off),
+                        (PolarL10n.string("apple_player.auto", defaultValue: "Auto"), .auto),
+                        (L10n.Common.on, .on),
+                    ],
                     value: tune(\.deband)
                 )
-                toggleRow("Hardware Decoding", detail: "VideoToolbox GPU acceleration", on: tune(\.hwdec))
+                optionHairline
+                toggleRow(
+                    PolarL10n.string("apple_player.hardwareDecoding", defaultValue: "Hardware Decoding"),
+                    detail: PolarL10n.string("apple_player.hardwareDecodingDetail", defaultValue: "VideoToolbox GPU acceleration"),
+                    on: tune(\.hwdec)
+                )
+                optionHairline
                 choiceRow(
-                    "Read-Ahead Buffer",
+                    PolarL10n.string("apple_player.readAheadBuffer", defaultValue: "Read-Ahead Buffer"),
                     options: PlayerBufferPreset.allCases.map { ($0.label, $0) },
                     value: tune(\.bufferPreset)
                 )
@@ -957,36 +1465,51 @@ struct PlayerOptionsPanel: View {
     }
 
     private var toolsSection: some View {
-        section("Playback & Tools") {
+        section(PolarL10n.string("apple_player.sectionPlaybackTools", defaultValue: "Playback & Tools")) {
             sleepTimerRow
-            toggleRow("Stats for Nerds", detail: "Live codec, FPS, cache & sync telemetry", on: $showStats)
+            optionHairline
+            toggleRow(
+                PolarL10n.string("apple_player.statsForNerds", defaultValue: "Stats for Nerds"),
+                detail: PolarL10n.string("apple_player.statsForNerdsDetail", defaultValue: "Live codec, FPS, cache & sync telemetry"),
+                on: $showStats
+            )
+            optionHairline
             Button(action: onSwitchSource) {
-                HStack {
+                HStack(spacing: 12) {
                     Image(systemName: "square.stack.3d.up")
-                    Text("Switch Source")
+                        .font(.polar(16, weight: .medium, relativeTo: .body))
+                        .foregroundStyle(.white.opacity(0.85))
+                    Text(PolarL10n.string("apple_player.switchSource", defaultValue: "Switch Source"))
+                        .font(.polar(16, weight: .medium, relativeTo: .body))
+                        .foregroundStyle(.white)
                     Spacer()
-                    Image(systemName: "chevron.right").font(.polar(13, weight: .bold)).opacity(0.5)
+                    Image(systemName: "chevron.forward")
+                        .font(.polar(12, weight: .bold, relativeTo: .caption))
+                        .foregroundStyle(.white.opacity(0.45))
                 }
-                .font(.polar(16, weight: .medium))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 14)
-                .frame(minHeight: 54)
-                .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .frame(minHeight: 50)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
         }
     }
 
+    private var optionHairline: some View {
+        Rectangle()
+            .fill(Color.white.opacity(0.12))
+            .frame(height: 0.75)
+    }
+
     private var aspectRatioRow: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("Aspect & Zoom")
-                    .font(.polar(16, weight: .medium))
+                Text(PolarL10n.string("apple_player.aspectAndZoom", defaultValue: "Aspect & Zoom"))
+                    .font(.polar(16, weight: .medium, relativeTo: .body))
                     .foregroundStyle(.white)
                 Spacer()
                 Text(controller.tune.aspectMode.label)
-                    .font(.polar(13, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.6))
+                    .font(.polar(13, weight: .semibold, relativeTo: .caption).monospacedDigit())
+                    .foregroundStyle(.white.opacity(controller.tune.aspectMode == .auto ? 0.50 : 0.85))
             }
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
@@ -1002,14 +1525,17 @@ struct PlayerOptionsPanel: View {
                             controller.applyTune(next)
                         } label: {
                             Text(mode.label)
-                                .font(.polar(13.5, weight: .semibold))
+                                .font(.polar(13.5, weight: .semibold, relativeTo: .subheadline).monospacedDigit())
                                 .lineLimit(1)
                                 .fixedSize(horizontal: true, vertical: false)
-                                .foregroundStyle(selected ? .black : .white.opacity(0.88))
-                                .padding(.horizontal, 13)
-                                .frame(minHeight: 34)
-                                .background(selected ? Color.white : Color.white.opacity(0.12), in: Capsule())
-                                .frame(minHeight: 44)
+                                .foregroundStyle(selected ? PolarColors.onArtworkPillInk : .white.opacity(0.84))
+                                .padding(.horizontal, 14)
+                                .frame(height: 34)
+                                .background(
+                                    selected ? PolarColors.onArtworkPillLight : Color.white.opacity(0.11),
+                                    in: Capsule()
+                                )
+                                .frame(minWidth: 44, minHeight: 44)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -1019,110 +1545,119 @@ struct PlayerOptionsPanel: View {
                 .padding(.trailing, 4)
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .padding(.vertical, 8)
     }
 
     private var audioDelayRow: some View {
-        HStack(spacing: 10) {
+        let hasAudioDelay = abs(controller.tune.audioDelaySeconds) > 0.005
+        return HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Audio Sync")
-                    .font(.polar(16, weight: .medium))
+                Text(PolarL10n.string("apple_player.audioSync", defaultValue: "Audio Sync"))
+                    .font(.polar(16, weight: .medium, relativeTo: .body))
                     .foregroundStyle(.white)
                     .lineLimit(1)
-                Text("Shift audio timing")
-                    .font(.polar(12.5))
-                    .foregroundStyle(.white.opacity(0.5))
+                Text(PolarL10n.string("apple_player.audioSyncDetail", defaultValue: "Shift audio timing"))
+                    .font(.polar(12.5, relativeTo: .caption))
+                    .foregroundStyle(.white.opacity(0.50))
                     .lineLimit(1)
             }
             Spacer(minLength: 4)
             HStack(spacing: 2) {
-                if abs(controller.tune.audioDelaySeconds) > 0.005 {
+                if hasAudioDelay {
                     Button {
                         var next = controller.tune
                         next.audioDelaySeconds = 0
                         controller.applyTune(next)
                     } label: {
                         Image(systemName: "arrow.counterclockwise")
-                            .font(.polar(12, weight: .semibold))
+                            .font(.polar(12, weight: .semibold, relativeTo: .caption))
                             .foregroundStyle(.white.opacity(0.75))
                             .frame(width: 44, height: 44)
                             .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Reset audio sync")
+                    .accessibilityLabel(PolarL10n.string("apple_player.a11yResetAudioSync", defaultValue: "Reset audio sync"))
                 }
                 Button {
                     adjustAudioDelay(-0.05)
                 } label: {
                     Image(systemName: "minus")
-                        .font(.polar(13, weight: .semibold))
+                        .font(.polar(13, weight: .semibold, relativeTo: .caption))
                         .foregroundStyle(.white)
                         .frame(width: 30, height: 30)
-                        .overlay(Circle().strokeBorder(Color.white.opacity(0.35), lineWidth: 1))
+                        .overlay(Circle().strokeBorder(Color.white.opacity(0.38), lineWidth: 1.1))
                         .frame(width: 44, height: 44)
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Decrease audio delay")
+                .accessibilityLabel(PolarL10n.string("apple_player.a11yDecreaseAudioDelay", defaultValue: "Decrease audio delay"))
 
                 Text(String(format: "%+.2fs", controller.tune.audioDelaySeconds))
-                    .font(.polar(14, weight: .bold).monospacedDigit())
-                    .foregroundStyle(.white)
+                    .font(.polar(14.5, weight: .bold, relativeTo: .subheadline).monospacedDigit())
+                    .foregroundStyle(hasAudioDelay ? .white : .white.opacity(0.82))
                     .fixedSize()
-                    .frame(minWidth: 54)
+                    .frame(minWidth: 56)
 
                 Button {
                     adjustAudioDelay(0.05)
                 } label: {
                     Image(systemName: "plus")
-                        .font(.polar(13, weight: .semibold))
+                        .font(.polar(13, weight: .semibold, relativeTo: .caption))
                         .foregroundStyle(.white)
                         .frame(width: 30, height: 30)
-                        .overlay(Circle().strokeBorder(Color.white.opacity(0.35), lineWidth: 1))
+                        .overlay(Circle().strokeBorder(Color.white.opacity(0.38), lineWidth: 1.1))
                         .frame(width: 44, height: 44)
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Increase audio delay")
+                .accessibilityLabel(PolarL10n.string("apple_player.a11yIncreaseAudioDelay", defaultValue: "Increase audio delay"))
             }
             .layoutPriority(1)
         }
-        .padding(.horizontal, 14)
-        .frame(minHeight: 60)
-        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .frame(minHeight: 54)
+        .padding(.vertical, 2)
     }
 
     private var sleepTimerRow: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let isSeriesTitle = resolvedIsSeries
+        return VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Label("Sleep Timer", systemImage: "moon.zzz")
-                    .font(.polar(16, weight: .medium))
+                Label(PolarL10n.string("apple_player.sleepTimer", defaultValue: "Sleep Timer"), systemImage: "moon.zzz")
+                    .font(.polar(16, weight: .medium, relativeTo: .body))
                     .foregroundStyle(.white)
                 Spacer()
-                if let rem = controller.sleepTimerRemainingSeconds, controller.sleepTimerChoice != .off {
-                    Text(PlaybackTimeFormat.clock(Double(rem)))
-                        .font(.polar(13, weight: .bold).monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.85))
+                if controller.sleepTimerChoice != .off {
+                    if let rem = controller.sleepTimerRemainingSeconds {
+                        Text(PlaybackTimeFormat.clock(Double(rem)))
+                            .font(.polar(13, weight: .semibold, relativeTo: .caption).monospacedDigit())
+                            .foregroundStyle(.white.opacity(0.85))
+                    } else if controller.sleepTimerChoice == .endOfEpisode {
+                        Text(controller.sleepTimerChoice.label(isSeries: isSeriesTitle))
+                            .font(.polar(13, weight: .semibold, relativeTo: .caption))
+                            .foregroundStyle(.white.opacity(0.85))
+                    }
                 }
             }
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(SleepTimerChoice.allCases) { choice in
                         let selected = controller.sleepTimerChoice == choice
+                        let labelText = choice.label(isSeries: isSeriesTitle)
                         Button {
                             controller.setSleepTimer(choice)
                         } label: {
-                            Text(choice.label)
-                                .font(.polar(13, weight: .semibold))
+                            Text(labelText)
+                                .font(.polar(13, weight: .semibold, relativeTo: .subheadline).monospacedDigit())
                                 .lineLimit(1)
                                 .fixedSize(horizontal: true, vertical: false)
-                                .foregroundStyle(selected ? .black : .white.opacity(0.88))
-                                .padding(.horizontal, 12)
-                                .frame(minHeight: 34)
-                                .background(selected ? Color.white : Color.white.opacity(0.12), in: Capsule())
-                                .frame(minHeight: 44)
+                                .foregroundStyle(selected ? PolarColors.onArtworkPillInk : .white.opacity(0.84))
+                                .padding(.horizontal, 13)
+                                .frame(height: 34)
+                                .background(
+                                    selected ? PolarColors.onArtworkPillLight : Color.white.opacity(0.11),
+                                    in: Capsule()
+                                )
+                                .frame(minWidth: 44, minHeight: 44)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -1132,9 +1667,7 @@ struct PlayerOptionsPanel: View {
                 .padding(.trailing, 4)
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .padding(.vertical, 8)
     }
 
     private func adjustAudioDelay(_ delta: Double) {
@@ -1155,10 +1688,12 @@ struct PlayerOptionsPanel: View {
     }
 
     private func section<Rows: View>(_ title: String, @ViewBuilder rows: () -> Rows) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 0) {
             Text(title)
-                .font(.polar(20, weight: .bold))
+                .font(.polar(22, weight: .bold, relativeTo: .title2))
+                .tracking(-0.3)
                 .foregroundStyle(.white)
+                .padding(.bottom, 10)
             rows()
         }
     }
@@ -1166,67 +1701,130 @@ struct PlayerOptionsPanel: View {
     private func toggleRow(_ label: String, detail: String, on: Binding<Bool>) -> some View {
         Toggle(isOn: on) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(label).font(.polar(16, weight: .medium)).foregroundStyle(.white)
-                Text(detail).font(.polar(12.5)).foregroundStyle(.white.opacity(0.5))
+                Text(label)
+                    .font(.polar(16, weight: .medium, relativeTo: .body))
+                    .foregroundStyle(.white)
+                Text(detail)
+                    .font(.polar(12.5, relativeTo: .caption))
+                    .foregroundStyle(.white.opacity(0.50))
             }
         }
-        .tint(accentColor)
-        .padding(.horizontal, 14)
+        .tint(PolarColors.online)
         .padding(.vertical, 8)
-        .frame(minHeight: 58)
-        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .frame(minHeight: 54)
     }
 
     private func choiceRow<T: Hashable>(_ label: String, options: [(String, T)], value: Binding<T>) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             Text(label)
-                .font(.polar(16, weight: .medium))
+                .font(.polar(16, weight: .medium, relativeTo: .body))
                 .foregroundStyle(.white)
             HStack(spacing: 4) {
                 ForEach(options, id: \.1) { name, option in
                     let selected = value.wrappedValue == option
                     Button {
-                        value.wrappedValue = option
+                        if reduceMotion {
+                            value.wrappedValue = option
+                        } else {
+                            withAnimation(.easeOut(duration: 0.16)) {
+                                value.wrappedValue = option
+                            }
+                        }
                     } label: {
                         Text(name)
-                            .font(.polar(13.5, weight: .semibold))
+                            .font(.polar(13.5, weight: selected ? .bold : .semibold, relativeTo: .subheadline))
                             .lineLimit(1)
                             .minimumScaleFactor(0.82)
-                            .foregroundStyle(selected ? .black : .white.opacity(0.85))
-                            .frame(maxWidth: .infinity, minHeight: 34)
-                            .background(selected ? Color.white : Color.clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .foregroundStyle(selected ? PolarColors.onArtworkPillInk : .white.opacity(0.78))
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 36)
+                            .background(
+                                selected ? PolarColors.onArtworkPillLight : .clear,
+                                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            )
+                            .frame(minHeight: 44)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityAddTraits(selected ? .isSelected : [])
                 }
             }
-            .padding(3)
-            .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .padding(.horizontal, 4)
+            .background(
+                Color.white.opacity(0.08),
+                in: RoundedRectangle(cornerRadius: 11, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.12), lineWidth: 0.5)
+            )
         }
-        .padding(14)
-        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .padding(.vertical, 10)
     }
 }
 
 // MARK: - Stats for Nerds HUD
 
-/// Compact live technical telemetry overlay polled once per second while open.
+/// Compact live technical telemetry overlay. When initialized with a `PolarPlayerController`, refreshes
+/// asynchronously off `@MainActor` via `await controller.collectStatsAsync()`; also remains fully
+/// backward-compatible with pre-fetched `stats:` snapshots.
 struct PlayerStatsHudView: View {
-    let stats: PlayerStatsSnapshot
+    private let initialStats: PlayerStatsSnapshot?
+    private let controller: PolarPlayerController?
     let onClose: () -> Void
 
+    @State private var polledStats: PlayerStatsSnapshot?
+    @State private var copied = false
+    @State private var copiedCount = 0
+    @State private var copyResetTask: Task<Void, Never>?
+
+    /// Backward-compatible initializer (accepts optional `controller` for off-main async polling & full error report).
+    init(
+        stats: PlayerStatsSnapshot,
+        controller: PolarPlayerController? = nil,
+        onClose: @escaping () -> Void
+    ) {
+        self.initialStats = stats
+        self.controller = controller
+        self.onClose = onClose
+    }
+
+    /// Async self-polling initializer fetching telemetry via `await controller.collectStatsAsync()`.
+    init(
+        controller: PolarPlayerController,
+        onClose: @escaping () -> Void
+    ) {
+        self.initialStats = nil
+        self.controller = controller
+        self.onClose = onClose
+    }
+
+    private var stats: PlayerStatsSnapshot? {
+        polledStats ?? initialStats
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 8) {
-                Text("STATS FOR NERDS")
-                    .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Text(PolarL10n.string("apple_player.statsForNerds", defaultValue: "Stats for Nerds"))
+                    .polarText(.micro)
                     .foregroundStyle(.white.opacity(0.7))
-                Spacer(minLength: 12)
+
+                if let stats {
+                    if stats.isExternalPlayback {
+                        outputBadge("AirPlay", systemImage: "airplayvideo")
+                    }
+                    if stats.isPiP {
+                        outputBadge("PiP", systemImage: "pip.fill")
+                    }
+                }
+
+                Spacer(minLength: 8)
+
                 Button(action: onClose) {
                     Image(systemName: "xmark")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(.white.opacity(0.85))
+                        .font(.polar(11, weight: .bold, relativeTo: .caption2))
+                        .foregroundStyle(.white.opacity(0.9))
                         .frame(width: 28, height: 28)
                         .background(Color.white.opacity(0.14), in: Circle())
                         .frame(width: 44, height: 44)
@@ -1234,42 +1832,131 @@ struct PlayerStatsHudView: View {
                 }
                 .buttonStyle(.plain)
                 .padding(-8)
-                .accessibilityLabel("Close Stats for Nerds")
+                .accessibilityLabel(PolarL10n.string("apple_player.a11yCloseStats", defaultValue: "Close Stats for Nerds"))
             }
 
-            statRow("Engine", "\(stats.engine.rawValue)\(stats.container.map { " · \($0)" } ?? "")")
-            if let source = stats.sourceLabel {
-                statRow("Source", source)
+            if let stats {
+                statRow(
+                    PolarL10n.string("apple_player.statsEngine", defaultValue: "Engine"),
+                    "\(stats.engine.rawValue)\(stats.container.map { " · \($0)" } ?? "")"
+                )
+                if let source = stats.sourceLabel, !source.isEmpty {
+                    statRow(
+                        PolarL10n.string("apple_player.statsSource", defaultValue: "Source"),
+                        SourceRedactor.maskText(CoreDiagnostics.redact(source))
+                    )
+                }
+                if let video = videoLine(for: stats) {
+                    statRow(PolarL10n.string("apple_player.statsVideo", defaultValue: "Video"), video)
+                }
+                if let color = colorLine(for: stats) {
+                    statRow(PolarL10n.string("apple_player.statsColor", defaultValue: "Color"), color)
+                }
+                if let hw = stats.hwdec {
+                    statRow(PolarL10n.string("apple_player.statsDecode", defaultValue: "Decode"), hw)
+                }
+                if let audio = audioLine(for: stats) {
+                    statRow(L10n.Player.audio, audio)
+                }
+                statRow(
+                    PolarL10n.string("apple_player.statsCache", defaultValue: "Cache"),
+                    PolarL10n.format(
+                        "apple_player.statsCacheAhead",
+                        defaultValue: "%1$@s ahead · %2$@x",
+                        String(format: "%.1f", stats.cacheSeconds ?? 0),
+                        String(format: "%.2f", stats.speed)
+                    )
+                )
+                statRow(
+                    PolarL10n.string("apple_player.statsDrops", defaultValue: "Drops"),
+                    "VO \(stats.droppedFrames) · Dec \(stats.decoderDroppedFrames)"
+                        + (stats.avSyncMs.map { String(format: " · Sync %+.0fms", $0) } ?? "")
+                )
+
+                HStack {
+                    Button {
+                        copyDetails(for: stats)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                                .font(.polar(11, weight: .semibold, relativeTo: .caption2))
+                            Text(copied ? L10n.Common.copied : PolarL10n.string("apple_player.copyDetails", defaultValue: "Copy Details"))
+                                .polarText(.caption)
+                        }
+                        .foregroundStyle(copied ? PolarColors.onArtworkPillInk : .white)
+                        .padding(.horizontal, 12)
+                        .frame(height: 32)
+                        .background(
+                            copied ? PolarColors.onArtworkPillLight : Color.white.opacity(0.12),
+                            in: Capsule()
+                        )
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(copied ? Color.clear : Color.white.opacity(0.16), lineWidth: 0.75)
+                        )
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(PolarL10n.string("apple_player.a11yCopyPlaybackDetails", defaultValue: "Copy redacted playback details"))
+
+                    Spacer(minLength: 0)
+                }
+                .padding(.top, 0)
+            } else {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .tint(.white)
+                    Text(PolarL10n.string("apple_player.collectingTelemetry", defaultValue: "Collecting telemetry…"))
+                        .polarText(.caption)
+                        .foregroundStyle(.white.opacity(0.72))
+                }
+                .padding(.vertical, 4)
             }
-            if let video = videoLine {
-                statRow("Video", video)
-            }
-            if let color = colorLine {
-                statRow("Color", color)
-            }
-            if let hw = stats.hwdec {
-                statRow("Decode", hw)
-            }
-            if let audio = audioLine {
-                statRow("Audio", audio)
-            }
-            statRow("Cache", String(format: "%.1fs ahead · %.2fx", stats.cacheSeconds ?? 0, stats.speed))
-            statRow(
-                "Drops",
-                "VO \(stats.droppedFrames) · Dec \(stats.decoderDroppedFrames)"
-                    + (stats.avSyncMs.map { String(format: " · Sync %+.0fms", $0) } ?? "")
-            )
         }
         .padding(12)
-        .frame(maxWidth: 320, alignment: .leading)
-        .background(Color.black.opacity(0.76), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .frame(maxWidth: 332, alignment: .leading)
+        .background {
+            PlayerPanelSurface(style: .rightPanel)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(Color.white.opacity(0.16), lineWidth: 0.75)
         )
+        .preferredColorScheme(.dark)
+        .sensoryFeedback(.selection, trigger: copiedCount)
+        .task(id: controller.map(ObjectIdentifier.init)) {
+            guard let controller else { return }
+            while !Task.isCancelled {
+                let fresh = await controller.collectStatsAsync()
+                if Task.isCancelled { break }
+                polledStats = fresh
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
+        .onDisappear {
+            copyResetTask?.cancel()
+            copyResetTask = nil
+        }
     }
 
-    private var videoLine: String? {
+    private func outputBadge(_ label: String, systemImage: String) -> some View {
+        HStack(spacing: 3) {
+            Image(systemName: systemImage)
+                .font(.polar(9.5, weight: .bold, relativeTo: .caption2))
+            Text(label)
+                .font(.polar(10, weight: .bold, relativeTo: .caption2))
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 2.5)
+        .background(Color.white.opacity(0.14), in: Capsule())
+        .overlay(Capsule().strokeBorder(Color.white.opacity(0.24), lineWidth: 0.75))
+    }
+
+    private func videoLine(for stats: PlayerStatsSnapshot) -> String? {
         let parts: [String] = [
             stats.videoCodec?.uppercased(),
             stats.resolution,
@@ -1279,16 +1966,16 @@ struct PlayerStatsHudView: View {
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
-    private var colorLine: String? {
+    private func colorLine(for stats: PlayerStatsSnapshot) -> String? {
         let parts: [String] = [stats.pixelFormat, stats.colorSpace].compactMap { $0 }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
-    private var audioLine: String? {
+    private func audioLine(for stats: PlayerStatsSnapshot) -> String? {
         let parts: [String] = [
             stats.audioCodec?.uppercased(),
             stats.audioChannels,
-            stats.audioSampleRateHz.map { "\($0 / 1000) kHz" },
+            stats.formattedAudioSampleRate,
             stats.audioBitrateKbps.map { "\($0) kbps" },
         ].compactMap { $0 }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
@@ -1297,14 +1984,50 @@ struct PlayerStatsHudView: View {
     private func statRow(_ key: String, _ value: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(key)
-                .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                .foregroundStyle(.white.opacity(0.55))
-                .frame(width: 48, alignment: .leading)
+                .font(.polar(10.5, weight: .semibold, relativeTo: .caption2).monospacedDigit())
+                .foregroundStyle(PolarColors.onArtworkTertiary)
+                .frame(minWidth: 48, alignment: .leading)
             Text(value)
-                .font(.system(size: 11, weight: .medium, design: .monospaced))
-                .foregroundStyle(.white.opacity(0.95))
+                .font(.polar(11, weight: .medium, relativeTo: .caption2).monospacedDigit())
+                .foregroundStyle(PolarColors.onArtworkInk)
                 .lineLimit(1)
                 .truncationMode(.tail)
+        }
+    }
+
+    private func copyDetails(for stats: PlayerStatsSnapshot) {
+        var sections: [String] = []
+        if let controller {
+            sections.append(controller.redactedErrorReport())
+        } else {
+            sections.append("Polarity iOS Playback Stats")
+            sections.append("Engine: \(stats.engine.rawValue)")
+        }
+
+        var telemetry: [String] = []
+        if let container = stats.container { telemetry.append("Container: \(container)") }
+        if let video = videoLine(for: stats) { telemetry.append("Video: \(video)") }
+        if let color = colorLine(for: stats) { telemetry.append("Color: \(color)") }
+        if let hw = stats.hwdec { telemetry.append("Decode: \(hw)") }
+        if let audio = audioLine(for: stats) { telemetry.append("Audio: \(audio)") }
+        telemetry.append(String(format: "Cache: %.1fs ahead · %.2fx", stats.cacheSeconds ?? 0, stats.speed))
+        let syncText = stats.avSyncMs.map { String(format: " · Sync %+.0fms", $0) } ?? ""
+        telemetry.append("Drops: VO \(stats.droppedFrames) · Dec \(stats.decoderDroppedFrames)\(syncText)")
+        if stats.isExternalPlayback { telemetry.append("Output: AirPlay") }
+        if stats.isPiP { telemetry.append("Output: Picture in Picture") }
+        if let source = stats.sourceLabel, !source.isEmpty {
+            telemetry.append("Source Label: \(source)")
+        }
+        sections.append(telemetry.joined(separator: "\n"))
+
+        let redacted = SourceRedactor.maskText(CoreDiagnostics.redact(sections.joined(separator: "\n")))
+        UIPasteboard.general.string = redacted
+        copiedCount += 1
+        copied = true
+        copyResetTask?.cancel()
+        copyResetTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1.8))
+            if !Task.isCancelled { copied = false }
         }
     }
 }
@@ -1333,20 +2056,20 @@ struct NetflixVerticalLevelBar: View {
     var body: some View {
         VStack(spacing: 11) {
             Image(systemName: icon)
-                .font(.system(size: 19.5, weight: .medium))
-                .foregroundStyle(.white.opacity(0.95))
-                .shadow(color: .black.opacity(0.45), radius: 3, y: 1)
+                .font(.polar(19.5, weight: .medium, relativeTo: .title3))
+                .foregroundStyle(PolarColors.onArtworkInk)
+                .shadow(color: Color.black.opacity(0.45), radius: 3, y: 1)
 
             ZStack(alignment: .bottom) {
                 Capsule()
-                    .fill(Color.white.opacity(0.32))
+                    .fill(PolarColors.onArtworkInk.opacity(0.30))
                 Rectangle()
-                    .fill(Color.white)
+                    .fill(PolarColors.progress)
                     .frame(height: trackHeight * clampedLevel)
             }
             .frame(width: 4.5, height: trackHeight)
             .clipShape(Capsule())
-            .shadow(color: .black.opacity(0.35), radius: 3, y: 1)
+            .shadow(color: Color.black.opacity(0.35), radius: 3, y: 1)
             .animation(reduceMotion || isDragging ? nil : .easeOut(duration: 0.14), value: clampedLevel)
         }
         .frame(width: 44)
@@ -1373,7 +2096,11 @@ struct NetflixVerticalLevelBar: View {
             including: onDrag != nil ? .all : .none
         )
         .accessibilityElement()
-        .accessibilityLabel(side == .left ? "Brightness" : "Volume")
+        .accessibilityLabel(
+            side == .left
+                ? PolarL10n.string("apple_player.brightness", defaultValue: "Brightness")
+                : PolarL10n.string("apple_player.volume", defaultValue: "Volume")
+        )
         .accessibilityValue("\(Int((clampedLevel * 100).rounded()))%")
         .accessibilityAdjustableAction { dir in
             guard let onDrag else { return }
@@ -1395,6 +2122,7 @@ struct OutplayerSeekHud: View {
     let durationSeconds: Double
 
     @Environment(\.motionReduced) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     private var fraction: Double {
         guard durationSeconds > 0 else { return 0 }
@@ -1409,23 +2137,23 @@ struct OutplayerSeekHud: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 Text(PlaybackTimeFormat.clock(abs(deltaSeconds)))
-                    .font(.polar(22, weight: .bold).monospacedDigit())
-                    .foregroundStyle(.white)
+                    .font(.polar(22, weight: .bold, relativeTo: .title2).monospacedDigit())
+                    .foregroundStyle(PolarColors.onArtworkInk)
                     .lineLimit(1)
                     .minimumScaleFactor(0.85)
 
                 Image(systemName: "arrow.right")
-                    .font(.system(size: 16, weight: .bold))
-                    .foregroundStyle(.white)
+                    .font(.polar(16, weight: .bold, relativeTo: .headline))
+                    .foregroundStyle(PolarColors.onArtworkInk)
                     .rotation3DEffect(.degrees(isBackward ? 180 : 0), axis: (x: 0, y: 1, z: 0))
                     .animation(reduceMotion ? nil : .spring(duration: 0.22, bounce: 0.12), value: isBackward)
             }
 
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
-                    Capsule().fill(Color.white.opacity(0.28))
+                    Capsule().fill(PolarColors.onArtworkInk.opacity(0.28))
                     Capsule()
-                        .fill(Color.white)
+                        .fill(PolarColors.progress)
                         .frame(width: targetSeconds > 0 ? max(2.5, geo.size.width * CGFloat(fraction)) : 0)
                 }
             }
@@ -1433,41 +2161,58 @@ struct OutplayerSeekHud: View {
 
             HStack(spacing: 0) {
                 Text(PlaybackTimeFormat.clock(targetSeconds))
-                    .font(.polar(12.5, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.95))
+                    .font(.polar(12.5, weight: .semibold, relativeTo: .caption).monospacedDigit())
+                    .foregroundStyle(PolarColors.onArtworkInk)
                     .lineLimit(1)
                 Spacer(minLength: 8)
                 Text(PlaybackTimeFormat.clock(durationSeconds))
-                    .font(.polar(12.5, weight: .medium).monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.60))
+                    .font(.polar(12.5, weight: .medium, relativeTo: .caption).monospacedDigit())
+                    .foregroundStyle(PolarColors.onArtworkTertiary)
                     .lineLimit(1)
             }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
         .frame(width: cardWidth)
-        .background(Color.black.opacity(0.18), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .background(
+            reduceTransparency ? PlayerPanelPalette.solidFallback : Color.black.opacity(0.18),
+            in: RoundedRectangle(cornerRadius: 20, style: .continuous)
+        )
         .polarGlass(in: RoundedRectangle(cornerRadius: 20, style: .continuous), onArtwork: true)
+        // Pin seek direction arrow, mini progress bar, and timestamps to LTR under RTL locales.
+        .environment(\.layoutDirection, .leftToRight)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(isBackward ? "Seek backward \(PlaybackTimeFormat.clock(abs(deltaSeconds)))" : "Seek forward \(PlaybackTimeFormat.clock(abs(deltaSeconds)))")
+        .accessibilityLabel(
+            isBackward
+                ? PolarL10n.format("apple_player.a11ySeekBackward", defaultValue: "Seek backward %1$@", PlaybackTimeFormat.clock(abs(deltaSeconds)))
+                : PolarL10n.format("apple_player.a11ySeekForward", defaultValue: "Seek forward %1$@", PlaybackTimeFormat.clock(abs(deltaSeconds)))
+        )
         .accessibilityValue(PlaybackTimeFormat.clock(targetSeconds))
     }
 }
 
 // MARK: - Right-Docked Watch Party Side Panel
 
-/// Sleek right-docked frosted glass Watch Party drawer matching `PlayerTracksPanel` / `PlayerOptionsPanel`:
-/// keeps participant status, room code, live chat, and quick emoji reactions completely off the video & left brightness rail.
+/// Right-docked frosted Watch Party drawer (`rgba(22,22,22,0.86)` + `.ultraThinMaterial` + `rgba(40,40,40,0.80)`
+/// dim veil, solid `#161618` under Reduce Transparency): keeps participant status, host moderation,
+/// room errors, live chat (240-char limit), and quick reactions off the video & left brightness rail.
 struct PlayerWatchPartyPanel: View {
     @Bindable var model: AppModel
     let currentPosition: Double
     let onOpenSettings: () -> Void
     let onClose: () -> Void
 
+    private static let maxChatLength = 240
+
     @Environment(\.motionReduced) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.polarAccent) private var accentColor
     @State private var draft = ""
     @State private var copiedCode = false
+    @State private var copyCodeTask: Task<Void, Never>?
     @State private var hapticCount = 0
+    @State private var memberToPromote: PartyMemberInfo?
+    @State private var memberToKick: PartyMemberInfo?
     @FocusState private var composerFocused: Bool
 
     private var party: PartySnapshot? { model.watchParty.state }
@@ -1480,7 +2225,7 @@ struct PlayerWatchPartyPanel: View {
                 : min(max(geo.size.width * 0.42, 320), 390)
 
             ZStack(alignment: .trailing) {
-                Color.black.opacity(0.45)
+                (reduceTransparency ? Color.black.opacity(0.55) : PlayerPanelPalette.backdropScrim)
                     .ignoresSafeArea()
                     .contentShape(Rectangle())
                     .onTapGesture {
@@ -1493,16 +2238,16 @@ struct PlayerWatchPartyPanel: View {
                         .frame(width: drawerWidth)
                         .frame(maxHeight: .infinity)
                         .background {
-                            Rectangle()
-                                .fill(.ultraThinMaterial)
-                                .overlay(Color.black.opacity(0.80))
-                                .ignoresSafeArea()
+                            PlayerPanelSurface(style: .rightPanel)
+                                .ignoresSafeArea(edges: isPortrait && drawerWidth >= geo.size.width ? .all : [.vertical, .trailing])
                         }
                         .overlay(alignment: .leading) {
-                            Rectangle()
-                                .fill(Color.white.opacity(0.14))
-                                .frame(width: 0.75)
-                                .ignoresSafeArea()
+                            if !(isPortrait && drawerWidth >= geo.size.width) {
+                                Rectangle()
+                                    .fill(PolarColors.onArtworkHairline)
+                                    .frame(width: 0.75)
+                                    .ignoresSafeArea(edges: .vertical)
+                            }
                         }
                 }
             }
@@ -1512,6 +2257,94 @@ struct PlayerWatchPartyPanel: View {
         .onChange(of: model.watchParty.isInParty) { _, active in
             if !active { onClose() }
         }
+        .onDisappear {
+            copyCodeTask?.cancel()
+            copyCodeTask = nil
+        }
+        .confirmationDialog(
+            PolarL10n.format(
+                "apple_player.confirmMakeHostTitle",
+                defaultValue: "Make %1$@ Host?",
+                memberToPromote?.name ?? PolarL10n.string("apple_player.memberFallback", defaultValue: "Member")
+            ),
+            isPresented: Binding(
+                get: { memberToPromote != nil },
+                set: { if !$0 { memberToPromote = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let target = memberToPromote, !isMemberDisconnected(target) {
+                Button(PolarL10n.string("apple_player.makeHost", defaultValue: "Make Host")) {
+                    model.watchParty.makeHost(memberId: target.id)
+                    hapticCount += 1
+                    memberToPromote = nil
+                }
+            }
+            Button(L10n.Common.cancel, role: .cancel) {
+                memberToPromote = nil
+            }
+        } message: {
+            Text(
+                PolarL10n.string(
+                    "apple_player.confirmMakeHostMessage",
+                    defaultValue: "They will control room rules and host playback actions."
+                )
+            )
+        }
+        .confirmationDialog(
+            PolarL10n.format(
+                "apple_player.confirmRemoveMemberTitle",
+                defaultValue: "Remove %1$@ from Party?",
+                memberToKick?.name ?? PolarL10n.string("apple_player.memberFallback", defaultValue: "Member")
+            ),
+            isPresented: Binding(
+                get: { memberToKick != nil },
+                set: { if !$0 { memberToKick = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let target = memberToKick {
+                Button(PolarL10n.string("apple_player.removeFromParty", defaultValue: "Remove from Party"), role: .destructive) {
+                    model.watchParty.kick(memberId: target.id)
+                    hapticCount += 1
+                    memberToKick = nil
+                }
+            }
+            Button(L10n.Common.cancel, role: .cancel) {
+                memberToKick = nil
+            }
+        }
+    }
+
+    private func statusDotColor(_ status: PartyConnectionState) -> Color {
+        switch status {
+        case .live: return PolarColors.online
+        case .connecting: return PolarColors.warning
+        case .error: return PolarColors.danger
+        }
+    }
+
+    private func roomBanner(for party: PartySnapshot) -> (message: String, isError: Bool)? {
+        if let raw = party.error?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
+            return (CoreDiagnostics.redact(raw), true)
+        }
+        if let sessionErr = model.watchParty.errorMessage?.trimmingCharacters(in: .whitespacesAndNewlines), !sessionErr.isEmpty {
+            return (CoreDiagnostics.redact(sessionErr), true)
+        }
+        switch party.status {
+        case .error:
+            return (PolarL10n.string("apple_player.partyConnectionLost", defaultValue: "Connection lost. Reconnecting…"), true)
+        case .connecting:
+            return (PolarL10n.string("apple_player.partyConnectingToRoom", defaultValue: "Connecting to room…"), false)
+        case .live:
+            return nil
+        }
+    }
+
+    private func isMemberDisconnected(_ member: PartyMemberInfo) -> Bool {
+        member.status
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .caseInsensitiveCompare("Disconnected") == .orderedSame
     }
 
     private func drawerContent(_ party: PartySnapshot) -> some View {
@@ -1520,11 +2353,11 @@ struct PlayerWatchPartyPanel: View {
             HStack(spacing: 2) {
                 HStack(spacing: 7) {
                     Circle()
-                        .fill(party.status == .live ? Color.green : Color.orange)
+                        .fill(statusDotColor(party.status))
                         .frame(width: 7, height: 7)
-                    Text("Watch Party")
-                        .font(.polar(17, weight: .bold))
-                        .foregroundStyle(.white)
+                    Text(L10n.Social.watchParty)
+                        .polarText(.headline)
+                        .foregroundStyle(PolarColors.onArtworkInk)
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
                 }
@@ -1536,46 +2369,124 @@ struct PlayerWatchPartyPanel: View {
                     hapticCount += 1
                 } label: {
                     Image(systemName: party.quiet ? "bell.slash" : "bell")
-                        .font(.polar(15, weight: .medium))
-                        .foregroundStyle(party.quiet ? .white.opacity(0.45) : .white.opacity(0.88))
+                        .font(.polar(15, weight: .medium, relativeTo: .body))
+                        .foregroundStyle(party.quiet ? PolarColors.onArtworkTertiary : PolarColors.onArtworkInk)
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(party.quiet ? "Unmute party notifications" : "Mute party notifications")
+                .accessibilityLabel(
+                    party.quiet
+                        ? PolarL10n.string("apple_player.a11yUnmutePartyNotifications", defaultValue: "Unmute party notifications")
+                        : PolarL10n.string("apple_player.a11yMutePartyNotifications", defaultValue: "Mute party notifications")
+                )
 
                 Button {
                     dismissKeyboard()
                     onOpenSettings()
                 } label: {
                     Image(systemName: "ellipsis")
-                        .font(.polar(15, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.88))
+                        .font(.polar(15, weight: .semibold, relativeTo: .body))
+                        .foregroundStyle(PolarColors.onArtworkInk)
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Room settings and invites")
+                .accessibilityLabel(PolarL10n.string("apple_player.a11yRoomSettings", defaultValue: "Room settings and invites"))
 
                 Button {
                     dismissKeyboard()
                     onClose()
                 } label: {
                     Image(systemName: "xmark")
-                        .font(.polar(15, weight: .semibold))
-                        .foregroundStyle(.white)
+                        .font(.polar(15, weight: .semibold, relativeTo: .body))
+                        .foregroundStyle(PolarColors.onArtworkInk)
                         .frame(width: 32, height: 32)
-                        .background(Color.white.opacity(0.12), in: Circle())
-                        .overlay(Circle().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.5))
+                        .background(PolarColors.onArtworkFill, in: Circle())
+                        .overlay(Circle().strokeBorder(PolarColors.onArtworkHairline, lineWidth: 0.75))
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Close Watch Party")
+                .accessibilityLabel(PolarL10n.string("apple_player.a11yCloseWatchParty", defaultValue: "Close Watch Party"))
             }
             .padding(.horizontal, 14)
             .padding(.top, 8)
             .padding(.bottom, 6)
+
+            // Room rule badges (host-only playback controls, room lock)
+            if party.rules.hostOnlyControl || party.rules.locked {
+                HStack(spacing: 6) {
+                    if party.rules.hostOnlyControl {
+                        HStack(spacing: 4) {
+                            Image(systemName: "crown.fill")
+                                .font(.polar(9.5, weight: .bold, relativeTo: .caption2))
+                            Text(PolarL10n.string("apple_player.hostOnlyControlsBadge", defaultValue: "Host-Only Controls"))
+                                .font(.polar(11, weight: .semibold, relativeTo: .caption2))
+                        }
+                        .foregroundStyle(PolarColors.onArtworkInk)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3.5)
+                        .background(accentColor.opacity(0.22), in: Capsule())
+                        .overlay(Capsule().strokeBorder(accentColor.opacity(0.65), lineWidth: 0.75))
+                        .lineLimit(1)
+                        .accessibilityLabel(
+                            PolarL10n.string("apple_player.a11yHostOnlyControls", defaultValue: "Host-only playback controls enabled")
+                        )
+                    }
+                    if party.rules.locked {
+                        HStack(spacing: 4) {
+                            Image(systemName: "lock.fill")
+                                .font(.polar(9.5, weight: .bold, relativeTo: .caption2))
+                            Text(PolarL10n.string("apple_player.roomLockedBadge", defaultValue: "Locked"))
+                                .font(.polar(11, weight: .semibold, relativeTo: .caption2))
+                        }
+                        .foregroundStyle(PolarColors.warning)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3.5)
+                        .background(PolarColors.warning.opacity(0.16), in: Capsule())
+                        .overlay(Capsule().strokeBorder(PolarColors.warning.opacity(0.45), lineWidth: 0.75))
+                        .lineLimit(1)
+                        .accessibilityLabel(PolarL10n.string("apple_player.a11yRoomLocked", defaultValue: "Room locked"))
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 14)
+                .padding(.bottom, 6)
+            }
+
+            // Room error / reconnecting banner
+            if let banner = roomBanner(for: party) {
+                HStack(spacing: 8) {
+                    if banner.isError {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.polar(12, weight: .semibold, relativeTo: .caption))
+                            .foregroundStyle(PolarColors.danger)
+                    } else {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .tint(PolarColors.warning)
+                    }
+                    Text(banner.message)
+                        .polarText(.caption)
+                        .foregroundStyle(PolarColors.onArtworkInk)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 11)
+                .padding(.vertical, 8)
+                .background(
+                    (banner.isError ? PolarColors.danger : PolarColors.warning).opacity(0.16),
+                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder((banner.isError ? PolarColors.danger : PolarColors.warning).opacity(0.42), lineWidth: 0.75)
+                )
+                .padding(.horizontal, 14)
+                .padding(.bottom, 8)
+            }
 
             // Compact participant & sync strip
             participantsStrip(party)
@@ -1586,20 +2497,23 @@ struct PlayerWatchPartyPanel: View {
                     ForEach(party.knockers, id: \.id) { knocker in
                         HStack(spacing: 8) {
                             ProfileAvatarView(avatarID: knocker.avatar, name: knocker.name, size: 24)
-                            Text("\(knocker.name) wants to join")
-                                .font(.polar(12.5, weight: .medium))
-                                .foregroundStyle(.white)
+                            Text(
+                                PolarL10n.format("apple_player.knockerWantsToJoin", defaultValue: "%1$@ wants to join", knocker.name)
+                            )
+                                .polarText(.caption)
+                                .foregroundStyle(PolarColors.onArtworkInk)
                                 .lineLimit(1)
                             Spacer(minLength: 4)
-                            Button("Let In") {
+                            Button(PolarL10n.string("apple_player.letIn", defaultValue: "Let In")) {
                                 model.watchParty.admit(memberId: knocker.id)
                                 hapticCount += 1
                             }
-                            .font(.polar(12, weight: .bold))
-                            .foregroundStyle(.black)
-                            .padding(.horizontal, 10)
-                            .frame(minHeight: 30)
-                            .background(Color.white, in: Capsule())
+                            .font(.polar(12, weight: .bold, relativeTo: .caption))
+                            .foregroundStyle(PolarColors.onArtworkPillInk)
+                            .padding(.horizontal, 12)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .background(PolarColors.onArtworkPillLight, in: Capsule())
+                            .contentShape(Rectangle())
                             .buttonStyle(.plain)
 
                             Button {
@@ -1607,48 +2521,58 @@ struct PlayerWatchPartyPanel: View {
                                 hapticCount += 1
                             } label: {
                                 Image(systemName: "xmark")
-                                    .font(.polar(11, weight: .bold))
-                                    .foregroundStyle(.white.opacity(0.75))
+                                    .font(.polar(11, weight: .bold, relativeTo: .caption2))
+                                    .foregroundStyle(PolarColors.onArtworkSecondary)
                                     .frame(width: 30, height: 30)
-                                    .background(Color.white.opacity(0.12), in: Circle())
+                                    .background(PolarColors.onArtworkFill, in: Circle())
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                            .accessibilityLabel("Decline \(knocker.name)")
+                            .accessibilityLabel(
+                                PolarL10n.format("apple_player.a11yDeclineMember", defaultValue: "Decline %1$@", knocker.name)
+                            )
                         }
                         .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
-                        .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .padding(.vertical, 2)
+                        .background(PolarColors.onArtworkInk.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
                 }
                 .padding(.horizontal, 14)
                 .padding(.bottom, 8)
             }
 
-            Divider().overlay(Color.white.opacity(0.10))
+            Rectangle()
+                .fill(PolarColors.onArtworkHairline)
+                .frame(height: 0.75)
 
-            // Scrollable chat log
+            // Scrollable chat log with automatic scroll-to-latest
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 8) {
                         if party.chat.isEmpty && party.notes.isEmpty {
                             VStack(spacing: 6) {
                                 Image(systemName: "bubble.left.and.bubble.right")
-                                    .font(.polar(22))
-                                    .foregroundStyle(.white.opacity(0.32))
-                                Text("No messages yet")
-                                    .font(.polar(13.5, weight: .semibold))
-                                    .foregroundStyle(.white.opacity(0.55))
-                                Text("Send a message or tap a reaction below.")
-                                    .font(.polar(12))
-                                    .foregroundStyle(.white.opacity(0.38))
+                                    .font(.polar(22, weight: .regular, relativeTo: .title2))
+                                    .foregroundStyle(PolarColors.onArtworkTertiary)
+                                Text(PolarL10n.string("apple_player.noMessagesYet", defaultValue: "No messages yet"))
+                                    .polarText(.headline)
+                                    .foregroundStyle(PolarColors.onArtworkSecondary)
+                                Text(PolarL10n.string("apple_player.noMessagesPrompt", defaultValue: "Send a message or tap a reaction below."))
+                                    .polarText(.caption)
+                                    .foregroundStyle(PolarColors.onArtworkTertiary)
                             }
                             .frame(maxWidth: .infinity)
                             .padding(.top, 36)
                         } else {
                             ForEach(party.notes.suffix(3), id: \.id) { note in
-                                Text(note.system ? note.text : "\(note.authorName ?? "Someone") \(note.text)")
-                                    .font(.polar(11.5, weight: .medium))
-                                    .foregroundStyle(.white.opacity(0.48))
+                                Text(
+                                    note.system
+                                        ? note.text
+                                        : "\(note.authorName ?? PolarL10n.string("apple_player.someone", defaultValue: "Someone")) \(note.text)"
+                                )
+                                    .polarText(.caption)
+                                    .foregroundStyle(PolarColors.onArtworkTertiary)
                                     .frame(maxWidth: .infinity, alignment: .center)
                                     .padding(.vertical, 2)
                             }
@@ -1660,19 +2584,23 @@ struct PlayerWatchPartyPanel: View {
                                     VStack(alignment: isMine ? .trailing : .leading, spacing: 2) {
                                         if !isMine {
                                             Text(msg.authorName)
-                                                .font(.polar(11, weight: .bold))
-                                                .foregroundStyle(.white.opacity(0.62))
+                                                .font(.polar(11, weight: .bold, relativeTo: .caption2))
+                                                .foregroundStyle(PolarColors.onArtworkSecondary)
                                         }
                                         Text(msg.text)
-                                            .font(.polar(13.5, weight: .regular))
-                                            .foregroundStyle(.white)
+                                            .font(.polar(13.5, weight: .regular, relativeTo: .subheadline))
+                                            .foregroundStyle(PolarColors.onArtworkInk)
                                             .fixedSize(horizontal: false, vertical: true)
                                     }
                                     .padding(.horizontal, 11)
                                     .padding(.vertical, 7)
                                     .background(
-                                        isMine ? Color.white.opacity(0.18) : Color.white.opacity(0.08),
+                                        isMine ? accentColor.opacity(0.24) : PolarColors.onArtworkInk.opacity(0.08),
                                         in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    )
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                            .strokeBorder(isMine ? accentColor.opacity(0.40) : .clear, lineWidth: 0.75)
                                     )
                                     if !isMine { Spacer(minLength: 28) }
                                 }
@@ -1689,23 +2617,30 @@ struct PlayerWatchPartyPanel: View {
                 }
                 .scrollDismissesKeyboard(.interactively)
                 .onAppear {
-                    proxy.scrollTo("party-chat-bottom", anchor: .bottom)
+                    scrollToBottom(proxy, animated: false)
                 }
                 .onChange(of: party.chat.last?.id) { _, _ in
-                    if reduceMotion {
-                        proxy.scrollTo("party-chat-bottom", anchor: .bottom)
-                    } else {
-                        withAnimation(.easeOut(duration: 0.18)) {
-                            proxy.scrollTo("party-chat-bottom", anchor: .bottom)
-                        }
+                    scrollToBottom(proxy, animated: !reduceMotion)
+                }
+                .onChange(of: party.chat.count) { _, _ in
+                    scrollToBottom(proxy, animated: !reduceMotion)
+                }
+                .onChange(of: party.notes.last?.id) { _, _ in
+                    scrollToBottom(proxy, animated: !reduceMotion)
+                }
+                .onChange(of: composerFocused) { _, focused in
+                    if focused {
+                        scrollToBottom(proxy, animated: !reduceMotion)
                     }
                 }
             }
 
-            Divider().overlay(Color.white.opacity(0.10))
+            Rectangle()
+                .fill(PolarColors.onArtworkHairline)
+                .frame(height: 0.75)
 
-            // Quick emoji reactions + message composer
-            VStack(spacing: 8) {
+            // Quick emoji reactions + 240-char bounded message composer
+            VStack(spacing: 6) {
                 HStack(spacing: 0) {
                     ForEach(partyReactions(), id: \.self) { emoji in
                         Button {
@@ -1713,45 +2648,92 @@ struct PlayerWatchPartyPanel: View {
                             hapticCount += 1
                         } label: {
                             Text(emoji)
-                                .font(.polar(18))
-                                .frame(maxWidth: .infinity, minHeight: 40)
-                                .background(Color.white.opacity(0.06), in: Circle())
-                                .frame(minHeight: 44)
+                                .font(.polar(18, relativeTo: .title3))
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .background(PolarColors.onArtworkInk.opacity(0.06), in: Circle())
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("React \(emoji)")
+                        .accessibilityLabel(PolarL10n.format("apple_player.a11yReactEmoji", defaultValue: "React %1$@", emoji))
                     }
                 }
 
                 HStack(spacing: 8) {
-                    TextField("Message party…", text: $draft)
-                        .font(.polar(14))
-                        .foregroundStyle(.white)
+                    TextField(PolarL10n.string("apple_player.messagePartyPlaceholder", defaultValue: "Message party…"), text: $draft)
+                        .font(.polar(14, relativeTo: .subheadline))
+                        .foregroundStyle(PolarColors.onArtworkInk)
                         .focused($composerFocused)
                         .submitLabel(.send)
                         .onSubmit(send)
+                        .onChange(of: draft) { _, next in
+                            if next.count > Self.maxChatLength {
+                                draft = String(next.prefix(Self.maxChatLength))
+                            }
+                        }
                         .padding(.horizontal, 13)
-                        .frame(height: 40)
-                        .background(Color.white.opacity(0.08), in: Capsule())
-                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.75))
+                        .frame(minHeight: 44)
+                        .background(PolarColors.onArtworkInk.opacity(0.08), in: Capsule())
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(
+                                    composerFocused ? accentColor.opacity(0.75) : PolarColors.onArtworkHairline,
+                                    lineWidth: composerFocused ? 1 : 0.75
+                                )
+                        )
 
                     let canSend = !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        && draft.count <= Self.maxChatLength
                     Button(action: send) {
                         Image(systemName: "arrow.up.circle.fill")
-                            .font(.system(size: 28))
-                            .foregroundStyle(canSend ? .white : .white.opacity(0.28))
+                            .font(.polar(28, weight: .regular, relativeTo: .title2))
+                            .foregroundStyle(canSend ? accentColor : PolarColors.onArtworkTertiary)
                             .frame(width: 44, height: 44)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .disabled(!canSend)
-                    .accessibilityLabel("Send message")
+                    .accessibilityLabel(PolarL10n.string("apple_player.a11ySendMessage", defaultValue: "Send message"))
+                }
+
+                if composerFocused || !draft.isEmpty {
+                    HStack {
+                        Spacer(minLength: 0)
+                        Text("\(draft.count)/\(Self.maxChatLength)")
+                            .polarText(.micro)
+                            .monospacedDigit()
+                            .foregroundStyle(chatCounterColor)
+                            .accessibilityLabel(
+                                PolarL10n.format(
+                                    "apple_player.a11yCharacterCount",
+                                    defaultValue: "%1$lld of %2$lld characters",
+                                    Int64(draft.count),
+                                    Int64(Self.maxChatLength)
+                                )
+                            )
+                    }
+                    .padding(.trailing, 52)
+                    .transition(.opacity)
                 }
             }
             .padding(.horizontal, 14)
             .padding(.top, 8)
             .padding(.bottom, 10)
+        }
+    }
+
+    private var chatCounterColor: Color {
+        if draft.count >= Self.maxChatLength { return PolarColors.danger }
+        if draft.count >= 200 { return PolarColors.warning }
+        return PolarColors.onArtworkTertiary
+    }
+
+    private func scrollToBottom(_ proxy: ScrollViewProxy, animated: Bool) {
+        if animated && !reduceMotion {
+            withAnimation(.easeOut(duration: 0.18)) {
+                proxy.scrollTo("party-chat-bottom", anchor: .bottom)
+            }
+        } else {
+            proxy.scrollTo("party-chat-bottom", anchor: .bottom)
         }
     }
 
@@ -1763,50 +2745,92 @@ struct PlayerWatchPartyPanel: View {
                         UIPasteboard.general.string = party.code
                         copiedCode = true
                         hapticCount += 1
-                        Task { @MainActor in
+                        copyCodeTask?.cancel()
+                        copyCodeTask = Task { @MainActor in
                             try? await Task.sleep(for: .seconds(1.8))
-                            copiedCode = false
+                            if !Task.isCancelled { copiedCode = false }
                         }
                     } label: {
                         HStack(spacing: 5) {
-                            Text(copiedCode ? "Copied" : party.code)
-                                .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                            Text(copiedCode ? L10n.Common.copied : party.code)
+                                .font(.polar(12, weight: .semibold, relativeTo: .caption).monospacedDigit())
+                                .environment(\.layoutDirection, copiedCode ? PolarL10n.shared.layoutDirection : .leftToRight)
                                 .lineLimit(1)
                             Image(systemName: copiedCode ? "checkmark" : "doc.on.doc")
-                                .font(.system(size: 10, weight: .semibold))
+                                .font(.polar(10, weight: .semibold, relativeTo: .caption2))
                         }
                         .fixedSize()
-                        .foregroundStyle(.white.opacity(0.90))
+                        .foregroundStyle(copiedCode ? accentColor : PolarColors.onArtworkInk)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
-                        .background(Color.white.opacity(0.11), in: Capsule())
-                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.5))
+                        .background(
+                            copiedCode ? accentColor.opacity(0.20) : PolarColors.onArtworkFill,
+                            in: Capsule()
+                        )
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(copiedCode ? accentColor.opacity(0.65) : PolarColors.onArtworkHairline, lineWidth: 0.75)
+                        )
+                        .frame(minHeight: 44)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Copy party code \(party.code)")
+                    .accessibilityLabel(PolarL10n.format("apple_player.a11yCopyPartyCode", defaultValue: "Copy party code %1$@", party.code))
 
                     ForEach(party.members, id: \.id) { member in
-                        HStack(spacing: 6) {
-                            ProfileAvatarView(avatarID: member.avatar, name: member.name, size: 22)
-                            Text(member.isMe ? "You" : member.name)
-                                .font(.polar(12.5, weight: .semibold))
-                                .foregroundStyle(.white.opacity(0.92))
-                                .lineLimit(1)
-                            if member.isHost {
-                                Image(systemName: "crown.fill")
-                                    .font(.system(size: 9))
-                                    .foregroundStyle(.white.opacity(0.62))
+                        let disconnected = isMemberDisconnected(member)
+                        let localizedStatus = WatchPartySession.localizedMemberStatus(member.status)
+                        if party.isHost && !member.isMe {
+                            Menu {
+                                Section("\(member.name) · \(localizedStatus)") {
+                                    if !disconnected {
+                                        Button {
+                                            memberToPromote = member
+                                        } label: {
+                                            Label(PolarL10n.string("apple_player.makeHost", defaultValue: "Make Host"), systemImage: "crown")
+                                        }
+                                    }
+                                    Button(role: .destructive) {
+                                        memberToKick = member
+                                    } label: {
+                                        Label(
+                                            PolarL10n.string("apple_player.removeFromParty", defaultValue: "Remove from Party"),
+                                            systemImage: "person.badge.minus"
+                                        )
+                                    }
+                                }
+                            } label: {
+                                memberPill(member, disconnected: disconnected, showMenuChevron: true)
                             }
-                            if let behind = member.behindSeconds, behind > 0 {
-                                Text("-\(behind)s")
-                                    .font(.polar(11, weight: .bold).monospacedDigit())
-                                    .foregroundStyle(.orange)
+                            .buttonStyle(.plain)
+                            .contextMenu {
+                                if !disconnected {
+                                    Button {
+                                        memberToPromote = member
+                                    } label: {
+                                        Label(PolarL10n.string("apple_player.makeHost", defaultValue: "Make Host"), systemImage: "crown")
+                                    }
+                                }
+                                Button(role: .destructive) {
+                                    memberToKick = member
+                                } label: {
+                                    Label(
+                                        PolarL10n.string("apple_player.removeFromParty", defaultValue: "Remove from Party"),
+                                        systemImage: "person.badge.minus"
+                                    )
+                                }
                             }
+                            .accessibilityLabel(
+                                PolarL10n.format(
+                                    "apple_player.a11yManageMember",
+                                    defaultValue: "Manage %1$@, %2$@",
+                                    member.name,
+                                    localizedStatus
+                                )
+                            )
+                        } else {
+                            memberPill(member, disconnected: disconnected, showMenuChevron: false)
                         }
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 5)
-                        .background(Color.white.opacity(0.07), in: Capsule())
                     }
 
                     if let me = party.members.first(where: \.isMe), let behind = me.behindSeconds, behind > 0 {
@@ -1814,12 +2838,14 @@ struct PlayerWatchPartyPanel: View {
                             model.watchParty.syncNow()
                             hapticCount += 1
                         } label: {
-                            Label("Sync", systemImage: "arrow.triangle.2.circlepath")
-                                .font(.polar(12, weight: .bold))
-                                .foregroundStyle(.black)
+                            Label(PolarL10n.string("apple_player.syncAction", defaultValue: "Sync"), systemImage: "arrow.triangle.2.circlepath")
+                                .font(.polar(12, weight: .bold, relativeTo: .caption))
+                                .foregroundStyle(PolarColors.onArtworkPillInk)
                                 .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(Color.white, in: Capsule())
+                                .padding(.vertical, 6)
+                                .background(PolarColors.onArtworkPillLight, in: Capsule())
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                     } else if party.isHost {
@@ -1827,12 +2853,15 @@ struct PlayerWatchPartyPanel: View {
                             model.watchParty.syncEveryone(position: currentPosition)
                             hapticCount += 1
                         } label: {
-                            Label("Sync All", systemImage: "arrow.triangle.2.circlepath")
-                                .font(.polar(12, weight: .semibold))
-                                .foregroundStyle(.white.opacity(0.88))
+                            Label(PolarL10n.string("apple_player.syncAll", defaultValue: "Sync All"), systemImage: "arrow.triangle.2.circlepath")
+                                .font(.polar(12, weight: .semibold, relativeTo: .caption))
+                                .foregroundStyle(PolarColors.onArtworkInk)
                                 .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(Color.white.opacity(0.12), in: Capsule())
+                                .padding(.vertical, 6)
+                                .background(PolarColors.onArtworkFill, in: Capsule())
+                                .overlay(Capsule().strokeBorder(PolarColors.onArtworkHairline, lineWidth: 0.75))
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                     }
@@ -1841,17 +2870,59 @@ struct PlayerWatchPartyPanel: View {
             }
 
             if let pb = party.playback, pb.held {
-                Label("Waiting for everyone to load…", systemImage: "hourglass")
-                    .font(.polar(12, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.75))
+                Label(
+                    PolarL10n.string("apple_player.waitingForEveryoneToLoad", defaultValue: "Waiting for everyone to load…"),
+                    systemImage: "hourglass"
+                )
+                    .polarText(.caption)
+                    .foregroundStyle(PolarColors.onArtworkSecondary)
                     .padding(.horizontal, 14)
             }
         }
-        .padding(.bottom, 10)
+        .padding(.bottom, 8)
+    }
+
+    private func memberPill(_ member: PartyMemberInfo, disconnected: Bool, showMenuChevron: Bool) -> some View {
+        HStack(spacing: 6) {
+            ProfileAvatarView(avatarID: member.avatar, name: member.name, size: 22)
+                .opacity(disconnected ? 0.55 : 1)
+            Text(member.isMe ? PolarL10n.string("apple_player.you", defaultValue: "You") : member.name)
+                .font(.polar(12.5, weight: .semibold, relativeTo: .caption))
+                .foregroundStyle(disconnected ? PolarColors.onArtworkTertiary : PolarColors.onArtworkInk)
+                .lineLimit(1)
+            if member.isHost {
+                Image(systemName: "crown.fill")
+                    .font(.polar(9, weight: .bold, relativeTo: .caption2))
+                    .foregroundStyle(accentColor)
+            }
+            if disconnected {
+                Image(systemName: "wifi.slash")
+                    .font(.polar(9.5, weight: .semibold, relativeTo: .caption2))
+                    .foregroundStyle(PolarColors.onArtworkTertiary)
+            } else if let behind = member.behindSeconds, behind > 0 {
+                Text("-\(behind)s")
+                    .font(.polar(11, weight: .bold, relativeTo: .caption2).monospacedDigit())
+                    .foregroundStyle(PolarColors.warning)
+            }
+            if showMenuChevron {
+                Image(systemName: "chevron.down")
+                    .font(.polar(8.5, weight: .bold, relativeTo: .caption2))
+                    .foregroundStyle(PolarColors.onArtworkTertiary)
+            }
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 5)
+        .background(PolarColors.onArtworkInk.opacity(disconnected ? 0.04 : 0.08), in: Capsule())
+        .overlay(
+            Capsule()
+                .strokeBorder(PolarColors.onArtworkHairline.opacity(disconnected ? 0.5 : 0.8), lineWidth: 0.5)
+        )
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
     }
 
     private func send() {
-        let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = String(draft.trimmingCharacters(in: .whitespacesAndNewlines).prefix(Self.maxChatLength))
         guard !trimmed.isEmpty else { return }
         model.watchParty.sendChat(trimmed)
         draft = ""

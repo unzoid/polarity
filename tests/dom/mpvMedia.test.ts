@@ -126,6 +126,183 @@ describe("seeking in mpv", () => {
     expect(m.currentTime).toBeGreaterThanOrEqual(418.2);
     expect(m.currentTime).toBeLessThan(420);
   });
+
+  test("fast seeking=true -> seeking=false arriving before mpv_command resolves clears buffering instead of sticking", async () => {
+    let resolveSeek: (() => void) | null = null;
+    mockIPC((cmd, args) => {
+      if (cmd === "mpv_command") {
+        const a = (args as { args: unknown[] }).args;
+        commands.push(a);
+        if (a[0] === "seek") return new Promise<void>((r) => { resolveSeek = r; });
+      }
+    }, { shouldMockEvents: true });
+
+    const m = await mountMpv(false);
+    const events: string[] = [];
+    for (const ev of ["seeking", "seeked", "waiting", "playing"]) m.addEventListener(ev, () => events.push(ev));
+
+    // Click Skip Intro: seek IPC is still awaiting invoke() reply when mpv emits seeking=true then seeking=false.
+    m.currentTime = 195;
+    expect(events).toEqual(["seeking"]);
+
+    await property("seeking", true);
+    expect(events).toEqual(["seeking", "waiting"]);
+
+    await property("seeking", false);
+    expect(events).toEqual(["seeking", "waiting", "seeked", "playing"]);
+
+    resolveSeek?.();
+    await tick();
+  });
+
+  test("superseded seeking=false before seeking=true is still ignored while a newer seek IPC is in flight", async () => {
+    const seekResolvers: (() => void)[] = [];
+    mockIPC((cmd, args) => {
+      if (cmd === "mpv_command") {
+        const a = (args as { args: unknown[] }).args;
+        commands.push(a);
+        if (a[0] === "seek") return new Promise<void>((r) => { seekResolvers.push(r); });
+      }
+    }, { shouldMockEvents: true });
+
+    const m = await mountMpv(false);
+    const events: string[] = [];
+    for (const ev of ["seeked", "waiting", "playing"]) m.addEventListener(ev, () => events.push(ev));
+
+    m.currentTime = 200;
+    await property("seeking", true);
+    // User issues a newer seek before the first seek finishes.
+    m.currentTime = 260;
+    events.length = 0;
+
+    // Stale seeking=false from the first seek arrives before the second seek starts or is acked.
+    await property("seeking", false);
+    expect(events).not.toContain("seeked");
+    expect(events).not.toContain("playing");
+
+    // Second seek starts and finishes -> emits seeked and playing cleanly.
+    await property("seeking", true);
+    await property("seeking", false);
+    expect(events).toContain("seeked");
+    expect(events).toContain("playing");
+
+    seekResolvers.forEach((r) => r());
+    await tick();
+  });
+
+  test("unseekable stream that ignores seek unfreezes playhead after SEEK_STALE_MS", async () => {
+    const origNow = performance.now.bind(performance);
+    let now = 10_000;
+    performance.now = () => now;
+    try {
+      const m = await mountMpv(false);
+      m.currentTime = 250;
+      await tick();
+
+      // Stream ignores seek (no seeking=true/false) and keeps reporting pre-seek time-pos.
+      now += 500;
+      await property("time-pos", 100.5);
+      expect(m.currentTime).toBe(250);
+
+      // Past SEEK_STALE_MS (3500 ms), playhead stops holding the unreachable target and follows real time-pos.
+      now += 3500;
+      await property("time-pos", 104.0);
+      expect(m.currentTime).toBe(104.0);
+    } finally {
+      performance.now = origNow;
+    }
+  });
+
+  test("rejected seek command recovers playing/canplay instead of leaving waitingVisual stuck", async () => {
+    let rejectSeek: ((err: Error) => void) | null = null;
+    mockIPC((cmd, args) => {
+      if (cmd === "mpv_command") {
+        const a = (args as { args: unknown[] }).args;
+        if (a[0] === "seek") return new Promise<void>((_, rej) => { rejectSeek = rej; });
+      }
+    }, { shouldMockEvents: true });
+
+    const m = await mountMpv(false);
+    const events: string[] = [];
+    for (const ev of ["waiting", "playing", "canplay"]) m.addEventListener(ev, () => events.push(ev));
+
+    // Put media into waiting state via prior buffering that cleared before a failed seek, or waiting during seek.
+    await property("paused-for-cache", true);
+    await property("paused-for-cache", false);
+    events.length = 0;
+
+    // Simulate a waiting state from seeking=true -> seeking=false dropped by supersede, then command rejects.
+    m.currentTime = 240;
+    await property("seeking", true);
+    await property("seeking", false); // finishes seeking cleanly
+    // Now start another seek where waiting is active and mpv rejects it without emitting seeking=true.
+    await property("paused-for-cache", true);
+    m.currentTime = 300;
+    await property("paused-for-cache", false);
+    // Still waitingVisual because seek is pending? No, paused-for-cache=false already emitted playing since !mpvSeeking.
+    // Test the direct case: rejected seek while waitingVisual is true (e.g. seek failed right after waiting).
+    events.length = 0;
+    await property("seeking", true);
+    // Suppose mpv cleared seeking on its own (stale superseded) and then the seek IPC rejects.
+    m.currentTime = 320;
+    await property("seeking", false); // ignored as stale superseded while seekPending & !seekStarted & !seekAcked -> mpvSeeking is now false, waitingVisual is still true!
+    expect(events).toEqual(["waiting"]);
+
+    rejectSeek?.(new Error("mpv didn't respond"));
+    await tick();
+    await tick();
+    expect(events).toContain("playing");
+  });
+
+  test("missed seeking=false and missed paused-for-cache=false self-heal when time-pos steadily advances", async () => {
+    const origNow = performance.now.bind(performance);
+    let now = 20_000;
+    performance.now = () => now;
+    try {
+      const m = await mountMpv(false);
+      const events: string[] = [];
+      for (const ev of ["waiting", "seeked", "playing"]) m.addEventListener(ev, () => events.push(ev));
+
+      // 1. Stuck seeking=true (missed seeking=false): steady playback past SEEK_STALE_MS recovers.
+      m.currentTime = 200;
+      await tick();
+      await property("seeking", true);
+      events.length = 0;
+
+      // Pre-threshold ticks must NOT prematurely clear seeking.
+      now += 1000;
+      await property("time-pos", 200.25);
+      await property("time-pos", 200.5);
+      expect(events).toEqual([]);
+
+      // Past SEEK_STALE_MS: 2 steady forward ticks totaling >= 0.3s self-heal seeked + playing.
+      now += 3000;
+      await property("time-pos", 200.75);
+      await property("time-pos", 201.0);
+      expect(events).toEqual(["seeked", "playing"]);
+
+      // 2. Stuck paused-for-cache=true (missed paused-for-cache=false): steady playback past 1s recovers.
+      await property("paused-for-cache", true);
+      expect(m.isBuffering).toBe(true);
+      events.length = 0;
+
+      // Stationary time-pos does not heal genuine buffering.
+      now += 2000;
+      await property("time-pos", 201.0);
+      await property("time-pos", 201.0);
+      expect(m.isBuffering).toBe(true);
+      expect(events).toEqual([]);
+
+      // 3 steady forward ticks totaling >= 0.5s heal stuck buffering flag and emit playing.
+      await property("time-pos", 201.25);
+      await property("time-pos", 201.5);
+      await property("time-pos", 201.75);
+      expect(m.isBuffering).toBe(false);
+      expect(events).toEqual(["playing"]);
+    } finally {
+      performance.now = origNow;
+    }
+  });
 });
 
 describe("autocrop holding playback for a screenshot (#424)", () => {
@@ -296,5 +473,57 @@ describe("which player an mpv call is for", () => {
     await property("eof-reached", true, false, { owner: ownerA });
     await mpvEvent("end-file", { reason: "error", file_error: "late", owner: ownerA });
     expect(events).toEqual([]);
+  });
+
+  test("load resets stale buffering across loads, sends monotonic turns, and duplicate stop skips redundant IPC", async () => {
+    const a = new MpvMedia();
+    await a.attach();
+    const events: string[] = [];
+    for (const t of ["waiting", "playing", "canplay"]) a.addEventListener(t, () => events.push(t));
+
+    // Load #1 enters buffering under load=1.
+    a.load(urlA);
+    await until("mpv_load", 1);
+    const load1Args = seen("mpv_load")[0][1];
+    const owner = load1Args.owner as number;
+    const turn1 = load1Args.turn as number;
+    expect(typeof turn1).toBe("number");
+    resolvers[0]();
+    await tick();
+    await tick();
+
+    await mpvEvent("file-loaded", { owner, load: 1 });
+    await mpvEvent("playback-restart", { owner, load: 1 });
+    await property("pause", false, false, { owner, load: 1 });
+    await property("paused-for-cache", true, false, { owner, load: 1 });
+    expect(a.isBuffering).toBe(true);
+
+    // Stop twice -> only ONE mpv_stop IPC is emitted with turn > turn1.
+    a.stop();
+    a.stop();
+    await until("mpv_stop", 1);
+    expect(seen("mpv_stop")).toHaveLength(1);
+    const stopTurn = seen("mpv_stop")[0][1].turn as number;
+    expect(stopTurn).toBeGreaterThan(turn1);
+    expect(a.isBuffering).toBe(false);
+
+    // Load #2 starts cleanly with turn > stopTurn; stale paused-for-cache=false from load=1 is ignored
+    // without stranding buffering=true, so load=2 emits playing as soon as playback-restart arrives.
+    events.length = 0;
+    a.load(urlB);
+    await until("mpv_load", 2);
+    const turn2 = seen("mpv_load")[1][1].turn as number;
+    expect(turn2).toBeGreaterThan(stopTurn);
+    resolvers[1]();
+    await tick();
+    await tick();
+
+    await property("paused-for-cache", true, false, { owner, load: 1 }); // stale load=1 dropped
+    expect(a.isBuffering).toBe(false);
+
+    await mpvEvent("file-loaded", { owner, load: 2 });
+    await mpvEvent("playback-restart", { owner, load: 2 });
+    await property("pause", false, false, { owner, load: 2 });
+    expect(events).toContain("playing");
   });
 });

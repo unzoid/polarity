@@ -7,31 +7,48 @@ struct SignInView: View {
 
     var body: some View {
         VStack(spacing: 40) {
-            Text("Sign in to Polarity").font(.title2).bold()
+            Text(PolarL10n.string("apple_player.tvSignInTitle", defaultValue: "Sign in to Polarity")).font(.title2).bold()
             switch account.state {
             case let .waiting(code, expires):
-                Text("On your phone or computer, open Polarity, go to Settings → Account → Sign in a TV, and enter this code:")
+                Text(
+                    PolarL10n.string(
+                        "apple_player.tvSignInCodeInstructions",
+                        defaultValue: "On your phone or computer, open Polarity, go to Settings → Account → Sign in a TV, and enter this code:"
+                    )
+                )
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: 1100)
                 Text(code)
                     .font(.system(size: 96, weight: .bold, design: .monospaced))
+                    .environment(\.layoutDirection, .leftToRight)
                     .accessibilityLabel(code.map(String.init).joined(separator: " "))
-                Text("The code works until \(expires.formatted(date: .omitted, time: .shortened)).")
+                Text(
+                    PolarL10n.format(
+                        "apple_player.tvCodeWorksUntil",
+                        defaultValue: "The code works until %1$@.",
+                        expires.formatted(Date.FormatStyle(date: .omitted, time: .shortened, locale: PolarL10n.shared.locale))
+                    )
+                )
                     .foregroundStyle(.secondary)
-                Button("Get a New Code") { account.signIn() }
+                Button(PolarL10n.string("apple_player.tvGetNewCode", defaultValue: "Get a New Code")) { account.signIn() }
             case .requesting:
                 ProgressView()
-                Text("Getting a code…").foregroundStyle(.secondary)
+                Text(PolarL10n.string("apple_player.tvGettingCode", defaultValue: "Getting a code…")).foregroundStyle(.secondary)
             default:
-                Text("Your account brings your library, watch history, add-ons, and keys to this Apple TV.")
+                Text(
+                    PolarL10n.string(
+                        "apple_player.tvAccountBenefits",
+                        defaultValue: "Your account brings your library, watch history, add-ons, and keys to this Apple TV."
+                    )
+                )
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: 1100)
                 if case let .signedOut(problem?) = account.state {
                     Text(problem).foregroundStyle(.orange).multilineTextAlignment(.center).frame(maxWidth: 1100)
                 }
-                Button("Sign In with a Code") { account.signIn() }
+                Button(PolarL10n.string("apple_player.tvSignInWithCode", defaultValue: "Sign In with a Code")) { account.signIn() }
             }
-            Button("Not Now") { account.skip() }
+            Button(PolarL10n.string("apple_player.notNow", defaultValue: "Not Now")) { account.skip() }
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
         }
@@ -53,7 +70,7 @@ struct ProfilesView: View {
 
     var body: some View {
         VStack(spacing: 48) {
-            Text("Who's watching?").font(.title2).bold()
+            Text(L10n.Profile.whoIsWatching).font(.title2).bold()
             if let notice = account.notice {
                 Text(notice)
                     .font(.callout)
@@ -82,7 +99,11 @@ struct ProfilesView: View {
                                 }
                                 Text(profile.name).font(.headline).lineLimit(1).frame(maxWidth: 260)
                                 if let limit = profile.viewingLimit {
-                                    Text(limit == 10 && profile.hideUnrated ? "Kids · 10+" : "Ages \(limit)+")
+                                    Text(
+                                        limit == 10 && profile.hideUnrated
+                                            ? PolarL10n.string("apple_player.tvKidsRating10Plus", defaultValue: "Kids · 10+")
+                                            : PolarL10n.format("apple_player.tvAgesPlus", defaultValue: "Ages %1$lld+", Int64(limit))
+                                    )
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 }
@@ -101,7 +122,7 @@ struct ProfilesView: View {
             if account.busy {
                 ProgressView()
             } else if account.canCancelProfileChoice {
-                Button("Cancel") { account.cancelProfileChoice() }
+                Button(L10n.Common.cancel) { account.cancelProfileChoice() }
                     .buttonStyle(.plain)
                     .foregroundStyle(.secondary)
             }
@@ -140,8 +161,8 @@ private struct ProfilePinSheet: View {
         VStack(spacing: 32) {
             VStack(spacing: 16) {
                 ProfileAvatarView(avatarID: profile.avatar, name: profile.name, size: 96, showBorder: true)
-                Text("Enter PIN for \(profile.name)").font(.title2).bold()
-                Text("This profile is locked with a 4-digit PIN.")
+                Text(L10n.Profile.Pin.enter(name: profile.name)).font(.title2).bold()
+                Text(PolarL10n.string("apple_player.tvPinLockedSubtitle", defaultValue: "This profile is locked with a 4-digit PIN."))
                     .foregroundStyle(.secondary)
             }
 
@@ -156,8 +177,11 @@ private struct ProfilePinSheet: View {
                         }
                 }
             }
+            .environment(\.layoutDirection, .leftToRight)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("\(digits.count) of 4 digits entered")
+            .accessibilityLabel(
+                PolarL10n.format("apple_player.tvPinDigitsEntered", defaultValue: "%1$lld of 4 digits entered", Int64(digits.count))
+            )
 
             if verifying {
                 ProgressView()
@@ -176,6 +200,7 @@ private struct ProfilePinSheet: View {
                     }
                 }
             }
+            .environment(\.layoutDirection, .leftToRight)
             .disabled(verifying || account.busy)
             .focusSection()
         }
@@ -186,7 +211,7 @@ private struct ProfilePinSheet: View {
     @ViewBuilder
     private func keypadButton(for key: String) -> some View {
         if key == "cancel" {
-            Button("Cancel", role: .cancel) { dismiss() }
+            Button(L10n.Common.cancel, role: .cancel) { dismiss() }
                 .frame(width: 160, height: 76)
         } else if key == "delete" {
             Button {
@@ -200,7 +225,7 @@ private struct ProfilePinSheet: View {
                     .frame(width: 160, height: 76)
             }
             .disabled(digits.isEmpty)
-            .accessibilityLabel("Delete Digit")
+            .accessibilityLabel(PolarL10n.string("apple_player.a11yDeleteDigit", defaultValue: "Delete Digit"))
         } else {
             Button {
                 appendDigit(key)
@@ -226,7 +251,7 @@ private struct ProfilePinSheet: View {
             if valid {
                 onVerified(candidate)
             } else {
-                errorMessage = "Incorrect PIN. Try again."
+                errorMessage = PolarL10n.string("apple_player.tvIncorrectPinTryAgain", defaultValue: "Incorrect PIN. Try again.")
                 digits = ""
                 verifying = false
             }
@@ -243,11 +268,23 @@ struct AccountView: View {
     @State private var unlockError: String?
     @State private var unlocking = false
 
+    private var systemDefaultLanguageLabel: String {
+        let resolved = PolarL10n.resolveCode(for: "")
+        let name = PolarInterfaceLanguage.language(for: resolved)?.nativeName ?? "English"
+        return L10n.Settings.DisplayLanguage.systemDefaultWithName(language: name)
+    }
+
     var body: some View {
         List {
             if let problem = library.storageProblem {
                 Section {
-                    Text("Watch progress couldn't be read (\(problem)), so it won't be saved to disk this run.")
+                    Text(
+                        PolarL10n.format(
+                            "apple_player.tvStorageProblemNotice",
+                            defaultValue: "Watch progress couldn't be read (%1$@), so it won't be saved to disk this run.",
+                            problem
+                        )
+                    )
                         .font(.caption)
                         .foregroundStyle(.orange)
                 }
@@ -258,7 +295,7 @@ struct AccountView: View {
                     HStack(spacing: 20) {
                         ProfileAvatarView(avatarID: profile.avatar, name: profile.name, size: 64)
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("Watching as \(profile.name)")
+                            Text(PolarL10n.format("apple_player.tvWatchingAs", defaultValue: "Watching as %1$@", profile.name))
                             if let email = library.client?.accountStatus().email {
                                 Text(email).font(.caption).foregroundStyle(.secondary)
                             }
@@ -270,63 +307,106 @@ struct AccountView: View {
                 }
                 Section {
                     if account.secretsLocked {
-                        Button("Unlock Sync Passphrase") {
+                        Button(PolarL10n.string("apple_player.tvUnlockSyncPassphrase", defaultValue: "Unlock Sync Passphrase")) {
                             passphrase = ""
                             unlockError = nil
                             showingUnlock = true
                         }
                         .disabled(account.busy || account.syncing)
                     }
-                    Button(account.syncing ? "Syncing…" : "Sync Now") {
+                    Button(
+                        account.syncing
+                            ? PolarL10n.string("apple_player.tvSyncing", defaultValue: "Syncing…")
+                            : L10n.Account.syncNow
+                    ) {
                         Task { await account.syncNow() }
                     }
                     .disabled(account.syncing || account.busy)
-                    Button("Switch Profile") { Task { await account.switchProfile() } }
+                    Button(L10n.Profile.switchProfile) { Task { await account.switchProfile() } }
                         .disabled(account.busy)
-                    Button("Sign Out of This Apple TV", role: .destructive) { Task { await account.signOut() } }
+                    Button(
+                        PolarL10n.string("apple_player.tvSignOutThisDevice", defaultValue: "Sign Out of This Apple TV"),
+                        role: .destructive
+                    ) { Task { await account.signOut() } }
                         .disabled(account.busy)
                 }
             case .unavailable:
-                Text("This build of Polarity has no account server, so it can't sign in. Home shows the standard rows.")
+                Text(
+                    PolarL10n.string(
+                        "apple_player.tvAccountUnavailable",
+                        defaultValue: "This build of Polarity has no account server, so it can't sign in. Home shows the standard rows."
+                    )
+                )
             default:
                 if let notice = account.notice {
                     Text(notice).font(.caption).foregroundStyle(.secondary)
                 }
                 if account.signedIn {
-                    Button("Switch Profile") { Task { await account.switchProfile() } }
+                    Button(L10n.Profile.switchProfile) { Task { await account.switchProfile() } }
                         .disabled(account.busy)
-                    Button("Sign Out of This Apple TV", role: .destructive) { Task { await account.signOut() } }
+                    Button(
+                        PolarL10n.string("apple_player.tvSignOutThisDevice", defaultValue: "Sign Out of This Apple TV"),
+                        role: .destructive
+                    ) { Task { await account.signOut() } }
                         .disabled(account.busy)
                 } else {
-                    Button("Sign In") { account.showSignIn() }
+                    Button(L10n.Account.signIn) { account.showSignIn() }
                         .disabled(account.busy)
                 }
             }
             Section {
-                NavigationLink("Licences", value: LicencesPage())
+                Picker(
+                    L10n.Settings.DisplayLanguage.title,
+                    selection: Binding(
+                        get: { library.settings.displayLanguage },
+                        set: { library.setDisplayLanguage($0) }
+                    )
+                ) {
+                    Text(systemDefaultLanguageLabel).tag("")
+                    ForEach(PolarInterfaceLanguage.supported) { language in
+                        Text(language.nativeName).tag(language.code)
+                    }
+                }
+            } header: {
+                Text(L10n.Settings.DisplayLanguage.title)
+            } footer: {
+                Text(L10n.Settings.DisplayLanguage.caption)
+            }
+            Section {
+                NavigationLink(PolarL10n.string("apple_player.tvLicences", defaultValue: "Licences"), value: LicencesPage())
             }
         }
-        .navigationTitle("Account")
+        .navigationTitle(L10n.Settings.Section.account)
         .onAppear {
             account.refreshSecretsStatus()
+            library.refreshSettings()
         }
         .sheet(isPresented: $showingUnlock) {
             VStack(spacing: 32) {
-                Text("Unlock Sync Passphrase").font(.title2).bold()
-                Text("Enter your Polarity sync passphrase to unlock this profile's add-ons and API keys on Apple TV.")
+                Text(PolarL10n.string("apple_player.tvUnlockSyncPassphrase", defaultValue: "Unlock Sync Passphrase")).font(.title2).bold()
+                Text(
+                    PolarL10n.string(
+                        "apple_player.tvUnlockPassphraseInstructions",
+                        defaultValue: "Enter your Polarity sync passphrase to unlock this profile's add-ons and API keys on Apple TV."
+                    )
+                )
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: 900)
-                SecureField("Passphrase", text: $passphrase)
+                SecureField(PolarL10n.string("apple_player.tvPassphrasePlaceholder", defaultValue: "Passphrase"), text: $passphrase)
                     .frame(maxWidth: 600)
                     .disabled(unlocking || account.busy)
                 if let unlockError {
                     Text(unlockError).foregroundStyle(.orange)
                 }
                 HStack(spacing: 32) {
-                    Button("Cancel", role: .cancel) { showingUnlock = false }
+                    Button(L10n.Common.cancel, role: .cancel) { showingUnlock = false }
                         .disabled(unlocking)
-                    Button(unlocking ? "Unlocking…" : "Unlock") {
+                    Button(
+                        unlocking
+                            ? PolarL10n.string("apple_player.tvUnlocking", defaultValue: "Unlocking…")
+                            : PolarL10n.string("apple_player.unlock", defaultValue: "Unlock")
+                    ) {
                         guard !unlocking, !account.busy, !account.syncing else { return }
                         unlocking = true
                         unlockError = nil

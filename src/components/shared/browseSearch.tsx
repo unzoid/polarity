@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type RefObject } from "react";
 import { animeItemName, animeItemToPreview, useAnimeSearchCatalog, withoutAnimeItems } from "../../lib/anime";
 import { genreOf, searchMinLength, setSearchText, trendingPicks, useAddonSearches, useTrending } from "../../lib/catalog";
+import { useT } from "../../lib/i18n";
 import { useSearch } from "../../lib/net";
 import { useNavigation } from "../../lib/router";
 import { usePref } from "../../lib/settings";
@@ -55,8 +56,9 @@ export function SearchClearGlyph({ stroke }: { stroke: string }) {
 }
 
 export function SearchClearButton({ className, stroke, inputRef }: { className: string; stroke: string; inputRef: RefObject<HTMLInputElement | null> }) {
+  const t = useT();
   return (
-    <button type="button" className={className} aria-label="Clear" onPointerDown={(e) => e.preventDefault()} onClick={() => { setSearchText(""); inputRef.current?.focus(); }}>
+    <button type="button" className={className} aria-label={t("common.clear")} onPointerDown={(e) => e.preventDefault()} onClick={() => { setSearchText(""); inputRef.current?.focus(); }}>
       <SearchClearGlyph stroke={stroke} />
     </button>
   );

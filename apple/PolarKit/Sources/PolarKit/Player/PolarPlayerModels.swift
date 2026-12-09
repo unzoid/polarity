@@ -12,6 +12,7 @@ public struct PlaybackTrack: Identifiable, Hashable, Sendable {
     /// `"audio"` or `"sub"`.
     public let kind: String
     public let label: String
+    public let title: String?
     public let lang: String?
     public let selected: Bool
     public let codec: String?
@@ -25,6 +26,7 @@ public struct PlaybackTrack: Identifiable, Hashable, Sendable {
         id: Int,
         kind: String,
         label: String,
+        title: String? = nil,
         lang: String? = nil,
         selected: Bool,
         codec: String? = nil,
@@ -37,6 +39,7 @@ public struct PlaybackTrack: Identifiable, Hashable, Sendable {
         self.id = id
         self.kind = kind
         self.label = label
+        self.title = title
         self.lang = lang
         self.selected = selected
         self.codec = codec
@@ -47,23 +50,53 @@ public struct PlaybackTrack: Identifiable, Hashable, Sendable {
         self.externalFilename = externalFilename
     }
 
+    /// User-facing track label formatting ISO language codes via `PolarL10n.shared.languageDisplayName(for:)`.
+    @MainActor
+    public var localizedLabel: String {
+        if title != nil || codec != nil {
+            var parts: [String] = []
+            if let title, !title.isEmpty {
+                parts.append(title)
+            }
+            if let lang, !lang.isEmpty {
+                let display = PolarL10n.shared.languageDisplayName(for: lang)
+                parts.append(display.isEmpty ? lang.uppercased() : display)
+            }
+            if let codec, !codec.isEmpty {
+                parts.append(codec)
+            }
+            if !parts.isEmpty {
+                return parts.joined(separator: " · ")
+            }
+        } else if let lang, !lang.isEmpty {
+            let display = PolarL10n.shared.languageDisplayName(for: lang)
+            if !display.isEmpty, label.isEmpty || label.caseInsensitiveCompare(lang) == .orderedSame {
+                return display
+            }
+        }
+        if !label.isEmpty {
+            return label
+        }
+        return PolarL10n.format("apple_player.trackNumber", defaultValue: "Track %1$lld", Int64(id))
+    }
+
     public var channelBadge: String? {
         guard let channels, channels > 0 else { return nil }
         switch channels {
-        case 1: return "Mono"
-        case 2: return "Stereo"
+        case 1: return PolarL10n.string("apple_player.channelMono", defaultValue: "Mono")
+        case 2: return PolarL10n.string("apple_player.channelStereo", defaultValue: "Stereo")
         case 6: return "5.1"
         case 8: return "7.1"
-        default: return "\(channels)ch"
+        default: return PolarL10n.format("apple_player.channelCountShort", defaultValue: "%1$lldch", Int64(channels))
         }
     }
 
     public var detailBadges: [String] {
         var out: [String] = []
         if let ch = channelBadge { out.append(ch) }
-        if isForced { out.append("Forced") }
+        if isForced { out.append(PolarL10n.string("apple_player.trackForced", defaultValue: "Forced")) }
         if isHearingImpaired { out.append("SDH") }
-        if isExternal { out.append("External") }
+        if isExternal { out.append(PolarL10n.string("apple_player.trackExternal", defaultValue: "External")) }
         return out
     }
 
@@ -86,15 +119,19 @@ public struct PlaybackTrack: Identifiable, Hashable, Sendable {
             let isExternal = (item["external"] as? Bool) ?? false
             let externalFilename = (item["external-filename"] as? String).flatMap { $0.isEmpty ? nil : $0 }
 
+            let title = (item["title"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             var parts: [String] = []
-            if let title = item["title"] as? String, !title.isEmpty { parts.append(title) }
+            if let title { parts.append(title) }
             if let lang { parts.append(lang.uppercased()) }
             if let codec { parts.append(codec) }
-            let label = parts.isEmpty ? "Track \(id)" : parts.joined(separator: " · ")
+            let label = parts.isEmpty
+                ? PolarL10n.format("apple_player.trackNumber", defaultValue: "Track %1$lld", Int64(id))
+                : parts.joined(separator: " · ")
             return PlaybackTrack(
                 id: id,
                 kind: kind,
                 label: label,
+                title: title,
                 lang: lang,
                 selected: (item["selected"] as? Bool) ?? false,
                 codec: codec,
@@ -215,13 +252,13 @@ public enum VideoAspectMode: String, CaseIterable, Identifiable, Codable, Sendab
 
     public var label: String {
         switch self {
-        case .auto: return "Auto"
-        case .fit: return "Fit"
-        case .fill: return "Fill"
+        case .auto: return PolarL10n.string("apple_player.auto", defaultValue: "Auto")
+        case .fit: return PolarL10n.string("apple_player.aspectFit", defaultValue: "Fit")
+        case .fill: return PolarL10n.string("apple_player.aspectFill", defaultValue: "Fill")
         case .ratio16x9: return "16:9"
         case .ratio4x3: return "4:3"
         case .ratio21x9: return "21:9"
-        case .stretch: return "Stretch"
+        case .stretch: return PolarL10n.string("apple_player.aspectStretch", defaultValue: "Stretch")
         }
     }
 }
@@ -236,18 +273,18 @@ public enum VideoHdrMode: String, CaseIterable, Identifiable, Codable, Sendable 
 
     public var label: String {
         switch self {
-        case .auto: return "Auto"
+        case .auto: return PolarL10n.string("apple_player.auto", defaultValue: "Auto")
         case .hdr: return "HDR"
-        case .sdr: return "Tone-Map SDR"
+        case .sdr: return PolarL10n.string("apple_player.hdrToneMapSdr", defaultValue: "Tone-Map SDR")
         }
     }
 }
 
 /// Live subtitle appearance controls applied directly to mpv properties.
 public struct SubtitleAppearance: Equatable, Sendable {
-    /// Multiplier (`0.6` ... `1.8`).
+    /// Multiplier (`0.5` ... `2.0`).
     public var scale: Double = 1.0
-    /// Offset in seconds (`-10.0` ... `+10.0`).
+    /// Offset in seconds (`-30.0` ... `+30.0`).
     public var delaySeconds: Double = 0.0
     /// Vertical position percent from top (`60` ... `100`).
     public var verticalPosition: Int = 95
@@ -269,9 +306,9 @@ public enum PlayerBufferPreset: String, CaseIterable, Identifiable, Codable, Sen
 
     public var label: String {
         switch self {
-        case .small: return "Small"
-        case .normal: return "Normal"
-        case .large: return "Large"
+        case .small: return PolarL10n.string("apple_player.bufferSmall", defaultValue: "Small")
+        case .normal: return PolarL10n.string("apple_player.bufferNormal", defaultValue: "Normal")
+        case .large: return PolarL10n.string("apple_player.bufferLarge", defaultValue: "Large")
         }
     }
 
@@ -444,6 +481,15 @@ public struct SkipSegmentHit: Equatable, Sendable {
         case recap = "Skip Recap"
         case credits = "Skip Credits"
         case postCredits = "Skip to Post-Credits"
+
+        public var localizedLabel: String {
+            switch self {
+            case .intro: return L10n.Player.skipIntro
+            case .recap: return L10n.Player.skipRecap
+            case .credits: return PolarL10n.string("apple_player.skipCredits", defaultValue: "Skip Credits")
+            case .postCredits: return PolarL10n.string("apple_player.skipPostCredits", defaultValue: "Skip to Post-Credits")
+            }
+        }
     }
 
     public let kind: Kind
@@ -463,8 +509,13 @@ public struct SkipSegmentHit: Equatable, Sendable {
             return SkipSegmentHit(kind: .intro, startSeconds: intro.start, endSeconds: intro.end)
         }
         if let outro = segments.outro, position >= outro.start, position < outro.end - 1.0 {
-            if let post = segments.postCredits, post.start > position + 1.0 {
-                return SkipSegmentHit(kind: .postCredits, startSeconds: outro.start, endSeconds: post.start)
+            if let post = segments.postCredits {
+                if post.start > position + 1.0 {
+                    return SkipSegmentHit(kind: .postCredits, startSeconds: outro.start, endSeconds: post.start)
+                }
+                if position >= post.start && position < post.end {
+                    return nil
+                }
             }
             if includeCredits {
                 return SkipSegmentHit(kind: .credits, startSeconds: outro.start, endSeconds: outro.end)
@@ -495,6 +546,8 @@ public struct PlayerStatsSnapshot: Equatable, Sendable {
     public let avSyncMs: Double?
     public let speed: Double
     public let sourceLabel: String?
+    public let isExternalPlayback: Bool
+    public let isPiP: Bool
 
     public init(
         engine: PlaybackEngineKind,
@@ -515,7 +568,9 @@ public struct PlayerStatsSnapshot: Equatable, Sendable {
         decoderDroppedFrames: Int = 0,
         avSyncMs: Double? = nil,
         speed: Double = 1.0,
-        sourceLabel: String? = nil
+        sourceLabel: String? = nil,
+        isExternalPlayback: Bool = false,
+        isPiP: Bool = false
     ) {
         self.engine = engine
         self.container = container
@@ -536,6 +591,28 @@ public struct PlayerStatsSnapshot: Equatable, Sendable {
         self.avSyncMs = avSyncMs
         self.speed = speed
         self.sourceLabel = sourceLabel
+        self.isExternalPlayback = isExternalPlayback
+        self.isPiP = isPiP
+    }
+
+    /// Formats `audioSampleRateHz` cleanly without integer truncation (e.g. `44100` → `"44.1 kHz"`, `48000` → `"48 kHz"`).
+    public var formattedAudioSampleRate: String? {
+        guard let hz = audioSampleRateHz, hz > 0 else { return nil }
+        return Self.formatSampleRate(hz)
+    }
+
+    public static func formatSampleRate(_ hz: Int) -> String {
+        guard hz > 0 else { return "0 Hz" }
+        if hz < 1000 {
+            return "\(hz) Hz"
+        }
+        if hz % 1000 == 0 {
+            return "\(hz / 1000) kHz"
+        }
+        if hz % 100 == 0 {
+            return String(format: "%.1f kHz", Double(hz) / 1000.0)
+        }
+        return String(format: "%.2f kHz", Double(hz) / 1000.0)
     }
 }
 
@@ -551,13 +628,20 @@ public enum SleepTimerChoice: String, CaseIterable, Identifiable, Sendable {
     public var id: String { rawValue }
 
     public var label: String {
+        label(isSeries: true)
+    }
+
+    public func label(isSeries: Bool) -> String {
         switch self {
-        case .off: return "Off"
-        case .minutes15: return "15 min"
-        case .minutes30: return "30 min"
-        case .minutes45: return "45 min"
-        case .minutes60: return "60 min"
-        case .endOfEpisode: return "End of Episode"
+        case .off: return L10n.Common.off
+        case .minutes15: return L10n.Media.runtimeMinutes(minutes: 15)
+        case .minutes30: return L10n.Media.runtimeMinutes(minutes: 30)
+        case .minutes45: return L10n.Media.runtimeMinutes(minutes: 45)
+        case .minutes60: return L10n.Media.runtimeMinutes(minutes: 60)
+        case .endOfEpisode:
+            return isSeries
+                ? PolarL10n.string("apple_player.sleepEndOfEpisode", defaultValue: "End of Episode")
+                : PolarL10n.string("apple_player.sleepEndOfVideo", defaultValue: "End of Video")
         }
     }
 
@@ -672,6 +756,15 @@ public struct PlaybackSessionRequest: Identifiable, Hashable, Sendable {
         guard let idx = episodes.firstIndex(where: { $0.id == videoId }) else { return nil }
         let current = episodes[idx]
         return episodes[(idx + 1)...].first { ep in
+            current.season == 0 ? ep.season == 0 : ep.season != 0
+        }
+    }
+
+    /// Previous regular episode in the series before `videoId`, if any.
+    public var previousEpisode: Episode? {
+        guard let idx = episodes.firstIndex(where: { $0.id == videoId }), idx > 0 else { return nil }
+        let current = episodes[idx]
+        return episodes[..<idx].last { ep in
             current.season == 0 ? ep.season == 0 : ep.season != 0
         }
     }

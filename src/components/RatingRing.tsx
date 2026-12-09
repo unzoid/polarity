@@ -1,4 +1,5 @@
 import { api } from "../lib/api";
+import { useT } from "../lib/i18n";
 import { scoreTone } from "../lib/ui";
 import { Tip } from "./ui/Tooltip";
 
@@ -11,6 +12,7 @@ export const imdbUrl = (id: string) => (/^tt\d+$/.test(id) ? `https://www.imdb.c
  * The arc draws in once when the title opens.
  */
 export function RatingRing({ value, size = 40, imdbId }: { value: string | number; size?: number; imdbId?: string }) {
+  const t = useT();
   const score = Math.max(0, Math.min(10, Number(value)));
   if (!Number.isFinite(score) || score <= 0) return null;
   const stroke = 3.5;
@@ -25,7 +27,7 @@ export function RatingRing({ value, size = 40, imdbId }: { value: string | numbe
       data-tone={tone}
       style={{ width: size, height: size }}
       role="img"
-      aria-label={`Rated ${score.toFixed(1)} out of 10`}
+      aria-label={t("detail.ratedOutOfTen", { score: score.toFixed(1) })}
     >
       <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} aria-hidden>
         <circle className="rating-ring-track" cx={size / 2} cy={size / 2} r={r} strokeWidth={stroke} />
@@ -44,7 +46,7 @@ export function RatingRing({ value, size = 40, imdbId }: { value: string | numbe
   );
   if (!href) return ring;
   return (
-    <Tip content="Open on IMDb" side="top">
+    <Tip content={t("browse.menu.openOnImdb")} side="top">
       <button className="rating-link" onClick={() => void api.openExternal(href)}>
         {ring}
       </button>

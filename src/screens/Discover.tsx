@@ -15,10 +15,11 @@ import { Button } from "../components/ui/Button";
 import { EmptyState } from "../components/ui/EmptyState";
 import { api } from "../lib/api";
 import {
-  BROWSE_GENRES, browsable, catalogBound, catalogExtra, catalogItems, catalogKey, catalogTitle,
-  keepWithinLimit, pickForMe, useAddonCatalogs, useBrowseVisible, useListable, useTasteProfile, useViewingLimit,
+  BROWSE_GENRES, browsable, catalogBound, catalogExtra, catalogItems, catalogKey, catalogLabelFor, catalogTitle,
+  genreLabel, keepWithinLimit, pickForMe, useAddonCatalogs, useBrowseVisible, useListable, useTasteProfile, useViewingLimit,
 } from "../lib/catalog";
 import { joinFacts } from "../lib/format";
+import { useT } from "../lib/i18n";
 import { keys } from "../lib/net";
 import { useNavigation } from "../lib/router";
 import type { ContentType, MetaPreview } from "../lib/types";
@@ -49,15 +50,8 @@ export const CATALOGS = [
   { id: "new", label: "New" }, { id: "gems", label: "Hidden Gems" }, { id: "classics", label: "Classics" },
 ];
 
-const CATALOG_DROPDOWN_OPTIONS = CATALOGS.map((c) => ({ value: c.id, label: c.label }));
-
 type Era = "" | "2020s" | "2010s" | "2000s" | "classic";
-const ERAS: readonly { value: Era; label: string }[] = [
-  { value: "", label: "Any Era" }, { value: "2020s", label: "2020s" }, { value: "2010s", label: "2010s" },
-  { value: "2000s", label: "2000s" }, { value: "classic", label: "Pre-2000" },
-];
 type MinRating = "" | "7" | "8";
-const RATINGS: readonly { value: MinRating; label: string }[] = [{ value: "", label: "Any Rating" }, { value: "7", label: "7.0+" }, { value: "8", label: "8.0+" }];
 
 function matchesEra(item: MetaPreview, era: Era) {
   if (!era) return true;
@@ -81,11 +75,32 @@ function FilterGroup<T extends string>({ label, ariaLabel, options, value, onCha
 }
 
 export function Discover(props: { type: ContentType; catalog?: string; genre?: string; addon?: string }) {
+  const t = useT();
   const { type } = props;
   const phone = useFormFactor().form === "phone";
   const narrow = useSyncExternalStore(subscribeNarrowDiscover, readNarrowDiscover, () => false);
   const { navigate } = useNavigation();
   const d = useDiscover(props);
+  const catalogOptions = useMemo(() => CATALOGS.map((c) => ({ id: c.id, label: catalogLabelFor(c.id, t) })), [t]);
+  const catalogDropdownOptions = useMemo(() => CATALOGS.map((c) => ({ value: c.id, label: catalogLabelFor(c.id, t) })), [t]);
+  const eraOptions = useMemo<{ value: Era; label: string }[]>(
+    () => [
+      { value: "", label: t("browse.discover.anyEra") },
+      { value: "2020s", label: t("browse.discover.era2020s") },
+      { value: "2010s", label: t("browse.discover.era2010s") },
+      { value: "2000s", label: t("browse.discover.era2000s") },
+      { value: "classic", label: t("browse.discover.eraClassic") },
+    ],
+    [t],
+  );
+  const ratingOptions = useMemo<{ value: MinRating; label: string }[]>(
+    () => [
+      { value: "", label: t("browse.discover.anyRating") },
+      { value: "7", label: "7.0+" },
+      { value: "8", label: "8.0+" },
+    ],
+    [t],
+  );
   const listOptions = useMemo(
     () => [{ value: "", label: "Polarity" }, ...d.lists.map((c) => ({ value: catalogKey(c), label: catalogTitle(c) }))],
     [d.lists],
@@ -94,70 +109,74 @@ export function Discover(props: { type: ContentType; catalog?: string; genre?: s
     if (d.spotlight) navigate({ name: "detail", type: d.spotlight.type, id: d.spotlight.id, preview: d.spotlight });
   }, [navigate, d.spotlight]);
   const activeChips = useMemo(
-    () =>
-      [
-        d.era ? { key: "era", label: ERAS.find((e) => e.value === d.era)?.label, clear: () => d.setEra("") } : null,
-        d.minRating ? { key: "rating", label: `${RATINGS.find((r) => r.value === d.minRating)?.label} Rated`, clear: () => d.setMinRating("") } : null,
-      ].filter((x): x is { key: string; label: string; clear: () => void } => !!x?.label),
-    [d.era, d.minRating, d.setEra, d.setMinRating],
+    () => {
+      const ratingLabel = ratingOptions.find((r) => r.value === d.minRating)?.label;
+      return [
+        d.era ? { key: "era", label: eraOptions.find((e) => e.value === d.era)?.label, clear: () => d.setEra("") } : null,
+        d.minRating && ratingLabel ? { key: "rating", label: t("browse.discover.ratedMin", { rating: ratingLabel }), clear: () => d.setMinRating("") } : null,
+      ].filter((x): x is { key: string; label: string; clear: () => void } => !!x?.label);
+    },
+    [d.era, d.minRating, d.setEra, d.setMinRating, eraOptions, ratingOptions, t],
   );
 
   return (
     <div className="scroll">
       <header className="screen-header discover-header">
-        <h1 className="discover-title">{type === "movie" ? "Movies" : "Series"}</h1>
+        <h1 className="discover-title">{type === "movie" ? t("nav.movies") : t("nav.series")}</h1>
         <div className="discover-top">
           <div className="discover-primary">
             {!!d.lists.length && (
-              <Dropdown label="List" value={d.own ? d.list : ""} onChange={d.setList} options={listOptions} />
+              <Dropdown label={t("browse.discover.list")} value={d.own ? d.list : ""} onChange={d.setList} options={listOptions} />
             )}
             {!d.own && (phone || narrow
-              ? <Dropdown label="Catalog" value={d.catalog} onChange={d.setCatalog} options={CATALOG_DROPDOWN_OPTIONS} />
-              : <Segmented options={CATALOGS} value={d.catalog} onChange={d.setCatalog} label="Catalog" />)}
+              ? <Dropdown label={t("browse.catalog")} value={d.catalog} onChange={d.setCatalog} options={catalogDropdownOptions} />
+              : <Segmented options={catalogOptions} value={d.catalog} onChange={d.setCatalog} label={t("browse.catalog")} />)}
           </div>
           <div className="discover-tools">
             {!d.own && (
               <button type="button" className="discover-tool-btn pressable" aria-expanded={d.filtersOpen} data-active={d.filtersOpen || d.refinedCount > 0 || undefined} onClick={() => d.setFiltersOpen((o) => !o)}>
-                <Filters size={14} /><span>Filters</span>
+                <Filters size={14} /><span>{t("browse.discover.filters")}</span>
                 {d.refinedCount > 0 && <span className="discover-tool-count tabular">{d.refinedCount}</span>}
               </button>
             )}
-            {d.items.length > 0 && <button type="button" className="discover-tool-btn pressable" onClick={d.surprise} title="Pick an unwatched title from this view"><Shuffle size={14} /><span>Surprise Me</span></button>}
+            {d.items.length > 0 && <button type="button" className="discover-tool-btn pressable" onClick={d.surprise} title={t("browse.discover.surpriseMeHint")}><Shuffle size={14} /><span>{t("browse.discover.surpriseMe")}</span></button>}
           </div>
         </div>
         {d.genres.length > 0 && (
-          <div className="discover-genres" role="group" aria-label="Filter by genre">
-            {!d.own?.genreRequired && <button type="button" className="discover-genre-pill pressable" aria-pressed={!d.genre} onClick={() => d.setGenre(undefined)}>All</button>}
-            {d.genres.map((g) => <button key={g} type="button" className="discover-genre-pill pressable" aria-pressed={d.genre === g} onClick={() => d.setGenre(d.genre === g && !d.own?.genreRequired ? undefined : g)}>{g}</button>)}
+          <div className="discover-genres" role="group" aria-label={t("browse.discover.filterByGenre")}>
+            {!d.own?.genreRequired && <button type="button" className="discover-genre-pill pressable" aria-pressed={!d.genre} onClick={() => d.setGenre(undefined)}>{t("browse.all")}</button>}
+            {d.genres.map((g) => <button key={g} type="button" className="discover-genre-pill pressable" aria-pressed={d.genre === g} onClick={() => d.setGenre(d.genre === g && !d.own?.genreRequired ? undefined : g)}>{genreLabel(g, t)}</button>)}
           </div>
         )}
         {!d.own && d.filtersOpen && (
-          <div className="discover-filter-tray" role="region" aria-label="Refine results">
-            <FilterGroup label="Era" ariaLabel="Era" options={ERAS} value={d.era} onChange={d.setEra} />
-            <FilterGroup label="Rating" ariaLabel="Minimum rating" options={RATINGS} value={d.minRating} onChange={d.setMinRating} />
-            {d.hasFilters && <button type="button" className="discover-filter-reset" onClick={d.resetFilters}>Reset all</button>}
+          <div className="discover-filter-tray" role="region" aria-label={t("browse.discover.refineResults")}>
+            <FilterGroup label={t("browse.discover.era")} ariaLabel={t("browse.discover.era")} options={eraOptions} value={d.era} onChange={d.setEra} />
+            <FilterGroup label={t("browse.discover.rating")} ariaLabel={t("browse.discover.minRating")} options={ratingOptions} value={d.minRating} onChange={d.setMinRating} />
+            {d.hasFilters && <button type="button" className="discover-filter-reset" onClick={d.resetFilters}>{t("browse.discover.resetAll")}</button>}
           </div>
         )}
         {!d.own && !d.filtersOpen && activeChips.length > 0 && (
           <div className="discover-active-bar">
             {activeChips.map((c) => <button key={c.key} type="button" className="discover-active-chip pressable" onClick={c.clear}>{c.label} <Close size={12} /></button>)}
-            <button type="button" className="discover-filter-reset" onClick={d.resetFilters}>Clear all</button>
+            <button type="button" className="discover-filter-reset" onClick={d.resetFilters}>{t("browse.clearAll")}</button>
           </div>
         )}
       </header>
       {d.spotlight && (
         <DiscoverSpotlight
-          item={d.spotlight} kicker={d.genre ? `#1 in ${d.genre} · ${d.catalogLabel}` : `#1 in ${d.catalogLabel}`} phone={phone}
+          item={d.spotlight}
+          kicker={d.genre ? t("browse.discover.rankInGenreCatalog", { rank: 1, genre: genreLabel(d.genre, t), catalog: d.catalogLabel }) : t("browse.discover.rankIn", { rank: 1, category: d.catalogLabel })}
+          phone={phone}
           onOpen={openSpotlight}
         />
       )}
       <PosterGrid pager={d.query} stale={d.query.isPlaceholderData}>{d.gridItems.map((item) => <PosterCard key={item.id} item={item} />)}</PosterGrid>
       {d.empty && (
-        <EmptyState action={d.hasFilters ? { label: "Reset Filters", onClick: d.resetFilters } : undefined}>
-          {d.hasFilters ? "No titles match these filters." : `No ${type === "movie" ? "movies" : "series"} in this list right now.`}
+        <EmptyState action={d.hasFilters ? { label: t("browse.discover.resetFilters"), onClick: d.resetFilters } : undefined}>
+          {d.hasFilters ? t("browse.discover.noTitlesMatch") : type === "movie" ? t("browse.discover.noMovies") : t("browse.discover.noSeries")}
         </EmptyState>
       )}
-      {d.query.isError && <EmptyState>{d.own ? `${d.own.addonName} didn't send this list. Try again later.` : "Couldn't load this catalog. Check your connection."}</EmptyState>}
+      {d.query.isError && <EmptyState>{d.own ? t("browse.discover.addonLoadFailed", { addon: d.own.addonName }) : t("browse.catalogLoadFailed")}</EmptyState>}
     </div>
   );
 }
@@ -165,6 +184,7 @@ export function Discover(props: { type: ContentType; catalog?: string; genre?: s
 export function useDiscover({ type, catalog: initialCatalog, genre: initialGenre, addon: initialAddon }: {
   type: ContentType; catalog?: string; genre?: string; addon?: string;
 }) {
+  const t = useT();
   const viewing = useViewingLimit(), { navigate } = useNavigation(), taste = useTasteProfile(), watchedIds = useWatchedIds();
   const [catalog, setCatalog] = useState(() => (CATALOGS.some((c) => c.id === initialCatalog) ? initialCatalog! : "trending"));
   const [picked, setGenre] = useState(initialGenre);
@@ -232,7 +252,7 @@ export function useDiscover({ type, catalog: initialCatalog, genre: initialGenre
     if (chosen) navigate({ name: "detail", type: chosen.type, id: chosen.id, preview: chosen });
   }, [items, watchedIds, taste, navigate]);
   const empty = !query.isPending && !query.isFetchingNextPage && !query.isError && visibleItems !== undefined && !items.length && (!query.hasNextPage || refinedCount > 0);
-  const catalogLabel = CATALOGS.find((c) => c.id === catalog)?.label ?? "Trending";
+  const catalogLabel = catalogLabelFor(catalog, t);
   const spotlight = useMemo(() => (own || refinedCount > 0 || items.length < 4 ? null : items.find((m) => !!m.background) ?? null), [own, refinedCount, items]);
   const gridItems = useMemo(() => (spotlight ? items.filter((m) => m.id !== spotlight.id) : items), [items, spotlight]);
 
@@ -243,9 +263,11 @@ export function useDiscover({ type, catalog: initialCatalog, genre: initialGenre
 }
 
 const DiscoverSpotlight = memo(function DiscoverSpotlight({ item, kicker, phone, onOpen }: { item: MetaPreview; kicker: string; phone: boolean; onOpen: () => void }) {
-  const bg = detailBackdropUrl(item.background, phone), facts = joinFacts([item.releaseInfo, ...(item.genres?.slice(0, 2) ?? [])]);
+  const t = useT();
+  const bg = detailBackdropUrl(item.background, phone);
+  const facts = joinFacts([item.releaseInfo, ...(item.genres?.slice(0, 2).map((g) => genreLabel(g, t)) ?? [])]);
   return (
-    <section className="discover-spotlight scheme-dark" aria-label={`Featured: ${item.name}`} onClick={(e) => !(e.target as Element).closest("button, a") && onOpen()}>
+    <section className="discover-spotlight scheme-dark" aria-label={t("browse.discover.featuredItem", { title: item.name })} onClick={(e) => !(e.target as Element).closest("button, a") && onOpen()}>
       {bg && <Img src={bg} alt="" loading="eager" className="discover-spotlight-bg" />}
       <div className="discover-spotlight-scrim" aria-hidden />
       <div className="discover-spotlight-body">
@@ -253,7 +275,7 @@ const DiscoverSpotlight = memo(function DiscoverSpotlight({ item, kicker, phone,
         <h2 className="discover-spotlight-title">{item.name}</h2>
         <p className="discover-spotlight-meta t-callout tabular">{item.imdbRating && <RatingRing value={item.imdbRating} imdbId={item.id} />}{facts && <span>{facts}</span>}<AgeRatingBadge certification={item.certification} /></p>
         {item.description && <p className="discover-spotlight-desc t-body">{item.description}</p>}
-        <div className="discover-spotlight-actions"><Button variant="primary" size="sm" onClick={onOpen}><Play size={15} fill="currentColor" /> Watch Now</Button><LibraryButton item={item} /></div>
+        <div className="discover-spotlight-actions"><Button variant="primary" size="sm" onClick={onOpen}><Play size={15} fill="currentColor" /> {t("browse.discover.watchNow")}</Button><LibraryButton item={item} /></div>
       </div>
     </section>
   );

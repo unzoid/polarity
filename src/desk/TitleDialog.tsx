@@ -6,6 +6,7 @@ import { rectOf, reduced, useAnimationTracker, useStackedEntryTransition, type R
 import { ErrorBoundary } from "../components/ui/ErrorBoundary";
 import { Tip } from "../components/ui/Tooltip";
 import { getViewingLimit, withinLimit } from "../lib/catalog";
+import { useT } from "../lib/i18n";
 import { upNext } from "../lib/library";
 import { isAnimeQuery, keys, loadCoordinator, prefetchStreams, queryClient, TIER } from "../lib/net";
 import type { Entry } from "../lib/router";
@@ -50,6 +51,7 @@ export const TitleDialog = memo(function TitleDialog({
   entries: Entry[]; leaving: boolean; suspended?: boolean; origin?: Origin; z: number;
   onGone: () => void; onClose: () => void; onBack: () => void;
 }) {
+  const t = useT();
   const layer = useRef<HTMLDivElement>(null), scrim = useRef<HTMLDivElement>(null), box = useRef<HTMLDivElement>(null);
   const surface = useRef<HTMLDivElement>(null), content = useRef<HTMLDivElement>(null), buttons = useRef<HTMLDivElement>(null);
   const ghost = useRef<HTMLDivElement>(null), ghostImg = useRef<HTMLImageElement>(null);
@@ -198,8 +200,8 @@ export const TitleDialog = memo(function TitleDialog({
     duration: 200, easing: FALLBACK_EASE,
   });
 
-  const name = (top.route.name === "detail" && top.route.preview?.name) || "Title", stacked = entries.length > 1;
-  const close = <Tip content="Close" shortcut={stacked ? undefined : "Esc"} side="bottom"><DialogClose className="dk-round" aria-label="Close"><IconClose size={20} stroke={2.2} /></DialogClose></Tip>;
+  const name = (top.route.name === "detail" && top.route.preview?.name) || t("browse.titleFallback"), stacked = entries.length > 1;
+  const close = <Tip content={t("common.close")} shortcut={stacked ? undefined : "Esc"} side="bottom"><DialogClose className="dk-round" aria-label={t("common.close")}><IconClose size={20} stroke={2.2} /></DialogClose></Tip>;
   return (
     <div className="dk-layer" ref={layer} style={{ zIndex: z }} data-leaving={leaving || undefined}>
       {leaving && <div className="dk-catch" aria-hidden />}
@@ -233,7 +235,7 @@ export const TitleDialog = memo(function TitleDialog({
                 const r = e.route, isTop = e === top;
                 return (
                   <div key={e.key} className="dk-dlg-page" data-entry={e.key} data-top={isTop || undefined} inert={!isTop || undefined}>
-                    <ErrorBoundary where={r.name === "anime-detail" ? "anime title" : "title"} action={{ label: "Close", onClick: onClose }}>
+                    <ErrorBoundary where={r.name === "anime-detail" ? "anime title" : "title"} action={{ label: t("common.close"), onClick: onClose }}>
                       {r.name === "detail" && <TitleView type={r.type} id={r.id} preview={r.preview} episode={r.episode} season={r.season} top={isTop && !leaving} />}
                       {r.name === "anime-detail" && <AnimeView id={r.id} preview={r.preview} top={isTop && !leaving} />}
                     </ErrorBoundary>
@@ -242,7 +244,7 @@ export const TitleDialog = memo(function TitleDialog({
               })}
             </div>
             <div className="dk-dlg-buttons scheme-dark" ref={buttons}>
-              {stacked ? <><Tip content="Back" shortcut="Esc" side="bottom"><button type="button" className="dk-round" aria-label="Back" onClick={onBack}><IconBack size={20} stroke={2.2} /></button></Tip><span className="dk-flex" />{close}</> : close}
+              {stacked ? <><Tip content={t("common.back")} shortcut="Esc" side="bottom"><button type="button" className="dk-round" aria-label={t("common.back")} onClick={onBack}><IconBack size={20} stroke={2.2} /></button></Tip><span className="dk-flex" />{close}</> : close}
             </div>
             {origin && <div className="dk-dlg-ghost" ref={ghost} aria-hidden style={{ width: origin.w, height: origin.h }}><img ref={ghostImg} src={origin.src} alt="" decoding="async" style={origin.objectPosition ? { objectPosition: origin.objectPosition } : undefined} /></div>}
           </div>

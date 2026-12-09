@@ -6,6 +6,7 @@ import { RecentEpisodesList } from "../components/shared/shell";
 import { Tip } from "../components/ui/Tooltip";
 import { WindowControls } from "../components/WindowControls";
 import { useAccount } from "../lib/account";
+import { useT } from "../lib/i18n";
 import { useDownloads } from "../lib/library";
 import { useNavigation, useRouter, type Entry } from "../lib/router";
 import { shortcutText, usePref } from "../lib/settings";
@@ -51,11 +52,12 @@ export const BarActions = memo(function BarActions({ profile = true }: { profile
 
 /** Sleek widescreen display button to switch into 10-foot TV mode (hidden if disabled in Settings). */
 export const TvModeButton = memo(function TvModeButton() {
+  const t = useT();
   const showTvButton = usePref("showTvButton");
   if (!tvModeAvailable || !showTvButton) return null;
   return (
-    <Tip content="TV Mode" shortcut={shortcutText("toggleTv")} side="bottom">
-      <button type="button" className="dk-icon-btn" aria-label="TV Mode" onClick={() => setTvMode(true)}>
+    <Tip content={t("nav.tvMode")} shortcut={shortcutText("toggleTv")} side="bottom">
+      <button type="button" className="dk-icon-btn" aria-label={t("nav.tvMode")} onClick={() => setTvMode(true)}>
         <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
           <rect x="2.5" y="4.5" width="19" height="12.5" rx="2.5" />
           <path d="M8.5 20h7M12 17v3" />
@@ -67,12 +69,13 @@ export const TvModeButton = memo(function TvModeButton() {
 });
 
 export const DownloadsButton = memo(function DownloadsButton() {
+  const t = useT();
   const { navigate } = useNavigation();
   const { data: downloads } = useDownloads();
   const active = (downloads ?? []).some((d) => d.state === "downloading");
   return (
-    <Tip content={active ? "Downloads · In progress" : "Downloads"} side="bottom">
-      <button type="button" className="dk-icon-btn" aria-label="Downloads" data-busy={active || undefined} onClick={() => navigate({ name: "library-collection", view: "downloads" })}>
+    <Tip content={active ? t("nav.downloadsInProgress") : t("nav.downloads")} side="bottom">
+      <button type="button" className="dk-icon-btn" aria-label={t("nav.downloads")} data-busy={active || undefined} onClick={() => navigate({ name: "library-collection", view: "downloads" })}>
         <IconDownload size={26} />
       </button>
     </Tip>
@@ -81,19 +84,20 @@ export const DownloadsButton = memo(function DownloadsButton() {
 
 /** The bell: new episodes of your shows from the past week, newest first, in a panel under it. */
 export const Notifications = memo(function Notifications() {
+  const t = useT();
   const [open, setOpen] = useState(false);
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <Tip content="Notifications" side="bottom" disabled={open}>
-        <PopoverTrigger className="dk-icon-btn" aria-label="Notifications"><IconBell size={26} /></PopoverTrigger>
+      <Tip content={t("nav.notifications")} side="bottom" disabled={open}>
+        <PopoverTrigger className="dk-icon-btn" aria-label={t("nav.notifications")}><IconBell size={26} /></PopoverTrigger>
       </Tip>
       <PopoverContent className="dk-notes" side="bottom" align="end" sideOffset={10} collisionPadding={12}>
-        <PopoverTitle className="dk-notes-title">Notifications</PopoverTitle>
+        <PopoverTitle className="dk-notes-title">{t("nav.notifications")}</PopoverTitle>
         {open && (
           <RecentEpisodesList
             prefix="dk-notes" listClass="dk-notes-list"
-            loadingNode={<p className="dk-notes-empty" aria-busy>Looking for new episodes…</p>}
-            emptyNode={<p className="dk-notes-empty">New episodes of the shows you follow show up here.</p>}
+            loadingNode={<p className="dk-notes-empty" aria-busy>{t("nav.notif.loading")}</p>}
+            emptyNode={<p className="dk-notes-empty">{t("nav.notif.empty")}</p>}
             onPick={() => setOpen(false)}
           />
         )}
@@ -109,23 +113,24 @@ export type TabId = "home" | "anime" | "search" | "library";
  * picture as its glyph), a lighter capsule under the one you're on that slides to the next.
  */
 export const TabBar = memo(function TabBar({ root, hidden, onTop }: { root: Entry; hidden: boolean; onTop: (key: number) => void }) {
+  const t = useT();
   const { stack, tab } = useRouter();
   const account = useAccount();
   const me = account.status !== "guest" ? account.profile : null;
   const at = root.route.name;
   const animeEnabled = usePref("animeEnabled");
   const items: { id: TabId; label: string; glyph: ReactNode }[] = [
-    { id: "home", label: "Home", glyph: <IconHome size={24} /> },
-    ...(animeEnabled ? [{ id: "anime" as const, label: "Anime", glyph: <IconAnime size={24} /> }] : []),
-    { id: "search", label: "Search", glyph: <IconSearch size={24} stroke={2} /> },
-    { id: "library", label: "Library", glyph: <Avatar id={me?.avatar ?? "guest"} className="dk-tab-avatar" /> },
+    { id: "home", label: t("nav.home"), glyph: <IconHome size={24} /> },
+    ...(animeEnabled ? [{ id: "anime" as const, label: t("nav.anime"), glyph: <IconAnime size={24} /> }] : []),
+    { id: "search", label: t("nav.search"), glyph: <IconSearch size={24} stroke={2} /> },
+    { id: "library", label: t("nav.library"), glyph: <Avatar id={me?.avatar ?? "guest"} className="dk-tab-avatar" /> },
   ];
   const index = items.findIndex((i) => i.id === at);
   const [moved, setMoved] = useState(false);
   const first = useRef(index);
   useEffect(() => { if (index !== first.current) setMoved(true); }, [index]);
   return (
-    <nav className="dk-tabs" data-hidden={hidden || undefined} data-moved={moved || undefined} style={{ "--n": items.length, "--at": Math.max(0, index) } as CSSProperties} aria-label="Sections" inert={hidden || undefined}>
+    <nav className="dk-tabs" data-hidden={hidden || undefined} data-moved={moved || undefined} style={{ "--n": items.length, "--at": Math.max(0, index) } as CSSProperties} aria-label={t("nav.sections")} inert={hidden || undefined}>
       <span className="dk-tabs-lens" data-hidden={index < 0 || undefined} aria-hidden />
       {items.map((it) => (
         <button

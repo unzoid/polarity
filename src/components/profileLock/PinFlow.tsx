@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import type { Profile } from "../../lib/account/backend";
 import { triesOf, waitLeft, waitText } from "../../lib/account/pinTries";
 import { checkPin, type PinAnswer, type PinRequest } from "../../lib/account/unlock";
+import { useT } from "../../lib/i18n";
 import { Avatar } from "../Avatar";
 import { AccountCheck } from "./AccountCheck";
 import { PinPad } from "./PinPad";
@@ -25,6 +26,7 @@ function useWait(profile: Profile | null) {
 }
 
 function CheckPin({ request, onDone }: { request: Extract<PinRequest, { kind: "check" }>; onDone: (a: PinAnswer) => void }) {
+  const t = useT();
   const [whose, setWhose] = useState<Profile | null>(request.profiles.length === 1 ? request.profiles[0] : null);
   const [forgot, setForgot] = useState(false);
   const [failures, setFailures] = useState(0);
@@ -43,7 +45,7 @@ function CheckPin({ request, onDone }: { request: Extract<PinRequest, { kind: "c
   if (forgot && request.forgot) {
     return (
       <>
-        <p className="pin-text">Forgot the PIN? Confirm it's your account and the PIN is removed.</p>
+        <p className="pin-text">{t("profile.pin.forgotPrompt")}</p>
         <AccountCheck reauth={request.forgot} onDone={() => onDone("account")} />
       </>
     );
@@ -52,7 +54,7 @@ function CheckPin({ request, onDone }: { request: Extract<PinRequest, { kind: "c
   if (!whose) {
     return (
       <div className="pin-whose">
-        <p className="pin-text">Whose PIN?</p>
+        <p className="pin-text">{t("profile.pin.whosePin")}</p>
         <div className="pin-whose-list">
           {request.profiles.map((p) => (
             <button key={p.id} type="button" className="pin-whose-profile pressable" onClick={() => setWhose(p)}>
@@ -88,21 +90,22 @@ function CheckPin({ request, onDone }: { request: Extract<PinRequest, { kind: "c
           <Avatar id={whose.avatar} /><span>{whose.name}</span>
         </button>
       )}
-      <PinPad label="PIN" failures={failures} onComplete={(pin) => void enter(pin)} disabled={checking || wait.left > 0} />
-      <p className="pin-error" role="alert">{wait.left > 0 ? `Too many wrong PINs. ${waitText(wait.left)}` : failures > 0 ? "That PIN isn't right." : ""}</p>
-      {request.forgot && <button type="button" className="auth-link" onClick={() => { attemptRef.current++; setChecking(false); setForgot(true); }}>Forgot PIN?</button>}
+      <PinPad label={t("profile.pin.label")} failures={failures} onComplete={(pin) => void enter(pin)} disabled={checking || wait.left > 0} />
+      <p className="pin-error" role="alert">{wait.left > 0 ? t("profile.pin.tooManyWrong", { wait: waitText(wait.left) }) : failures > 0 ? t("profile.pin.wrongPin") : ""}</p>
+      {request.forgot && <button type="button" className="auth-link" onClick={() => { attemptRef.current++; setChecking(false); setForgot(true); }}>{t("profile.pin.forgotLink")}</button>}
     </>
   );
 }
 
 function NewPin({ onDone }: { onDone: (a: PinAnswer) => void }) {
+  const t = useT();
   const [first, setFirst] = useState<string | null>(null);
   const [failures, setFailures] = useState(0);
   return (
     <>
-      <p className="pin-text">{first ? "Enter it again." : "Enter a new PIN."}</p>
+      <p className="pin-text">{first ? t("profile.pin.enterAgain") : t("profile.pin.enterNew")}</p>
       <PinPad
-        key={first ? "again" : "first"} label={first ? "PIN again" : "New PIN"} failures={first ? 0 : failures}
+        key={first ? "again" : "first"} label={first ? t("profile.pin.againLabel") : t("profile.pin.newLabel")} failures={first ? 0 : failures}
         onComplete={(pin) => {
           if (!first) return setFirst(pin);
           if (pin === first) return onDone({ pin });
@@ -110,7 +113,7 @@ function NewPin({ onDone }: { onDone: (a: PinAnswer) => void }) {
           setFailures((n) => n + 1);
         }}
       />
-      <p className="pin-error" role="alert">{failures > 0 && !first ? "Those didn't match. Start again." : ""}</p>
+      <p className="pin-error" role="alert">{failures > 0 && !first ? t("profile.pin.mismatch") : ""}</p>
     </>
   );
 }

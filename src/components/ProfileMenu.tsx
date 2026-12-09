@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import { useAccount } from "../lib/account";
 import { hasPin } from "../lib/account/profileRules";
 import { friendsAvailable, setFriendsOpen } from "../lib/friends";
+import { useT, type TranslateFn } from "../lib/i18n";
 import { canOpenFiles, setOpenFilesOpen } from "../lib/localFiles";
 import { useSettings } from "../lib/net";
 import { closePartySurface, getParty, leaveParty, partyAvailable, setJoinPartyOpen, usePartySurface } from "../lib/party";
@@ -36,18 +37,27 @@ type Me = { id: string; name: string; avatar: string };
 type View = "list" | "friends" | "join" | "settings" | "edit";
 type MenuProps = { name: string; avatar: string; me: Me | null; meLocked?: boolean; badgeCount?: number; status?: string; profiles: Choice[]; manage?: Choice; groups: Choice[][] };
 
-const VIEW_TITLES = { friends: "Friends", join: "Join a Watch Party", settings: "Settings", edit: "Edit Profile" } as const;
+function viewTitle(view: Exclude<View, "list">, t: TranslateFn): string {
+  switch (view) {
+    case "friends": return t("social.friends");
+    case "join": return t("social.party.joinTitle");
+    case "settings": return t("nav.settings");
+    case "edit": return t("profile.editProfile");
+  }
+}
 const sheetOpeners = new Set<() => void>();
 export function openProfileSheet() { sheetOpeners.forEach((open) => open()); }
 
-const profileAria = (name: string, badgeCount: number) => (badgeCount ? `Profile: ${name} (${badgeCount} pending)` : `Profile: ${name}`);
+const profileAria = (name: string, badgeCount: number, t: TranslateFn) =>
+  badgeCount ? t("profile.menuAriaPending", { count: badgeCount, name }) : t("profile.menuAria", { name });
 
 export function ProfileMenu({ trigger = true }: { trigger?: boolean } = {}) {
+  const t = useT();
   const account = useAccount();
   const phone = useFormFactor().form === "phone";
   const me = account.enabled && account.status !== "guest" && account.profile ? account.profile : null;
   const others = me ? account.profiles.filter((p) => p.id !== me.id) : [];
-  const name = me?.name ?? "Guest";
+  const name = me?.name ?? t("account.guestMode");
   const avatar = me?.avatar ?? "guest";
   const { tab } = useNavigation();
   const { data: settings } = useSettings();
@@ -56,25 +66,25 @@ export function ProfileMenu({ trigger = true }: { trigger?: boolean } = {}) {
   const profiles: Choice[] = others.map((p) => ({
     id: `profile:${p.id}`, label: p.name, icon: <Avatar id={p.avatar} />, locked: hasPin(p), run: () => void account.chooseProfile(p),
   }));
-  const manage: Choice[] = me ? [{ id: "manage", label: "Manage Profiles", icon: <Edit />, run: () => account.switchProfile("manage") }] : [];
+  const manage: Choice[] = me ? [{ id: "manage", label: t("profile.manageProfiles"), icon: <Edit />, run: () => account.switchProfile("manage") }] : [];
   const actions: Choice[] = [
-    ...(me && partyAvailable() ? [{ id: "party", label: "Join Watch Party", icon: <WatchParty />, run: () => setJoinPartyOpen(true), stay: true, view: true }] : []),
-    ...(me && friendsAvailable() ? [{ id: "friends", label: "Friends", count: requests, icon: <Users />, run: () => setFriendsOpen(true), stay: true, view: true }] : []),
-    ...(canOpenFiles ? [{ id: "open-file", label: "Open File…", icon: <OpenFile />, run: () => setOpenFilesOpen(true) }] : []),
-    ...(!settings?.showCalendar || phone ? [{ id: "calendar", label: "Calendar", icon: <Calendar />, run: () => tab({ name: "calendar" }) }] : []),
-    { id: "settings", label: "Settings", icon: <Settings />, run: () => openSettings(undefined, phone ? { embedded: true } : undefined), stay: true },
-    ...(me ? [{ id: "account", label: "Account", icon: <Profile />, run: () => openSettings("account", phone ? { embedded: true } : undefined), stay: true }] : []),
-    { id: "report", label: "Report a Problem", icon: <Feedback />, run: reportProblem },
+    ...(me && partyAvailable() ? [{ id: "party", label: t("social.joinWatchParty"), icon: <WatchParty />, run: () => setJoinPartyOpen(true), stay: true, view: true }] : []),
+    ...(me && friendsAvailable() ? [{ id: "friends", label: t("social.friends"), count: requests, icon: <Users />, run: () => setFriendsOpen(true), stay: true, view: true }] : []),
+    ...(canOpenFiles ? [{ id: "open-file", label: t("common.openFileEllipsis"), icon: <OpenFile />, run: () => setOpenFilesOpen(true) }] : []),
+    ...(!settings?.showCalendar || phone ? [{ id: "calendar", label: t("nav.calendar"), icon: <Calendar />, run: () => tab({ name: "calendar" }) }] : []),
+    { id: "settings", label: t("nav.settings"), icon: <Settings />, run: () => openSettings(undefined, phone ? { embedded: true } : undefined), stay: true },
+    ...(me ? [{ id: "account", label: t("account.title"), icon: <Profile />, run: () => openSettings("account", phone ? { embedded: true } : undefined), stay: true }] : []),
+    { id: "report", label: t("common.reportProblem"), icon: <Feedback />, run: reportProblem },
   ];
   const session: Choice[] = me
-    ? [{ id: "sign-out", label: "Sign Out", icon: <SignOut />, run: () => void account.signOut() }]
+    ? [{ id: "sign-out", label: t("account.signOut"), icon: <SignOut />, run: () => void account.signOut() }]
     : account.enabled
-      ? [{ id: "sign-in", label: "Sign In", icon: <Profile />, run: account.showSignIn }]
+      ? [{ id: "sign-in", label: t("account.signIn"), icon: <Profile />, run: account.showSignIn }]
       : buildChannel === "dev"
         ? [{ id: "connect-database", label: "Connect a Database…", icon: <Profile />, run: () => openSettings("advanced", phone ? { embedded: true } : undefined), stay: true }]
         : [];
 
-  const status = me ? undefined : !account.enabled && buildChannel === "dev" ? "No database connected" : "Not signed in";
+  const status = me ? undefined : !account.enabled && buildChannel === "dev" ? "No database connected" : t("account.notSignedIn");
   const props: MenuProps = { name, avatar, me, meLocked: me ? hasPin(me) : false, badgeCount, status, profiles, manage: manage[0], groups: [actions, session] };
   return phone ? <ProfileSheet {...props} trigger={trigger} /> : <ProfilePopover {...props} />;
 }
@@ -111,6 +121,7 @@ function arrowKeys(e: KeyboardEvent<HTMLElement>) {
 }
 
 function ProfilePopover({ name, avatar, me, meLocked, badgeCount = 0, status, profiles, manage, groups }: MenuProps) {
+  const t = useT();
   const { view, open, slide, list, close, back, done } = useProfileViews(!!me);
   const pick = (c: Choice) => { list(false); c.run(); };
   const viewRef = useRef<HTMLDivElement>(null);
@@ -125,13 +136,13 @@ function ProfilePopover({ name, avatar, me, meLocked, badgeCount = 0, status, pr
   }, [open, view]);
   return (
     <PopoverRoot open={open} onOpenChange={(o) => (o ? list(true) : close())}>
-      <Tip content={badgeCount ? `${name} · ${badgeCount} pending` : name} side="bottom" align="end" disabled={open}>
-        <PopoverTrigger className="navbar-profile pressable" aria-label={profileAria(name, badgeCount)}>
+      <Tip content={badgeCount ? t("profile.menuTipPending", { count: badgeCount, name }) : name} side="bottom" align="end" disabled={open}>
+        <PopoverTrigger className="navbar-profile pressable" aria-label={profileAria(name, badgeCount, t)}>
           <Avatar id={avatar} />
           {badgeCount > 0 && <span className="navbar-profile-badge" aria-hidden />}
         </PopoverTrigger>
       </Tip>
-      <PopoverPopup sideOffset={10} align="end" collisionPadding={12} className="profile-pop" aria-label={view === "list" ? `Profile: ${name}` : VIEW_TITLES[view]}>
+      <PopoverPopup sideOffset={10} align="end" collisionPadding={12} className="profile-pop" aria-label={view === "list" ? t("profile.menuAria", { name }) : viewTitle(view, t)}>
         <FitHeight>
           <div key={view} ref={viewRef} className="profile-pop-view" data-view={view} data-slide={slide} onKeyDown={view === "list" ? arrowKeys : backOnEscape(back)}>
             {view === "list" ? (
@@ -141,20 +152,20 @@ function ProfilePopover({ name, avatar, me, meLocked, badgeCount = 0, status, pr
                   <div><strong>{name}</strong>{status && <span>{status}</span>}</div>
                 </div>
                 {me && (
-                  <div className="profile-pop-profiles" role="group" aria-label="Profiles">
+                  <div className="profile-pop-profiles" role="group" aria-label={t("profile.profiles")}>
                     <span className="profile-pop-profile" aria-current="true">
                       <span className="profile-pop-face"><Avatar id={avatar} />{meLocked && <span className="profile-pop-lock" aria-hidden><Lock size={10} /></span>}</span>
                       <span>{name}</span>
                     </span>
                     {profiles.map((c) => (
-                      <button key={c.id} className="profile-pop-profile pressable" aria-label={`Switch to ${c.label}`} onClick={() => pick(c)}>
+                      <button key={c.id} className="profile-pop-profile pressable" aria-label={t("profile.switchTo", { name: c.label })} onClick={() => pick(c)}>
                         <span className="profile-pop-face">{c.icon}{c.locked && <span className="profile-pop-lock" aria-hidden><Lock size={10} /></span>}</span>
                         <span>{c.label}</span>
                       </button>
                     ))}
                     {manage && (
                       <button className="profile-pop-profile pressable" onClick={() => pick(manage)} aria-label={manage.label}>
-                        <span className="profile-pop-manage" aria-hidden><Edit size={18} /></span><span>Manage</span>
+                        <span className="profile-pop-manage" aria-hidden><Edit size={18} /></span><span>{t("profile.manage")}</span>
                       </button>
                     )}
                   </div>
@@ -164,7 +175,7 @@ function ProfilePopover({ name, avatar, me, meLocked, badgeCount = 0, status, pr
                     {g.map((c) => (
                       <button key={c.id} className="profile-pop-row" data-choice={c.id} onClick={() => pick(c)}>
                         {c.icon}<span>{c.label}</span>
-                        {!!c.count && <span className="profile-pop-count" aria-label={`${c.count} waiting`}>{c.count}</span>}
+                        {!!c.count && <span className="profile-pop-count" aria-label={t("social.waitingCount", { count: c.count })}>{c.count}</span>}
                         {c.view && <ChevronRight size={16} aria-hidden />}
                       </button>
                     ))}
@@ -174,8 +185,8 @@ function ProfilePopover({ name, avatar, me, meLocked, badgeCount = 0, status, pr
             ) : (
               <>
                 <div className="profile-pop-title">
-                  <button className="profile-pop-back pressable" aria-label="Back" onClick={back}><ChevronLeft size={20} strokeWidth={2.25} /></button>
-                  <strong>{VIEW_TITLES[view]}</strong>
+                  <button className="profile-pop-back pressable" aria-label={t("common.back")} onClick={back}><ChevronLeft size={20} strokeWidth={2.25} /></button>
+                  <strong>{viewTitle(view, t)}</strong>
                 </div>
                 {view === "friends" ? <Suspense fallback={null}><FriendsBody inDialog={false} /></Suspense> : me && <JoinView me={me} done={done} />}
               </>
@@ -192,6 +203,7 @@ const PROFILE_PUSH = { type: "spring" as const, stiffness: 560, damping: 44, mas
 const PROFILE_CARD_SPRING = { type: "spring" as const, stiffness: 460, damping: 38, mass: 0.85 };
 
 function ProfileSheet({ name, avatar, me, meLocked, badgeCount = 0, status, profiles, manage, groups, trigger = true }: MenuProps & { trigger?: boolean }) {
+  const t = useT();
   const settingsState = useSettingsOverlay();
   const settingsOpen = settingsState.open && settingsState.embedded;
   const [managing, setManaging] = useState(false);
@@ -233,13 +245,13 @@ function ProfileSheet({ name, avatar, me, meLocked, badgeCount = 0, status, prof
   const lastEditedRef = useRef<string | null>(null);
   if (editing) lastEditedRef.current = editing;
 
-  const headerTitle = isRoot ? "Profiles" : isSettings ? (settingsHead?.label ?? VIEW_TITLES.settings) : isEdit && editHead ? editHead.label : VIEW_TITLES[view];
+  const headerTitle = isRoot ? t("profile.profiles") : isSettings ? (settingsHead?.label ?? viewTitle("settings", t)) : isEdit && editHead ? editHead.label : viewTitle(view, t);
   const onHeaderLeft = isRoot ? shut : isSettings ? (settingsHead?.back ?? leaveSettings) : isEdit && editHead ? editHead.back : toList;
 
   return (
     <>
       {trigger && (
-        <button type="button" className="navbar-profile pressable" aria-label={profileAria(name, badgeCount)} aria-haspopup="dialog" onClick={() => list(true)}>
+        <button type="button" className="navbar-profile pressable" aria-label={profileAria(name, badgeCount, t)} aria-haspopup="dialog" onClick={() => list(true)}>
           <Avatar id={avatar} />
           {badgeCount > 0 && <span className="navbar-profile-badge" aria-hidden />}
         </button>
@@ -249,7 +261,7 @@ function ProfileSheet({ name, avatar, me, meLocked, badgeCount = 0, status, prof
           {open && (
             <motion.div className="sheet fms-root fms-profiles-page" role="dialog" aria-modal="true" aria-label={headerTitle} initial={reduced ? { opacity: 0 } : { y: "-100%" }} animate={reduced ? { opacity: 1 } : { y: "0%" }} exit={reduced ? { opacity: 0 } : { y: "-100%" }} transition={reduced ? { duration: 0.1 } : PROFILE_ENTER}>
               <header className="fms-header">
-                <button type="button" className="fms-head-btn" aria-label={isRoot ? "Close" : "Back"} onClick={onHeaderLeft}>
+                <button type="button" className="fms-head-btn" aria-label={isRoot ? t("common.close") : t("common.back")} onClick={onHeaderLeft}>
                   <FamilyHeaderGlyph kind={isRoot ? "close" : "back"} />
                 </button>
                 <div className="fms-head-title-wrap">
@@ -260,8 +272,8 @@ function ProfileSheet({ name, avatar, me, meLocked, badgeCount = 0, status, prof
                   </AnimatePresence>
                 </div>
                 {isRoot && manage ? (
-                  <button type="button" className="fmp-head-action" aria-label={managing ? "Done" : "Manage Profiles"} aria-pressed={managing} onClick={() => (managing ? setManaging(false) : void guard.manage().then((ok) => ok && setManaging(true)))}>
-                    {managing ? "Done" : "Edit"}
+                  <button type="button" className="fmp-head-action" aria-label={managing ? t("common.done") : t("profile.manageProfiles")} aria-pressed={managing} onClick={() => (managing ? setManaging(false) : void guard.manage().then((ok) => ok && setManaging(true)))}>
+                    {managing ? t("common.done") : t("common.edit")}
                   </button>
                 ) : (
                   <span className="fms-head-spacer" aria-hidden />
@@ -319,6 +331,7 @@ function SmoothProfileCard({ hiddenForMorph, veil, ...props }: SmoothProfileCard
 }
 
 function SmoothProfileCardBody({ profileId, active, locked, managing, name, sub, avatarNode, onClick }: Omit<SmoothProfileCardProps, "hiddenForMorph">) {
+  const t = useT();
   const ref = useRef<HTMLDivElement>(null);
   const corners = useAppleCorners(ref, 18, 60);
   const picture = profileId ? <motion.span className="fmp-card-avatar-art" layoutId={`profile-avatar-${profileId}`} transition={PROFILE_CARD_SPRING}>{avatarNode}</motion.span> : avatarNode;
@@ -333,7 +346,7 @@ function SmoothProfileCardBody({ profileId, active, locked, managing, name, sub,
   );
   return (
     <motion.div ref={ref} layoutId={profileId ? `profile-card-${profileId}` : undefined} transition={PROFILE_CARD_SPRING} className={`fmp-card${active ? " is-active" : ""}${managing ? " is-managing" : ""}`} style={maskStyle(corners.mask)}>
-      {onClick ? <button type="button" className="fmp-card-hit" aria-label={managing ? `Edit ${name}` : name} onClick={onClick}>{content}</button> : <div className="fmp-card-inner">{content}</div>}
+      {onClick ? <button type="button" className="fmp-card-hit" aria-label={managing ? t("profile.editNamed", { name }) : name} onClick={onClick}>{content}</button> : <div className="fmp-card-inner">{content}</div>}
       <SmoothStroke corners={corners} inset={active ? 1.25 : 0.75} stroke={active ? "var(--fmp-active-ring)" : "var(--fmp-card-rim)"} width={active ? 2.5 : 1} />
     </motion.div>
   );
@@ -343,35 +356,36 @@ function FamilyProfilesList({ name, avatar, meLocked, email, profiles, groups, p
   name: string; avatar: string; meLocked?: boolean; email?: string; profiles: Choice[]; groups: Choice[][]; pick: (c: Choice) => void;
   managing: boolean; onEdit: (id: string) => void; meId?: string; editingId?: string | null; veiled?: boolean; morphId?: string | null;
 }) {
+  const t = useT();
   const version = useAppVersion();
   return (
     <div className="fmp-body" data-managing={managing || undefined} data-veiled={veiled || undefined}>
       <section className="fmp-wallets">
-        <div className="fmp-section-head fmp-veil"><h3 className="fmp-section-title">Your Profiles</h3>{email && <span className="fmp-section-sub">{email}</span>}</div>
-        <div className="fmp-grid" role="group" aria-label="Profiles">
-          <SmoothProfileCard profileId={meId} veil={!meId || morphId !== meId} hiddenForMorph={!!meId && editingId === meId} active locked={meLocked} managing={managing} name={name} sub={meId ? "Active" : (email ?? "Not signed in")} avatarNode={<Avatar id={avatar} />} onClick={meId ? () => onEdit(meId) : undefined} />
+        <div className="fmp-section-head fmp-veil"><h3 className="fmp-section-title">{t("profile.yourProfiles")}</h3>{email && <span className="fmp-section-sub">{email}</span>}</div>
+        <div className="fmp-grid" role="group" aria-label={t("profile.profiles")}>
+          <SmoothProfileCard profileId={meId} veil={!meId || morphId !== meId} hiddenForMorph={!!meId && editingId === meId} active locked={meLocked} managing={managing} name={name} sub={meId ? t("profile.active") : (email ?? t("account.notSignedIn"))} avatarNode={<Avatar id={avatar} />} onClick={meId ? () => onEdit(meId) : undefined} />
           {profiles.map((c) => {
             const pid = c.id.replace(/^profile:/, "");
-            return <SmoothProfileCard key={c.id} profileId={pid} veil={morphId !== pid} hiddenForMorph={editingId === pid} locked={c.locked} managing={managing} name={c.label} sub={managing ? "Tap to edit" : "Switch"} avatarNode={c.icon} onClick={() => (managing ? onEdit(pid) : pick(c))} />;
+            return <SmoothProfileCard key={c.id} profileId={pid} veil={morphId !== pid} hiddenForMorph={editingId === pid} locked={c.locked} managing={managing} name={c.label} sub={managing ? t("profile.tapToEdit") : t("profile.switch")} avatarNode={c.icon} onClick={() => (managing ? onEdit(pid) : pick(c))} />;
           })}
         </div>
       </section>
       {groups.map((g, gi) => g.length > 0 && (
         <div key={gi} className="fms-group fmp-veil">
-          {gi === 0 && <h3 className="fms-eyebrow">Account</h3>}
+          {gi === 0 && <h3 className="fms-eyebrow">{t("account.title")}</h3>}
           <div className="fms-list">
             {g.map((c) => (
               <button key={c.id} type="button" className={`fms-row${c.id === "sign-out" ? " fms-row-danger" : ""}`} data-id={c.id} onClick={() => pick(c)}>
                 <span className="fms-row-ico fmp-row-ico">{c.icon}</span>
-                <span className="fms-row-label">{gi === 0 && c.id === "settings" ? "App Settings" : c.label}</span>
-                {!!c.count && <span className="fmp-count-pill" aria-label={`${c.count} waiting`}>{c.count}</span>}
+                <span className="fms-row-label">{gi === 0 && c.id === "settings" ? t("profile.appSettings") : c.label}</span>
+                {!!c.count && <span className="fmp-count-pill" aria-label={t("social.waitingCount", { count: c.count })}>{c.count}</span>}
                 {c.id !== "sign-out" && <ChevronRight size={17} className="fms-row-chev" aria-hidden />}
               </button>
             ))}
           </div>
         </div>
       ))}
-      {version && <p className="fmp-version fmp-veil">Version {version}</p>}
+      {version && <p className="fmp-version fmp-veil">{t("common.version", { version })}</p>}
     </div>
   );
 }

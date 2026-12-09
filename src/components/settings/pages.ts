@@ -9,8 +9,12 @@ const ICONS: Record<PageId, Icon> = {
   notifications: Bell, controls: Controls, controller: Gamepad, marketplace: Store, addons: Puzzle, services: Services, advanced: Cog, about: Info,
 };
 
-export type SettingsPage = { id: PageId; label: string; icon: Icon };
-export const PAGES: SettingsPage[] = PAGE_IDS.map((id) => ({ id, label: PAGE_LABELS[id], icon: ICONS[id] }));
+export type SettingsPage = { id: PageId; readonly label: string; icon: Icon };
+export const PAGES: SettingsPage[] = PAGE_IDS.map((id) => {
+  const entry = { id, icon: ICONS[id] } as SettingsPage;
+  Object.defineProperty(entry, "label", { enumerable: true, get: () => PAGE_LABELS[id] });
+  return entry;
+});
 
 export const SECTION_ICONS: Record<string, Icon> = {
   autoplay: PlayCircle, skipping: SkipForward, resuming: Clock, downloads: DownloadCircle, player: Tv, controls: Adjustments,

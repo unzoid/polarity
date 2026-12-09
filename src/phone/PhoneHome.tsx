@@ -3,6 +3,8 @@ import logo from "../assets/polarity-white.png";
 import { ContinueRow } from "../components/ContinueRow";
 import { useIntent } from "../components/PosterCard";
 import { HeroBrand, HeroPlayMyList, HeroSlideArt, HomeChips, SurfaceHomeRows, useHomeController, type HomeView } from "../components/shared/browseHome";
+import { genreLabel } from "../lib/catalog";
+import { useT } from "../lib/i18n";
 import { useNavigation } from "../lib/router";
 import type { MetaPreview } from "../lib/types";
 import { heroBackdropUrl, prefersReducedMotion, sizedArt } from "../lib/ui";
@@ -25,6 +27,7 @@ const ADVANCE_MS = 8000;
  * never Home's rows or Continue Watching.
  */
 export const PhoneHome = memo(function PhoneHome({ view, onView, active = true }: { view: HomeView; onView: (v: HomeView) => void; active?: boolean }) {
+  const t = useT();
   const scroller = useRef<HTMLDivElement>(null);
   const tintSource = useMemo(() => createTintSource(), []);
   const { items, typed, featured, rows, settings, addonRows, heroKey } = useHomeController(view, { requireBackdrop: false, alternatingShapes: false });
@@ -35,7 +38,7 @@ export const PhoneHome = memo(function PhoneHome({ view, onView, active = true }
 
   const onCategories = useCallback((scope: "all" | "movie" | "series") => categories.set(scope), []);
   const continueRow = useMemo(() => <ContinueRow />, []);
-  const sub = view.kind !== "all" ? (view.kind === "type" ? (view.type === "movie" ? "Movies" : "Shows") : view.genre) : null;
+  const sub = view.kind !== "all" ? (view.kind === "type" ? (view.type === "movie" ? t("nav.movies") : t("browse.shows")) : genreLabel(view.genre, t)) : null;
 
   return (
     <div className="ph-tab-page ph-home">
@@ -90,6 +93,7 @@ export const Carousel = memo(function Carousel({
   /** A line over the title ("#1 in Popular"), for the title at `index`. */
   kicker?: (index: number) => string | undefined;
 }) {
+  const t = useT();
   const card = useRef<HTMLDivElement>(null);
   const suppressClickUntil = useRef(0);
   const [{ index, prev, dir }, setState] = useState({ index: 0, prev: -1, dir: 1 });
@@ -119,9 +123,9 @@ export const Carousel = memo(function Carousel({
   const touching = useRef(false);
   useEffect(() => {
     if (!active || items.length < 2 || prefersReducedMotion()) return;
-    let t = 0;
+    let timer = 0;
     const schedule = () => {
-      t = window.setTimeout(() => {
+      timer = window.setTimeout(() => {
         const page = card.current?.closest<HTMLElement>(".ph-tab");
         const onScreen = !page || page.dataset.active === "true";
         const free = !touching.current && !document.hidden && onScreen && !document.querySelector(BLOCKER);
@@ -130,7 +134,7 @@ export const Carousel = memo(function Carousel({
       }, ADVANCE_MS);
     };
     schedule();
-    return () => window.clearTimeout(t);
+    return () => window.clearTimeout(timer);
   }, [active, items.length, safeIndex, go]);
 
   // Pointer Events horizontal swipe (`.ph-hero` has `touch-action: pan-y`, so native vertical scroll never blocks).
@@ -325,11 +329,11 @@ export const Carousel = memo(function Carousel({
           {kText && <span className="ph-hero-kicker">{kText}</span>}
           <HeroBrand logo={item.logo} name={item.name} logoClass="ph-hero-logo" nameClass="ph-hero-name" />
           <p className="ph-hero-tags">
-            <b>{item.type === "series" ? "Show" : "Movie"}</b>
-            {(item.genres ?? []).slice(0, 3).map((t) => (
-              <span key={t}>
+            <b>{item.type === "series" ? t("browse.show") : t("media.movie")}</b>
+            {(item.genres ?? []).slice(0, 3).map((g) => (
+              <span key={g}>
                 <i aria-hidden>✦</i>
-                {t}
+                {genreLabel(g, t)}
               </span>
             ))}
           </p>

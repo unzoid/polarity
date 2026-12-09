@@ -3,12 +3,9 @@ import { memo, useCallback, useEffect, useMemo, useRef } from "react";
 import {
   type AnimeCard as Media,
   aniZipQuery,
-  cardFacts,
-  countdown,
   entryAction,
   type EntryAction,
   prefetchAnime,
-  FORMAT_LABEL,
   reprioritiseAniList,
   rowPriority,
   isMature,
@@ -20,29 +17,17 @@ import {
   useAnimeTitle,
   useLinkedImdb,
 } from "../../lib/anime";
+import { useT } from "../../lib/i18n";
 import { usePref } from "../../lib/settings";
 import { useMatureContent } from "../../lib/catalog";
 import { useNavigation } from "../../lib/router";
 import { claimCardMenuToken, isCardMenuTokenCurrent, menuPoint, openCardMenu } from "../CardMenu";
 import { api } from "../../lib/api";
 import { useCardIntent, useViewportPlace } from "../../lib/ui";
+import { animeCardFacts, animeFormatLabel, AnimeMatureCover, formatAnimeCountdown } from "../shared/browseAnime";
 import { ArtTitle, Card } from "../title/Card";
-import { Star, Warning } from "../icons";
+import { Star } from "../icons";
 import { openTrailer } from "../Trailer";
-
-/**
- * Settings → Browsing → Mature content, "blur": the art behind dark frosted
- * glass with a warning and "18+". A warning, not a no-entry sign: the card
- * still opens.
- */
-function MatureCover() {
-  return (
-    <span className="card-mature" title="Mature content" aria-label="Mature content">
-      <Warning size={24} />
-      <span className="card-mature-label">18+</span>
-    </span>
-  );
-}
 
 /** How long the pointer or focus rests on a card before its page is fetched. */
 const INTENT_DELAY = 150;
@@ -109,6 +94,7 @@ export const AnimeCard = memo(function AnimeCard({
   label?: string;
   action?: EntryAction;
 }) {
+  const t = useT();
   const title = useAnimeTitle()(item.title);
   const open = useOpenAnime(item);
   const showCountdown = usePref("animeCardCountdown");
@@ -138,9 +124,9 @@ export const AnimeCard = memo(function AnimeCard({
   if (matureContent === "hide" && isMature(item)) return null;
   const click =
     action.kind === "site"
-      ? { onClick: () => void api.openExternal(action.url), hint: `Open on ${action.site}` }
+      ? { onClick: () => void api.openExternal(action.url), hint: t("anime.card.openOnSite", { site: action.site }) }
       : action.kind === "youtube"
-        ? { onClick: () => openTrailer({ name: title, ytId: action.ytId, ytFirst: true, ytFrom: "AniList" }), hint: "Play on YouTube" }
+        ? { onClick: () => openTrailer({ name: title, ytId: action.ytId, ytFirst: true, ytFrom: "AniList" }), hint: t("anime.card.playOnYoutube") }
         : open;
 
   return (
@@ -155,16 +141,16 @@ export const AnimeCard = memo(function AnimeCard({
       detail={
         label ??
         (next
-          ? [item.format && FORMAT_LABEL[item.format], `Ep ${next.episode} in ${countdown(untilAiring(next.airingAt))}`].filter(Boolean).join(" · ")
-          : cardFacts(item))
+          ? [animeFormatLabel(t, item.format), t("anime.sched.episodeInCountdown", { episode: next.episode, time: formatAnimeCountdown(untilAiring(next.airingAt), t) })].filter(Boolean).join(" · ")
+          : animeCardFacts(item, t))
       }
       {...click}
       style={cardStyle}
     >
-      {matureContent === "blur" && isMature(item) && <MatureCover />}
+      {matureContent === "blur" && isMature(item) && <AnimeMatureCover size={24} />}
       {action.kind !== "page" && <span className="card-kind-badge">{action.badge}</span>}
       {score && (
-        <span className="card-score card-score-art anime-card-score tabular" title="AniList score">
+        <span className="card-score card-score-art anime-card-score tabular" title={t("anime.anilistScoreTitle")}>
           <Star size={11} />
           {score}
         </span>
@@ -178,6 +164,7 @@ export const AnimeCard = memo(function AnimeCard({
  * (#336), the franchise's with seasons grouped, else the entry's own page's, with the name where there's no logo.
  */
 export const AnimeLandscapeCard = memo(function AnimeLandscapeCard({ item, label }: { item: Media; label?: string }) {
+  const t = useT();
   const title = useAnimeTitle()(item.title);
   const open = useOpenAnime(item);
   const separate = usePref("animeSeparateEntries");
@@ -214,12 +201,12 @@ export const AnimeLandscapeCard = memo(function AnimeLandscapeCard({ item, label
       art={art}
       artFallbacks={artFallbacks}
       title={title}
-      detail={label ?? cardFacts(item)}
+      detail={label ?? animeCardFacts(item, t)}
       {...open}
       style={cardStyle}
     >
       {page !== undefined && <ArtTitle name={title} logo={page?.logo} logos={page?.logos} decorative />}
-      {matureContent === "blur" && isMature(item) && <MatureCover />}
+      {matureContent === "blur" && isMature(item) && <AnimeMatureCover size={24} />}
     </Card>
   );
 });

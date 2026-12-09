@@ -2,12 +2,14 @@ import { useQuery } from "@tanstack/react-query";
 import { Card, PickRow, Sections, ToggleRow, type SectionProps } from "../../components/settings/rows";
 import { SettingRow } from "../../components/settings/SettingRow";
 import { api } from "../../lib/api";
+import { useT } from "../../lib/i18n";
 import { keys, useSettings, useUpdateSettings } from "../../lib/net";
 import { buildChannel, isDesktop } from "../../lib/platform";
 import { usePrefs } from "../../lib/settings";
 import { useFormFactor } from "../../lib/ui";
 
 export function PlaybackPage({ section, openSection }: SectionProps) {
+  const t = useT();
   const { data } = useSettings();
   const update = useUpdateSettings();
   const { data: discord } = useQuery({ queryKey: keys.discord, queryFn: api.discordAvailable, staleTime: Infinity });
@@ -32,7 +34,7 @@ export function PlaybackPage({ section, openSection }: SectionProps) {
         return (
           <Card>
             <SettingRow id="autoSkip" />
-            <ToggleRow setting="autoSkipRecaps" title="Skip recaps" checked={recapsOn} onChange={(v) => update.mutate({ autoSkipRecaps: v })} />
+            <ToggleRow data-setting="autoSkipRecaps" title={t("settings.playback.autoSkipRecaps")} checked={recapsOn} onChange={(v) => update.mutate({ autoSkipRecaps: v })} />
             {(data.autoSkip || recapsOn) && <SettingRow id="autoSkipDelay" />}
             <SettingRow id="preferFileChapters" />
           </Card>
@@ -64,7 +66,7 @@ export function PlaybackPage({ section, openSection }: SectionProps) {
               </PickRow>
             )}
             {discord && discordPresence !== "off" && <SettingRow id="discordJoin" />}
-            <ToggleRow setting="rememberSpeed" title="Remember playback speed" checked={!!data.rememberSpeed} onChange={(v) => update.mutate({ rememberSpeed: v, playbackSpeed: 1 })} />
+            <ToggleRow data-setting="rememberSpeed" title={t("settings.playback.rememberSpeed")} checked={!!data.rememberSpeed} onChange={(v) => update.mutate({ rememberSpeed: v, playbackSpeed: 1 })} />
           </Card>
         );
       case "controls":

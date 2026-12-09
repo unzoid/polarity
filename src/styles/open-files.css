@@ -24,7 +24,7 @@
 .open-files[data-starting-style], .open-files[data-ending-style] { opacity: 0; transform: scale(0.96); }
 .open-files-scrim[data-ending-style], .open-files[data-ending-style] { transition-duration: 150ms; }
 .open-files-close {
-  position: absolute; top: 0.875rem; right: 0.875rem; z-index: 2;
+  position: absolute; top: 0.875rem; inset-inline-end: 0.875rem; z-index: 2;
   display: grid; place-items: center;
   width: 32px; height: 32px;
   border-radius: var(--r-pill);
@@ -98,13 +98,13 @@
 }
 .open-files-kind {
   align-self: end; justify-self: start;
-  margin: 0 0 0.45rem 0.4rem;
+  margin-block: 0 0.45rem; margin-inline: 0.4rem 0;
   font-size: 0.5625rem; font-weight: 700; letter-spacing: 0.02em;
   color: color-mix(in srgb, var(--accent) 80%, rgb(var(--ink-text)));
 }
 .open-files-card[data-side="right"] .open-files-kind {
   justify-self: end;
-  margin: 0 0.4rem 0.45rem 0;
+  margin-block: 0 0.45rem; margin-inline: 0 0.4rem;
   color: color-mix(in srgb, var(--accent) 55%, rgb(var(--ink-text)));
 }
 .open-files-lines { display: grid; justify-items: center; }
@@ -148,3 +148,4 @@
   .open-files, .open-files[data-dragging] .open-files-card, .open-files-card, .open-files-title { transition-property: opacity; }
   .open-files[data-starting-style], .open-files[data-ending-style] { transform: none; }
 }
+:root[dir="rtl"] :is(.open-files-kind, .open-files-title) { letter-spacing: 0; }

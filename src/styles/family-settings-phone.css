@@ -29,8 +29,8 @@
   & .t3s .settings-card {
     border: 0; border-radius: 14px;
     background: var(--t3-card);
-    & > :first-child { border-top-left-radius: 14px; border-top-right-radius: 14px; }
-    & > :last-child { border-bottom-left-radius: 14px; border-bottom-right-radius: 14px; }
+    & > :first-child { border-start-start-radius: 14px; border-start-end-radius: 14px; }
+    & > :last-child { border-end-start-radius: 14px; border-end-end-radius: 14px; }
   }
   & .t3s .settings-row { padding: 0.875rem 1rem; }
   & .t3s .settings-row-caption { font-size: 13px; line-height: 1.45; text-wrap: pretty; }
@@ -48,7 +48,7 @@
   }
   & .t3s .settings-row-title { font-size: 16px; line-height: 22px; }
   & .t3s .settings-row .select-trigger {
-    margin-top: 0.25rem; padding: 0 0.75rem 0 0.875rem;
+    margin-top: 0.25rem; padding-block: 0; padding-inline: 0.875rem 0.75rem;
     border-radius: 10px;
     font-size: 16px;
   }
@@ -214,11 +214,11 @@
 .ft-account-hero {
   position: relative;
   width: 100%; min-height: 80px;
-  padding: 0 18px 0 16px;
+  padding-block: 0; padding-inline: 16px 18px;
   border: 0; border-radius: var(--fms-r-card);
   background: var(--fms-card); color: var(--fms-fg);
   display: flex; align-items: center; gap: 16px;
-  text-align: left;
+  text-align: start;
   cursor: pointer;
   transition: background-color 120ms var(--ease-out);
   &:active { background: var(--fms-press); }
@@ -246,7 +246,7 @@
 .fms-group { margin-top: 43px; }
 .fms-scroll > .fms-group:first-child { margin-top: 31px; }
 .fms-eyebrow {
-  margin: 0; padding: 0 0 17px calc(var(--fms-gutter) + 13px);
+  margin: 0; padding-block: 0 17px; padding-inline: calc(var(--fms-gutter) + 13px) 0;
   font-size: 17px; line-height: 20px; font-weight: 500; letter-spacing: -0.01em;
   color: var(--fms-eyebrow);
 }
@@ -262,11 +262,11 @@
 .fms-row {
   position: relative;
   width: 100%; min-height: var(--fms-row-h);
-  padding: 0 18px 2px 22px;
+  padding-block: 0 2px; padding-inline: 22px 18px;
   border: 0; border-radius: 0;
   background: transparent; color: var(--fms-fg);
   display: flex; align-items: center; gap: 20px;
-  text-align: left;
+  text-align: start;
   cursor: pointer;
   transition: background-color 120ms var(--ease-out);
 }
@@ -285,7 +285,7 @@
   font-size: 20px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.2;
 }
 .fms-row-val {
-  margin-right: -10px;
+  margin-inline-end: -10px;
   font-size: 20px; font-weight: 600;
   color: var(--fms-fg);
   letter-spacing: -0.02em; line-height: 1.2;
@@ -299,11 +299,11 @@
 .fms-result {
   position: relative;
   width: 100%; min-height: var(--fms-row-h);
-  padding: 12px 18px 12px 22px;
+  padding-block: 12px; padding-inline: 22px 18px;
   border: 0;
   background: transparent; color: var(--fms-fg);
   display: flex; align-items: center; gap: 18px;
-  text-align: left;
+  text-align: start;
   cursor: pointer;
   transition: background-color 120ms var(--ease-out);
 }
@@ -317,7 +317,7 @@
   }
   & .fms-root.fms-root .settings-group { gap: 0; }
   & .fms-root.fms-root .settings-group-title {
-    margin: 0; padding: 0 0 17px calc(var(--fms-gutter) + 13px);
+    margin: 0; padding-block: 0 17px; padding-inline: calc(var(--fms-gutter) + 13px) 0;
     font-size: 17px; line-height: 20px; font-weight: 500; letter-spacing: -0.01em; text-transform: none;
     color: var(--fms-eyebrow);
   }
@@ -346,8 +346,8 @@
     border-radius: 0; box-shadow: none;
     gap: 18px;
     transition: background-color 120ms var(--ease-out);
-    &:has(> .settings-row-icon) { padding-left: 22px; }
-    &:has(> .settings-chevron) { padding-right: 18px; }
+    &:has(> .settings-row-icon) { padding-inline-start: 22px; }
+    &:has(> .settings-chevron) { padding-inline-end: 18px; }
     &:disabled { opacity: 0.45; cursor: default; }
   }
   & .fms-root.fms-root .settings-card > * + *::before {
@@ -447,7 +447,7 @@
 :root[data-form="phone"] {
   & .fms-root.fms-root .switch:checked { background: var(--accent); }
   & .fms-root.fms-root .switch::after {
-    top: 2px; left: 2px;
+    top: 2px; inset-inline-start: 2px;
     width: 27px; height: 27px;
     border-radius: 999px;
     background: #ffffff;
@@ -568,7 +568,7 @@
   background: transparent; color: var(--ft-fg);
   font: 500 16px/1.25 inherit; letter-spacing: -0.015em;
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
-  text-align: left;
+  text-align: start;
   cursor: pointer; touch-action: manipulation;
   transition: background-color 120ms var(--ease-out), transform 130ms var(--ease-out);
   &:active { background: var(--ft-row); transform: scale(0.985); }
@@ -711,7 +711,7 @@
 .ft-tray {
   & .switch:checked { background: var(--accent); }
   & .switch::after {
-    top: 2px; left: 2px;
+    top: 2px; inset-inline-start: 2px;
     width: 27px; height: 27px;
     border-radius: 999px;
     background: #ffffff;
@@ -738,7 +738,7 @@
   & .fms-root.fms-root .fms-market-author { font-size: 13px; color: var(--fms-sub); }
   & .fms-root.fms-root .fms-market-desc {
     display: flex; flex-direction: column; gap: 4px;
-    padding-left: 35px;
+    padding-inline-start: 35px;
   }
   & .fms-root.fms-root .market-about { font-size: 13.5px; line-height: 1.42; color: var(--fms-sub); }
   & .fms-root.fms-root .market-actions {
@@ -932,7 +932,7 @@
   border: 0; border-radius: 14px;
   background: var(--fpe-row-bg); color: var(--fms-fg);
   display: flex; align-items: center; gap: 15px;
-  text-align: left;
+  text-align: start;
   cursor: pointer;
   transition: background-color 120ms var(--ease-out), transform 130ms var(--ease-out);
 }
@@ -969,7 +969,7 @@
   border: 0;
   background: transparent; color: inherit;
   display: flex; flex-direction: column; justify-content: space-between;
-  text-align: left;
+  text-align: start;
   cursor: pointer;
 }
 .fmp-card-inner { cursor: default; }
@@ -985,7 +985,7 @@
   }
 }
 .fmp-card-lock {
-  position: absolute; right: -2px; bottom: -2px;
+  position: absolute; inset-inline-end: -2px; bottom: -2px;
   width: 18px; height: 18px;
   border-radius: 999px;
   background: var(--fms-bg); color: var(--fms-fg);
@@ -1202,3 +1202,36 @@
   :root:not([data-reduce-motion="off"])[data-form="phone"] .ph-main[data-settings-open] { transform: none; }
   :root:not([data-reduce-motion="off"]) .ft-pill.is-holding .ft-hold-fill { transition-duration: 250ms; }
 }
+:root[dir="rtl"][data-form="phone"] .fms-root.fms-root .switch::after { transform-origin: right center; }
+:root[dir="rtl"][data-form="phone"] .fms-root.fms-root .switch:checked::after { transform-origin: left center; transform: translateX(-20px); }
+:root[dir="rtl"][data-form="phone"] .fms-root.fms-root .switch:active:checked::after { transform: translateX(-20px) scaleX(1.18); }
+:root[dir="rtl"] .ft-tray .switch:checked::after { transform: translateX(-20px); }
+:root[dir="rtl"] .ft-hold-fill { clip-path: inset(0 0 0 100%); }
+:root[dir="rtl"] .ft-pill.is-holding .ft-hold-fill { clip-path: inset(0 0 0 0%); }
+:root[dir="rtl"] .fms-row-chev,
+:root[dir="rtl"] .fpe-row-chev,
+:root[dir="rtl"] .fms-header > .fms-head-btn:first-child svg,
+:root[dir="rtl"] .ft-head-left .ft-circle-btn svg { scale: -1 1; }
+:root[dir="rtl"][data-form="phone"] .t3s .settings-group-title,
+:root[dir="rtl"] .fms-head-title,
+:root[dir="rtl"] .fms-search-cancel,
+:root[dir="rtl"] .ft-account-hero-title,
+:root[dir="rtl"] .fms-result-title,
+:root[dir="rtl"] .fms-eyebrow,
+:root[dir="rtl"] .fms-row-label,
+:root[dir="rtl"] .fms-row-val,
+:root[dir="rtl"][data-form="phone"] .fms-root.fms-root .settings-group-title,
+:root[dir="rtl"][data-form="phone"] .fms-root.fms-root .settings-row-title,
+:root[dir="rtl"][data-form="phone"] .fms-root.fms-root .ft-choice-value,
+:root[dir="rtl"] .ft-title-hero,
+:root[dir="rtl"] .ft-title,
+:root[dir="rtl"] .ft-picker-opt,
+:root[dir="rtl"][data-form="phone"] .fms-root.fms-root .market-actions .btn,
+:root[dir="rtl"][data-form="phone"] .fms-root.fms-root .settings-row .btn,
+:root[dir="rtl"] .fmp-head-action,
+:root[dir="rtl"] .fmp-section-title,
+:root[dir="rtl"] .fpe-hero-name,
+:root[dir="rtl"] .fpe-name-field input,
+:root[dir="rtl"] .fpe-row-title,
+:root[dir="rtl"] .fmp-card-name,
+:root[dir="rtl"] .ft-pill { letter-spacing: 0; }

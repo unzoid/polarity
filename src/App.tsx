@@ -8,6 +8,7 @@ import { useAccount } from "./lib/account";
 import { askPin, setPinAsker, type PinAnswer, type PinRequest } from "./lib/account/unlock";
 import { clearEpisodeBatchUndo } from "./lib/anime/bingePlan";
 import { api } from "./lib/api";
+import { setDisplayLanguage, useLocale } from "./lib/i18n";
 import { clearDismissedContinue } from "./lib/library/continuePrefs";
 import { keys, queryClient, useSettings } from "./lib/net";
 import { useNotifications } from "./lib/notifications";
@@ -181,9 +182,29 @@ export function App() {
   const tv = useTvMode();
   const desk = useDeskUi();
   const { data: settings } = useSettings();
+  const { locale, dir } = useLocale();
   const systemLight = useSystemPrefersLight();
   const scheme = tv ? "dark" : resolveScheme(settings?.colorScheme, systemLight);
   const nativeFrame = isDesktop && os === "windows" && desk;
+
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    root.lang = locale;
+    root.dir = dir;
+  }, [locale, dir]);
+
+  const displayLanguage = settings?.displayLanguage;
+  useEffect(() => {
+    if (displayLanguage === undefined) return;
+    void setDisplayLanguage(displayLanguage);
+  }, [displayLanguage]);
+
+  useEffect(() => {
+    if (displayLanguage && displayLanguage.length > 0) return;
+    const onLanguageChange = () => void setDisplayLanguage("");
+    window.addEventListener("languagechange", onLanguageChange);
+    return () => window.removeEventListener("languagechange", onLanguageChange);
+  }, [displayLanguage]);
 
   useLayoutEffect(() => {
     if (!nativeFrame) return;

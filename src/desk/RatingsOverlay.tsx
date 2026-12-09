@@ -1,6 +1,7 @@
 import { Dialog, DialogBackdrop, DialogClose, DialogContent, DialogTitle } from "@ui-sdk/react/dialog";
 import { memo, useCallback, useState } from "react";
 import { EpisodeRatingsViews } from "../components/title/EpisodeRatingsViews";
+import { useT } from "../lib/i18n";
 import type { RatingGrid } from "../lib/library";
 import type { Video } from "../lib/types";
 import { IconClose } from "../phone/icons";
@@ -23,6 +24,7 @@ export const DeskRatingsOverlay = memo(function DeskRatingsOverlay({
   onClose: () => void;
   onOpen: (v: Video) => void;
 }) {
+  const t = useT();
   const [everOpen, setEverOpen] = useState(open);
   if (open && !everOpen) setEverOpen(true);
 
@@ -41,13 +43,13 @@ export const DeskRatingsOverlay = memo(function DeskRatingsOverlay({
       <DialogBackdrop className="dk-ratings-backdrop" />
       <DialogContent className="dk-ratings-overlay scheme-dark" initialFocus="content">
         <div className="dk-ratings-head">
-          <DialogTitle className="dk-ratings-title">Episode Ratings</DialogTitle>
+          <DialogTitle className="dk-ratings-title">{t("detail.ratings.title")}</DialogTitle>
           <p className="dk-ratings-sub">{title}</p>
         </div>
         <div className="dk-ratings-body">
           <EpisodeRatingsViews grid={grid} onOpen={handleSelect} />
         </div>
-        <DialogClose className="dk-list-close dk-ratings-close" aria-label="Close"><IconClose size={28} stroke={2} /></DialogClose>
+        <DialogClose className="dk-list-close dk-ratings-close" aria-label={t("common.close")}><IconClose size={28} stroke={2} /></DialogClose>
       </DialogContent>
     </Dialog>
   );

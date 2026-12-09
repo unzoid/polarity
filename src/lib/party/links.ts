@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 import { canEmbedOtherSites, os, type Os } from "../platform/device";
 import type { PartyMedia } from "./messages";
 
@@ -13,12 +14,12 @@ export type LinkCheck = { ok: true; url: string } | { ok: false; reason: string 
 
 export function checkLink(input: string): LinkCheck {
   const text = input.trim();
-  if (!text) return { ok: false, reason: "Paste a link to a video." };
-  if (text.length > LINK_MAX) return { ok: false, reason: "That link is too long." };
+  if (!text) return { ok: false, reason: t("social.party.linkEmpty") };
+  if (text.length > LINK_MAX) return { ok: false, reason: t("social.party.linkTooLong") };
   const url = parseUrl(text);
-  if (!url) return { ok: false, reason: "That isn't a link. Links start with https://" };
-  if (url.protocol !== "https:" && url.protocol !== "http:") return { ok: false, reason: "Only web links (https://) can be watched together." };
-  if (url.username || url.password) return { ok: false, reason: "This link has a sign-in in it. It would be shown to everyone, so it isn't shared." };
+  if (!url) return { ok: false, reason: t("social.party.linkNotUrl") };
+  if (url.protocol !== "https:" && url.protocol !== "http:") return { ok: false, reason: t("social.party.linkWebOnly") };
+  if (url.username || url.password) return { ok: false, reason: t("social.party.linkHasCredentials") };
   const yt = youtubeId(url.href);
   return { ok: true, url: yt ? youtubeLink(yt) : url.href };
 }
@@ -36,7 +37,7 @@ export function shortHash(text: string): string {
 export const linkId = (url: string): string => `${LINK_PREFIX}${shortHash(url)}`;
 
 export function linkLabel(url: string): string {
-  if (youtubeId(url)) return "YouTube video";
+  if (youtubeId(url)) return t("social.party.youtubeVideo");
   const u = parseUrl(url);
   if (!u) return url;
   try {
@@ -68,4 +69,4 @@ export function youtubeId(url: string): string | undefined {
 
 export const youtubeLink = (id: string) => `https://www.youtube.com/watch?v=${id}`;
 export const youtubeLinkProblem = (url: string, o: Os = os): string | undefined =>
-  !youtubeId(url) || canEmbedOtherSites(o) ? undefined : "On Android, YouTube videos open in YouTube, so they can't be watched together here.";
+  !youtubeId(url) || canEmbedOtherSites(o) ? undefined : t("social.party.youtubeAndroidUnsupported");

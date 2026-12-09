@@ -1,5 +1,6 @@
 import { memo, useCallback, useMemo, useRef } from "react";
 import { episodeCode, joinFacts } from "../lib/format";
+import { useT } from "../lib/i18n";
 import { removeContinueEntries, useUpNextContinueWatching, type ContinueEntry } from "../lib/library";
 import type { Progress } from "../lib/types";
 import { ContinueEditRow } from "./ContinueEditRow";
@@ -27,6 +28,7 @@ export const ContinueRow = memo(function ContinueRow() {
 });
 
 const ContinueCard = memo(function ContinueCard({ entry: cw }: { entry: ContinueEntry }) {
+  const t = useT();
   const { p, upNext, item, entry, meta, logo, artChain, artFallbacks, intent, open, resume, fraction, remaining, playLabel, menu } = useContinueCardModel(cw, "raw");
   const fallback = useMemo(() => <span className="card-fallback t-headline">{item.name}</span>, [item.name]);
   const actions = useMemo(
@@ -46,10 +48,10 @@ const ContinueCard = memo(function ContinueCard({ entry: cw }: { entry: Continue
     [playLabel, resume],
   );
   const captionTitle = entry
-    ? `Episode ${entry.number} · ${p.episodeTitle ?? item.name}`
+    ? `${t("media.episodeNumber", { episode: entry.number })} · ${p.episodeTitle ?? item.name}`
     : p.season != null
       ? `${episodeCode(p.season, p.episode)} · ${p.episodeTitle ?? p.name}`
-      : joinFacts(["Movie", meta.data?.releaseInfo]);
+      : joinFacts([t("media.movie"), meta.data?.releaseInfo]);
   return (
     <Card
       shape="landscape"
@@ -66,7 +68,7 @@ const ContinueCard = memo(function ContinueCard({ entry: cw }: { entry: Continue
     >
       <ArtTitle name={item.name} logo={entry ? undefined : logo} pending={!entry && meta.isLoading} />
       <div className="card-resume">
-        {upNext ? <span className="card-resume-upnext">Up Next</span> : <><ProgressBar fraction={fraction} />{remaining && <span className="card-resume-left tabular">{remaining}</span>}</>}
+        {upNext ? <span className="card-resume-upnext">{t("browse.continue.upNext")}</span> : <><ProgressBar fraction={fraction} />{remaining && <span className="card-resume-left tabular">{remaining}</span>}</>}
       </div>
     </Card>
   );

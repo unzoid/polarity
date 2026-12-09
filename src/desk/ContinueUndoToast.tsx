@@ -3,6 +3,7 @@ import { QueryClientContext } from "@tanstack/react-query";
 import { memo, useContext, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { NoticeToast } from "../components/shared/notice";
+import { useT } from "../lib/i18n";
 import {
   clearDismissedContinue,
   touchDismissedContinue,
@@ -34,6 +35,7 @@ function usePrimaryToastHost(primary: boolean): boolean {
 
 /** Crisp bottom Undo toast shown when a user removes a title from Continue Watching. */
 export const ContinueUndoToast = memo(function ContinueUndoToast({ primary = false }: { primary?: boolean } = {}) {
+  const t = useT();
   const isPrimary = usePrimaryToastHost(primary);
   const dismissed = useDismissedContinue();
   const qc = useContext(QueryClientContext) ?? undefined;
@@ -52,7 +54,7 @@ export const ContinueUndoToast = memo(function ContinueUndoToast({ primary = fal
         icon={<ArrowUturnLeftIcon className="toast-icon" width={20} height={20} strokeWidth={1.7} aria-hidden />}
         itemKey={(s) => s.key}
         action={() => ({
-          label: "Undo",
+          label: t("browse.continue.undo"),
           variant: "glass",
           className: "toast-action",
           onClick: () => {
@@ -62,7 +64,7 @@ export const ContinueUndoToast = memo(function ContinueUndoToast({ primary = fal
       >
         {(shown) => (
           <strong className="dk-cw-toast-msg">
-            Removed &quot;{shown.entry.name}&quot; from Continue Watching
+            {t("browse.continue.removedToast", { title: shown.entry.name })}
           </strong>
         )}
       </NoticeToast>

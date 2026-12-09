@@ -9,6 +9,7 @@ import {
   clearSearchPivot,
   formatHitReasons,
   formatHitSubtitle,
+  genreLabel,
   launchSimilarSearch,
   setSearchPhase,
   setSearchText,
@@ -22,6 +23,7 @@ import {
   VIBE_PROMPTS,
   type UnifiedSearchEntry,
 } from "../lib/catalog";
+import { useT } from "../lib/i18n";
 import { useSettings } from "../lib/net";
 import { useNavigation } from "../lib/router";
 import { usePrefs } from "../lib/settings";
@@ -44,6 +46,7 @@ type ResultScope = "all" | "series" | "movie" | "anime" | "people";
  *   "More Like <Title>" shelf on exact/fuzzy matches — with zero Phase B rank clobbering).
  */
 export const DeskSearch = memo(function DeskSearch({ active, chrome }: { active: boolean; chrome: Chrome }) {
+  const t = useT();
   const text = useSearchText();
   const pivot = useSearchPivot();
   const activity = useSearchActivity();
@@ -79,8 +82,8 @@ export const DeskSearch = memo(function DeskSearch({ active, chrome }: { active:
   }, [search.hasQuery]);
 
   const placeholder = pivot?.anchorTitle
-    ? `Refine like ${pivot.anchorTitle}… (e.g. funnier, 90s, darker)`
-    : "Titles, vibes, or describe a plot…";
+    ? t("browse.search.placeholderRefineDesk", { title: pivot.anchorTitle })
+    : t("browse.search.placeholderVibe");
 
   return (
     <div className="dk-page dk-search">
@@ -94,7 +97,7 @@ export const DeskSearch = memo(function DeskSearch({ active, chrome }: { active:
             <input
               ref={input}
               type="search"
-              aria-label="Search"
+              aria-label={t("common.search")}
               enterKeyHint="search"
               autoComplete="off"
               spellCheck={false}
@@ -114,7 +117,7 @@ export const DeskSearch = memo(function DeskSearch({ active, chrome }: { active:
               <button
                 type="button"
                 className="dk-field-clear"
-                aria-label="Clear"
+                aria-label={t("common.clear")}
                 onPointerDown={(e) => e.preventDefault()}
                 onClick={() => {
                   setSearchText("");
@@ -185,25 +188,27 @@ const CLOCK_ICON = (
 );
 
 const Recent = memo(function Recent() {
+  const t = useT();
   const recent = useRecentSearches();
   return (
     <PillSection
       className="dk-recent"
-      title="Recent Searches"
+      title={t("browse.search.recentSearchesHeading")}
       items={recent.slice(0, 8)}
       icon={CLOCK_ICON}
-      action={<button type="button" className="dk-text-btn" onClick={clearRecentSearches}>Clear</button>}
+      action={<button type="button" className="dk-text-btn" onClick={clearRecentSearches}>{t("common.clear")}</button>}
     />
   );
 });
 
 const VibePrompts = memo(function VibePrompts() {
+  const t = useT();
   const { animeEnabled } = usePrefs();
   const prompts = useMemo(
     () => (animeEnabled ? VIBE_PROMPTS : VIBE_PROMPTS.filter((p) => !p.includes("anime"))),
     [animeEnabled],
   );
-  return <PillSection className="dk-vibe-prompts" title="Try Searching by Vibe" items={prompts} />;
+  return <PillSection className="dk-vibe-prompts" title={t("browse.search.tryByVibe")} items={prompts} />;
 });
 
 function GridBlock({
@@ -235,15 +240,17 @@ function GridBlock({
 }
 
 const Popular = memo(function Popular() {
+  const t = useT();
   const items = useBrowseFeatured(useFeatured().data);
   return (
-    <GridBlock title="Popular" as="section">
+    <GridBlock title={t("browse.popular")} as="section">
       {items ? items.slice(0, 21).map((m) => <Poster key={`${m.type}:${m.id}`} item={m} />) : <PosterSkeletons count={14} />}
     </GridBlock>
   );
 });
 
 const Results = memo(function Results({ search }: { search: ReturnType<typeof useUnifiedSearch> }) {
+  const t = useT();
   const [scope, setScope] = useState<ResultScope>("all");
   const resetKey = `${search.query}\0${search.pivot?.anchorId ?? ""}`;
   useEffect(() => {
@@ -282,7 +289,7 @@ const Results = memo(function Results({ search }: { search: ReturnType<typeof us
 
   const typoLine = correctedTitle && (
     <p className="dk-search-correction" role="status" aria-live="polite">
-      <span>Showing results for </span>
+      <span>{t("browse.search.showingResultsFor")} </span>
       <button
         type="button"
         onClick={() => {
@@ -310,24 +317,25 @@ const Results = memo(function Results({ search }: { search: ReturnType<typeof us
   // Interactive Rust-authoritative signals bar + 1-tap contextual refiners.
   const hasPivotChipAlready = signals.some((s) => s.kind === "pivot");
   const showSignalsBar = signals.length > 0 || !!pivot || (isSemanticMode && quickRefiners.length > 0);
+  const pivotLabel = pivot ? t("browse.search.likePivot", { title: pivot.anchorTitle ?? t("browse.titleFallback") }) : "";
   const signalsBar = showSignalsBar && (
-    <div className="dk-search-signals" role="group" aria-label="Detected search intent and filters">
+    <div className="dk-search-signals" role="group" aria-label={t("browse.search.detectedIntentAndFilters")}>
       {pivot && !hasPivotChipAlready && (
-        <Tip content={`Remove “Like: ${pivot.anchorTitle ?? "title"}”`} side="top">
+        <Tip content={t("browse.search.removeSignal", { label: pivotLabel })} side="top">
           <button
             type="button"
             className="dk-search-pill dk-signal-pill"
             data-kind="pivot"
             onClick={() => clearSearchPivot()}
           >
-            <span>Like: {pivot.anchorTitle ?? "Title"}</span>
+            <span>{pivotLabel}</span>
             <span className="dk-signal-x" aria-hidden>×</span>
           </button>
         </Tip>
       )}
       {signals.map((sig) =>
         sig.removable ? (
-          <Tip key={sig.id} content={`Remove “${sig.label}”`} side="top">
+          <Tip key={sig.id} content={t("browse.search.removeSignal", { label: sig.label })} side="top">
             <button
               type="button"
               className="dk-search-pill dk-signal-pill"
@@ -359,8 +367,8 @@ const Results = memo(function Results({ search }: { search: ReturnType<typeof us
   );
 
   const relaxBar = relaxations.length > 0 && unifiedTop.length < 6 && (
-    <div className="dk-search-relax" role="group" aria-label="Broaden search">
-      <span className="dk-search-relax-label">Broaden search:</span>
+    <div className="dk-search-relax" role="group" aria-label={t("browse.search.broaden")}>
+      <span className="dk-search-relax-label">{t("browse.search.broadenLabel")}</span>
       {relaxations.map((rel) => (
         <button
           key={rel.dropSignalId}
@@ -380,9 +388,9 @@ const Results = memo(function Results({ search }: { search: ReturnType<typeof us
         {typoLine}
         {signalsBar}
         <div className="dk-state">
-          <p>Search isn't working right now.</p>
+          <p>{t("browse.search.notWorking")}</p>
           <button type="button" className="dk-btn dk-btn-glass" onClick={refetch}>
-            Try Again
+            {t("browse.search.tryAgain")}
           </button>
         </div>
       </>
@@ -396,7 +404,7 @@ const Results = memo(function Results({ search }: { search: ReturnType<typeof us
       <>
         {typoLine}
         {signalsBar}
-        <GridBlock title="Top Results" busy>
+        <GridBlock title={t("browse.search.topResults")} busy>
           <PosterSkeletons count={14} />
         </GridBlock>
       </>
@@ -409,18 +417,18 @@ const Results = memo(function Results({ search }: { search: ReturnType<typeof us
         {typoLine}
         {signalsBar}
         <div className="dk-state">
-          <h2>No matches for “{query || pivot?.anchorTitle}”</h2>
+          <h2>{t("browse.search.noMatches", { query: query || pivot?.anchorTitle || "" })}</h2>
           <p>
             {relaxations.length
-              ? "Try relaxing one of the constraints below:"
+              ? t("browse.search.noMatchesRelaxDesk")
               : signals.length
-                ? "Click × on a filter pill above to broaden your search."
+                ? t("browse.search.noMatchesClickPill")
                 : hasViewingLimit
-                  ? "Some titles may be hidden by this profile's viewing limit."
-                  : "Try a different title, mood, or plot description."}
+                  ? t("browse.viewingLimitSearchHint")
+                  : t("browse.search.noMatchesTryDifferent")}
           </p>
           {hasViewingLimit && (relaxations.length > 0 || signals.length > 0) && (
-            <p>Some titles may be hidden by this profile's viewing limit.</p>
+            <p>{t("browse.viewingLimitSearchHint")}</p>
           )}
           {relaxations.length > 0 && (
             <div className="dk-search-relax dk-search-relax-center">
@@ -442,13 +450,13 @@ const Results = memo(function Results({ search }: { search: ReturnType<typeof us
   }
 
   const tabs: { id: ResultScope; label: string; count: number }[] = [
-    { id: "all", label: "All", count: totalCount },
-    ...(series.length ? [{ id: "series" as const, label: "Shows", count: series.length }] : []),
-    ...(movies.length ? [{ id: "movie" as const, label: "Movies", count: movies.length }] : []),
-    ...(allowAnime && (animeItems.length || animeLoading) ? [{ id: "anime" as const, label: "Anime", count: animeItems.length }] : []),
-    ...(people.length ? [{ id: "people" as const, label: "People", count: people.length }] : []),
+    { id: "all", label: t("browse.all"), count: totalCount },
+    ...(series.length ? [{ id: "series" as const, label: t("browse.shows"), count: series.length }] : []),
+    ...(movies.length ? [{ id: "movie" as const, label: t("nav.movies"), count: movies.length }] : []),
+    ...(allowAnime && (animeItems.length || animeLoading) ? [{ id: "anime" as const, label: t("nav.anime"), count: animeItems.length }] : []),
+    ...(people.length ? [{ id: "people" as const, label: t("browse.search.people"), count: people.length }] : []),
   ];
-  const activeScope = tabs.some((t) => t.id === scope) ? scope : "all";
+  const activeScope = tabs.some((tab) => tab.id === scope) ? scope : "all";
 
   const exactAnchor =
     intent?.kind === "exactTitle"
@@ -458,18 +466,18 @@ const Results = memo(function Results({ search }: { search: ReturnType<typeof us
         : null;
 
   const scopeTabs = tabs.length > 2 && (
-    <div className="dk-search-scopes" role="tablist" aria-label="Filter results">
-      {tabs.map((t) => (
+    <div className="dk-search-scopes" role="tablist" aria-label={t("browse.search.filterResults")}>
+      {tabs.map((tab) => (
         <button
-          key={t.id}
+          key={tab.id}
           type="button"
           role="tab"
-          aria-selected={activeScope === t.id}
+          aria-selected={activeScope === tab.id}
           className="dk-search-scope"
-          onClick={() => setScope(t.id)}
+          onClick={() => setScope(tab.id)}
         >
-          <span>{t.label}</span>
-          {t.count > 0 && <span className="dk-search-scope-n tabular">{t.count}</span>}
+          <span>{tab.label}</span>
+          {tab.count > 0 && <span className="dk-search-scope-n tabular">{tab.count}</span>}
         </button>
       ))}
     </div>
@@ -489,7 +497,7 @@ const Results = memo(function Results({ search }: { search: ReturnType<typeof us
             {primaryShowsPeopleFirst && <PeopleStrip people={people} action={scopeTabs} />}
             {unifiedTop.length > 0 && (
               <GridBlock
-                title={pivot?.anchorTitle ? `Similar to ${pivot.anchorTitle}` : "Top Results"}
+                title={pivot?.anchorTitle ? t("browse.search.similarTo", { title: pivot.anchorTitle }) : t("browse.search.topResults")}
                 action={!primaryShowsPeopleFirst ? scopeTabs : undefined}
                 busy={liveFetching}
                 semantic={isSemanticMode}
@@ -511,7 +519,7 @@ const Results = memo(function Results({ search }: { search: ReturnType<typeof us
                       className="dk-text-btn"
                       onClick={() => launchSimilarSearch(exactAnchor.id, exactAnchor.title)}
                     >
-                      Refine similar →
+                      {t("browse.search.refineSimilar")}
                     </button>
                   )
                 }
@@ -524,21 +532,21 @@ const Results = memo(function Results({ search }: { search: ReturnType<typeof us
           </>
         )}
         {activeScope === "series" && series.length > 0 && (
-          <GridBlock title="Shows" action={scopeTabs} semantic={isSemanticMode}>
+          <GridBlock title={t("browse.shows")} action={scopeTabs} semantic={isSemanticMode}>
             {series.map((entry, idx) => (
               <SearchCard key={entry.id} entry={entry} semantic={isSemanticMode} eager={idx < 14} />
             ))}
           </GridBlock>
         )}
         {activeScope === "movie" && movies.length > 0 && (
-          <GridBlock title="Movies" action={scopeTabs} semantic={isSemanticMode}>
+          <GridBlock title={t("nav.movies")} action={scopeTabs} semantic={isSemanticMode}>
             {movies.map((entry, idx) => (
               <SearchCard key={entry.id} entry={entry} semantic={isSemanticMode} eager={idx < 14} />
             ))}
           </GridBlock>
         )}
         {activeScope === "anime" && (
-          <GridBlock title="Anime" action={scopeTabs} semantic={isSemanticMode}>
+          <GridBlock title={t("nav.anime")} action={scopeTabs} semantic={isSemanticMode}>
             {animeItems.length ? (
               animeItems.map((entry, idx) => <SearchCard key={`anime:${entry.id}`} entry={entry} semantic={isSemanticMode} eager={idx < 14} />)
             ) : (
@@ -553,6 +561,7 @@ const Results = memo(function Results({ search }: { search: ReturnType<typeof us
 });
 
 const SearchCard = memo(function SearchCard({ entry, semantic, eager = false }: { entry: UnifiedSearchEntry; semantic: boolean; eager?: boolean }) {
+  const t = useT();
   const poster =
     entry.kind === "anime" ? (
       <AnimePoster anime={entry.anime} eager={eager} />
@@ -563,10 +572,10 @@ const SearchCard = memo(function SearchCard({ entry, semantic, eager = false }: 
   if (!semantic) return poster;
 
   const sub = entry.hit
-    ? formatHitSubtitle(entry.hit, entry.hydrated)
+    ? formatHitSubtitle(entry.hit, entry.hydrated, t)
     : entry.kind === "anime"
-      ? [entry.anime.year, entry.anime.genres?.[0]].filter(Boolean).join(" · ")
-      : [entry.item.releaseInfo?.match(/\d{4}/)?.[0], entry.item.imdbRating ? `★ ${entry.item.imdbRating}` : entry.item.genres?.[0]]
+      ? [entry.anime.year, entry.anime.genres?.[0] ? genreLabel(entry.anime.genres[0], t) : undefined].filter(Boolean).join(" · ")
+      : [entry.item.releaseInfo?.match(/\d{4}/)?.[0], entry.item.imdbRating ? `★ ${entry.item.imdbRating}` : entry.item.genres?.[0] ? genreLabel(entry.item.genres[0], t) : undefined]
           .filter(Boolean)
           .join(" · ");
   const reasons = entry.hit ? formatHitReasons(entry.hit, 2) : [];
@@ -587,11 +596,12 @@ const SearchCard = memo(function SearchCard({ entry, semantic, eager = false }: 
 });
 
 const PeopleStrip = memo(function PeopleStrip({ people, grid = false, action }: { people: PersonHit[]; grid?: boolean; action?: ReactNode }) {
+  const t = useT();
   const { navigate } = useNavigation();
   return (
     <section className="dk-search-people-block">
       <h2 className="dk-row-title">
-        <span className="dk-row-name">People</span>
+        <span className="dk-row-name">{t("browse.search.people")}</span>
         {action}
       </h2>
       <div className={grid ? "dk-search-people dk-search-people-grid" : "dk-search-people"}>

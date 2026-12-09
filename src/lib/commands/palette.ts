@@ -1,6 +1,7 @@
 import { storeLocal } from "../errors";
+import { t, type PlainKey } from "../i18n";
 import { storedJson, strings } from "../parse";
-import { PAGE_LABELS, sectionOf, type PageId } from "../settings/pages";
+import { englishPageLabel, PAGE_LABELS, sectionOf, type PageId } from "../settings/pages";
 import { SETTINGS } from "../settings/schema";
 import type { Prefs } from "../settings/prefs";
 import type { Download } from "../library/downloads";
@@ -16,12 +17,18 @@ export function openAppShortcuts(): void {
 
 export type PaletteScope = "all" | "library" | "navigate" | "settings" | "actions";
 
-export const PALETTE_SCOPES: readonly { id: PaletteScope; label: string }[] = [
-  { id: "all", label: "All" },
-  { id: "library", label: "Library" },
-  { id: "navigate", label: "Navigate" },
-  { id: "settings", label: "Settings" },
-  { id: "actions", label: "Actions" },
+const scopeEntry = (id: PaletteScope, labelKey: PlainKey): { id: PaletteScope; readonly label: string } => {
+  const entry = { id } as { id: PaletteScope; label: string };
+  Object.defineProperty(entry, "label", { enumerable: true, get: () => t(labelKey) });
+  return entry;
+};
+
+export const PALETTE_SCOPES: readonly { id: PaletteScope; readonly label: string }[] = [
+  scopeEntry("all", "nav.palette.scope.all"),
+  scopeEntry("library", "nav.library"),
+  scopeEntry("navigate", "nav.palette.scope.navigate"),
+  scopeEntry("settings", "nav.settings"),
+  scopeEntry("actions", "nav.palette.scope.actions"),
 ];
 
 export type CommandGroup =
@@ -95,7 +102,7 @@ export interface CommandItem {
   group: CommandGroup;
   /** Settings page id for settings deep-links (used for grouping in Settings scope). */
   settingsPage?: PageId;
-  /** Extra searchable text (keywords, episode codes, page names, etc.). */
+  /** Extra searchable text (keywords, episode codes, page names, English fallbacks, etc.). */
   keywords?: string;
   /** Tie-breaker priority (higher ranks earlier). */
   priority?: number;
@@ -175,8 +182,10 @@ export function nextReduceMotion(current?: string): "system" | "on" | "off" {
   return "system";
 }
 
-const schemeLabel = (scheme?: string) => (scheme === "light" ? "Light" : scheme === "system" ? "System" : "Dark");
-const reduceMotionLabel = (mode?: string) => (mode === "on" ? "On" : mode === "off" ? "Off" : "System");
+const schemeLabel = (scheme?: string) =>
+  scheme === "light" ? t("nav.palette.schemeLight") : scheme === "system" ? t("common.system") : t("nav.palette.schemeDark");
+const reduceMotionLabel = (mode?: string) =>
+  mode === "on" ? t("common.on") : mode === "off" ? t("common.off") : t("common.system");
 
 export function readRecentCommands(storage: Pick<Storage, "getItem"> | undefined = typeof localStorage !== "undefined" ? localStorage : undefined): string[] {
   const raw = storedJson(storage, RECENT_STORAGE_KEY);
@@ -218,15 +227,11 @@ export function clearRecentCommands(storage: Pick<Storage, "removeItem"> | undef
   }
 }
 
+const WORD_CHAR_RE = /[\p{L}\p{N}]/u;
+
 function isWordBoundary(text: string, index: number): boolean {
   if (index === 0) return true;
-  const prev = text.charCodeAt(index - 1);
-  // Space, punctuation, separators (- _ / : . ·)
-  return !(
-    (prev >= 48 && prev <= 57) ||
-    (prev >= 65 && prev <= 90) ||
-    (prev >= 97 && prev <= 122)
-  );
+  return !WORD_CHAR_RE.test(text[index - 1] ?? "");
 }
 
 export interface FuzzyResult {
@@ -289,7 +294,6 @@ export function fuzzyMatchToken(candidate: string, rawToken: string): FuzzyResul
   }
 
   // 4. Ordered subsequence fuzzy match (preferring word boundaries & consecutive characters)
-  // Quick feasibility check
   let scan = 0;
   for (let i = 0; i < tlen; i++) {
     const next = lower.indexOf(token[i], scan);
@@ -297,7 +301,6 @@ export function fuzzyMatchToken(candidate: string, rawToken: string): FuzzyResul
     scan = next + 1;
   }
 
-  // Greedy word-boundary-aware alignment: try matching at word boundaries first, fallback to earliest
   const matches: number[] = [];
   let cursor = 0;
   let score = 360;
@@ -305,7 +308,6 @@ export function fuzzyMatchToken(candidate: string, rawToken: string): FuzzyResul
 
   for (let i = 0; i < tlen; i++) {
     const ch = token[i];
-    // Prefer immediate continuation if available
     if (cursor < len && lower[cursor] === ch) {
       matches.push(cursor);
       consecutive++;
@@ -315,7 +317,6 @@ export function fuzzyMatchToken(candidate: string, rawToken: string): FuzzyResul
       continue;
     }
 
-    // Otherwise look for a word-boundary match before falling back to first occurrence
     const first = lower.indexOf(ch, cursor);
     if (first < 0) return null;
 
@@ -323,7 +324,6 @@ export function fuzzyMatchToken(candidate: string, rawToken: string): FuzzyResul
     let probe = first;
     while (probe >= 0 && probe - first <= 18) {
       if (isWordBoundary(lower, probe)) {
-        // Ensure remaining characters still fit after `probe`
         let rest = probe + 1;
         let ok = true;
         for (let r = i + 1; r < tlen; r++) {
@@ -368,7 +368,6 @@ export function scoreCommand(item: CommandItem, rawQuery: string): ScoredCommand
 
   const secondary = [item.subtitle, item.meta, item.keywords].filter(Boolean).join(" ");
 
-  // Single-token or full-phrase direct match on title first
   const fullTitle = fuzzyMatchToken(item.title, normalized);
   const tokens = normalized.split(" ");
 
@@ -376,7 +375,6 @@ export function scoreCommand(item: CommandItem, rawQuery: string): ScoredCommand
     const secHit = secondary ? fuzzyMatchToken(secondary, normalized) : null;
     if (!fullTitle && !secHit) return null;
     const titleScore = fullTitle?.score ?? -1;
-    // Scale secondary matches below strong title matches so title hits always win
     const secScore = secHit ? Math.round(secHit.score * 0.48) : -1;
     const score = Math.max(titleScore, secScore) + (fullTitle && secHit ? 20 : 0);
     return {
@@ -386,7 +384,6 @@ export function scoreCommand(item: CommandItem, rawQuery: string): ScoredCommand
     };
   }
 
-  // Multi-token query: every token must match either title or secondary text
   let totalScore = 0;
   const matchSet = new Set<number>();
   let titleHits = 0;
@@ -443,7 +440,7 @@ export function buildPaletteCommands(input: PaletteDataInput): CommandItem[] {
     const epTag = p.type === "series" ? formatEpisodeTag(p.season, p.episode) : null;
     const progress = p.duration && p.duration > 0 && p.position != null ? Math.min(1, Math.max(0, p.position / p.duration)) : undefined;
     const meta = epTag ?? undefined;
-    const subtitle = p.episodeTitle?.trim() || "Resume watching";
+    const subtitle = p.episodeTitle?.trim() || t("nav.palette.resumeWatching");
     const compactEp =
       p.season != null && p.episode != null
         ? `s${p.season}e${p.episode} s${String(p.season).padStart(2, "0")}e${String(p.episode).padStart(2, "0")} season ${p.season} episode ${p.episode}`
@@ -470,8 +467,8 @@ export function buildPaletteCommands(input: PaletteDataInput): CommandItem[] {
   commands.push(
     {
       id: "nav:home",
-      title: "Home",
-      subtitle: "Navigate",
+      title: t("nav.home"),
+      subtitle: t("nav.palette.scope.navigate"),
       icon: "home",
       scope: "navigate",
       group: "navigate",
@@ -481,8 +478,8 @@ export function buildPaletteCommands(input: PaletteDataInput): CommandItem[] {
     },
     {
       id: "nav:shows",
-      title: "Shows",
-      subtitle: "Navigate · Series",
+      title: t("nav.shows"),
+      subtitle: t("nav.palette.nav.showsSub"),
       icon: "tv",
       scope: "navigate",
       group: "navigate",
@@ -492,8 +489,8 @@ export function buildPaletteCommands(input: PaletteDataInput): CommandItem[] {
     },
     {
       id: "nav:movies",
-      title: "Movies",
-      subtitle: "Navigate · Films",
+      title: t("nav.movies"),
+      subtitle: t("nav.palette.nav.moviesSub"),
       icon: "film",
       scope: "navigate",
       group: "navigate",
@@ -506,8 +503,8 @@ export function buildPaletteCommands(input: PaletteDataInput): CommandItem[] {
   if (animeEnabled) {
     commands.push({
       id: "nav:anime",
-      title: "Anime",
-      subtitle: "Navigate",
+      title: t("nav.anime"),
+      subtitle: t("nav.palette.scope.navigate"),
       icon: "anime",
       scope: "navigate",
       group: "navigate",
@@ -520,8 +517,8 @@ export function buildPaletteCommands(input: PaletteDataInput): CommandItem[] {
   commands.push(
     {
       id: "nav:library",
-      title: "Library",
-      subtitle: "Navigate · My List & Playlists",
+      title: t("nav.library"),
+      subtitle: t("nav.palette.nav.librarySub"),
       icon: "library",
       scope: "navigate",
       group: "navigate",
@@ -531,8 +528,8 @@ export function buildPaletteCommands(input: PaletteDataInput): CommandItem[] {
     },
     {
       id: "nav:downloads",
-      title: "Downloads",
-      subtitle: "Navigate · Offline Library",
+      title: t("nav.downloads"),
+      subtitle: t("nav.palette.nav.downloadsSub"),
       meta: downloads.length ? `${downloads.length}` : undefined,
       icon: "download",
       scope: "navigate",
@@ -543,8 +540,8 @@ export function buildPaletteCommands(input: PaletteDataInput): CommandItem[] {
     },
     {
       id: "nav:calendar",
-      title: "Calendar",
-      subtitle: "Navigate · Upcoming Episodes",
+      title: t("nav.calendar"),
+      subtitle: t("nav.palette.nav.calendarSub"),
       icon: "calendar",
       scope: "navigate",
       group: "navigate",
@@ -554,8 +551,8 @@ export function buildPaletteCommands(input: PaletteDataInput): CommandItem[] {
     },
     {
       id: "nav:search",
-      title: "Search",
-      subtitle: "Navigate · Find Titles",
+      title: t("nav.search"),
+      subtitle: t("nav.palette.nav.searchSub"),
       shortcut: shortcuts.search,
       icon: "search",
       scope: "navigate",
@@ -569,8 +566,8 @@ export function buildPaletteCommands(input: PaletteDataInput): CommandItem[] {
   if (tvModeAvailable) {
     commands.push({
       id: "nav:tv-mode",
-      title: "TV Mode",
-      subtitle: "Switch to 10-foot interface",
+      title: t("nav.tvMode"),
+      subtitle: t("nav.palette.nav.tvModeSub"),
       shortcut: shortcuts.toggleTv,
       icon: "tvMode",
       scope: "navigate",
@@ -592,9 +589,9 @@ export function buildPaletteCommands(input: PaletteDataInput): CommandItem[] {
     const first = playQueue[0];
     commands.push({
       id: "action:play-queue",
-      title: "Play Up Next Queue",
-      subtitle: `Start with ${first.name}`,
-      meta: `${playQueue.length} queued`,
+      title: t("nav.palette.action.playQueueTitle"),
+      subtitle: t("nav.palette.action.playQueueSub", { title: first.name }),
+      meta: t("nav.palette.action.playQueueMeta", { count: playQueue.length }),
       icon: "play",
       scope: "actions",
       group: "actions",
@@ -607,8 +604,8 @@ export function buildPaletteCommands(input: PaletteDataInput): CommandItem[] {
   commands.push(
     {
       id: "action:pick-for-me",
-      title: "Pick Something to Watch",
-      subtitle: "Choose one title from your library",
+      title: t("nav.palette.action.pickForMeTitle"),
+      subtitle: t("nav.palette.action.pickForMeSub"),
       icon: "shuffle",
       scope: "actions",
       group: "actions",
@@ -618,8 +615,8 @@ export function buildPaletteCommands(input: PaletteDataInput): CommandItem[] {
     },
     {
       id: "action:keyboard-shortcuts",
-      title: "Keyboard Shortcuts",
-      subtitle: "View app & player hotkeys",
+      title: t("nav.palette.action.shortcutsTitle"),
+      subtitle: t("nav.palette.action.shortcutsSub"),
       shortcut: ["?"],
       icon: "keyboard",
       scope: "actions",
@@ -630,8 +627,8 @@ export function buildPaletteCommands(input: PaletteDataInput): CommandItem[] {
     },
     {
       id: "action:cycle-appearance",
-      title: "Toggle Appearance",
-      subtitle: "Cycle Dark, Light, and System",
+      title: t("nav.palette.action.cycleAppearanceTitle"),
+      subtitle: t("nav.palette.action.cycleAppearanceSub"),
       badge: schemeLabel(currentScheme),
       icon: "theme",
       scope: "actions",
@@ -642,9 +639,9 @@ export function buildPaletteCommands(input: PaletteDataInput): CommandItem[] {
     },
     {
       id: "action:theme-dark",
-      title: "Switch to Dark Mode",
-      subtitle: "Appearance",
-      badge: currentScheme === "dark" ? "Active" : undefined,
+      title: t("nav.palette.action.themeDark"),
+      subtitle: t("settings.section.appearance"),
+      badge: currentScheme === "dark" ? t("nav.palette.active") : undefined,
       icon: "theme",
       scope: "actions",
       group: "actions",
@@ -654,9 +651,9 @@ export function buildPaletteCommands(input: PaletteDataInput): CommandItem[] {
     },
     {
       id: "action:theme-light",
-      title: "Switch to Light Mode",
-      subtitle: "Appearance",
-      badge: currentScheme === "light" ? "Active" : undefined,
+      title: t("nav.palette.action.themeLight"),
+      subtitle: t("settings.section.appearance"),
+      badge: currentScheme === "light" ? t("nav.palette.active") : undefined,
       icon: "theme",
       scope: "actions",
       group: "actions",
@@ -666,9 +663,9 @@ export function buildPaletteCommands(input: PaletteDataInput): CommandItem[] {
     },
     {
       id: "action:theme-system",
-      title: "Use System Appearance",
-      subtitle: "Appearance",
-      badge: currentScheme === "system" ? "Active" : undefined,
+      title: t("nav.palette.action.themeSystem"),
+      subtitle: t("settings.section.appearance"),
+      badge: currentScheme === "system" ? t("nav.palette.active") : undefined,
       icon: "theme",
       scope: "actions",
       group: "actions",
@@ -678,9 +675,9 @@ export function buildPaletteCommands(input: PaletteDataInput): CommandItem[] {
     },
     {
       id: "action:toggle-blur-thumbs",
-      title: "Blur Unwatched Thumbnails",
-      subtitle: "Quick toggle · Spoiler protection",
-      badge: blurThumbs ? "On" : "Off",
+      title: t("nav.palette.action.blurThumbsTitle"),
+      subtitle: t("nav.palette.action.blurThumbsSub"),
+      badge: blurThumbs ? t("common.on") : t("common.off"),
       icon: "eyeOff",
       scope: "actions",
       group: "actions",
@@ -690,9 +687,9 @@ export function buildPaletteCommands(input: PaletteDataInput): CommandItem[] {
     },
     {
       id: "action:toggle-hide-watched",
-      title: "Hide Watched Titles",
-      subtitle: "Quick toggle · Browsing filter",
-      badge: hideWatched ? "On" : "Off",
+      title: t("nav.palette.action.hideWatchedTitle"),
+      subtitle: t("nav.palette.action.hideWatchedSub"),
+      badge: hideWatched ? t("common.on") : t("common.off"),
       icon: "check",
       scope: "actions",
       group: "actions",
@@ -702,9 +699,9 @@ export function buildPaletteCommands(input: PaletteDataInput): CommandItem[] {
     },
     {
       id: "action:toggle-skip-filler",
-      title: "Skip Filler Episodes",
-      subtitle: "Quick toggle · Anime playback",
-      badge: skipFiller ? "On" : "Off",
+      title: t("nav.palette.action.skipFillerTitle"),
+      subtitle: t("nav.palette.action.skipFillerSub"),
+      badge: skipFiller ? t("common.on") : t("common.off"),
       icon: "fastForward",
       scope: "actions",
       group: "actions",
@@ -714,8 +711,8 @@ export function buildPaletteCommands(input: PaletteDataInput): CommandItem[] {
     },
     {
       id: "action:toggle-reduce-motion",
-      title: "Reduce Motion",
-      subtitle: "Quick toggle · Cycle System, On, and Off",
+      title: t("nav.palette.action.reduceMotionTitle"),
+      subtitle: t("nav.palette.action.reduceMotionSub"),
       badge: reduceMotionLabel(reduceMotion),
       icon: "sparkles",
       scope: "actions",
@@ -729,8 +726,8 @@ export function buildPaletteCommands(input: PaletteDataInput): CommandItem[] {
   if (canOpenFiles) {
     commands.push({
       id: "action:open-file",
-      title: "Open Local File",
-      subtitle: "Play a video file from this device",
+      title: t("nav.palette.action.openFileTitle"),
+      subtitle: t("nav.palette.action.openFileSub"),
       shortcut: shortcuts.openFile,
       icon: "folder",
       scope: "actions",
@@ -743,8 +740,8 @@ export function buildPaletteCommands(input: PaletteDataInput): CommandItem[] {
 
   commands.push({
     id: "action:open-settings",
-    title: "Open Settings",
-    subtitle: "Preferences & configuration",
+    title: t("nav.palette.action.openSettingsTitle"),
+    subtitle: t("nav.palette.action.openSettingsSub"),
     icon: "settings",
     scope: "actions",
     group: "actions",
@@ -758,7 +755,7 @@ export function buildPaletteCommands(input: PaletteDataInput): CommandItem[] {
     commands.push({
       id: `lib:${item.id}`,
       title: item.name,
-      subtitle: item.type === "series" ? "My List · Series" : "My List · Movie",
+      subtitle: item.type === "series" ? t("nav.palette.myListSeries") : t("nav.palette.myListMovie"),
       poster: item.poster,
       icon: item.type === "series" ? "tv" : "film",
       scope: "library",
@@ -780,12 +777,12 @@ export function buildPaletteCommands(input: PaletteDataInput): CommandItem[] {
     commands.push({
       id: `pl:${pl.id}`,
       title: pl.name,
-      subtitle: "Playlist",
-      meta: `${count} ${count === 1 ? "title" : "titles"}`,
+      subtitle: t("nav.route.playlist"),
+      meta: t("library.itemCount", { count }),
       icon: "playlist",
       scope: "library",
       group: "playlists",
-      keywords: `playlist list collection library`,
+      keywords: "playlist list collection library",
       priority: 58 - Math.min(15, idx),
       payload: { kind: "playlist", id: pl.id },
     });
@@ -797,18 +794,19 @@ export function buildPaletteCommands(input: PaletteDataInput): CommandItem[] {
     const pct = d.total && d.total > 0 ? Math.min(100, Math.round((d.received / d.total) * 100)) : null;
     const stateNote =
       d.state === "done"
-        ? "Offline"
+        ? t("nav.palette.download.offline")
         : d.state === "downloading"
           ? pct != null
-            ? `Downloading ${pct}%`
-            : "Downloading"
+            ? t("nav.palette.download.downloadingPct", { percent: pct })
+            : t("nav.palette.download.downloading")
           : d.state === "paused"
-            ? "Paused"
-            : "Failed";
+            ? t("nav.palette.download.paused")
+            : t("nav.palette.download.failed");
     const meta = [epTag, d.quality || undefined].filter(Boolean).join(" · ") || undefined;
-    const subtitle = d.episodeTitle?.trim()
-      ? `Download · ${d.episodeTitle.trim()} · ${stateNote}`
-      : `Download · ${stateNote}`;
+    const epTitle = d.episodeTitle?.trim();
+    const subtitle = epTitle
+      ? t("nav.palette.download.subEpisode", { episode: epTitle, state: stateNote })
+      : t("nav.palette.download.sub", { state: stateNote });
     const compactEp =
       d.season != null && d.episode != null
         ? `s${d.season}e${d.episode} season ${d.season} episode ${d.episode}`
@@ -834,15 +832,16 @@ export function buildPaletteCommands(input: PaletteDataInput): CommandItem[] {
     const pageLabel = PAGE_LABELS[def.page];
     const sec = sectionOf(def.page, def.id);
     const breadcrumb = sec ? `${pageLabel} · ${sec.label}` : pageLabel;
+    const localizedKw = def.keywordsKey ? t(def.keywordsKey) : "";
     commands.push({
       id: `set:${def.id}`,
       title: def.title,
-      subtitle: `Settings · ${breadcrumb}`,
+      subtitle: t("nav.palette.settingsSub", { breadcrumb }),
       icon: "settings",
       scope: "settings",
       group: "settings",
       settingsPage: def.page,
-      keywords: `settings ${pageLabel} ${sec?.label ?? ""} ${def.keywords ?? ""} ${def.caption ?? ""}`.trim(),
+      keywords: `settings ${pageLabel} ${englishPageLabel(def.page)} ${sec?.label ?? ""} ${sec?.englishLabel ?? ""} ${def.englishTitle} ${localizedKw} ${def.keywords ?? ""} ${def.caption ?? ""}`.trim(),
       priority: 40,
       payload: { kind: "openSettings", page: def.page, settingId: def.id },
     });
@@ -931,7 +930,7 @@ export function queryPaletteCommands(
       recentItems.push(item);
       if (recentItems.length >= EMPTY_LIMITS.recent) break;
     }
-    pushSection("recent", "Recent", recentItems);
+    pushSection("recent", t("nav.palette.group.recent"), recentItems);
 
     const pickGroup = (group: CommandGroup, limit?: number) => {
       const out: CommandItem[] = [];
@@ -944,30 +943,30 @@ export function queryPaletteCommands(
       return out;
     };
 
-    pushSection("continue", "Continue Watching", pickGroup("continue", EMPTY_LIMITS.continue));
-    pushSection("navigate", "Navigate", pickGroup("navigate"));
-    pushSection("actions", "Quick Actions", pickGroup("actions"));
-    pushSection("library", "My List", pickGroup("library", EMPTY_LIMITS.library));
-    pushSection("playlists", "Playlists", pickGroup("playlists", EMPTY_LIMITS.playlists));
-    pushSection("downloads", "Downloads", pickGroup("downloads", EMPTY_LIMITS.downloads));
+    pushSection("continue", t("browse.continueWatching"), pickGroup("continue", EMPTY_LIMITS.continue));
+    pushSection("navigate", t("nav.palette.scope.navigate"), pickGroup("navigate"));
+    pushSection("actions", t("nav.palette.group.quickActions"), pickGroup("actions"));
+    pushSection("library", t("nav.route.myList"), pickGroup("library", EMPTY_LIMITS.library));
+    pushSection("playlists", t("library.playlists"), pickGroup("playlists", EMPTY_LIMITS.playlists));
+    pushSection("downloads", t("nav.downloads"), pickGroup("downloads", EMPTY_LIMITS.downloads));
     return { flat, sections };
   }
 
   if (scope === "library") {
-    pushSection("continue", "Continue Watching", commands.filter((c) => c.group === "continue"));
-    pushSection("library", "My List", commands.filter((c) => c.group === "library"));
-    pushSection("playlists", "Playlists", commands.filter((c) => c.group === "playlists"));
-    pushSection("downloads", "Downloads", commands.filter((c) => c.group === "downloads"));
+    pushSection("continue", t("browse.continueWatching"), commands.filter((c) => c.group === "continue"));
+    pushSection("library", t("nav.route.myList"), commands.filter((c) => c.group === "library"));
+    pushSection("playlists", t("library.playlists"), commands.filter((c) => c.group === "playlists"));
+    pushSection("downloads", t("nav.downloads"), commands.filter((c) => c.group === "downloads"));
     return { flat, sections };
   }
 
   if (scope === "navigate") {
-    pushSection("navigate", "Navigate", commands.filter((c) => c.group === "navigate"));
+    pushSection("navigate", t("nav.palette.scope.navigate"), commands.filter((c) => c.group === "navigate"));
     return { flat, sections };
   }
 
   if (scope === "actions") {
-    pushSection("actions", "Quick Actions", commands.filter((c) => c.group === "actions"));
+    pushSection("actions", t("nav.palette.group.quickActions"), commands.filter((c) => c.group === "actions"));
     return { flat, sections };
   }
 

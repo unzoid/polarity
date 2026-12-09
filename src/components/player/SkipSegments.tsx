@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { aniSkipSegments } from "../../lib/anime";
 import { api } from "../../lib/api";
+import { t, useT } from "../../lib/i18n";
 import { keys } from "../../lib/net";
 import { shortcutText } from "../../lib/settings";
 import type { SkipSegments, Span } from "../../lib/types";
@@ -27,6 +28,7 @@ export function useSkipSegments({
   videoId: string; started: boolean; autoSkip: { intro: boolean; recap: boolean }; autoSkipDelay: number;
   media: MediaLike | null; preferFile: boolean; seekTo: (t: number) => void; onAutoSkipped: (label: string) => void; online?: boolean;
 }) {
+  const tr = useT();
   const { data: online } = useQuery({
     queryKey: keys.skipSegments(videoId),
     queryFn: async () => {
@@ -53,15 +55,15 @@ export function useSkipSegments({
     [online, fromFile, preferFile],
   );
 
-  const kind = useMediaTime(media, (t) => activeKind(segments, t.current));
-  const active = useMemo(() => (segments && kind ? skipFor(segments, kind) : null), [segments, kind]);
+  const kind = useMediaTime(media, (m) => activeKind(segments, m.current));
+  const active = useMemo(() => (segments && kind ? skipFor(segments, kind) : null), [segments, kind, tr]);
   const autoSkipped = useRef(new Set<string>());
   const skipTo = useCallback((a: ActiveSkip | null) => { if (a) seekTo(a.span.end + 0.05); }, [seekTo]);
 
   const { intro: skipIntro, recap: skipRecap } = autoSkip;
   const [counting, setCounting] = useState<string | null>(null);
   const key = active ? `${active.kind}@${active.span.start}` : null;
-  const autoLabel = active?.kind === "intro" ? "Intro skipped" : "Recap skipped";
+  const autoLabel = active?.kind === "intro" ? tr("player.skip.introSkipped") : tr("player.skip.recapSkipped");
   useEffect(() => {
     if (!started || !active || !key || active.kind === "credits" || !(active.kind === "intro" ? skipIntro : skipRecap) || autoSkipped.current.has(key)) return;
     autoSkipped.current.add(key);
@@ -104,14 +106,15 @@ function activeKind(s: SkipSegments | undefined, t: number): ActiveSkip["kind"] 
 }
 
 const skipFor = (s: SkipSegments, kind: ActiveSkip["kind"]): ActiveSkip =>
-  kind === "intro" ? { kind, label: "Skip Intro", span: s.intro! }
-  : kind === "recap" ? { kind, label: "Skip Recap", span: s.recap! }
-  : { kind, label: "Skip to Post-Credits Scene", span: { start: s.outro!.start, end: s.postCredits!.start } };
+  kind === "intro" ? { kind, label: t("player.skipIntro"), span: s.intro! }
+  : kind === "recap" ? { kind, label: t("player.skipRecap"), span: s.recap! }
+  : { kind, label: t("player.skip.postCredits"), span: { start: s.outro!.start, end: s.postCredits!.start } };
 
 export function SkipButton({ active, onSkip, onCancel, chromeVisible, countdown = 0, paused = false, onCountdownEnd, glyph }: {
   active: ActiveSkip | null; onSkip: () => void; onCancel?: () => void; chromeVisible: boolean;
   countdown?: number; paused?: boolean; onCountdownEnd?: () => void; glyph?: ReactNode;
 }) {
+  const tr = useT();
   const [shown, setShown] = useState<ActiveSkip | null>(active);
   useEffect(() => { if (active) setShown(active); }, [active]);
   const segment = active ? `${active.kind}@${active.span.start}` : null;
@@ -119,8 +122,8 @@ export function SkipButton({ active, onSkip, onCancel, chromeVisible, countdown 
   useEffect(() => {
     if (!segment) return;
     setAlone(segment);
-    const t = setTimeout(() => setAlone(null), SKIP_ALONE_MS);
-    return () => clearTimeout(t);
+    const timer = setTimeout(() => setAlone(null), SKIP_ALONE_MS);
+    return () => clearTimeout(timer);
   }, [segment]);
   const visible = !!active && (chromeVisible || alone === segment || (countdown > 0 && !paused));
   const button = useRef<HTMLButtonElement>(null);
@@ -129,14 +132,14 @@ export function SkipButton({ active, onSkip, onCancel, chromeVisible, countdown 
   return (
     <div className="skip-controls" data-visible={visible}>
       {visible && countdown > 0 && onCancel && (
-        <Tip content="Watch without skipping" side="top">
-          <button type="button" className="skip-cancel" aria-label="Cancel auto-skip" onClick={(e) => { e.stopPropagation(); onCancel(); }}><Close size={16} /></button>
+        <Tip content={tr("player.skip.watchWithoutSkipping")} side="top">
+          <button type="button" className="skip-cancel" aria-label={tr("player.skip.cancelAutoSkipAria")} onClick={(e) => { e.stopPropagation(); onCancel(); }}><Close size={16} /></button>
         </Tip>
       )}
-      <Tip content="Skip" shortcut={shortcutText("skip")} side="top" disabled={!visible}>
+      <Tip content={tr("common.skip")} shortcut={shortcutText("skip")} side="top" disabled={!visible}>
         <button ref={button} className="skip-button" data-visible={visible} data-segment={!!active} tabIndex={visible ? 0 : -1} inert={!visible} onClick={(e) => { e.stopPropagation(); onSkip(); }}>
           {countdown > 0 && <span key={segment} className="skip-countdown" data-paused={paused} style={{ animationDuration: `${countdown}s` }} onAnimationEnd={onCountdownEnd} aria-hidden />}
-          {shown?.label ?? "Skip"}{glyph ?? <SkipForward size={18} fill="currentColor" strokeWidth={2.25} />}
+          {shown?.label ?? tr("common.skip")}{glyph ?? <SkipForward size={18} fill="currentColor" strokeWidth={2.25} />}
         </button>
       </Tip>
     </div>

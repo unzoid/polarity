@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 import type { ContentType } from "../types";
 import { decodeParts, isSharedId } from "./deepLink";
 
@@ -45,10 +46,10 @@ export function isLocalHost(host: string) {
 }
 
 export const STREMIO_NOTES = {
-  unknown: "Polarity can't open this link meant for Stremio.",
-  local: "This add-on link points at this device or your local network. To install it, paste its address into Settings → Add-ons → Install from URL.",
-  off: "A link meant for Stremio opened Polarity. To open these here, turn on Open Stremio links in Polarity in Settings → Add-ons.",
-} as const;
+  get unknown() { return t("errors.stremioUnknownLink"); },
+  get local() { return t("errors.stremioLocalLink"); },
+  get off() { return t("errors.stremioDisabled"); },
+};
 
 export function openStremioLink(raw: string, to: StremioOpen): boolean {
   const link = parseStremioLink(raw);

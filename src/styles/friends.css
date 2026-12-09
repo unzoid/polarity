@@ -13,7 +13,7 @@
   display: flex; flex-direction: column; gap: 1.25rem;
   width: 100%;
   margin-top: 1.25rem;
-  text-align: left;
+  text-align: start;
 }
 .profile-pop .friends-body, :root[data-scheme="light"] .friends-body { --friends-cutout: var(--tone-sunk); }
 .friends-code-row {
@@ -22,6 +22,7 @@
 .friends-code {
   margin-top: 0.125rem;
   font-size: 1.625rem; font-weight: 650; letter-spacing: 0.04em;
+  direction: ltr; unicode-bidi: isolate;
   -webkit-user-select: text; user-select: text;
 }
 .friends-code-actions { display: flex; align-items: center; gap: 0.25rem; }
@@ -45,7 +46,7 @@
 }
 .friends-row[data-online] .friends-face::after {
   content: "";
-  position: absolute; right: -2px; bottom: -2px;
+  position: absolute; inset-inline-end: -2px; bottom: -2px;
   width: 0.75rem; height: 0.75rem;
   border-radius: 50%;
   background: var(--online);
@@ -72,7 +73,7 @@
 }
 .friends-row-error {
   flex-basis: 100%;
-  margin-left: 3.25rem;
+  margin-inline-start: 3.25rem;
   font-size: var(--fs-sm);
   color: var(--danger);
 }
@@ -100,7 +101,7 @@
   padding: 0.9rem 1.1rem;
   border-radius: var(--r-panel);
   background: var(--glass-control);
-  text-align: left;
+  text-align: start;
   transition: background-color var(--dur-fast) var(--ease-std), transform var(--dur-fast) var(--ease-out);
   &:focus {
     outline: none;
@@ -136,16 +137,17 @@
 }
 .tv-friends { z-index: var(--z-sheet); }
 .tv-friends-code {
-  margin-left: 0.4rem;
+  margin-inline-start: 0.4rem;
   color: var(--text);
   font-weight: 650; letter-spacing: 0.04em;
+  direction: ltr; unicode-bidi: isolate;
 }
 .tv-friends-status { margin: 0 0 1rem; font-size: var(--fs-lg); font-weight: 600; }
 .tv-friends-list {
   display: flex; flex-direction: column; gap: 0.75rem;
   width: min(48rem, 100%); min-height: 0;
   overflow-y: auto;
-  padding: 0.75rem 0.75rem 3rem; margin-left: -0.75rem;
+  padding: 0.75rem 0.75rem 3rem; margin-inline-start: -0.75rem;
   & .tv-friend { width: 100%; }
 }
 .tv-friend[aria-disabled] { cursor: default; }

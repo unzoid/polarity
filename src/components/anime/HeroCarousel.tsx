@@ -7,6 +7,7 @@ import { Img } from "../Img";
 import { IconButton } from "../ui/Button";
 import { Skeleton } from "../ui/Skeleton";
 import { preloadImage, useSettings } from "../../lib/net";
+import { useT } from "../../lib/i18n";
 import { useNavigation } from "../../lib/router";
 import type { MetaPreview } from "../../lib/types";
 import { heroBackdropUrl, prefersReducedMotion, rubberband, useArtGate, useFormFactor, type Rgb } from "../../lib/ui";
@@ -54,6 +55,7 @@ export const HeroCarousel = memo(function HeroCarousel({
   content: (item: MetaPreview) => ReactNode;
   handlers?: (item: MetaPreview) => { onClick: () => void; onContextMenu: (e: React.MouseEvent<HTMLElement>) => void };
 }) {
+  const t = useT();
   const { navigate } = useNavigation();
   const phone = useFormFactor().form === "phone";
   const ultrawide = useSyncExternalStore(subscribeUltrawide, isUltrawide, () => false);
@@ -120,12 +122,12 @@ export const HeroCarousel = memo(function HeroCarousel({
   useEffect(() => {
     if (!items || count < 2 || !gateReady) return;
     const nextIdx = (index + 1) % count;
-    const t = window.setTimeout(() => {
+    const timer = window.setTimeout(() => {
       preloadImage(bgOf(items[nextIdx]?.background));
       setNextWarmed(true);
       setWarmed((prev) => (prev.has(nextIdx) ? prev : new Set(prev).add(nextIdx)));
     }, 1500);
-    return () => window.clearTimeout(t);
+    return () => window.clearTimeout(timer);
   }, [items, index, count, gateReady, bgOf]);
 
   const swiped = useRef(false);
@@ -166,7 +168,7 @@ export const HeroCarousel = memo(function HeroCarousel({
   const nextBg = nextWarmed ? bgOf(nextRaw?.background) : undefined;
   const pager = (
     <div className="hero-pager">
-      <div className="hero-dots" role="tablist" aria-label="Featured">
+      <div className="hero-dots" role="tablist" aria-label={t("browse.featured")}>
         {items.map((it, i) => (
           <button key={it.id} role="tab" aria-selected={i === index} aria-label={it.name} className="hero-dot" onClick={() => setIndex(i)}>
             {i === index && canRotate && (
@@ -212,8 +214,8 @@ export const HeroCarousel = memo(function HeroCarousel({
           {!phone && pager}
           {count > 1 && (
             <div className="hero-steps">
-              <IconButton variant="glass" className="hero-next pressable" label="Previous featured" onClick={goPrev}><ChevronLeft size={22} /></IconButton>
-              <IconButton variant="glass" className="hero-next pressable" label="Next featured" onClick={goNext}><ChevronRight size={22} /></IconButton>
+              <IconButton variant="glass" className="hero-next pressable" label={t("anime.hero.previousFeatured")} onClick={goPrev}><ChevronLeft size={22} /></IconButton>
+              <IconButton variant="glass" className="hero-next pressable" label={t("anime.hero.nextFeatured")} onClick={goNext}><ChevronRight size={22} /></IconButton>
             </div>
           )}
         </div>
@@ -263,14 +265,21 @@ function useHeroSwipe(enabled: boolean, step: (dir: 1 | -1) => void, swiped: Rea
 }
 
 const HeroPeek = memo(function HeroPeek({ item, side, onClick }: { item: MetaPreview; side: "prev" | "next"; onClick: () => void }) {
+  const t = useT();
   const [layers, setLayers] = useState<{ id: string; src?: string }[]>(() => [{ id: item.id, src: item.background }]);
   useEffect(() => {
     setLayers((prev) => (prev.at(-1)?.id === item.id ? prev : [...prev.slice(-1), { id: item.id, src: item.background }]));
-    const t = window.setTimeout(() => setLayers((prev) => prev.slice(-1)), 650);
-    return () => window.clearTimeout(t);
+    const timer = window.setTimeout(() => setLayers((prev) => prev.slice(-1)), 650);
+    return () => window.clearTimeout(timer);
   }, [item.id, item.background]);
   return (
-    <button className="hero-peek" data-side={side} onClick={onClick} aria-label={`${side === "prev" ? "Previous" : "Next"} featured: ${item.name}`} tabIndex={-1}>
+    <button
+      className="hero-peek"
+      data-side={side}
+      onClick={onClick}
+      aria-label={side === "prev" ? t("anime.hero.previousFeaturedItem", { name: item.name }) : t("anime.hero.nextFeaturedItem", { name: item.name })}
+      tabIndex={-1}
+    >
       {layers.map((l, idx) => <Img key={l.id} src={l.src} alt="" className="hero-peek-img" data-current={idx === layers.length - 1} />)}
     </button>
   );

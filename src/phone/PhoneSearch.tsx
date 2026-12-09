@@ -8,6 +8,7 @@ import {
   clearSearchPivot,
   formatHitReasons,
   formatHitSubtitle,
+  genreLabel,
   launchSimilarSearch,
   setSearchText,
   useSearchPivot,
@@ -16,6 +17,7 @@ import {
   VIBE_PROMPTS,
   type UnifiedSearchEntry,
 } from "../lib/catalog";
+import { useT } from "../lib/i18n";
 import { useNavigation } from "../lib/router";
 import { isSettingsOpen, openSettings, usePrefs } from "../lib/settings";
 import { dismissDepth, onDismissDepth, prefersReducedMotion } from "../lib/ui";
@@ -33,6 +35,7 @@ import { notifications } from "./store";
  *   semantic "why it matched" captions, and preserved "More Like <Title>" shelf.
  */
 export const PhoneSearch = memo(function PhoneSearch({ active, overlayOpen = false }: { active: boolean; overlayOpen?: boolean }) {
+  const t = useT();
   const text = useSearchText();
   const pivot = useSearchPivot();
   const [focused, setFocused] = useState(false);
@@ -120,22 +123,22 @@ export const PhoneSearch = memo(function PhoneSearch({ active, overlayOpen = fal
   );
 
   const placeholder = pivot?.anchorTitle
-    ? `Refine like ${pivot.anchorTitle}…`
-    : "Titles, vibes, or describe a plot…";
+    ? t("browse.search.placeholderRefineShort", { title: pivot.anchorTitle })
+    : t("browse.search.placeholderVibe");
 
   return (
     <div className="ph-tab-page ph-search">
       <div className="ph-scroll" ref={scroller}>
         <header className="ph-search-head">
-          <h1>Search</h1>
+          <h1>{t("nav.search")}</h1>
           <div className="ph-head-actions">
-            <button type="button" className="ph-icon-btn" aria-label="Downloads" onClick={() => navigate({ name: "library-collection", view: "downloads" })}>
+            <button type="button" className="ph-icon-btn" aria-label={t("nav.downloads")} onClick={() => navigate({ name: "library-collection", view: "downloads" })}>
               <IconDownload size={26} />
             </button>
-            <button type="button" className="ph-icon-btn" aria-label="Notifications" onClick={() => notifications.set(true)}>
+            <button type="button" className="ph-icon-btn" aria-label={t("nav.notifications")} onClick={() => notifications.set(true)}>
               <IconBell size={26} />
             </button>
-            <button type="button" className="ph-icon-btn" aria-label="Settings" onClick={() => openSettings()}>
+            <button type="button" className="ph-icon-btn" aria-label={t("nav.settings")} onClick={() => openSettings()}>
               <IconSettings size={26} />
             </button>
           </div>
@@ -146,7 +149,7 @@ export const PhoneSearch = memo(function PhoneSearch({ active, overlayOpen = fal
             <input
               ref={input}
               type="search"
-              aria-label="Search"
+              aria-label={t("common.search")}
               enterKeyHint="search"
               autoComplete="off"
               autoCorrect="off"
@@ -167,7 +170,7 @@ export const PhoneSearch = memo(function PhoneSearch({ active, overlayOpen = fal
               <button
                 type="button"
                 className="ph-search-clear"
-                aria-label="Clear"
+                aria-label={t("common.clear")}
                 onPointerDown={(e) => e.preventDefault()}
                 onClick={() => {
                   setSearchText("");
@@ -194,7 +197,7 @@ export const PhoneSearch = memo(function PhoneSearch({ active, overlayOpen = fal
               input.current?.blur();
             }}
           >
-            Cancel
+            {t("common.cancel")}
           </button>
         </div>
         {search.hasQuery ? (
@@ -202,7 +205,7 @@ export const PhoneSearch = memo(function PhoneSearch({ active, overlayOpen = fal
         ) : (
           <div className="ph-search-start">
             <section className="ph-vibe-prompts">
-              <h2 className="t-title2">Try Searching by Vibe</h2>
+              <h2 className="t-title2">{t("browse.search.tryByVibe")}</h2>
               <div className="ph-search-chips">
                 {vibePrompts.map((prompt) => (
                   <button
@@ -234,6 +237,7 @@ const ResultsList = memo(function ResultsList({
   search: ReturnType<typeof useUnifiedSearch>;
   onPick: () => void;
 }) {
+  const t = useT();
   const { navigate } = useNavigation();
   const {
     query,
@@ -268,10 +272,10 @@ const ResultsList = memo(function ResultsList({
   const hasPivotChipAlready = signals.some((s) => s.kind === "pivot");
   const showSignalsBar = signals.length > 0 || !!pivot || (isSemanticMode && quickRefiners.length > 0);
   const signalsBar = showSignalsBar && (
-    <div className="ph-search-chips ph-search-signals" role="group" aria-label="Detected search intent">
+    <div className="ph-search-chips ph-search-signals" role="group" aria-label={t("browse.search.detectedIntent")}>
       {pivot && !hasPivotChipAlready && (
         <button type="button" className="ph-search-chip" data-kind="pivot" onClick={() => clearSearchPivot()}>
-          <span>Like: {pivot.anchorTitle ?? "Title"}</span>
+          <span>{t("browse.search.likePivot", { title: pivot.anchorTitle ?? t("browse.titleFallback") })}</span>
           <span aria-hidden>×</span>
         </button>
       )}
@@ -309,7 +313,7 @@ const ResultsList = memo(function ResultsList({
 
   const typoLine = correctedTitle && (
     <p className="ph-search-correction" role="status">
-      <span>Showing results for </span>
+      <span>{t("browse.search.showingResultsFor")} </span>
       <button
         type="button"
         onClick={() => {
@@ -336,9 +340,9 @@ const ResultsList = memo(function ResultsList({
         {typoLine}
         {signalsBar}
         <div className="ph-search-state">
-          <p>Search isn't working right now.</p>
+          <p>{t("browse.search.notWorking")}</p>
           <button type="button" className="ph-btn ph-btn-glass" onClick={refetch}>
-            Try Again
+            {t("browse.search.tryAgain")}
           </button>
         </div>
       </>
@@ -351,7 +355,7 @@ const ResultsList = memo(function ResultsList({
         {typoLine}
         {signalsBar}
         <div className="ph-rows ph-results" aria-busy>
-          <Row title="Top Results">
+          <Row title={t("browse.search.topResults")}>
             <PosterSkeletons />
           </Row>
         </div>
@@ -367,16 +371,16 @@ const ResultsList = memo(function ResultsList({
         {typoLine}
         {signalsBar}
         <div className="ph-search-state">
-          <h2>No matches for “{query || pivot?.anchorTitle}”</h2>
+          <h2>{t("browse.search.noMatches", { query: query || pivot?.anchorTitle || "" })}</h2>
           <p>
             {relaxations.length
-              ? "Try relaxing one of these constraints:"
+              ? t("browse.search.noMatchesRelaxPhone")
               : hasViewingLimit
-                ? "Some titles may be hidden by this profile's viewing limit."
-                : "Try searching for another title, mood, or plot description."}
+                ? t("browse.viewingLimitSearchHint")
+                : t("browse.search.noMatchesTryPhone")}
           </p>
           {hasViewingLimit && relaxations.length > 0 && (
-            <p>Some titles may be hidden by this profile's viewing limit.</p>
+            <p>{t("browse.viewingLimitSearchHint")}</p>
           )}
           {relaxations.length > 0 && (
             <div className="ph-search-chips ph-search-chips-center">
@@ -406,7 +410,7 @@ const ResultsList = memo(function ResultsList({
         : null;
 
   const peopleRow = people.length > 0 && (
-    <Row title="People">
+    <Row title={t("browse.search.people")}>
       {people.slice(0, 12).map((p: PersonHit) => (
         <button
           key={p.id}
@@ -458,7 +462,7 @@ const ResultsList = memo(function ResultsList({
       )}
       {peopleLeads && peopleRow}
       {unifiedTop.length > 0 && (
-        <Row title={pivot?.anchorTitle ? `Similar to ${pivot.anchorTitle}` : "Top Results"}>
+        <Row title={pivot?.anchorTitle ? t("browse.search.similarTo", { title: pivot.anchorTitle }) : t("browse.search.topResults")}>
           {unifiedTop.slice(0, 18).map((entry) => (
             <PhoneSearchCard key={entry.kind === "anime" ? `anime:${entry.id}` : entry.id} entry={entry} semantic={isSemanticMode} />
           ))}
@@ -466,21 +470,21 @@ const ResultsList = memo(function ResultsList({
       )}
       {!peopleLeads && peopleRow}
       {series.length > 0 && !isSemanticMode && (
-        <Row title="Shows">
+        <Row title={t("browse.shows")}>
           {series.map((entry) => (
             <PhoneSearchCard key={entry.id} entry={entry} semantic={false} />
           ))}
         </Row>
       )}
       {movies.length > 0 && !isSemanticMode && (
-        <Row title="Movies">
+        <Row title={t("nav.movies")}>
           {movies.map((entry) => (
             <PhoneSearchCard key={entry.id} entry={entry} semantic={false} />
           ))}
         </Row>
       )}
       {allowAnime && (animeLoading || animeItems.length > 0) && !isSemanticMode && (
-        <Row title="Anime">
+        <Row title={t("nav.anime")}>
           {animeItems.length ? animeItems.map((entry) => <PhoneSearchCard key={`anime:${entry.id}`} entry={entry} semantic={false} />) : <PosterSkeletons />}
         </Row>
       )}
@@ -505,15 +509,16 @@ const PhoneSearchCard = memo(function PhoneSearchCard({
   entry: UnifiedSearchEntry;
   semantic: boolean;
 }) {
+  const t = useT();
   const poster =
     entry.kind === "anime" ? <AnimePoster card={entry.anime} /> : <Poster item={entry.item} />;
 
   if (!semantic) return poster;
   const sub = entry.hit
-    ? formatHitSubtitle(entry.hit, entry.hydrated)
+    ? formatHitSubtitle(entry.hit, entry.hydrated, t)
     : entry.kind === "anime"
-      ? [entry.anime.year, entry.anime.genres?.[0]].filter(Boolean).join(" · ")
-      : [entry.item.releaseInfo?.match(/\d{4}/)?.[0], entry.item.imdbRating ? `★ ${entry.item.imdbRating}` : entry.item.genres?.[0]]
+      ? [entry.anime.year, entry.anime.genres?.[0] ? genreLabel(entry.anime.genres[0], t) : undefined].filter(Boolean).join(" · ")
+      : [entry.item.releaseInfo?.match(/\d{4}/)?.[0], entry.item.imdbRating ? `★ ${entry.item.imdbRating}` : entry.item.genres?.[0] ? genreLabel(entry.item.genres[0], t) : undefined]
           .filter(Boolean)
           .join(" · ");
   const reasons = entry.hit ? formatHitReasons(entry.hit, 2) : [];

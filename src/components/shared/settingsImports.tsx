@@ -1,14 +1,19 @@
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { sync } from "../../lib/account";
+import { t, useT } from "../../lib/i18n";
+import { formatNumber } from "../../lib/i18n/format";
 import { concurrency, keys } from "../../lib/net";
 import { Button } from "../ui/Button";
 import { Switch } from "../ui/Switch";
 
-export const count = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
+export const count = (n: number, one: string, many = `${one}s`) => `${formatNumber(n)} ${n === 1 ? one : many}`;
 
 export const watchedSummaryText = (added: { library: number; progress: number }) =>
-  `Added ${count(added.library, "title")} to your library and ${count(added.progress, "watched film or episode", "watched films and episodes")}.`;
+  t("settings.import.watchedSummary", {
+    library: t("library.itemCount", { count: added.library }),
+    progress: t("settings.import.count.watchedFilmOrEp", { count: added.progress }),
+  });
 
 export const simpleServiceCounts = (p: { library: unknown[]; progress: unknown[] }) => ({
   library: p.library.length,
@@ -32,15 +37,15 @@ export async function runConcurrent<T>(
 ): Promise<boolean> {
   const work = concurrency(limit);
   let done = 0;
-  const total = items.length.toLocaleString();
+  const total = items.length;
   if (shouldStop?.()) return false;
-  setStep(`${prefix} 0 of ${total}`);
+  setStep(t("settings.import.progressStep", { prefix, done: 0, total }));
   await Promise.all(
     items.map((item) =>
       work(async () => {
         if (shouldStop?.()) return;
         await fn(item);
-        if (!shouldStop?.()) setStep(`${prefix} ${(++done).toLocaleString()} of ${total}`);
+        if (!shouldStop?.()) setStep(t("settings.import.progressStep", { prefix, done: ++done, total }));
       }),
     ),
   );
@@ -64,6 +69,7 @@ export interface ServiceImportProps<P> {
 }
 
 export function ServiceImport<P>(p: ServiceImportProps<P>) {
+  const tr = useT();
   const qc = useQueryClient();
   const [preview, setPreview] = useState<P | null>(null);
   const [choice, setChoice] = useState<ServiceImportChoice>({ library: true, watched: true });
@@ -112,7 +118,7 @@ export function ServiceImport<P>(p: ServiceImportProps<P>) {
     const gen = genRef.current;
     const targetSpace = spaceRef.current;
     const isActive = () => aliveRef.current && genRef.current === gen && spaceRef.current === targetSpace;
-    setError(null); setStep("Importing…");
+    setError(null); setStep(tr("settings.import.importing"));
     try {
       const done = await p.run(preview, choice, (s) => { if (isActive()) setStep(s); }, targetSpace, isActive);
       if (!isActive()) return;
@@ -139,9 +145,9 @@ export function ServiceImport<P>(p: ServiceImportProps<P>) {
       )}
       <div className="settings-expand-form">
         {ready && info ? (
-          <Button variant="primary" disabled={busy || info.nothing(choice)} onClick={() => void run()}>{busy ? "Importing…" : "Import"}</Button>
+          <Button variant="primary" disabled={busy || info.nothing(choice)} onClick={() => void run()}>{busy ? tr("settings.import.importing") : tr("settings.import.actionBtn")}</Button>
         ) : (
-          <Button variant="glass" disabled={busy} onClick={() => void read()}>{busy ? "Reading…" : p.readLabel}</Button>
+          <Button variant="glass" disabled={busy} onClick={() => void read()}>{busy ? tr("settings.import.reading") : p.readLabel}</Button>
         )}
       </div>
       {step && <p className="settings-expand-text" role="status">{step}</p>}

@@ -1,3 +1,4 @@
+import PolarKit
 import SwiftUI
 
 /// Account's link to the licences of the libraries in the app.
@@ -10,19 +11,19 @@ struct LicencesView: View {
 
     var body: some View {
         List {
-            Section("Player: libmpv and FFmpeg") {
+            Section(PolarL10n.string("apple_player.tvLicencesPlayerSection", defaultValue: "Player: libmpv and FFmpeg")) {
                 if player.isEmpty {
-                    Text("This build carries no player licences: it was built without Vendor/.").foregroundStyle(.secondary)
+                    Text(PolarL10n.string("apple_player.tvLicencesNone", defaultValue: "This build carries no player licences: it was built without Vendor/.")).foregroundStyle(.secondary)
                 }
                 ForEach(player, id: \.self) { file in link(file) }
             }
-            Section("App Core") {
-                Text("Polarity for Apple TV uses Polarity's own PolarKit and Rust core with no third-party Swift packages.")
+            Section(PolarL10n.string("apple_player.tvLicencesAppCoreSection", defaultValue: "App Core")) {
+                Text(PolarL10n.string("apple_player.tvLicencesAppCoreBody", defaultValue: "Polarity for Apple TV uses Polarity's own PolarKit and Rust core with no third-party Swift packages."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
         }
-        .navigationTitle("Licences")
+        .navigationTitle(PolarL10n.string("apple_player.tvLicences", defaultValue: "Licences"))
         .navigationDestination(for: URL.self) { file in
             LicenceText(file: file)
         }

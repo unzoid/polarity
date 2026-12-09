@@ -7,6 +7,8 @@ import { ErrorBoundary } from "./components/ui/ErrorBoundary";
 import { api } from "./lib/api";
 import { keys, queryClient } from "./lib/net";
 import { AccountProvider, startAccountBackend } from "./lib/account";
+import { preloadLocale } from "./lib/i18n";
+import type { Settings } from "./lib/types";
 import { installKeepFieldInView, mirrorFormFactor, whenIdle } from "./lib/ui";
 import { inShell, os } from "./lib/platform";
 
@@ -91,7 +93,13 @@ if (!inShell) {
   void preloadActiveShell();
   await Promise.all([
     startAccountBackend().catch(() => undefined),
-    queryClient.prefetchQuery({ queryKey: keys.settings, queryFn: api.settings }).catch(() => undefined),
+    queryClient
+      .prefetchQuery({ queryKey: keys.settings, queryFn: api.settings })
+      .then(() => {
+        const settings = queryClient.getQueryData<Settings>(keys.settings);
+        return preloadLocale(settings?.displayLanguage ?? "");
+      })
+      .catch(() => preloadLocale("")),
   ]);
   root.render(
     <StrictMode>

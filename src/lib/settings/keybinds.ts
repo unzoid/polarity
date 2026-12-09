@@ -1,4 +1,5 @@
 import { storeLocal } from "../errors";
+import { enBundle, t, type MessageBundle, type PlainKey } from "../i18n";
 import { isRecord, strings, storedJson } from "../parse";
 import { isMac, MOD } from "../platform/device";
 import { createStore } from "../store";
@@ -7,22 +8,59 @@ import { settingsChanged } from "./changes";
 export type ActionGroup = "player" | "app";
 
 const ACTION_SPECS = [
-  ["playPause", "Play / pause", "player", ["Space", "k"]], ["seekBack", "Skip back", "player", ["ArrowLeft", "j"]],
-  ["seekForward", "Skip forward", "player", ["ArrowRight", "l"]], ["frameBack", "Back one frame", "player", [","]],
-  ["frameForward", "Forward one frame", "player", ["."]], ["volumeUp", "Volume up", "player", ["ArrowUp"]],
-  ["volumeDown", "Volume down", "player", ["ArrowDown"]], ["mute", "Mute", "player", ["m"]],
-  ["fullscreen", "Fullscreen", "player", ["f"]], ["pinWindow", "Pin window on top", "player", ["p"]],
-  ["miniPlayer", "Picture in Picture", "player", ["i"]], ["fill", "Crop mode", "player", ["z"]],
-  ["skip", "Skip intro / recap", "player", ["s"]], ["nextEpisode", "Next episode", "player", ["n"]],
-  ["tracks", "Subtitles & audio", "player", ["c"]], ["episodes", "Episodes", "player", ["e"]],
-  ["sources", "Sources", "player", ["o"]], ["speed", "Playback speed", "player", ["r"]],
-  ["screenshot", "Save a screenshot", "player", [`${MOD}+s`]], ["toggleTv", "Switch TV / desktop mode", "app", ["F10"]],
-  ["search", "Search", "app", ["/", `${MOD}+k`]], ["commandPalette", "Command palette", "app", [`${MOD}+p`, isMac ? "Shift+Meta+k" : "Ctrl+Shift+k"]], ["openFile", "Open file", "app", [`${MOD}+o`]],
+  ["playPause", "settings.controls.keybind.playPause", "player", ["Space", "k"]],
+  ["seekBack", "settings.controls.keybind.seekBack", "player", ["ArrowLeft", "j"]],
+  ["seekForward", "settings.controls.keybind.seekForward", "player", ["ArrowRight", "l"]],
+  ["frameBack", "settings.controls.keybind.frameBack", "player", [","]],
+  ["frameForward", "settings.controls.keybind.frameForward", "player", ["."]],
+  ["volumeUp", "settings.controls.keybind.volumeUp", "player", ["ArrowUp"]],
+  ["volumeDown", "settings.controls.keybind.volumeDown", "player", ["ArrowDown"]],
+  ["mute", "player.mute", "player", ["m"]],
+  ["fullscreen", "player.fullscreen", "player", ["f"]],
+  ["pinWindow", "settings.controls.keybind.pinWindow", "player", ["p"]],
+  ["miniPlayer", "settings.controls.keybind.miniPlayer", "player", ["i"]],
+  ["fill", "settings.controls.keybind.cropMode", "player", ["z"]],
+  ["skip", "settings.controls.keybind.skip", "player", ["s"]],
+  ["nextEpisode", "player.nextEpisode", "player", ["n"]],
+  ["tracks", "settings.controls.keybind.tracks", "player", ["c"]],
+  ["episodes", "detail.episodes", "player", ["e"]],
+  ["sources", "player.sources", "player", ["o"]],
+  ["speed", "player.speed", "player", ["r"]],
+  ["screenshot", "settings.controls.keybind.screenshot", "player", [`${MOD}+s`]],
+  ["toggleTv", "settings.controls.keybind.toggleTv", "app", ["F10"]],
+  ["search", "nav.search", "app", ["/", `${MOD}+k`]],
+  ["commandPalette", "settings.controls.keybind.commandPalette", "app", [`${MOD}+p`, isMac ? "Shift+Meta+k" : "Ctrl+Shift+k"]],
+  ["openFile", "settings.controls.keybind.openFile", "app", [`${MOD}+o`]],
 ] as const;
 
 export type Action = (typeof ACTION_SPECS)[number][0];
-export const ACTIONS: { id: Action; label: string; group: ActionGroup }[] = ACTION_SPECS.map(([id, label, group]) => ({ id, label, group }));
-export const GROUPS: { id: ActionGroup; label: string }[] = [{ id: "player", label: "Player" }, { id: "app", label: "App" }];
+
+export const ACTIONS: { id: Action; readonly label: string; group: ActionGroup }[] = ACTION_SPECS.map(([id, labelKey, group]) => {
+  const entry = { id, group } as { id: Action; label: string; group: ActionGroup };
+  Object.defineProperty(entry, "label", { enumerable: true, get: () => t(labelKey as PlainKey) });
+  return entry;
+});
+
+const ACTION_LABEL_KEYS = new Map<Action, PlainKey>(ACTION_SPECS.map(([id, key]) => [id, key as PlainKey]));
+
+export function englishActionLabel(id: Action): string {
+  const key = ACTION_LABEL_KEYS.get(id);
+  if (!key) return id;
+  const val = (enBundle as MessageBundle)[key];
+  return typeof val === "string" ? val : t(key);
+}
+
+const GROUP_SPECS: readonly [ActionGroup, PlainKey][] = [
+  ["player", "settings.controls.keybind.groupPlayer"],
+  ["app", "settings.controls.keybind.groupApp"],
+];
+
+export const GROUPS: { id: ActionGroup; readonly label: string }[] = GROUP_SPECS.map(([id, labelKey]) => {
+  const entry = { id } as { id: ActionGroup; label: string };
+  Object.defineProperty(entry, "label", { enumerable: true, get: () => t(labelKey) });
+  return entry;
+});
+
 export const DEFAULT_BINDINGS = Object.fromEntries(ACTION_SPECS.map(([id, , , keys]) => [id, [...keys]])) as Record<Action, string[]>;
 export const RESERVED = new Set(["Escape", "Tab", "Enter", "Backspace"]);
 export const MAX_BINDINGS = 2;
@@ -173,12 +211,14 @@ export function keyEventFor(action: Action): KeyboardEventInit | null {
 }
 
 const KEY_LABELS: Record<string, string> = {
-  ArrowLeft: "←", ArrowRight: "→", ArrowUp: "↑", ArrowDown: "↓", Space: "Space", " ": "Space", Plus: "+",
+  ArrowLeft: "←", ArrowRight: "→", ArrowUp: "↑", ArrowDown: "↓", Plus: "+",
   ...(isMac ? { Meta: "⌘", Alt: "⌥", Shift: "⇧", Ctrl: "⌃" } : { Meta: "Win" }),
 };
 
 export const comboLabel = (combo: string): string[] =>
-  splitCombo(combo).map((k) => KEY_LABELS[k] ?? (k.length === 1 ? k.toUpperCase() : k));
+  splitCombo(combo).map((k) =>
+    k === "Space" || k === " " ? t("settings.controls.keybind.space") : (KEY_LABELS[k] ?? (k.length === 1 ? k.toUpperCase() : k)),
+  );
 export const shortcutText = (action: Action) => {
   const combo = store.get()[action][0];
   return combo ? comboLabel(combo).join("+") : null;

@@ -1,10 +1,34 @@
+import PolarFFI
 import PolarKit
 import SwiftUI
 import UIKit
 
 struct SmokeView: View {
-    @Bindable var diagnostics: SmokeDiagnostics
+    private let externalDiagnostics: SmokeDiagnostics?
+    @State private var ownedDiagnostics: SmokeDiagnostics
+    private let client: PolarClient?
+
     @Environment(\.polarToast) private var toast
+    @Environment(\.polarFontFamily) private var fontFamily
+
+    private var diagnostics: SmokeDiagnostics {
+        externalDiagnostics ?? ownedDiagnostics
+    }
+
+    /// Reuses an existing `SmokeDiagnostics` instance and optionally binds `AppModel.client`
+    /// so Diagnostics never opens a second live `PolarClient`.
+    init(diagnostics: SmokeDiagnostics, client: PolarClient? = nil) {
+        self.externalDiagnostics = diagnostics
+        self._ownedDiagnostics = State(initialValue: diagnostics)
+        self.client = client
+    }
+
+    /// Binds directly to `model.client` off-main-actor without instantiating a second `PolarClient`.
+    init(model: AppModel) {
+        self.externalDiagnostics = nil
+        self._ownedDiagnostics = State(initialValue: SmokeDiagnostics(client: model.client))
+        self.client = model.client
+    }
 
     private var polaritySansLoadedCount: Int {
         PolarFont.faces.filter { PolarFont.isRegistered("PolaritySans-\($0)") }.count
@@ -17,49 +41,84 @@ struct SmokeView: View {
     var body: some View {
         List {
             if let error = diagnostics.loadError {
-                Section("Startup Error") {
-                    Text(error)
-                        .foregroundStyle(PolarColors.danger)
-                        .accessibilityIdentifier("smoke.error")
+                Section {
+                    PolarErrorState(
+                        title: "Diagnostics Unavailable",
+                        message: CoreDiagnostics.redact(error),
+                        retryTitle: "Try Again",
+                        isRetrying: diagnostics.isLoading,
+                        onRetry: {
+                            diagnostics.refresh(client: client)
+                        },
+                        compact: true
+                    )
+                    .accessibilityIdentifier("smoke.error")
+                } header: {
+                    PolarGroupedSectionHeader("Startup Error")
                 }
             } else if let snapshot = diagnostics.snapshot {
-                Section("Rust Core (UniFFI)") {
-                    LabeledContent("Version", value: snapshot.version)
+                Section {
+                    diagnosticRow("Version", value: snapshot.version, monospaced: true)
                         .accessibilityIdentifier("smoke.core.version")
-                    LabeledContent("Target", value: "\(snapshot.targetOS) / \(snapshot.targetArch)")
+                    diagnosticRow("Target", value: "\(snapshot.targetOS) / \(snapshot.targetArch)")
                         .accessibilityIdentifier("smoke.core.target")
-                    LabeledContent("Index Source", value: snapshot.indexSource)
-                    LabeledContent("Home Shelves", value: "\(snapshot.shelfCount)")
-                    LabeledContent("Secrets Vault", value: snapshot.secretsPlace)
-                    LabeledContent("Player Options", value: "\(snapshot.playerOptionCount)")
-                    LabeledContent("Crates", value: snapshot.crates.joined(separator: ", "))
+                    diagnosticRow("Index Source", value: snapshot.indexSource)
+                    diagnosticRow("Home Shelves", value: "\(snapshot.shelfCount)", monospaced: true)
+                    diagnosticRow("Secrets Vault", value: snapshot.secretsPlace)
+                    diagnosticRow("Player Options", value: "\(snapshot.playerOptionCount)", monospaced: true)
+                    diagnosticRow("Crates", value: snapshot.crates.joined(separator: ", "))
                         .accessibilityIdentifier("smoke.core.crates")
-                    if let problem = snapshot.storageProblem {
-                        LabeledContent("Storage Warning", value: "Reported (see logs)")
+                    if let problem = snapshot.storageProblem, !problem.isEmpty {
+                        diagnosticRow("Storage Warning", value: "Reported", valueColor: PolarColors.warning)
+                            .accessibilityHint("Storage issue reported")
+                        Text(CoreDiagnostics.redact(problem))
+                            .polarText(.caption)
                             .foregroundStyle(PolarColors.warning)
-                            .accessibilityHint(problem.isEmpty ? "" : "Storage issue reported")
+                            .fixedSize(horizontal: false, vertical: true)
                     }
+                } header: {
+                    PolarGroupedSectionHeader("Rust Core (UniFFI)")
                 }
 
-                Section("Video Engine (LGPL libmpv)") {
-                    LabeledContent("Status", value: snapshot.libmpv.summary)
+                Section {
+                    diagnosticRow("Status", value: snapshot.libmpv.summary)
                         .accessibilityIdentifier("smoke.mpv.status")
                     switch snapshot.libmpv {
                     case let .loaded(apiVersion, _, hasLicenseBundle):
-                        LabeledContent("libmpv API", value: apiVersion)
-                        LabeledContent("LGPL Notices", value: hasLicenseBundle ? "Present" : "Missing")
+                        diagnosticRow("libmpv API", value: apiVersion, monospaced: true)
+                        diagnosticRow(
+                            "LGPL Notices",
+                            value: hasLicenseBundle ? "Present" : "Missing",
+                            valueColor: hasLicenseBundle ? PolarColors.good : PolarColors.warning
+                        )
                     case let .unavailable(reason, fallback):
-                        LabeledContent("Fallback", value: fallback)
-                        Text(reason)
-                            .font(.polar(.footnote))
-                            .foregroundStyle(.secondary)
+                        diagnosticRow("Fallback", value: fallback)
+                        Text(CoreDiagnostics.redact(reason))
+                            .polarText(.caption)
+                            .foregroundStyle(PolarColors.inkSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
+                } header: {
+                    PolarGroupedSectionHeader("Video Engine (LGPL libmpv)")
                 }
 
-                Section("Typography & Bundle") {
-                    LabeledContent("Polarity Sans", value: "\(polaritySansLoadedCount)/\(PolarFont.faces.count) weights")
-                    LabeledContent("OpenDyslexic", value: "\(openDyslexicLoadedCount)/\(PolarFont.openDyslexicFaces.count) weights")
-                    LabeledContent("Active UI Font", value: PolarFont.activeFamily == .system ? "System" : "Polarity Sans")
+                Section {
+                    diagnosticRow(
+                        "Polarity Sans",
+                        value: "\(polaritySansLoadedCount)/\(PolarFont.faces.count) weights",
+                        monospaced: true
+                    )
+                    diagnosticRow(
+                        "OpenDyslexic",
+                        value: "\(openDyslexicLoadedCount)/\(PolarFont.openDyslexicFaces.count) weights",
+                        monospaced: true
+                    )
+                    diagnosticRow(
+                        "Active UI Font",
+                        value: fontFamily == .system ? "System" : "Polarity Sans"
+                    )
+                } header: {
+                    PolarGroupedSectionHeader("Typography & Bundle")
                 }
 
                 Section {
@@ -69,39 +128,76 @@ struct SmokeView: View {
                         toast?.show("Redacted diagnostics copied.", tone: .success)
                     } label: {
                         Label("Copy Redacted Diagnostics", systemImage: "doc.on.doc")
+                            .polarText(.headline)
+                            .foregroundStyle(PolarColors.ink)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .frame(minHeight: 36)
                     }
                 }
             } else {
                 Section {
                     HStack(spacing: 12) {
-                        ProgressView()
+                        PolarSpinner(controlSize: .regular)
                         Text("Initializing Polarity Core…")
-                            .font(.polar(.subheadline))
+                            .polarText(.body)
                             .foregroundStyle(PolarColors.inkSecondary)
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 6)
                 }
             }
         }
         .listStyle(.insetGrouped)
         .polarGroupedList()
         .navigationTitle("Diagnostics")
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button("Refresh") {
                     PolarHaptics.selection()
-                    diagnostics.refresh()
+                    diagnostics.refresh(client: client)
                 }
                 .foregroundStyle(PolarColors.ink)
+                .disabled(diagnostics.isLoading)
             }
         }
+        .refreshable {
+            await diagnostics.refreshAsync(client: client)
+        }
         .task {
-            diagnostics.refresh()
+            if let client {
+                diagnostics.bind(client: client)
+            }
+            await diagnostics.refreshAsync(client: client)
         }
     }
 
-    /// Strict AGENTS.md Rule 10 redacted diagnostics summary (no paths, tokens, keys, emails, or LAN addresses).
+    private func diagnosticRow(
+        _ title: String,
+        value: String,
+        valueColor: Color = PolarColors.inkSecondary,
+        monospaced: Bool = false
+    ) -> some View {
+        LabeledContent {
+            let valueView = Text(value)
+                .polarText(.body)
+                .foregroundStyle(valueColor)
+                .multilineTextAlignment(.trailing)
+            if monospaced {
+                valueView.monospacedDigit()
+            } else {
+                valueView
+            }
+        } label: {
+            Text(title)
+                .polarText(.body)
+                .foregroundStyle(PolarColors.ink)
+        }
+    }
+
+    /// Strict AGENTS.md Rule 7 redacted diagnostics summary (no paths, tokens, keys, emails, or LAN addresses).
     private func redactedSummary(_ snapshot: CoreSmokeSnapshot) -> String {
-        [
+        let raw = [
             "Polarity iOS Diagnostics (Redacted)",
             "Core Version: \(snapshot.version)",
             "Target: \(snapshot.targetOS) / \(snapshot.targetArch)",
@@ -111,5 +207,6 @@ struct SmokeView: View {
             "Video Engine: \(snapshot.libmpv.summary)",
             "Fonts: PolaritySans \(polaritySansLoadedCount)/\(PolarFont.faces.count), OpenDyslexic \(openDyslexicLoadedCount)/\(PolarFont.openDyslexicFaces.count)",
         ].joined(separator: "\n")
+        return CoreDiagnostics.redact(raw)
     }
 }

@@ -50,6 +50,7 @@
   color: var(--text);
   font-size: 22px; font-weight: 700; letter-spacing: -0.015em; line-height: 1.25; text-wrap: balance;
 }
+:root[dir="rtl"] .empty-scene-title { letter-spacing: 0; }
 .empty-scene-body {
   max-width: 360px;
   margin: 8px 0 0;

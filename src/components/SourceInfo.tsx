@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { createPortal } from "react-dom";
+import { useT } from "../lib/i18n";
 import { sourceInfo, sourceInfoText, type InfoSection, type SourceInfoContext } from "../lib/playback";
 import type { RankedStream } from "../lib/types";
 import { useLayer } from "../lib/ui";
@@ -30,14 +31,15 @@ export function useSourceInfo(tv = false) {
 }
 
 function CopyButton({ text, tv }: { text: string; tv?: boolean }) {
+  const t = useT();
   const [copied, setCopied] = useState(false);
   useEffect(() => {
     if (!copied) return;
-    const t = window.setTimeout(() => setCopied(false), 2000);
-    return () => window.clearTimeout(t);
+    const timer = window.setTimeout(() => setCopied(false), 2000);
+    return () => window.clearTimeout(timer);
   }, [copied]);
   const copy = () => void navigator.clipboard.writeText(text).then(() => setCopied(true), () => setCopied(false));
-  const label = copied ? "Copied" : "Copy";
+  const label = copied ? t("common.copied") : t("common.copy");
   if (tv) return <Button variant="glass" className="tv-pill" onClick={copy}>{label}</Button>;
   return (
     <Tip content={label} closeOnPress={false} side="bottom">
@@ -77,16 +79,17 @@ export const SourceInfoPanel = ({ request, onClose, tv }: { request: SourceInfoR
   tv ? <TvPanel request={request} onClose={onClose} /> : <DesktopPanel request={request} onClose={onClose} />;
 
 function DesktopPanel({ request, onClose }: { request: SourceInfoRequest; onClose: () => void }) {
+  const t = useT();
   const root = useRef<HTMLDivElement>(null);
   useLayer(root, true, onClose);
   return createPortal(
     <div className="source-info" role="dialog" aria-modal="true" aria-labelledby="source-info-title" ref={root} tabIndex={-1} data-layer onClick={(e) => e.target === e.currentTarget && onClose()}>
       <div className="source-info-card">
         <header className="source-info-head">
-          <div><h2 id="source-info-title" className="t-title2">Source Info</h2><p className="t-caption muted">{request.title}</p></div>
+          <div><h2 id="source-info-title" className="t-title2">{t("player.sources.infoTitle")}</h2><p className="t-caption muted">{request.title}</p></div>
           <div className="source-info-tools">
             {canCopy() && <CopyButton text={sourceInfoText(request.sections)} />}
-            <Tip content="Close" shortcut="Esc" side="bottom"><IconButton label="Close" onClick={onClose} autoFocus><Close size={20} /></IconButton></Tip>
+            <Tip content={t("common.close")} shortcut="Esc" side="bottom"><IconButton label={t("common.close")} onClick={onClose} autoFocus><Close size={20} /></IconButton></Tip>
           </div>
         </header>
         <div className="source-info-body" data-testid="source-info-body"><Sections sections={request.sections} /></div>
@@ -97,12 +100,13 @@ function DesktopPanel({ request, onClose }: { request: SourceInfoRequest; onClos
 }
 
 function TvPanel({ request, onClose }: { request: SourceInfoRequest; onClose: () => void }) {
+  const t = useT();
   const ref = useRef<HTMLDivElement>(null);
   useBack(true, () => { playSound("back"); onClose(); });
   useEffect(() => focusWhenReady(ref.current), []);
   return createPortal(
-    <div className="tv-panel tv-sources tv-source-info source-info" ref={ref} data-nav-scope role="dialog" aria-label="Source Info">
-      <header className="tv-sources-head"><h2 className="tv-heading">Source Info</h2><p className="tv-sources-sub">{request.title}</p></header>
+    <div className="tv-panel tv-sources tv-source-info source-info" ref={ref} data-nav-scope role="dialog" aria-label={t("player.sources.infoTitle")}>
+      <header className="tv-sources-head"><h2 className="tv-heading">{t("player.sources.infoTitle")}</h2><p className="tv-sources-sub">{request.title}</p></header>
       <div
         className="tv-scroll tv-sources-list source-info-body" data-testid="source-info-body" data-nav-scroll tabIndex={0} data-nav-default
         onKeyDown={(e) => {
@@ -132,6 +136,7 @@ const GAP = 16;
 
 /** A TV source row's menu: Info first, then Play. */
 export function TvSourceMenu({ anchor, onInfo, onPlay, onClose }: { anchor: HTMLElement; onInfo: () => void; onPlay: () => void; onClose: () => void }) {
+  const t = useT();
   const ref = useRef<HTMLDivElement>(null);
   useBack(true, () => { playSound("back"); onClose(); });
   useEffect(() => { playSound("select"); return focusWhenReady(ref.current); }, []);
@@ -148,7 +153,7 @@ export function TvSourceMenu({ anchor, onInfo, onPlay, onClose }: { anchor: HTML
   return createPortal(
     <div className="tv-card-menu-layer tv-source-menu-layer" data-dim onClick={(e) => e.target === e.currentTarget && onClose()}>
       <div
-        ref={ref} className="tv-card-menu tv-source-menu" data-nav-scope role="menu" aria-label="Source options"
+        ref={ref} className="tv-card-menu tv-source-menu" data-nav-scope role="menu" aria-label={t("player.sources.optionsAria")}
         onKeyDownCapture={(e) => e.key === "Enter" && e.repeat && e.preventDefault()}
         onKeyDown={(e) => {
           if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
@@ -161,8 +166,8 @@ export function TvSourceMenu({ anchor, onInfo, onPlay, onClose }: { anchor: HTML
         style={place ? { left: place.left, top: place.top } : { visibility: "hidden" }}
       >
         <div className="tv-card-menu-group">
-          <button className="tv-card-menu-item" role="menuitem" data-nav-default onClick={onInfo}><span>Info</span><Info size={24} /></button>
-          <button className="tv-card-menu-item" role="menuitem" onClick={onPlay}><span>Play This Source</span><Play size={24} /></button>
+          <button className="tv-card-menu-item" role="menuitem" data-nav-default onClick={onInfo}><span>{t("player.sources.info")}</span><Info size={24} /></button>
+          <button className="tv-card-menu-item" role="menuitem" onClick={onPlay}><span>{t("player.sources.playThisSource")}</span><Play size={24} /></button>
         </div>
       </div>
     </div>,

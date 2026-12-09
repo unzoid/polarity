@@ -4,6 +4,7 @@ import { Tip } from "../../ui/Tooltip";
 import type { CastDevice } from "../../player/chromecast";
 import { sleepLabel } from "../../../lib/playback/sleepTimer";
 import { WATCH_LOG } from "../../../lib/playback/watchLog";
+import { useT } from "../../../lib/i18n";
 import { cropModeLabel, shortcutText, type CropMode } from "../../../lib/settings";
 
 export function bindMediaEvents(target: EventTarget, events: readonly string[], fn: EventListener) {
@@ -58,6 +59,7 @@ export function PlayerMenuButton({
 }
 
 export function CastMenuItems({ chromecast }: { chromecast: { casting: CastDevice | null; devices: CastDevice[]; start: (d: CastDevice) => void; stop: () => void } }) {
+  const t = useT();
   return (
     <>
       {chromecast.devices.map((d) => (
@@ -65,7 +67,7 @@ export function CastMenuItems({ chromecast }: { chromecast: { casting: CastDevic
           {d.name}
         </MenuCheckItem>
       ))}
-      {chromecast.casting && <MenuItem onClick={chromecast.stop}>Stop Casting</MenuItem>}
+      {chromecast.casting && <MenuItem onClick={chromecast.stop}>{t("player.cast.stopCasting")}</MenuItem>}
     </>
   );
 }
@@ -95,6 +97,7 @@ export function MoreMenuItems({
   showStats?: boolean; statsOpen?: boolean; onToggleStats?: () => void;
   showShortcuts?: boolean; onShortcuts?: () => void;
 }) {
+  const t = useT();
   const hasTools = Boolean((showBookmarks && onBookmarks) || (showChapters && onChapters) || (showPicture && onPicture));
   const hasActions = Boolean(
     showPin ||
@@ -110,37 +113,37 @@ export function MoreMenuItems({
     <>
       {showBookmarks && onBookmarks && (
         <MenuItem onClick={onBookmarks} meta={bookmarksMeta ?? "B"}>
-          Bookmarks &amp; A-B Loop
+          {t("player.menu.bookmarksAbLoop")}
         </MenuItem>
       )}
       {showChapters && onChapters && (
         <MenuItem onClick={onChapters} meta={chaptersCount ? `${chaptersCount}` : undefined}>
-          Chapters
+          {t("player.chapters.title")}
         </MenuItem>
       )}
       {showPicture && onPicture && (
-        <MenuItem onClick={onPicture} meta={pictureModified ? "Adjusted" : undefined}>
-          Picture Adjustments
+        <MenuItem onClick={onPicture} meta={pictureModified ? t("player.menu.adjusted") : undefined}>
+          {t("player.menu.pictureAdjustments")}
         </MenuItem>
       )}
       {hasTools && (hasActions || hasInfo) && <MenuSeparator />}
-      {showPin && <MenuCheckItem checked={pinned} onCheckedChange={onTogglePin} meta={shortcutText("pinWindow")}>Pin window on top</MenuCheckItem>}
-      {showCrop && crop && onCycleCrop && <MenuCheckItem checked={crop !== "fit"} onCheckedChange={onCycleCrop} meta={shortcutText("fill")}>{`Crop: ${cropModeLabel(crop)}`}</MenuCheckItem>}
-      {showSleep && <MenuItem onClick={onSleep} meta={sleepLeft != null ? sleepLabel(sleepLeft) : undefined}>Sleep Timer</MenuItem>}
-      {showParty && onParty && <MenuItem onClick={onParty} meta={partyMembers ? `${partyMembers}` : undefined}>Watch Party</MenuItem>}
-      {showMini && onToggleMini && <MenuCheckItem checked={!!mini} onCheckedChange={onToggleMini} meta={shortcutText("miniPlayer")}>Picture in Picture</MenuCheckItem>}
-      {canShoot && <MenuItem onClick={onScreenshot} meta={shortcutText("screenshot")}>Save Screenshot</MenuItem>}
-      {canShoot && shotSaved && <MenuItem onClick={onRevealScreenshot}>Show Last Screenshot</MenuItem>}
-      {canHandOff && otherPlayers.map((pl) => <MenuItem key={pl.id} onClick={() => onHandOff(pl)}>{`Play in ${pl.name}`}</MenuItem>)}
+      {showPin && <MenuCheckItem checked={pinned} onCheckedChange={onTogglePin} meta={shortcutText("pinWindow")}>{t("player.shortcuts.pinWindow")}</MenuCheckItem>}
+      {showCrop && crop && onCycleCrop && <MenuCheckItem checked={crop !== "fit"} onCheckedChange={onCycleCrop} meta={shortcutText("fill")}>{t("player.menu.cropValue", { mode: cropModeLabel(crop) })}</MenuCheckItem>}
+      {showSleep && <MenuItem onClick={onSleep} meta={sleepLeft != null ? sleepLabel(sleepLeft) : undefined}>{t("player.menu.sleepTimer")}</MenuItem>}
+      {showParty && onParty && <MenuItem onClick={onParty} meta={partyMembers ? `${partyMembers}` : undefined}>{t("social.watchParty")}</MenuItem>}
+      {showMini && onToggleMini && <MenuCheckItem checked={!!mini} onCheckedChange={onToggleMini} meta={shortcutText("miniPlayer")}>{t("player.shortcuts.pictureInPicture")}</MenuCheckItem>}
+      {canShoot && <MenuItem onClick={onScreenshot} meta={shortcutText("screenshot")}>{t("player.menu.saveScreenshot")}</MenuItem>}
+      {canShoot && shotSaved && <MenuItem onClick={onRevealScreenshot}>{t("player.menu.showLastScreenshot")}</MenuItem>}
+      {canHandOff && otherPlayers.map((pl) => <MenuItem key={pl.id} onClick={() => onHandOff(pl)}>{t("player.menu.playInExternal", { name: pl.name })}</MenuItem>)}
       {hasActions && hasInfo && <MenuSeparator />}
       {showStats && onToggleStats && (
         <MenuCheckItem checked={!!statsOpen} onCheckedChange={onToggleStats} meta="Shift+I">
-          Playback Info
+          {t("player.menu.playbackInfo")}
         </MenuCheckItem>
       )}
       {showShortcuts && onShortcuts && (
         <MenuItem onClick={onShortcuts} meta="?">
-          Keyboard Shortcuts
+          {t("player.shortcuts.title")}
         </MenuItem>
       )}
       {WATCH_LOG && watchLog && <MenuItem onClick={onCopyWatchLog}>Copy Watch Log</MenuItem>}

@@ -1,6 +1,7 @@
 import { Dialog } from "@base-ui/react/dialog";
 import { useEffect, useRef, useState } from "react";
 import { useAccount } from "../../lib/account";
+import { useT } from "../../lib/i18n";
 import {
   closePartySurface,
   dismissExit,
@@ -27,6 +28,7 @@ import { JoinForm, LinkForm, PartyNotes } from "./PartyUI";
 import { TogetherOffer } from "./TogetherOffer";
 
 export function PartyHost() {
+  const t = useT();
   const party = useParty();
   const { current, navigate, replace } = useRouter();
   const videoId = party?.playback?.media.videoId;
@@ -91,16 +93,16 @@ export function PartyHost() {
           <Dialog.Backdrop className="party-dialog-scrim" />
           <Dialog.Popup className="party-dialog">
             <div className="party-dialog-icon" aria-hidden><WatchParty size={22} /></div>
-            <Dialog.Title className="party-dialog-title">Join a Watch Party</Dialog.Title>
-            <Dialog.Description className="party-dialog-text">Enter the code a friend shared with you.</Dialog.Description>
+            <Dialog.Title className="party-dialog-title">{t("social.party.joinTitle")}</Dialog.Title>
+            <Dialog.Description className="party-dialog-text">{t("social.party.enterCodePrompt")}</Dialog.Description>
             {profile && (
               <>
                 <JoinForm me={profile} onJoined={() => setJoinPartyOpen(false)} />
-                <div className="party-or" aria-hidden><span>or watch a link together</span></div>
+                <div className="party-or" aria-hidden><span>{t("social.party.orWatchLinkTogether")}</span></div>
                 <LinkForm me={profile} onDone={() => setJoinPartyOpen(false)} />
               </>
             )}
-            <Dialog.Close className={iconButtonClass("party")} aria-label="Close"><Close size={18} /></Dialog.Close>
+            <Dialog.Close className={iconButtonClass("party")} aria-label={t("common.close")}><Close size={18} /></Dialog.Close>
           </Dialog.Popup>
         </Dialog.Portal>
       </Dialog.Root>
@@ -109,9 +111,9 @@ export function PartyHost() {
           <Dialog.Backdrop className="party-dialog-scrim" />
           <Dialog.Popup className="party-dialog">
             <div className="party-dialog-icon" aria-hidden><WatchParty size={22} /></div>
-            <Dialog.Title className="party-dialog-title">Watch party over</Dialog.Title>
+            <Dialog.Title className="party-dialog-title">{t("social.party.overTitle")}</Dialog.Title>
             <Dialog.Description className="party-dialog-text">{exit?.text}</Dialog.Description>
-            <Dialog.Close render={<Button variant="primary" className="party-dialog-ok" autoFocus />}>OK</Dialog.Close>
+            <Dialog.Close render={<Button variant="primary" className="party-dialog-ok" autoFocus />}>{t("common.ok")}</Dialog.Close>
           </Dialog.Popup>
         </Dialog.Portal>
       </Dialog.Root>

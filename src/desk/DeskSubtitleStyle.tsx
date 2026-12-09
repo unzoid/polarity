@@ -1,4 +1,4 @@
-import { memo, type ReactNode } from "react";
+import { memo, useMemo, type ReactNode } from "react";
 import { ChevronLeft, ChevronRight, Reset } from "../components/icons";
 import {
   BACKGROUNDS, complete, fmtDelay, fmtPct, isDefaultStyle, OUTLINE_COLORS, OUTLINES, Stepper,
@@ -6,17 +6,11 @@ import {
 } from "../components/player/SubtitleSettings";
 import { Switch } from "../components/ui/Switch";
 import { Tip } from "../components/ui/Tooltip";
+import { useT } from "../lib/i18n";
 import { setPrefs, usePref, type DrcProfile } from "../lib/settings";
 import { IconCheck } from "./DeskPlayerIcons";
 
-const formatRaise = (v: number) => (v === 0 ? "Default" : `+${v}%`);
 const formatAudioDelay = (v: number) => `${v > 0 ? "+" : ""}${v.toFixed(2)}s`;
-
-const DRC_PROFILES: { value: DrcProfile; label: string }[] = [
-  { value: "pure", label: "Pure cinema" },
-  { value: "livingRoom", label: "Living room" },
-  { value: "lateNight", label: "Late night" },
-];
 
 const Section = ({ title, children }: { title: string; children: ReactNode }) => (
   <section className="dk-pl-style-col" aria-label={title}>
@@ -57,41 +51,43 @@ function Choices<T extends string | number>({ label, value, options, onChange }:
  * The columns wrap to fit the window (deskPlayer.css, .dk-pl-style).
  */
 export const DeskSubtitleStyle = memo(function DeskSubtitleStyle({ style: saved, onChange, delay, onDelay, onStepLine, second, canPosition }: SubtitleControlsProps) {
+  const t = useT();
   const style = complete(saved);
   const timing = canPosition && onDelay && delay !== undefined;
+  const formatRaise = (v: number) => (v === 0 ? t("common.default") : `+${v}%`);
   return (
     <div className="dk-pl-style">
       <div className="dk-pl-style-cols">
         {(timing || onStepLine || second) && (
-          <Section title="Timing">
+          <Section title={t("player.subtitles.timing")}>
             {timing && (
-              <Row label="Delay" detail={delay === 0 ? "In sync" : delay > 0 ? "Subtitles later" : "Subtitles earlier"}>
-                <Stepper value={delay} step={0.1} min={-30} max={30} format={fmtDelay} onChange={onDelay} label="Delay" />
+              <Row label={t("player.audio.delay")} detail={delay === 0 ? t("player.timing.inSync") : delay > 0 ? t("player.subtitles.later") : t("player.subtitles.earlier")}>
+                <Stepper value={delay} step={0.1} min={-30} max={30} format={fmtDelay} onChange={onDelay} label={t("player.audio.delay")} />
               </Row>
             )}
             {onStepLine && (
-              <Row label="Match a line">
-                <div className="dk-pl-style-pair" role="group" aria-label="Match a line">
-                  <Tip content="Previous line" side="top"><button type="button" aria-label="Previous line" onClick={() => onStepLine(-1)}><ChevronLeft size={16} strokeWidth={2.4} /></button></Tip>
-                  <Tip content="Next line" side="top"><button type="button" aria-label="Next line" onClick={() => onStepLine(1)}><ChevronRight size={16} strokeWidth={2.4} /></button></Tip>
+              <Row label={t("player.subtitles.matchLine")}>
+                <div className="dk-pl-style-pair" role="group" aria-label={t("player.subtitles.matchLine")}>
+                  <Tip content={t("player.subtitles.previousLine")} side="top"><button type="button" aria-label={t("player.subtitles.previousLine")} onClick={() => onStepLine(-1)}><ChevronLeft size={16} strokeWidth={2.4} /></button></Tip>
+                  <Tip content={t("player.subtitles.nextLine")} side="top"><button type="button" aria-label={t("player.subtitles.nextLine")} onClick={() => onStepLine(1)}><ChevronRight size={16} strokeWidth={2.4} /></button></Tip>
                 </div>
               </Row>
             )}
-            {second && <label className="dk-pl-style-row"><RowText label="Second subtitle" /><Switch checked={second.on} onChange={second.onChange} /></label>}
+            {second && <label className="dk-pl-style-row"><RowText label={t("player.subtitles.secondSubtitle")} /><Switch checked={second.on} onChange={second.onChange} /></label>}
           </Section>
         )}
-        <Section title="Text">
-          <Row label="Font"><SubtitleFontPicker style={saved} onChange={onChange} /></Row>
-          <Row label="Size"><Stepper value={style.size} step={10} min={50} max={200} format={fmtPct} onChange={(size) => onChange({ size })} label="Size" /></Row>
-          {canPosition && <Row label="Position"><Stepper value={style.raise} step={2} min={0} max={40} format={formatRaise} onChange={(raise) => onChange({ raise })} label="Position" /></Row>}
-          <Row label="Opacity"><Stepper value={style.opacity} step={10} min={20} max={100} format={fmtPct} onChange={(opacity) => onChange({ opacity })} label="Opacity" /></Row>
-          <Row label="Color"><Swatches value={style.color} options={TEXT_COLORS} onChange={(color) => onChange({ color })} label="Text color" /></Row>
+        <Section title={t("player.subtitles.text")}>
+          <Row label={t("player.subtitles.font")}><SubtitleFontPicker style={saved} onChange={onChange} /></Row>
+          <Row label={t("player.subtitles.size")}><Stepper value={style.size} step={10} min={50} max={200} format={fmtPct} onChange={(size) => onChange({ size })} label={t("player.subtitles.size")} /></Row>
+          {canPosition && <Row label={t("player.subtitles.position")}><Stepper value={style.raise} step={2} min={0} max={40} format={formatRaise} onChange={(raise) => onChange({ raise })} label={t("player.subtitles.position")} /></Row>}
+          <Row label={t("player.subtitles.opacity")}><Stepper value={style.opacity} step={10} min={20} max={100} format={fmtPct} onChange={(opacity) => onChange({ opacity })} label={t("player.subtitles.opacity")} /></Row>
+          <Row label={t("player.subtitles.color")}><Swatches value={style.color} options={TEXT_COLORS} onChange={(color) => onChange({ color })} label={t("player.subtitles.textColorAria")} /></Row>
         </Section>
-        <Section title="Outline">
-          <Choices label="Outline" value={style.outline} options={OUTLINES} onChange={(outline) => onChange({ outline })} />
-          {style.outline !== "none" && <Row label="Color"><Swatches value={style.outlineColor} options={OUTLINE_COLORS} onChange={(outlineColor) => onChange({ outlineColor })} label="Outline color" /></Row>}
-          <h3 className="dk-pl-style-title" data-follows>Background</h3>
-          <Choices label="Background" value={style.background} options={BACKGROUNDS} onChange={(background) => onChange({ background })} />
+        <Section title={t("player.subtitles.outline")}>
+          <Choices label={t("player.subtitles.outline")} value={style.outline} options={OUTLINES} onChange={(outline) => onChange({ outline })} />
+          {style.outline !== "none" && <Row label={t("player.subtitles.color")}><Swatches value={style.outlineColor} options={OUTLINE_COLORS} onChange={(outlineColor) => onChange({ outlineColor })} label={t("player.subtitles.outlineColor")} /></Row>}
+          <h3 className="dk-pl-style-title" data-follows>{t("player.subtitles.background")}</h3>
+          <Choices label={t("player.subtitles.background")} value={style.background} options={BACKGROUNDS} onChange={(background) => onChange({ background })} />
         </Section>
       </div>
       <SubtitleResetButton className="dk-pl-style-reset" disabled={isDefaultStyle(saved) && !delay} onChange={onChange} onDelay={onDelay} />
@@ -105,24 +101,33 @@ export const DeskSubtitleStyle = memo(function DeskSubtitleStyle({ style: saved,
  * (lib/playback/trackMemory.ts); the rest are this device's, as in Settings → Subtitles & Audio.
  */
 export const DeskSoundSettings = memo(function DeskSoundSettings({ delay, onDelay }: { delay: number; onDelay: (seconds: number) => void }) {
+  const t = useT();
   const dialogueBoost = usePref("dialogueBoost");
   const volumeLeveling = usePref("volumeLeveling");
   const drcProfile = usePref("drcProfile");
+  const drcProfiles = useMemo<{ value: DrcProfile; label: string }[]>(
+    () => [
+      { value: "pure", label: t("player.audio.drcPureFull") },
+      { value: "livingRoom", label: t("player.audio.drcRoomFull") },
+      { value: "lateNight", label: t("player.audio.drcNightFull") },
+    ],
+    [t],
+  );
   return (
     <div className="dk-pl-style">
       <div className="dk-pl-style-cols">
-        <Section title="Sound">
-          <Row label="Delay" detail={delay === 0 ? "In sync" : delay > 0 ? "Sound later" : "Sound earlier"}>
-            <Stepper value={delay} step={0.05} min={-10} max={10} format={formatAudioDelay} onChange={onDelay} label="Audio delay" />
+        <Section title={t("player.tracks.sound")}>
+          <Row label={t("player.audio.delay")} detail={delay === 0 ? t("player.timing.inSync") : delay > 0 ? t("player.audio.soundLater") : t("player.audio.soundEarlier")}>
+            <Stepper value={delay} step={0.05} min={-10} max={10} format={formatAudioDelay} onChange={onDelay} label={t("player.audio.delayAria")} />
           </Row>
-          <label className="dk-pl-style-row"><RowText label="Boost dialogue" /><Switch checked={dialogueBoost} onChange={(on) => setPrefs({ dialogueBoost: on })} /></label>
-          <label className="dk-pl-style-row"><RowText label="Even out volume" /><Switch checked={volumeLeveling} onChange={(on) => setPrefs({ volumeLeveling: on })} /></label>
+          <label className="dk-pl-style-row"><RowText label={t("player.audio.boostDialogue")} /><Switch checked={dialogueBoost} onChange={(on) => setPrefs({ dialogueBoost: on })} /></label>
+          <label className="dk-pl-style-row"><RowText label={t("player.audio.evenVolume")} /><Switch checked={volumeLeveling} onChange={(on) => setPrefs({ volumeLeveling: on })} /></label>
         </Section>
-        <Section title="Dynamic range">
-          <Choices label="Dynamic range" value={drcProfile} options={DRC_PROFILES} onChange={(v) => setPrefs({ drcProfile: v })} />
+        <Section title={t("player.audio.dynamicRange")}>
+          <Choices label={t("player.audio.dynamicRange")} value={drcProfile} options={drcProfiles} onChange={(v) => setPrefs({ drcProfile: v })} />
         </Section>
       </div>
-      <button type="button" className="dk-pl-style-reset" disabled={delay === 0} onClick={() => onDelay(0)}><Reset size={15} strokeWidth={2.25} /> Reset delay</button>
+      <button type="button" className="dk-pl-style-reset" disabled={delay === 0} onClick={() => onDelay(0)}><Reset size={15} strokeWidth={2.25} /> {t("player.audio.resetDelay")}</button>
     </div>
   );
 });

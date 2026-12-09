@@ -1,0 +1,56 @@
+{
+  "errors.addonUnreachable": {
+    "desc": "Fallback error message when an offered add-on URL cannot be reached"
+  },
+  "errors.anilistMalUnknown": {
+    "desc": "Deep-link error when a MyAnimeList ID has no matching AniList entry"
+  },
+  "errors.anilistUnreachable": {
+    "desc": "Deep-link error when AniList cannot be contacted"
+  },
+  "errors.badAnswer": {
+    "desc": "Fallback error message for structured bad_answer command errors"
+  },
+  "errors.boundaryMessage": {
+    "desc": "Fallback message shown by ErrorBoundary when a subtree throws during render"
+  },
+  "errors.couldntOpenTitle": {
+    "desc": "Dialog title when opening an external deep link to a title fails"
+  },
+  "errors.saveChangeFailedTitle": {
+    "desc": "Toast title when writing a change to local storage fails"
+  },
+  "errors.saveChangeSessionOnlyBody": {
+    "desc": "Toast subtitle when a change could not be saved to disk and persists only for the session"
+  },
+  "errors.saveChangeUnreadableBody": {
+    "desc": "Toast subtitle when a save fails because the saved data file was unreadable at startup"
+  },
+  "errors.storeUnreadableBody": {
+    "desc": "Toast subtitle instructing the user to inspect their data file when it cannot be read"
+  },
+  "errors.storeUnreadableTitle": {
+    "desc": "Toast title when the local data store file cannot be parsed"
+  },
+  "errors.stremioDisabled": {
+    "desc": "Notice shown when a stremio:// link opens Polarity while Stremio link handling is off"
+  },
+  "errors.stremioLocalLink": {
+    "desc": "Notice shown when a stremio:// link points to a local or private network address"
+  },
+  "errors.stremioUnknownLink": {
+    "desc": "Notice shown when an unsupported stremio:// link opens Polarity"
+  },
+  "errors.tmdbNotFound": {
+    "desc": "Deep-link error when a TMDB link cannot be resolved to a title in Polarity"
+  },
+  "errors.tmdbUnreachable": {
+    "desc": "Deep-link error when TMDB cannot be contacted"
+  },
+  "errors.unsupported": {
+    "desc": "Fallback error message for structured unsupported command errors"
+  },
+  "errors.upstream": {
+    "desc": "Fallback error message for structured upstream service errors"
+  }
+}

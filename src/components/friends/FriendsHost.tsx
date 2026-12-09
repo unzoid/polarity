@@ -2,6 +2,7 @@ import { Suspense, useEffect, useRef, useState } from "react";
 import { useAccount } from "../../lib/account";
 import { errorMessage } from "../../lib/errors";
 import { friends, setFriendsOpen, useFriends, useFriendsOpen, useWatching } from "../../lib/friends";
+import { useT } from "../../lib/i18n";
 import { getParty, joinParty, leaveParty, useParty, usePartySurface } from "../../lib/party";
 import { lazyNamed, usePresence } from "../../lib/ui";
 import { useTvMode } from "../../tv/tvMode";
@@ -40,6 +41,7 @@ export function FriendsHost() {
 }
 
 function InviteToast({ tv }: { tv: boolean }) {
+  const t = useT();
   const { invites, presence } = useFriends();
   const { profile } = useAccount();
   const surface = usePartySurface();
@@ -113,8 +115,8 @@ function InviteToast({ tv }: { tv: boolean }) {
       actions={
         !tv && (
           <>
-            <Button size="sm" variant="primary" className="toast-action" busy={busy} disabled={busy} onClick={join}>Join</Button>
-            <IconButton label="Dismiss" onClick={dismiss}>
+            <Button size="sm" variant="primary" className="toast-action" busy={busy} disabled={busy} onClick={join}>{t("social.party.joinButton")}</Button>
+            <IconButton label={t("common.dismiss")} onClick={dismiss}>
               <Close size={18} />
             </IconButton>
           </>
@@ -124,8 +126,8 @@ function InviteToast({ tv }: { tv: boolean }) {
       className="friends-toast"
       data-kind="friend-invite"
     >
-      <strong>{watchingTitle ? `${shown.name} invited you to watch ${watchingTitle}` : `${shown.name} invited you to a watch party`}</strong>
-      <span>{error ?? (tv ? "Join from Friends in the menu." : "Join to watch together.")}</span>
+      <strong>{watchingTitle ? t("social.friends.invitedToWatch", { name: shown.name, title: watchingTitle }) : t("social.friends.invitedToParty", { name: shown.name })}</strong>
+      <span>{error ?? (tv ? t("social.friends.inviteToastTvSub") : t("social.friends.inviteToastSub"))}</span>
     </Toast>
   );
 }

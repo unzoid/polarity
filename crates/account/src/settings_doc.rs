@@ -588,4 +588,25 @@ mod tests {
         assert!(changed_from(&local.settings, &base.settings, is_synced_setting).is_empty());
         assert_eq!(merge_docs(&base, &local, &remote), doc_with_settings(json!({ "seekStep": 15 })));
     }
+
+    #[test]
+    fn display_language_syncs_per_profile_and_is_not_device_only_or_secret() {
+        assert!(is_synced_setting("displayLanguage"));
+        let defaults = map_of(json!({ "displayLanguage": "", "language": "en-US", "metadataSource": "cinemeta" }));
+        let changed = map_of(json!({ "displayLanguage": "ar", "language": "en-US", "metadataSource": "tmdb" }));
+        assert_eq!(changed_from(&changed, &defaults, is_synced_setting), map_of(json!({ "displayLanguage": "ar" })));
+
+        // Resetting back to "" (system default) produces an empty diff and restores "" via with_defaults.
+        let system_default = map_of(json!({ "displayLanguage": "", "language": "en-US" }));
+        let diff = changed_from(&system_default, &defaults, is_synced_setting);
+        assert!(diff.is_empty());
+        assert_eq!(
+            with_defaults(&diff, &defaults, is_synced_setting),
+            map_of(json!({ "displayLanguage": "", "language": "en-US" }))
+        );
+
+        let doc = doc_with_settings(json!({ "displayLanguage": "pt-BR" }));
+        let wire = to_wire_with_rounds(&doc, None, R).unwrap();
+        assert_eq!(from_wire_with_rounds(&wire, &[], R), doc);
+    }
 }

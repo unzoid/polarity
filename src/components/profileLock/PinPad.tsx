@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { PIN_LENGTH } from "../../lib/account/pin";
+import { useT } from "../../lib/i18n";
 import { playSound } from "../../tv/sounds";
 import { isTvMode } from "../../tv/tvMode";
 import { Backspace } from "../icons";
@@ -9,6 +10,7 @@ const COLUMNS = 3;
 const ROWS = KEYS.length / COLUMNS;
 
 export function PinPad({ onComplete, disabled = false, failures = 0, label }: { onComplete: (pin: string) => void; disabled?: boolean; failures?: number; label: string }) {
+  const t = useT();
   const [digits, setDigits] = useState("");
   const [lastFailure, setLastFailure] = useState(failures);
   const digitsRef = useRef(digits);
@@ -68,13 +70,13 @@ export function PinPad({ onComplete, disabled = false, failures = 0, label }: { 
 
   return (
     <div className="pin-pad">
-      <div key={failures} className="pin-dots" data-shake={failures > 0 || undefined} role="status" aria-label={`${label}: ${digits.length} of ${PIN_LENGTH} digits`}>
+      <div key={failures} className="pin-dots" data-shake={failures > 0 || undefined} role="status" aria-label={t("profile.pin.dotsAria", { entered: digits.length, label, total: PIN_LENGTH })}>
         {Array.from({ length: PIN_LENGTH }, (_, i) => <span key={i} className="pin-dot" data-filled={i < digits.length || undefined} />)}
       </div>
       <div ref={keysRef} className="pin-keys" onKeyDown={move}>
         {KEYS.map((k, i) =>
           k === "" ? <span key={i} aria-hidden />
-          : k === "del" ? <button key={i} type="button" data-slot={i} className="pin-key" aria-label="Delete" onClick={erase} disabled={disabled || !digits}><Backspace size={22} /></button>
+          : k === "del" ? <button key={i} type="button" data-slot={i} className="pin-key" aria-label={t("common.delete")} onClick={erase} disabled={disabled || !digits}><Backspace size={22} /></button>
           : <button key={i} type="button" data-slot={i} className="pin-key" onClick={() => type(k)} disabled={disabled} autoFocus={k === "1"} data-nav-default={k === "1" || undefined}>{k}</button>,
         )}
       </div>

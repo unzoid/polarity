@@ -11,7 +11,7 @@
   --pad-hud-edge: rgb(255 255 255 / 0.14);
   display: grid; grid-template-columns: 40px minmax(0, 1fr) 40px; align-items: center; gap: 12px;
   width: max-content; min-width: 300px; max-width: 100%; height: var(--pad-hud-h);
-  padding: 0 9px 0 14px;
+  padding-block: 0; padding-inline: 14px 9px;
   border: 0; border-radius: 999px;
   background: var(--pad-hud-bg);
   box-shadow: 0 0 0 0.5px var(--pad-hud-edge), 0 12px 32px -6px rgb(0 0 0 / 0.45);
@@ -60,6 +60,7 @@
     font-size: 15px; font-weight: 650; letter-spacing: -0.01em; text-overflow: ellipsis; white-space: nowrap;
   }
 }
+:root[dir="rtl"] .pad-hud-text strong { letter-spacing: 0; }
 .pad-hud-status {
   display: inline-flex; align-items: center; gap: 0.3em;
   font-size: 13px; font-weight: 500;

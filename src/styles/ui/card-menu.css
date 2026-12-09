@@ -75,7 +75,7 @@
 .menu.fam-menu .menu-item {
   gap: 9px;
   height: 28px;
-  padding: 0 10px 0 9px;
+  padding-block: 0; padding-inline: 9px 10px;
   border-radius: calc(var(--menu-r) - var(--menu-pad)); corner-shape: superellipse(1.5);
   font-size: 13.5px; font-weight: 450; line-height: 18px; letter-spacing: -0.006em;
   color: var(--fam-m-text);
@@ -91,7 +91,7 @@
   & .menu-item[data-disabled] { opacity: 0.35; background: none; color: var(--fam-m-text); }
   & .menu-item > .menu-chevron {
     width: 11px; height: 11px;
-    margin-left: 16px;
+    margin-inline-start: 16px;
     color: var(--fam-m-text-2);
   }
   & .menu-item:is([data-highlighted], [data-popup-open]) > .menu-chevron { color: var(--fam-m-hi-text); }
@@ -115,3 +115,4 @@
 @media (prefers-reduced-motion: reduce) {
   :root:not([data-reduce-motion="off"]) .menu.fam-menu[data-starting-style] { transform: none; }
 }
+:root[dir="rtl"] :is(.menu.fam-menu, .fam-menu-name strong, .menu.fam-menu .menu-item) { letter-spacing: 0; }

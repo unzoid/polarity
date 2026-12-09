@@ -1,4 +1,5 @@
 import type { AccountBackend, PartyLink, PartyPresence } from "../account/backend";
+import { t } from "../i18n";
 import { createListeners } from "../store";
 import { createPartyLog, tag } from "./log";
 import {
@@ -34,9 +35,10 @@ const LIMIT = {
   holdMax: 30_000, stallRewind: 10, heartbeat: 10_000, joinGiveUp: 30_000, duty: 2000,
   joinTimeout: 8000, noteMs: 3500, reactionMs: 2800, reactionCooldown: 250, reactionMax: 16, chatMax: 60, answerMs: 1000,
 };
-const UNREACHABLE = "Couldn't reach the watch party. Check your connection.", ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
-const NOT_SET_UP = "Watch parties aren't set up on this server yet. Apply the watch_parties migration in Supabase.";
-const REFUSED: Record<Refusal, string> = { locked: "This watch party is locked. Ask the host to unlock it.", denied: "The host didn't let you in." };
+const ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+const unreachableText = () => t("social.party.unreachable");
+const notSetUpText = () => t("social.party.notSetUp");
+const refusedText = (why: Refusal) => (why === "locked" ? t("social.party.lockedError") : t("social.party.deniedError"));
 
 export type PartyRoom = ReturnType<typeof createPartyRoom>;
 type MsgHandlers = { [K in PartyMessage["t"]]: (msg: Extract<PartyMessage, { t: K }>, raw: Record<string, unknown>) => void };
@@ -153,7 +155,7 @@ export function createPartyRoom(deps: PartyDeps) {
   }
   function joinParty(input: string, me: Pick<Member, "name" | "avatar">) {
     const code = normalizeCode(input);
-    if (code.length !== CODE_LENGTH) return Promise.reject(new Error("Party codes are 6 letters and numbers."));
+    if (code.length !== CODE_LENGTH) return Promise.reject(new Error(t("social.party.invalidCode")));
     if (state?.code === code) return Promise.resolve();
     let joinedPromise!: Promise<void>;
     openSession(code, me, { joinedAt: clock.wall(), waiting: true, knock: true }, () => ({ knocking: true }), (id) => {
@@ -170,7 +172,7 @@ export function createPartyRoom(deps: PartyDeps) {
     link?.close();
     link = self = null;
     rt = freshRt();
-    pendingJoin?.reject(new Error("Left the party."));
+    pendingJoin?.reject(new Error(t("social.party.leftPartyError")));
     pendingJoin = null;
     if (state) { state = null; emit(); }
   }
@@ -181,7 +183,7 @@ export function createPartyRoom(deps: PartyDeps) {
     if (state!.rules.control === "host" && state!.hostId !== self!.id) {
       if ((patch.paused !== undefined || patch.position !== undefined || (patch.media && patch.media.videoId !== cur.media.videoId)) && clock.now() - lastControlNote > LIMIT.noteMs) {
         lastControlNote = clock.now();
-        note(null, "Only the host controls playback in this party.", true);
+        note(null, t("social.party.hostOnlyControls"), true);
       }
       return false;
     }
@@ -219,7 +221,7 @@ export function createPartyRoom(deps: PartyDeps) {
   function syncEveryone(position?: number) {
     if (!state?.playback || !isHost()) return false;
     const ok = partyAct(position !== undefined && Number.isFinite(position) ? { position } : {});
-    if (ok) note(self!, "synced everyone");
+    if (ok) note(self!, t("social.party.noteSyncedEveryone"));
     return ok;
   }
   function clearLockedRefusals() {
@@ -242,7 +244,7 @@ export function createPartyRoom(deps: PartyDeps) {
     const who = findMember(id);
     send({ t: "kick", from: self!.id, to: id });
     setRules({ out: [...state!.rules.out.filter((o) => o !== id), id].slice(-OUT_MAX) });
-    if (who) note(who, "was removed");
+    if (who) note(who, t("social.party.noteRemoved"));
   }
   function answerKnock(id: string, refuse?: Refusal) {
     answered.set(id, refuse ? { at: clock.now(), refuse } : { at: clock.now() });
@@ -261,8 +263,8 @@ export function createPartyRoom(deps: PartyDeps) {
         if (s === "closed") return reopen(`connection: closed by the server${detail?.message ? ` (${detail.message})` : ""}: reconnecting`);
         say(`connection: ${s}${detail?.setup ? " (the server refuses watch parties)" : ""}`);
         if (s === "error") {
-          if (detail?.setup) { if (pendingJoin) return failJoin(NOT_SET_UP); link?.close(); link = null; }
-          return update({ status: "error", error: detail?.setup ? NOT_SET_UP : undefined });
+          if (detail?.setup) { if (pendingJoin) return failJoin(notSetUpText()); link?.close(); link = null; }
+          return update({ status: "error", error: detail?.setup ? notSetUpText() : undefined });
         }
         rt.cancelReconnect?.();
         rt.cancelReconnect = null;
@@ -287,7 +289,7 @@ export function createPartyRoom(deps: PartyDeps) {
       rt.cancelJoinTimeout = later(joinTimedOut, LIMIT.joinTimeout);
       return;
     }
-    failJoin(rt.roomSeen || state?.status !== "live" ? UNREACHABLE : "There's no watch party with that code.");
+    failJoin(rt.roomSeen || state?.status !== "live" ? unreachableText() : t("social.party.notFoundCode"));
   }
   function failJoin(message: string) {
     const p = pendingJoin;
@@ -328,9 +330,9 @@ export function createPartyRoom(deps: PartyDeps) {
     ping: (msg) => { if (msg.seq) { pinged.set(msg.from, msg.seq); askIfStale(msg.from); } },
     presence: (msg) => { if (msg.to === self!.id) renew(`${tag(msg.from)} asked`); },
     hello: () => { if (!state!.knocking) broadcastState(); },
-    refuse: (msg) => { if (msg.to === self!.id && state!.knocking && inRoom(msg.from)) failJoin(REFUSED[msg.why]); },
-    kick: (msg) => { if (msg.to === self!.id && msg.from === state!.hostId) exitWith(KICKED); },
-    end: (msg) => { if (msg.from === state!.hostId) exitWith(ENDED); },
+    refuse: (msg) => { if (msg.to === self!.id && state!.knocking && inRoom(msg.from)) failJoin(refusedText(msg.why)); },
+    kick: (msg) => { if (msg.to === self!.id && msg.from === state!.hostId) exitWith(t("social.party.kicked")); },
+    end: (msg) => { if (msg.from === state!.hostId) exitWith(t("social.party.ended")); },
     react: (msg) => { if (inRoom(msg.from)) pushReaction(msg.from, msg.emoji); },
     chat: (msg) => { if (inRoom(msg.from)) pushChat(msg.id, msg.from, msg.text); },
     bye(msg) {
@@ -338,20 +340,20 @@ export function createPartyRoom(deps: PartyDeps) {
       left.add(msg.from);
       [known, heard, pinged, missing].forEach((m) => m.delete(msg.from));
       rt.listed = rt.listed.filter((m) => m.id !== msg.from);
-      if (who && !state!.quiet) { note(who, "left"); deps.chime("leave"); }
+      if (who && !state!.quiet) { note(who, t("social.party.noteLeft")); deps.chime("leave"); }
       refreshMembers();
     },
     rules(msg) {
       const st = state!, cur = st.rules, { rules, from } = msg;
       if (!(from === st.hostId && from !== rt.rulesBy && rt.presenceSeen) && (rules.v < cur.v || (rules.v === cur.v && from <= rt.rulesBy))) return;
       if ((from !== st.hostId && from !== cur.host && cur.v !== 0) || (rt.presenceSeen && !inRoom(from) && from !== self!.id)) return;
-      if (rules.out.includes(self!.id)) return exitWith(KICKED);
+      if (rules.out.includes(self!.id)) return exitWith(t("social.party.kicked"));
       if (rules.v !== cur.v || from !== rt.rulesBy) sayRules(rules, from);
       rt.rulesBy = from;
       if (cur.locked && !rules.locked) clearLockedRefusals();
       update({ rules });
       if (state!.knocking && rules.approve) clearJoinTimeout();
-      st.members.filter((m) => rules.out.includes(m.id) && !cur.out.includes(m.id)).forEach((m) => note(m, "was removed by the host"));
+      st.members.filter((m) => rules.out.includes(m.id) && !cur.out.includes(m.id)).forEach((m) => note(m, t("social.party.noteRemovedByHost")));
       refreshMembers();
       hostDuty();
     },
@@ -438,7 +440,7 @@ export function createPartyRoom(deps: PartyDeps) {
     for (const m of list) { known.set(m.id, m); if (m.id !== self.id && !heard.has(m.id)) heard.set(m.id, now); }
     if (rt.presenceSeen) {
       const joinedList = list.filter((m) => !m.knock && (!before.get(m.id) || before.get(m.id)!.knock) && !missing.has(m.id) && m.id !== self!.id && !isOut(m.id));
-      if (!state.quiet && joinedList.length) { joinedList.forEach((m) => note(m, "joined")); deps.chime("join"); }
+      if (!state.quiet && joinedList.length) { joinedList.forEach((m) => note(m, t("social.party.noteJoined"))); deps.chime("join"); }
       for (const m of rt.listed)
         if (!after.has(m.id) && !m.knock && m.id !== self.id && !missing.has(m.id)) { say(`${tag(m.id)} missing from presence without a bye`); missing.set(m.id, { member: m, since: now }); }
     }
@@ -470,7 +472,7 @@ export function createPartyRoom(deps: PartyDeps) {
     if (before === hostId && sameList(state.members, members) && sameList(state.knockers, knockers)) return;
     update({ members, knockers, hostId });
     if (before !== hostId) say(`host is now ${hostId === me.id ? "me" : tag(hostId)}`);
-    if (rt.presenceSeen && before && hostId && before !== hostId) note(members.find((m) => m.id === hostId) ?? null, "is now the host");
+    if (rt.presenceSeen && before && hostId && before !== hostId) note(members.find((m) => m.id === hostId) ?? null, t("social.party.noteIsHost"));
   }
 
   function duty() {
@@ -485,7 +487,7 @@ export function createPartyRoom(deps: PartyDeps) {
     let gone = false;
     const markGone = (m: Member, why: string, since: number, show = true) => {
       say(`${tag(m.id)} gone: ${why} not heard from for ${Math.round((now - since) / 1000)} s`);
-      if (show && !state!.quiet && !isOut(m.id)) note(m, "left");
+      if (show && !state!.quiet && !isOut(m.id)) note(m, t("social.party.noteLeft"));
       gone = true;
     };
     for (const [id, { member, since }] of missing) {
@@ -552,10 +554,10 @@ export function createPartyRoom(deps: PartyDeps) {
   function describe(prev: Playback, next: Playback) {
     if (next.held !== prev.held) return;
     const who = findMember(next.by) ?? null;
-    if (prev.media.videoId !== next.media.videoId) return note(who, next.media.label ? `put on ${next.media.label}` : "changed what's playing");
+    if (prev.media.videoId !== next.media.videoId) return note(who, next.media.label ? t("social.party.notePutOn", { title: next.media.label }) : t("social.party.noteChangedPlaying"));
     if (JSON.stringify(prev.media) !== JSON.stringify(next.media)) return;
-    if (prev.paused !== next.paused) return note(who, next.paused ? "paused" : "resumed");
-    if (Math.abs(next.position - expectedPosition(prev)) > 3) note(who, `jumped to ${deps.formatTime(next.position)}`);
+    if (prev.paused !== next.paused) return note(who, next.paused ? t("social.party.notePaused") : t("social.party.noteResumed"));
+    if (Math.abs(next.position - expectedPosition(prev)) > 3) note(who, t("social.party.noteJumpedTo", { time: deps.formatTime(next.position) }));
   }
   const describeTimeline = (tl: Timeline) => `v${tl.v} by ${tag(tl.by)}: ${tl.paused ? "paused" : "playing"}${tl.held ? ", held" : ""} at ${tl.position.toFixed(1)} s`;
   const describeEntry = (m: Member) => {

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowUp } from "lucide-react";
+import { t, useT } from "../../lib/i18n";
 import {
   CODE_LENGTH,
   PARTY_REACTIONS,
@@ -50,19 +51,20 @@ export function PartyConfirmModal({ titleId, title, onEscape, children }: { titl
 }
 
 export function LinkConfirm({ url, from, onPlay, onLater }: { url: string; from?: string; onPlay: () => void; onLater: () => void }) {
+  const tr = useT();
   return (
-    <PartyConfirmModal titleId="party-link-title" title={from ? `${from} put on a link` : "The party put on a link"} onEscape={onLater}>
-      <p className="t-callout">Your app opens it itself, from this address:</p>
+    <PartyConfirmModal titleId="party-link-title" title={from ? tr("social.party.linkConfirmTitleNamed", { name: from }) : tr("social.party.linkConfirmTitle")} onEscape={onLater}>
+      <p className="t-callout">{tr("social.party.linkConfirmBody")}</p>
       <p className="party-link-url" data-testid="party-link-url">
         {url}
       </p>
-      <p className="t-callout">Play it only if you trust where it goes.</p>
+      <p className="t-callout">{tr("social.party.linkConfirmTrust")}</p>
       <div className="player-status-actions">
         <Button variant="glass" onClick={onLater}>
-          Not Now
+          {tr("social.friends.notNow")}
         </Button>
         <Button variant="primary" onClick={onPlay} autoFocus>
-          Play
+          {tr("player.play")}
         </Button>
       </div>
     </PartyConfirmModal>
@@ -144,6 +146,7 @@ export function usePartyStreamNav(party: PartyState, onGo?: () => void) {
 }
 
 export function PartyChatPanel({ party, variant }: { party: PartyState; variant: "desk" | "menu" }) {
+  const tr = useT();
   const [draft, setDraft] = useState("");
   const listRef = useRef<HTMLUListElement>(null);
   const chat = party.chat ?? [];
@@ -155,19 +158,19 @@ export function PartyChatPanel({ party, variant }: { party: PartyState; variant:
   if (party.knocking) return null;
   const desk = variant === "desk";
   const reactions = (
-    <div className={desk ? "dk-pp-reacts" : "party-react-bar"} role="group" aria-label="Send reaction">
+    <div className={desk ? "dk-pp-reacts" : "party-react-bar"} role="group" aria-label={tr("social.party.sendReactionAria")}>
       {PARTY_REACTIONS.map((emoji) => (
-        <button key={emoji} type="button" className={desk ? undefined : "party-react-btn pressable"} aria-label={`React with ${emoji}`} onClick={() => sendReaction(emoji)}>
+        <button key={emoji} type="button" className={desk ? undefined : "party-react-btn pressable"} aria-label={tr("social.party.reactWithAria", { emoji })} onClick={() => sendReaction(emoji)}>
           {emoji}
         </button>
       ))}
     </div>
   );
   const log = chat.length > 0 && (
-    <ul className={desk ? "dk-pp-chat-log" : "party-chat-log"} ref={listRef} aria-label="Party chat">
+    <ul className={desk ? "dk-pp-chat-log" : "party-chat-log"} ref={listRef} aria-label={tr("social.party.chatAria")}>
       {chat.slice(-20).map((m) => (
         <li key={m.id} className={desk ? undefined : "party-chat-line"}>
-          <strong className={desk ? undefined : "party-chat-who"}>{m.who?.name ?? "Guest"}</strong>
+          <strong className={desk ? undefined : "party-chat-who"}>{m.who?.name ?? tr("account.guestMode")}</strong>
           {desk ? <> {m.text}</> : <span className="party-chat-text">{m.text}</span>}
         </li>
       ))}
@@ -175,11 +178,11 @@ export function PartyChatPanel({ party, variant }: { party: PartyState; variant:
   );
   const form = (
     <form className={desk ? "dk-pp-field" : "party-chat-form"} onSubmit={(e) => (e.preventDefault(), sendChat(draft) && setDraft(""))}>
-      <input type={desk ? undefined : "text"} className={desk ? undefined : "party-chat-input"} aria-label="Send a message to the party" placeholder="Say something…" maxLength={240} value={draft} onChange={(e) => setDraft(e.target.value)} />
+      <input type={desk ? undefined : "text"} className={desk ? undefined : "party-chat-input"} aria-label={tr("social.party.chatInputAria")} placeholder={tr("social.party.chatPlaceholder")} maxLength={240} value={draft} onChange={(e) => setDraft(e.target.value)} />
       {desk ? (
-        <button type="submit" className="dk-pp-send" aria-label="Send" disabled={!draft.trim()}><ArrowUp aria-hidden /></button>
+        <button type="submit" className="dk-pp-send" aria-label={tr("social.party.sendButton")} disabled={!draft.trim()}><ArrowUp aria-hidden /></button>
       ) : (
-        <Button variant="glass" size="sm" type="submit" disabled={!draft.trim()}>Send</Button>
+        <Button variant="glass" size="sm" type="submit" disabled={!draft.trim()}>{tr("social.party.sendButton")}</Button>
       )}
     </form>
   );
@@ -188,14 +191,15 @@ export function PartyChatPanel({ party, variant }: { party: PartyState; variant:
 }
 
 export function PartyCodeField({ me, onJoined, variant, slots = false }: { me: PartyMe; onJoined?: () => void; variant: "desk" | "menu"; slots?: boolean }) {
+  const tr = useT();
   const { code, change, submit, busy, error } = useJoinParty(me, onJoined);
   const desk = variant === "desk";
   const useSlots = desk || slots;
   const input = (
     <input
       className={desk ? "dk-pp-cells-input tabular" : slots ? "party-join-input party-slots-input tabular" : "party-join-input tabular"}
-      aria-label="Party code"
-      placeholder={useSlots ? undefined : "Party code"}
+      aria-label={tr("social.party.codeLabel")}
+      placeholder={useSlots ? undefined : tr("social.party.codeLabel")}
       autoComplete="off"
       spellCheck={false}
       value={code}
@@ -215,9 +219,9 @@ export function PartyCodeField({ me, onJoined, variant, slots = false }: { me: P
     </label>
   ) : input;
   const btn = desk ? (
-    <button type="submit" className="dk-pp-pill" disabled={busy || !code} aria-busy={busy}><BusyLabel busy={busy}>Join</BusyLabel></button>
+    <button type="submit" className="dk-pp-pill" disabled={busy || !code} aria-busy={busy}><BusyLabel busy={busy}>{tr("social.party.joinButton")}</BusyLabel></button>
   ) : (
-    <Button variant="glass" className="party-join-btn" type="submit" disabled={busy || !code} aria-busy={busy}><BusyLabel busy={busy}>Join</BusyLabel></Button>
+    <Button variant="glass" className="party-join-btn" type="submit" disabled={busy || !code} aria-busy={busy}><BusyLabel busy={busy}>{tr("social.party.joinButton")}</BusyLabel></Button>
   );
 
   return (
@@ -230,13 +234,14 @@ export function PartyCodeField({ me, onJoined, variant, slots = false }: { me: P
 }
 
 export function PartyLinkField({ me, onDone, variant }: { me: PartyMe; onDone?: () => void; variant: "desk" | "menu" }) {
+  const tr = useT();
   const { text, change, submit, busy, error } = useWatchLink(me, onDone);
   const desk = variant === "desk";
   const input = (
     <input
       className={desk ? undefined : "party-join-input"}
-      aria-label="Video link"
-      placeholder={desk ? "YouTube, a video file or a stream" : "https://… (YouTube, video file or stream)"}
+      aria-label={tr("social.party.videoLinkAria")}
+      placeholder={desk ? tr("social.party.videoLinkPlaceholderDesk") : tr("social.party.videoLinkPlaceholderMenu")}
       type="url"
       inputMode="url"
       autoComplete="off"
@@ -248,9 +253,9 @@ export function PartyLinkField({ me, onDone, variant }: { me: PartyMe; onDone?: 
     />
   );
   const btn = desk ? (
-    <button type="submit" className="dk-pp-field-btn" disabled={busy || !text.trim()} aria-busy={busy}><BusyLabel busy={busy}>Watch</BusyLabel></button>
+    <button type="submit" className="dk-pp-field-btn" disabled={busy || !text.trim()} aria-busy={busy}><BusyLabel busy={busy}>{tr("social.party.watchButton")}</BusyLabel></button>
   ) : (
-    <Button variant="glass" className="party-join-btn" type="submit" disabled={busy || !text.trim()} aria-busy={busy}><BusyLabel busy={busy}>Watch</BusyLabel></Button>
+    <Button variant="glass" className="party-join-btn" type="submit" disabled={busy || !text.trim()} aria-busy={busy}><BusyLabel busy={busy}>{tr("social.party.watchButton")}</BusyLabel></Button>
   );
 
   return (
@@ -273,12 +278,12 @@ export function PartySwitchRow({ label, caption, checked, onChange, desk = false
   );
 }
 
-export function ruleRows(rules: RoomRules): { label: string; caption: string; checked: boolean; set: (on: boolean) => void }[] {
+export function ruleRows(rules: RoomRules): { id: "locked" | "approve" | "control" | "wait" | "stall"; label: string; caption: string; checked: boolean; set: (on: boolean) => void }[] {
   return [
-    { label: "Lock party", caption: "No new joins: the code stops working until you unlock it", checked: rules.locked, set: (locked) => setRules({ locked }) },
-    { label: "Approve joins", caption: "New people wait until you let them in", checked: rules.approve, set: (approve) => setRules({ approve }) },
-    { label: "Only I control playback", caption: "Play, pause, seeking and changing episodes", checked: rules.control === "host", set: (on) => setRules({ control: on ? "host" : "everyone" }) },
-    { label: "Wait for everyone", caption: "Hold playback while someone is loading", checked: rules.wait, set: (wait) => setRules({ wait }) },
-    { label: "Pause when someone is buffering", caption: "Hold playback while someone's video stalls", checked: rules.stall, set: (stall) => setRules({ stall }) },
+    { id: "locked", label: t("social.party.ruleLock"), caption: t("social.party.ruleLockCaption"), checked: rules.locked, set: (locked) => setRules({ locked }) },
+    { id: "approve", label: t("social.party.ruleApprove"), caption: t("social.party.ruleApproveCaption"), checked: rules.approve, set: (approve) => setRules({ approve }) },
+    { id: "control", label: t("social.party.ruleControl"), caption: t("social.party.ruleControlCaption"), checked: rules.control === "host", set: (on) => setRules({ control: on ? "host" : "everyone" }) },
+    { id: "wait", label: t("social.party.ruleWait"), caption: t("social.party.ruleWaitCaption"), checked: rules.wait, set: (wait) => setRules({ wait }) },
+    { id: "stall", label: t("social.party.ruleStall"), caption: t("social.party.ruleStallCaption"), checked: rules.stall, set: (stall) => setRules({ stall }) },
   ];
 }

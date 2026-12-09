@@ -1,6 +1,22 @@
+import Foundation
+
+/// Localized errors thrown by `OAuthSessionRunner` when browser OAuth cannot start or is unsupported.
+public enum OAuthSessionError: LocalizedError, Sendable {
+    case cannotStartSession
+    case unsupportedPlatform
+
+    public var errorDescription: String? {
+        switch self {
+        case .cannotStartSession:
+            PolarL10n.string("apple_settings.oauthCannotStart", defaultValue: "Couldn't open the sign-in browser.")
+        case .unsupportedPlatform:
+            PolarL10n.string("apple_settings.oauthUnsupported", defaultValue: "Web sign-in isn't available on this device.")
+        }
+    }
+}
+
 #if os(iOS)
 import AuthenticationServices
-import Foundation
 import UIKit
 
 /// Runs native `ASWebAuthenticationSession` OAuth flows for Trakt, Simkl, AniList, and MyAnimeList.
@@ -12,14 +28,31 @@ public final class OAuthSessionRunner: NSObject, ASWebAuthenticationPresentation
     private var activeContinuation: CheckedContinuation<URL, Error>?
     private var activeSessionID: UInt64 = 0
 
+    /// `true` while an interactive OAuth sheet is currently presented or awaiting callback.
+    public var isAuthenticating: Bool {
+        activeSession != nil || activeContinuation != nil
+    }
+
     public func cancelActiveSession() {
         activeSessionID &+= 1
-        activeSession?.cancel()
+        let session = activeSession
         activeSession = nil
+        session?.cancel()
         if let pending = activeContinuation {
             activeContinuation = nil
             pending.resume(throwing: URLError(.cancelled))
         }
+    }
+
+    /// Delivers a custom-scheme callback URL (e.g. `polarity://oauth/...`) received via `.onOpenURL`
+    /// if an active OAuth session is waiting on a continuation. Returns `true` if handled.
+    @discardableResult
+    public func handleExternalCallback(_ url: URL) -> Bool {
+        guard activeContinuation != nil else { return false }
+        let sessionID = activeSessionID
+        activeSession?.cancel()
+        finishActiveSession(sessionID: sessionID, url: url, error: nil)
+        return true
     }
 
     private func cancelSession(sessionID: UInt64) {
@@ -64,7 +97,7 @@ public final class OAuthSessionRunner: NSObject, ASWebAuthenticationPresentation
                 session.prefersEphemeralWebBrowserSession = false
                 self.activeSession = session
                 if !session.start() {
-                    self.finishActiveSession(sessionID: sessionID, url: nil, error: URLError(.cannotOpenFile))
+                    self.finishActiveSession(sessionID: sessionID, url: nil, error: OAuthSessionError.cannotStartSession)
                 }
             }
         } onCancel: {
@@ -90,6 +123,17 @@ public final class OAuthSessionRunner: NSObject, ASWebAuthenticationPresentation
 
     public func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let activeScenes = scenes.filter { $0.activationState == .foregroundActive }
+        if let window = activeScenes.flatMap(\.windows).first(where: \.isKeyWindow) {
+            return window
+        }
+        if let window = activeScenes.first?.windows.first {
+            return window
+        }
+        let inactiveScenes = scenes.filter { $0.activationState == .foregroundInactive }
+        if let window = inactiveScenes.flatMap(\.windows).first(where: \.isKeyWindow) {
+            return window
+        }
         if let window = scenes.flatMap(\.windows).first(where: \.isKeyWindow) {
             return window
         }
@@ -100,18 +144,24 @@ public final class OAuthSessionRunner: NSObject, ASWebAuthenticationPresentation
     }
 }
 #else
-import Foundation
-
 /// tvOS stub: web-browser OAuth is unavailable on tvOS; tvOS uses device-code flows instead.
 @MainActor
 public final class OAuthSessionRunner {
     public static let shared = OAuthSessionRunner()
 
+    public var isAuthenticating: Bool { false }
+
     public func cancelActiveSession() {}
+
+    @discardableResult
+    public func handleExternalCallback(_ url: URL) -> Bool {
+        _ = url
+        return false
+    }
 
     public func authenticate(url: URL, callbackScheme: String) async throws -> URL {
         _ = (url, callbackScheme)
-        throw URLError(.unsupportedURL)
+        throw OAuthSessionError.unsupportedPlatform
     }
 }
 #endif

@@ -1,4 +1,5 @@
 import { useCallback, useState } from "react";
+import { useT } from "../lib/i18n";
 import { useNavigation } from "../lib/router";
 import { openSettings, type PageId } from "../lib/settings";
 import type { ContentType, RankedStream } from "../lib/types";
@@ -11,6 +12,7 @@ import { Skeleton } from "./ui/Skeleton";
 export { streamKey };
 
 export function StreamList({ type, videoId, currentKey, onPick, tv = false }: { type: ContentType; videoId: string; currentKey?: string; onPick: (s: RankedStream) => void; tv?: boolean }) {
+  const t = useT();
   const { tab } = useNavigation();
   const showSettings = (page: PageId) => (tv ? tab({ name: "settings", page }) : openSettings(page));
   const ctrl = useSourcesController({ type, videoId, onPick, tv, includeBest: true });
@@ -20,7 +22,7 @@ export function StreamList({ type, videoId, currentKey, onPick, tv = false }: { 
 
   if (isLoading) {
     return (
-      <div className="stream-list" aria-busy="true" aria-label="Loading sources">
+      <div className="stream-list" aria-busy="true" aria-label={t("player.sources.loadingAria")}>
         {[0, 1, 2, 3, 4].map((i) => (
           <div key={i} className="stream-skeleton-row" data-featured={i === 0 || undefined} aria-hidden>
             <Skeleton className="stream-skeleton-lead" />
@@ -71,11 +73,11 @@ export function StreamList({ type, videoId, currentKey, onPick, tv = false }: { 
         noteClass="stream-failed t-caption faint"
         emptyNoMatch={
           <div className="stream-empty">
-            <p className="t-body muted">No sources match these filters.</p>
-            <Button variant="glass" onClick={f.clear}>Clear Filters</Button>
+            <p className="t-body muted">{t("player.sources.noFilterMatches")}</p>
+            <Button variant="glass" onClick={f.clear}>{t("player.sources.clearFilters")}</Button>
           </div>
         }
-        renderMore={(remaining, loadMore) => <Button variant="plain" size="sm" onClick={loadMore}>Show more ({remaining} left)</Button>}
+        renderMore={(remaining, loadMore) => <Button variant="plain" size="sm" onClick={loadMore}>{t("player.sources.showMoreLeft", { count: remaining })}</Button>}
       />
       {menu && (
         <TvSourceMenu

@@ -4,6 +4,7 @@ import { useAccount, type Profile } from "../../lib/account";
 import { guardLockChange, setNewPin } from "../../lib/account/profileGuard";
 import { hasPin, isRestricted, locksAvailable, needsGuardianAdvice } from "../../lib/account/profileRules";
 import { errorMessage } from "../../lib/errors";
+import { useT } from "../../lib/i18n";
 import { choicesOf, settingDef } from "../../lib/settings/catalog";
 import { Dropdown } from "../Dropdown";
 import { ChevronDown, ChevronRight, Lock, Star } from "../icons";
@@ -19,13 +20,14 @@ const RestrictionsIcon = ({ size = 22 }: { size?: number }) => (
 );
 
 export function ProfileLockRows({ profile, variant = "default" }: { profile: Profile; variant?: "default" | "netflix" }) {
+  const t = useT();
   const account = useAccount();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [limitTrayOpen, setLimitTrayOpen] = useState(false);
   const [pinTrayOpen, setPinTrayOpen] = useState(false);
 
-  if (!locksAvailable(profile)) return <p className="profile-editor-note">A PIN and a viewing limit aren't available on this account server yet.</p>;
+  if (!locksAvailable(profile)) return <p className="profile-editor-note">{t("profile.lock.unavailable")}</p>;
 
   const lock = profile.lock!;
   const limitDef = settingDef("viewingLimit");
@@ -50,7 +52,7 @@ export function ProfileLockRows({ profile, variant = "default" }: { profile: Pro
   const isKidsPreset = lock.viewingLimit === 10 && lock.hideUnrated;
   const currentLimitLabel =
     lock.viewingLimit === null
-      ? "No restrictions"
+      ? t("profile.lock.noRestrictions")
       : (choices.find((c) => c.value === lock.viewingLimit)?.label ?? String(lock.viewingLimit));
   const setLimit = (v: string) => { const limit = Number(v) || null; void change(() => account.setProfileLock(profile.id, { viewingLimit: limit, hideUnrated: limit !== null && lock.hideUnrated })); };
   const setKids = (on: boolean) => void change(() => account.setProfileLock(profile.id, on ? { viewingLimit: 10, hideUnrated: true } : { viewingLimit: null, hideUnrated: false }));
@@ -76,24 +78,24 @@ export function ProfileLockRows({ profile, variant = "default" }: { profile: Pro
     );
     return (
       <>
-        {fpeButton(<RestrictionsIcon size={22} />, "Viewing Restrictions", lock.viewingLimit === null ? "No restrictions" : `${currentLimitLabel}${lock.hideUnrated ? " · Unrated hidden" : ""}`, () => setLimitTrayOpen(true))}
-        <FamilyPickerTray open={limitTrayOpen} onClose={() => setLimitTrayOpen(false)} title="Viewing Restrictions" value={String(lock.viewingLimit ?? 0)} options={limitOptions} onPick={setLimit} />
-        {fpeButton(<Lock size={22} />, "Profile Lock", hasPin(profile) ? "PIN required to open this profile" : "Add a 4-digit PIN to this profile", () => (hasPin(profile) ? setPinTrayOpen(true) : changePin()))}
-        <FamilyTray open={pinTrayOpen} onClose={() => setPinTrayOpen(false)} title="Profile Lock" stepKey="pin-actions">
+        {fpeButton(<RestrictionsIcon size={22} />, t("profile.lock.viewingRestrictions"), lock.viewingLimit === null ? t("profile.lock.noRestrictions") : lock.hideUnrated ? t("profile.lock.limitWithUnratedHidden", { limit: currentLimitLabel }) : currentLimitLabel, () => setLimitTrayOpen(true))}
+        <FamilyPickerTray open={limitTrayOpen} onClose={() => setLimitTrayOpen(false)} title={t("profile.lock.viewingRestrictions")} value={String(lock.viewingLimit ?? 0)} options={limitOptions} onPick={setLimit} />
+        {fpeButton(<Lock size={22} />, t("profile.lock.profileLock"), hasPin(profile) ? t("profile.lock.pinRequiredSub") : t("profile.lock.addPinSub"), () => (hasPin(profile) ? setPinTrayOpen(true) : changePin()))}
+        <FamilyTray open={pinTrayOpen} onClose={() => setPinTrayOpen(false)} title={t("profile.lock.profileLock")} stepKey="pin-actions">
           <div className="ft-tray-body">
-            <p className="ft-desc">A 4-digit PIN is asked before opening {profile.name}.</p>
+            <p className="ft-desc">{t("profile.lock.pinAskedDesc", { name: profile.name })}</p>
             <div className="ft-key-warn-actions">
-              <button type="button" className="ft-pill ft-pill-cta" disabled={busy} onClick={() => (setPinTrayOpen(false), changePin())}>Change PIN</button>
-              <button type="button" className="ft-pill ft-pill-danger" disabled={busy} onClick={() => (setPinTrayOpen(false), removePin())}>Remove PIN</button>
+              <button type="button" className="ft-pill ft-pill-cta" disabled={busy} onClick={() => (setPinTrayOpen(false), changePin())}>{t("profile.pin.change")}</button>
+              <button type="button" className="ft-pill ft-pill-danger" disabled={busy} onClick={() => (setPinTrayOpen(false), removePin())}>{t("profile.pin.remove")}</button>
             </div>
           </div>
         </FamilyTray>
-        {fpeToggle(<Star size={22} />, "Kids Profile", "Up to 10+ and hides unrated titles", isKidsPreset, setKids)}
+        {fpeToggle(<Star size={22} />, t("profile.lock.kidsProfile"), t("profile.lock.kidsProfileSub"), isKidsPreset, setKids)}
         {lock.viewingLimit !== null && !isKidsPreset && fpeToggle(<RestrictionsIcon size={22} />, unratedDef.title, unratedDef.caption, lock.hideUnrated, setUnrated)}
         {advise && (
           <div className="fpe-advice" role="note">
-            <p>Without a PIN on your own profile, anyone can switch away and change this limit.</p>
-            {offerPinFor && <button type="button" className="ft-pill ft-pill-cta" disabled={busy} onClick={() => void run(() => setNewPin(offerPinFor, account.guardContext()))}>Set a PIN for {offerPinFor.name}</button>}
+            <p>{t("profile.lock.adviceShort")}</p>
+            {offerPinFor && <button type="button" className="ft-pill ft-pill-cta" disabled={busy} onClick={() => void run(() => setNewPin(offerPinFor, account.guardContext()))}>{t("profile.lock.setPinFor", { name: offerPinFor.name })}</button>}
           </div>
         )}
         {error && <p className="auth-error" role="alert">{error}</p>}
@@ -101,29 +103,30 @@ export function ProfileLockRows({ profile, variant = "default" }: { profile: Pro
     );
   }
 
-  const limitSub = lock.viewingLimit === null ? currentLimitLabel : `${limitDef.title} ${currentLimitLabel}${lock.hideUnrated ? " · Unrated hidden" : ""}`;
+  const limitBase = lock.viewingLimit === null ? currentLimitLabel : `${limitDef.title} ${currentLimitLabel}`;
+  const limitSub = lock.viewingLimit !== null && lock.hideUnrated ? t("profile.lock.limitWithUnratedHidden", { limit: limitBase }) : limitBase;
   return (
-    <section className="profile-editor-rows" aria-label="Viewing restrictions and PIN">
-      <Dropdown className="profile-editor-row" label={`Viewing Restrictions: ${limitSub}`} value={String(lock.viewingLimit ?? 0)} onChange={setLimit} options={limitOptions} disabled={busy}>
-        <ProfileRowContent icon={<RestrictionsIcon />} title="Viewing Restrictions" sub={limitSub} />
+    <section className="profile-editor-rows" aria-label={t("profile.lock.sectionAria")}>
+      <Dropdown className="profile-editor-row" label={t("profile.lock.viewingRestrictionsAria", { value: limitSub })} value={String(lock.viewingLimit ?? 0)} onChange={setLimit} options={limitOptions} disabled={busy}>
+        <ProfileRowContent icon={<RestrictionsIcon />} title={t("profile.lock.viewingRestrictions")} sub={limitSub} />
         <ChevronDown size={20} className="profile-editor-row-trail" aria-hidden />
       </Dropdown>
       {hasPin(profile) ? (
         <div className="profile-editor-row">
-          <ProfileRowContent icon={<Lock size={22} />} title="Profile Lock" sub="PIN required to open this profile" />
+          <ProfileRowContent icon={<Lock size={22} />} title={t("profile.lock.profileLock")} sub={t("profile.lock.pinRequiredSub")} />
           <span className="profile-editor-pills">
-            <button type="button" className="profile-editor-pill" disabled={busy} onClick={changePin}>Change</button>
-            <button type="button" className="profile-editor-pill" disabled={busy} onClick={removePin}>Remove</button>
+            <button type="button" className="profile-editor-pill" disabled={busy} onClick={changePin}>{t("common.change")}</button>
+            <button type="button" className="profile-editor-pill" disabled={busy} onClick={removePin}>{t("common.remove")}</button>
           </span>
         </div>
       ) : (
         <button type="button" className="profile-editor-row" disabled={busy} onClick={changePin}>
-          <ProfileRowContent icon={<Lock size={22} />} title="Profile Lock" sub="Add a 4-digit PIN to this profile" />
+          <ProfileRowContent icon={<Lock size={22} />} title={t("profile.lock.profileLock")} sub={t("profile.lock.addPinSub")} />
           <ChevronRight size={20} className="profile-editor-row-trail" aria-hidden />
         </button>
       )}
       <label className="profile-editor-row">
-        <ProfileRowContent icon={<Star size={22} />} title="Kids Profile" sub="Up to 10+ and hides unrated titles" />
+        <ProfileRowContent icon={<Star size={22} />} title={t("profile.lock.kidsProfile")} sub={t("profile.lock.kidsProfileSub")} />
         <Switch checked={isKidsPreset} disabled={busy} onChange={setKids} />
       </label>
       {lock.viewingLimit !== null && (
@@ -132,11 +135,11 @@ export function ProfileLockRows({ profile, variant = "default" }: { profile: Pro
           <Switch checked={lock.hideUnrated} disabled={busy} onChange={setUnrated} />
         </label>
       )}
-      {lock.viewingLimit !== null && <p className="profile-editor-note">{profile.name} can't change this limit, other profiles or the account without {advise ? "the account's email." : "the PIN of a profile without a limit."}</p>}
+      {lock.viewingLimit !== null && <p className="profile-editor-note">{advise ? t("profile.lock.restrictedNoteEmail", { name: profile.name }) : t("profile.lock.restrictedNotePin", { name: profile.name })}</p>}
       {advise && (
         <div className="profile-editor-advice" role="note">
-          <p>Without a PIN on your own profile, anyone can switch away from this profile and change its limit.</p>
-          {offerPinFor && <button type="button" className="profile-editor-pill" data-tone="primary" disabled={busy} onClick={() => void run(() => setNewPin(offerPinFor, account.guardContext()))}>Set a PIN for {offerPinFor.name}</button>}
+          <p>{t("profile.lock.adviceFull")}</p>
+          {offerPinFor && <button type="button" className="profile-editor-pill" data-tone="primary" disabled={busy} onClick={() => void run(() => setNewPin(offerPinFor, account.guardContext()))}>{t("profile.lock.setPinFor", { name: offerPinFor.name })}</button>}
         </div>
       )}
       {error && <p className="auth-error" role="alert">{error}</p>}

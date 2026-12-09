@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { brandIcon } from "../../components/BrandIcon";
 import { Grid, Picture, Star, type Icon as IconT } from "../../components/icons";
 import { useThumbsAvailable } from "../../components/player/useLiveThumbs";
@@ -18,6 +18,7 @@ import { Switch } from "../../components/ui/Switch";
 import { TextField } from "../../components/ui/TextField";
 import { api } from "../../lib/api";
 import { errorCode } from "../../lib/errors";
+import { useT } from "../../lib/i18n";
 import { anilistAuthorizeUrl, linkAniList, linkMal, malSignInReady, NoPendingSignIn, NotASignIn, SignedOut, startMalSignIn, unlinkList, useListLink } from "../../lib/lists";
 import { keys, useSettings } from "../../lib/net";
 import { TRAKT_NOTICE } from "../../lib/settings/catalog";
@@ -65,6 +66,7 @@ const ServiceSwitch = ({ label, keyed, checked, disabled, onChange }: { label: s
 );
 
 export function ServicesPage() {
+  const t = useT();
   const expand = useExpanded();
   const note = useSecretsNote();
   const trakt = useTraktLink();
@@ -74,13 +76,14 @@ export function ServicesPage() {
       <ArtworkRow {...expand("artwork")} />
       <RatingsRow {...expand("ratings")} />
       <PreviewsRow {...expand("previews")} />
-      <ListLinkedRow service="anilist" icon={AniListIcon} title="AniList" {...expand("anilist")} />
-      <ListLinkedRow service="mal" icon={MalIcon} title="MyAnimeList" {...expand("mal")} />
+      <ListLinkedRow data-setting="anilist" service="anilist" icon={AniListIcon} title={t("settings.services.anilist.title")} {...expand("anilist")} />
+      <ListLinkedRow data-setting="mal" service="mal" icon={MalIcon} title={t("settings.services.mal.title")} {...expand("mal")} />
       <TraktRow linkState={trakt} {...expand("trakt")} />
       <DeviceTrackerRow
-        icon={SimklIcon} title="Simkl" setting="simkl" linkState={simkl} ready={simklReady()}
+        data-setting="simkl"
+        icon={SimklIcon} title={t("settings.services.simkl.title")} linkState={simkl} ready={simklReady()}
         onUnlink={() => unlinkSimkl(simkl.space)} onWatchlist={(on) => setSimklWatchlist(simkl.space, on)}
-        watchlistLabel="Keep the library and Simkl's Plan to Watch in step"
+        watchlistLabel={t("settings.services.simkl.watchlist")}
         importEl={<SimklImport space={simkl.space} />} signInEl={<SimklSignIn space={simkl.space} />}
         {...expand("simkl")}
       />
@@ -89,25 +92,37 @@ export function ServicesPage() {
   );
 }
 
-const RATINGS_PROVIDERS: [keyof RatingsProviders, string][] = [
+const RATINGS_PROVIDERS: [keyof RatingsProviders, string | null][] = [
   ["imdb", "IMDb"], ["tmdb", "TMDB"], ["rottenTomatoes", "Rotten Tomatoes"], ["metacritic", "Metacritic"],
-  ["trakt", "Trakt"], ["letterboxd", "Letterboxd"], ["audience", "Audience Score"], ["mal", "MyAnimeList"],
+  ["trakt", "Trakt"], ["letterboxd", "Letterboxd"], ["audience", null], ["mal", "MyAnimeList"],
 ];
 
-const TMDB_MODULES: [keyof TmdbModules, string, string][] = [
-  ["trailers", "Trailers", "Trailer candidates and extras from TMDB videos"],
-  ["artwork", "Artwork", "Logo, backdrop, and poster images from TMDB"],
-  ["basicInfo", "Basic Info", "Description, genres, and rating from TMDB"],
-  ["details", "Details", "Runtime, status, country, language, and certification from TMDB"],
-  ["credits", "Credits", "Cast with photos, director, and writers from TMDB"],
-  ["productions", "Productions", "Production companies for movies from TMDB"],
-  ["networks", "Networks", "Networks for series from TMDB"],
-  ["episodes", "Episodes", "Episode titles, overviews, thumbnails, and ratings from TMDB"],
-  ["moreLikeThis", "More Like This", "TMDB recommendations on detail pages"],
-  ["collections", "Collections", "TMDB movie collections in release order"],
-];
+const TMDB_MODULE_KEYS = [
+  ["trailers", "settings.services.artwork.mod.trailersTitle", "settings.services.artwork.mod.trailersCaption"],
+  ["artwork", "settings.services.artwork.mod.artworkTitle", "settings.services.artwork.mod.artworkCaption"],
+  ["basicInfo", "settings.services.artwork.mod.basicInfoTitle", "settings.services.artwork.mod.basicInfoCaption"],
+  ["details", "detail.details", "settings.services.artwork.mod.detailsCaption"],
+  ["credits", "settings.services.artwork.mod.creditsTitle", "settings.services.artwork.mod.creditsCaption"],
+  ["productions", "settings.services.artwork.mod.productionsTitle", "settings.services.artwork.mod.productionsCaption"],
+  ["networks", "settings.services.artwork.mod.networksTitle", "settings.services.artwork.mod.networksCaption"],
+  ["episodes", "detail.episodes", "settings.services.artwork.mod.episodesCaption"],
+  ["moreLikeThis", "detail.moreLikeThis", "settings.services.artwork.mod.moreLikeThisCaption"],
+  ["collections", "settings.services.artwork.mod.collectionsTitle", "settings.services.artwork.mod.collectionsCaption"],
+] as const;
+
+function renderStrongTokens(text: string, tokens: Record<string, string>): ReactNode {
+  const parts = text.split(/(\u0000[a-zA-Z]+\u0000)/);
+  return parts.map((part, i) => {
+    if (part.startsWith("\u0000") && part.endsWith("\u0000")) {
+      const name = part.slice(1, -1);
+      if (name in tokens) return <strong key={i}>{tokens[name]}</strong>;
+    }
+    return <Fragment key={i}>{part}</Fragment>;
+  });
+}
 
 function RatingsRow(props: Expandable) {
+  const t = useT();
   const qc = useQueryClient();
   const { data } = useSettings();
   const [mdb, setMdb] = useSyncedField(data?.mdblistKey);
@@ -123,80 +138,87 @@ function RatingsRow(props: Expandable) {
     const latest = qc.getQueryData<SettingsT>(keys.settings)?.ratingsProviders ?? providers;
     save.mutate({ ratingsProviders: { ...latest, [key]: checked } });
   };
+  const mdbPlaceholder = t("settings.services.ratings.mdblistPlaceholder");
+  const omdbPlaceholder = t("settings.services.ratings.omdbPlaceholder");
 
   return (
-    <ExpandRow icon={Star} title="Critic and audience scores" caption="MDBList / OMDb" value={on ? "On" : "Off"} {...props}>
-      <ServiceSwitch label="Use critic and audience scores" keyed={keyed} checked={on} disabled={false} onChange={(v) => save.mutate({ ratingsEnabled: v })} />
+    <ExpandRow data-setting="ratingsKeys" icon={Star} title={t("settings.services.ratings.title")} caption={t("settings.services.ratings.caption")} value={on ? t("common.on") : t("common.off")} {...props}>
+      <ServiceSwitch label={t("settings.services.ratings.useToggle")} keyed={keyed} checked={on} disabled={false} onChange={(v) => save.mutate({ ratingsEnabled: v })} />
       <div className="settings-subcard">
-        <SubToggleRow title="Use Ratings on Hero" caption="Show MDBList / OMDb ratings on the home hero" checked={on && data.ratingsOnHero} disabled={!on} onChange={(v) => save.mutate({ ratingsOnHero: v })} />
+        <SubToggleRow title={t("settings.services.ratings.heroTitle")} caption={t("settings.services.ratings.heroCaption")} checked={on && data.ratingsOnHero} disabled={!on} onChange={(v) => save.mutate({ ratingsOnHero: v })} />
       </div>
-      <h3 className="settings-subhead">API Keys</h3>
+      <h3 className="settings-subhead">{t("settings.services.ratings.apiKeysHeading")}</h3>
       <p className="settings-expand-text">
-        A free key from <strong>mdblist.com</strong> (Preferences → API) adds IMDb, TMDB, Trakt, Letterboxd, Rotten Tomatoes, its audience score, Metacritic and MyAnimeList. A free key from <strong>omdbapi.com</strong> adds Rotten Tomatoes and Metacritic. Either works; with both, OMDb fills any gaps.
+        {renderStrongTokens(t("settings.services.ratings.help", { mdblist: "\u0000mdblist\u0000", omdb: "\u0000omdb\u0000" }), { mdblist: "mdblist.com", omdb: "omdbapi.com" })}
       </p>
       <form className="settings-expand-form settings-expand-form-stack" onSubmit={(e) => { e.preventDefault(); const [m, o] = [mdb.trim(), omdb.trim()]; gate.guard(added([[m, data.mdblistKey], [o, data.omdbKey]]), () => save.mutate({ mdblistKey: m || null, omdbKey: o || null })); }}>
-        <TextField type="password" placeholder="MDBList key" aria-label="MDBList key" value={mdb} onChange={setMdb} spellCheck={false} autoComplete="off" />
-        <TextField type="password" placeholder="OMDb key" aria-label="OMDb key" value={omdb} onChange={setOmdb} spellCheck={false} autoComplete="off" />
-        <Button variant="primary" disabled={!dirty || save.isPending}>{save.isPending ? "Saving…" : "Save"}</Button>
+        <TextField type="password" placeholder={mdbPlaceholder} aria-label={mdbPlaceholder} value={mdb} onChange={setMdb} spellCheck={false} autoComplete="off" />
+        <TextField type="password" placeholder={omdbPlaceholder} aria-label={omdbPlaceholder} value={omdb} onChange={setOmdb} spellCheck={false} autoComplete="off" />
+        <Button variant="primary" disabled={!dirty || save.isPending}>{save.isPending ? t("settings.services.saving") : t("common.save")}</Button>
       </form>
       {gate.warning}
-      <h3 className="settings-subhead">External Ratings Providers</h3>
+      <h3 className="settings-subhead">{t("settings.services.ratings.providersHeading")}</h3>
       <div className="settings-subcard">
         {RATINGS_PROVIDERS.map(([key, label]) => (
-          <SubToggleRow key={key} title={label} checked={on && (providers?.[key] ?? true)} disabled={!on} onChange={(v) => toggleProvider(key, v)} />
+          <SubToggleRow key={key} title={label ?? t("settings.services.ratings.audienceScore")} checked={on && (providers?.[key] ?? true)} disabled={!on} onChange={(v) => toggleProvider(key, v)} />
         ))}
       </div>
     </ExpandRow>
   );
 }
 
-function ListLinkedRow({ service, icon, title, ...props }: Expandable & { service: "anilist" | "mal"; icon: IconT; title: string }) {
+function ListLinkedRow({ service, icon, title, "data-setting": dataSetting, ...props }: Expandable & { service: "anilist" | "mal"; icon: IconT; title: string; "data-setting"?: string }) {
+  const t = useT();
   const { space, link, state } = useListLink(service);
   const ani = service === "anilist";
   const aniUrl = ani ? anilistAuthorizeUrl() : null;
-  const prefix = state === "expired" ? `The sign-in to ${title} has run out. ` : state === "refused" ? `${title} no longer accepts this sign-in. ` : "";
+  const prefix = state === "expired"
+    ? `${t("settings.services.list.expiredPrefix", { service: title })} `
+    : state === "refused"
+      ? `${t("settings.services.list.refusedPrefix", { service: title })} `
+      : "";
   return (
     <LinkedServiceRow
-      icon={icon} title={title} setting={service} state={state}
-      accountName={link ? link.userName || `your ${title} account` : undefined}
-      linkedNote={ani ? "The sign-in stays on this device and lasts a year." : "The sign-in stays on this device and renews itself while you use Polarity at least once a month."}
+      icon={icon} title={title} data-setting={dataSetting ?? service} state={state}
+      accountName={link ? link.userName || t("settings.services.list.fallbackAccount", { service: title }) : undefined}
+      linkedNote={ani ? t("settings.services.anilist.linkedNote") : t("settings.services.mal.linkedNote")}
       ready={ani ? !!aniUrl : malSignInReady()}
-      unconfiguredNote={`Not set up in this build: signing in to ${title} needs Polarity registered with ${title} first.`}
+      unconfiguredNote={t("settings.services.unconfigured", { service: title })}
       onUnlink={() => unlinkList(service, space)}
       linkedContent={<ListImport service={service} space={space} />}
       signedOutContent={
         <PasteSignIn
-          intro={ani
-            ? `${prefix}Open AniList, allow Polarity, then copy the code AniList shows and paste it here. The sign-in stays on this device.`
-            : `${prefix}Open MyAnimeList and allow Polarity. Your browser then goes to a page that doesn't load: copy its whole address and paste it here. The sign-in stays on this device.`}
-          openLabel={`Open ${title}`}
+          intro={`${prefix}${ani ? t("settings.services.anilist.intro") : t("settings.services.mal.intro")}`}
+          openLabel={t("settings.services.deviceCode.openService", { service: title })}
           onOpen={() => { const url = ani ? aniUrl : startMalSignIn(space); if (url) void api.openExternal(url); }}
-          placeholder={ani ? "Paste the code" : "Paste the address"}
-          ariaLabel={ani ? "AniList code" : "MyAnimeList address"}
+          placeholder={ani ? t("settings.services.anilist.pastePlaceholder") : t("settings.services.mal.pastePlaceholder")}
+          ariaLabel={ani ? t("settings.services.anilist.codeAria") : t("settings.services.mal.addressAria")}
           onLink={(text) => (ani ? linkAniList(space, text) : linkMal(space, text))}
           formatError={(e) =>
-            !ani && e instanceof NoPendingSignIn ? "Open MyAnimeList first, then paste the address here within half an hour."
-            : e instanceof NotASignIn ? (ani ? "That isn't the code AniList shows. Copy the whole code and paste it again." : "That isn't the address MyAnimeList sent you to. Copy the whole address and paste it again.")
-            : e instanceof SignedOut ? `${title} didn't accept that ${ani ? "code" : "sign-in"}. Open ${title} and sign in again.`
-            : `Couldn't reach ${title}. Check your connection.`
+            !ani && e instanceof NoPendingSignIn ? t("settings.services.mal.noPending")
+            : e instanceof NotASignIn ? (ani ? t("settings.services.anilist.notCode") : t("settings.services.mal.notAddress"))
+            : e instanceof SignedOut ? (ani ? t("settings.services.list.rejectedCode", { service: title }) : t("settings.services.list.rejectedSignIn", { service: title }))
+            : t("settings.services.list.unreachable", { service: title })
           }
         />
       }
-      footer={!ani ? <p className="settings-expand-text t-caption">Uses the MyAnimeList API.</p> : undefined}
+      footer={!ani ? <p className="settings-expand-text t-caption">{t("settings.services.mal.apiFooter")}</p> : undefined}
       {...props}
     />
   );
 }
 
 function TraktRow({ linkState, ...props }: Expandable & { linkState: ReturnType<typeof useTraktLink> }) {
+  const t = useT();
   const [full, setFull] = useState(false);
   useEffect(() => onTraktFull((list) => list === "watchlist" && setFull(true)), []);
   return (
     <DeviceTrackerRow
-      icon={TraktIcon} title="Trakt" setting="trakt" linkState={linkState} ready={traktReady()}
+      data-setting="trakt"
+      icon={TraktIcon} title={t("settings.services.trakt.title")} linkState={linkState} ready={traktReady()}
       onUnlink={() => unlinkTrakt(linkState.space)} onWatchlist={(on) => setTraktWatchlist(linkState.space, on)}
-      watchlistLabel="Keep the library and the Trakt watchlist in step"
-      extraLinked={full && <p className="settings-expand-text settings-error" role="alert">Your Trakt watchlist is full, so some titles weren't added. Trakt's free accounts hold a limited number of titles.</p>}
+      watchlistLabel={t("settings.services.trakt.watchlist")}
+      extraLinked={full && <p className="settings-expand-text settings-error" role="alert">{t("settings.services.trakt.full")}</p>}
       importEl={<TraktImport space={linkState.space} />} signInEl={<TraktSignIn space={linkState.space} />}
       footer={<p className="settings-expand-text t-caption">{TRAKT_NOTICE}</p>}
       {...props}
@@ -205,18 +227,19 @@ function TraktRow({ linkState, ...props }: Expandable & { linkState: ReturnType<
 }
 
 function DeviceTrackerRow({
-  icon, title, setting, linkState: { link, state }, ready, onUnlink, onWatchlist, watchlistLabel, extraLinked, importEl, signInEl, footer, ...props
+  icon, title, setting, "data-setting": dataSetting, linkState: { link, state }, ready, onUnlink, onWatchlist, watchlistLabel, extraLinked, importEl, signInEl, footer, ...props
 }: Expandable & {
-  icon: IconT; title: string; setting: string; linkState: { link: { name: string; watchlist?: boolean } | null | undefined; state: "linked" | "none" | "expired" | "refused" | undefined };
+  icon: IconT; title: string; setting?: string; "data-setting"?: string; linkState: { link: { name: string; watchlist?: boolean } | null | undefined; state: "linked" | "none" | "expired" | "refused" | undefined };
   ready: boolean; onUnlink: () => Promise<unknown>; onWatchlist: (on: boolean) => Promise<unknown>; watchlistLabel: string;
   extraLinked?: ReactNode; importEl: ReactNode; signInEl: ReactNode; footer?: ReactNode;
 }) {
+  const t = useT();
   const watchlist = useMutation({ mutationFn: onWatchlist });
   return (
     <LinkedServiceRow
-      icon={icon} title={title} setting={setting} state={state} accountName={link?.name}
-      linkedNote="The sign-in stays on this device and renews itself while you use Polarity at least once every few months."
-      ready={ready} unconfiguredNote={`Not set up in this build: signing in to ${title} needs Polarity registered with ${title} first.`}
+      icon={icon} title={title} data-setting={dataSetting ?? setting} state={state} accountName={link?.name}
+      linkedNote={t("settings.services.trackerLinkedNote")}
+      ready={ready} unconfiguredNote={t("settings.services.unconfigured", { service: title })}
       onUnlink={onUnlink}
       linkedContent={
         <>
@@ -225,7 +248,7 @@ function DeviceTrackerRow({
           {importEl}
         </>
       }
-      signedOutContent={<>{state === "refused" && <p className="settings-expand-text">{title} no longer accepts this sign-in.</p>}{signInEl}</>}
+      signedOutContent={<>{state === "refused" && <p className="settings-expand-text">{t("settings.services.list.refusedPrefix", { service: title })}</p>}{signInEl}</>}
       footer={footer}
       {...props}
     />
@@ -233,6 +256,7 @@ function DeviceTrackerRow({
 }
 
 function ArtworkRow(props: Expandable) {
+  const t = useT();
   const qc = useQueryClient();
   const { data } = useSettings();
   const [key, setKey] = useSyncedField(data?.tmdbKey);
@@ -277,24 +301,24 @@ function ArtworkRow(props: Expandable) {
   };
 
   return (
-    <ExpandRow icon={Picture} title="Artwork and episode info" caption="TMDB" value={on ? "On" : "Off"} {...props}>
-      <ServiceSwitch label="Use TMDB" keyed={keyed} checked={on} disabled={false} onChange={(v) => save.mutate({ tmdbEnabled: v })} />
-      <p className="settings-expand-text">Free key from themoviedb.org (Settings → API).</p>
-      <FormRow look="expand" type="password" placeholder="Paste your key" autoComplete="off" value={key} onChange={setKey} saved={data.tmdbKey ?? ""} pending={save.isPending} pendingLabel="Saving…" onSubmit={(k) => gate.guard(added([[k, data.tmdbKey]]), () => save.mutate({ tmdbKey: k || null }))} />
+    <ExpandRow data-setting="tmdbKey" icon={Picture} title={t("settings.services.artwork.title")} caption={t("settings.services.artwork.caption")} value={on ? t("common.on") : t("common.off")} {...props}>
+      <ServiceSwitch label={t("settings.services.artwork.useTmdb")} keyed={keyed} checked={on} disabled={false} onChange={(v) => save.mutate({ tmdbEnabled: v })} />
+      <p className="settings-expand-text">{t("settings.services.artwork.keyHelp")}</p>
+      <FormRow look="expand" type="password" placeholder={t("settings.services.pasteKey")} autoComplete="off" value={key} onChange={setKey} saved={data.tmdbKey ?? ""} pending={save.isPending} pendingLabel={t("settings.services.saving")} onSubmit={(k) => gate.guard(added([[k, data.tmdbKey]]), () => save.mutate({ tmdbKey: k || null }))} />
       {gate.warning}
-      <h3 className="settings-subhead">Localization</h3>
+      <h3 className="settings-subhead">{t("settings.services.artwork.localizationHeading")}</h3>
       <div className="settings-subcard settings-subcard-pad">
         <div className="settings-subrow-text">
-          <span className="settings-subrow-title">Language</span>
-          <span className="settings-subrow-caption">TMDB metadata language for title, logo, and enabled fields (e.g. en-US, de-DE, ja-JP)</span>
+          <span className="settings-subrow-title">{t("settings.services.artwork.langTitle")}</span>
+          <span className="settings-subrow-caption">{t("settings.services.artwork.langCaption")}</span>
         </div>
-        <FormRow look="expand" placeholder="en-US" aria-label="TMDB language code" autoComplete="off" value={lang} onChange={setLang} saved={data.language} pending={save.isPending} pendingLabel="Saving…" onSubmit={(code) => save.mutate({ language: code || "en-US" })} />
+        <FormRow look="expand" placeholder="en-US" aria-label={t("settings.services.artwork.langAria")} autoComplete="off" value={lang} onChange={setLang} saved={data.language} pending={save.isPending} pendingLabel={t("settings.services.saving")} onSubmit={(code) => save.mutate({ language: code || "en-US" })} />
       </div>
-      <h3 className="settings-subhead">Modules</h3>
+      <h3 className="settings-subhead">{t("settings.services.artwork.modulesHeading")}</h3>
       <div className="settings-subcard">
-        <SubToggleRow title="Anime Catalogs" caption="TMDB Discover for evergreen anime shelves (off uses AniList)" checked={on && data.tmdbAnimeCatalogs} disabled={!on} onChange={(v) => save.mutate({ tmdbAnimeCatalogs: v })} />
-        {TMDB_MODULES.map(([modKey, label, caption]) => (
-          <SubToggleRow key={modKey} title={label} caption={caption} checked={on && (modules?.[modKey] ?? true)} disabled={!on} onChange={(v) => toggleModule(modKey, v)} />
+        <SubToggleRow title={t("settings.services.artwork.animeCatalogsTitle")} caption={t("settings.services.artwork.animeCatalogsCaption")} checked={on && data.tmdbAnimeCatalogs} disabled={!on} onChange={(v) => save.mutate({ tmdbAnimeCatalogs: v })} />
+        {TMDB_MODULE_KEYS.map(([modKey, titleKey, captionKey]) => (
+          <SubToggleRow key={modKey} title={t(titleKey)} caption={t(captionKey)} checked={on && (modules?.[modKey] ?? true)} disabled={!on} onChange={(v) => toggleModule(modKey, v)} />
         ))}
       </div>
     </ExpandRow>
@@ -302,6 +326,7 @@ function ArtworkRow(props: Expandable) {
 }
 
 function PreviewsRow(props: Expandable) {
+  const t = useT();
   const qc = useQueryClient();
   const phone = useFormFactor().form === "phone";
   const { data } = useSettings();
@@ -315,17 +340,17 @@ function PreviewsRow(props: Expandable) {
   const hasKey = !!data.seekrKey;
   const canShow = hasKey || builtIn;
   const saved = (data.seekrKey ?? "") === key.trim();
-  const status = verify.isPending ? "Checking…" : verify.data ? "Key accepted." : verify.isSuccess ? "That key wasn't accepted." : verify.isError ? "Couldn't reach Seekr. Check your connection." : null;
-  const caption = hasKey ? (builtIn ? "Seekr · built-in fallback" : "Seekr") : builtIn ? "Built-in (mpv)" : "Seekr";
-  const toggle = <label className="settings-expand-toggle"><span>Show previews</span><Switch checked={canShow && data.seekPreviews} disabled={!canShow} onChange={(on) => save.mutate({ seekPreviews: on })} /></label>;
+  const status = verify.isPending ? t("settings.account.security.checking") : verify.data ? t("settings.services.previews.keyAccepted") : verify.isSuccess ? t("settings.services.previews.keyRejected") : verify.isError ? t("settings.services.previews.unreachable") : null;
+  const caption = hasKey ? (builtIn ? t("settings.services.previews.seekrFallback") : "Seekr") : builtIn ? t("settings.services.previews.builtIn") : "Seekr";
+  const toggle = <label className="settings-expand-toggle"><span>{t("settings.services.previews.show")}</span><Switch checked={canShow && data.seekPreviews} disabled={!canShow} onChange={(on) => save.mutate({ seekPreviews: on })} /></label>;
 
   return (
-    <ExpandRow icon={Grid} title="Timeline previews" caption={caption} value={canShow && data.seekPreviews ? "On" : "Off"} {...props}>
-      <p className="settings-expand-text">{builtIn ? "Generated locally from the video. Add an optional key from seekr.tv for instant sprite sheets." : "Key from seekr.tv."}</p>
+    <ExpandRow data-setting="seekrKey" icon={Grid} title={t("settings.services.previews.title")} caption={caption} value={canShow && data.seekPreviews ? t("common.on") : t("common.off")} {...props}>
+      <p className="settings-expand-text">{builtIn ? t("settings.services.previews.helpBuiltIn") : t("settings.services.previews.helpSeekrOnly")}</p>
       {phone && canShow && toggle}
       <form className="settings-expand-form" onSubmit={(e) => { e.preventDefault(); const k = key.trim(); if (k) verify.mutate(k); gate.guard(added([[k, data.seekrKey]]), () => save.mutate({ seekrKey: k || null, seekPreviews: k ? true : data.seekPreviews })); }}>
-        <TextField type="password" placeholder="Paste your key" value={key} onChange={(v) => { setKey(v); verify.reset(); }} spellCheck={false} autoComplete="off" />
-        <Button variant="primary" disabled={saved && !key}>{saved && key ? "Check" : "Save"}</Button>
+        <TextField type="password" placeholder={t("settings.services.pasteKey")} value={key} onChange={(v) => { setKey(v); verify.reset(); }} spellCheck={false} autoComplete="off" />
+        <Button variant="primary" disabled={saved && !key}>{saved && key ? t("settings.services.previews.check") : t("common.save")}</Button>
       </form>
       {gate.warning}
       {status && <p className={`settings-expand-text${(verify.isSuccess && !verify.data) || verify.isError ? " settings-error" : ""}`}>{status}</p>}

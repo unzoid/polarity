@@ -3,6 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "PolarKit",
+    defaultLocalization: "en",
     platforms: [
         .iOS(.v17),
         .tvOS(.v17),
@@ -46,6 +47,9 @@ let package = Package(
             name: "PolarKit",
             dependencies: ["PolarFFI", "PolarPlayerObjC"],
             path: "Sources/PolarKit",
+            resources: [
+                .process("Resources"),
+            ],
             swiftSettings: [
                 .swiftLanguageMode(.v6),
             ]

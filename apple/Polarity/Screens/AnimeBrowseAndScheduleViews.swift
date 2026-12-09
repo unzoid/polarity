@@ -13,10 +13,10 @@ enum AnimeSeasonOption: String, CaseIterable, Identifiable, Hashable {
 
     var label: String {
         switch self {
-        case .winter: "Winter"
-        case .spring: "Spring"
-        case .summer: "Summer"
-        case .fall: "Fall"
+        case .winter: PolarL10n.string("apple_library.animeSeasonWinter", defaultValue: "Winter")
+        case .spring: PolarL10n.string("apple_library.animeSeasonSpring", defaultValue: "Spring")
+        case .summer: PolarL10n.string("apple_library.animeSeasonSummer", defaultValue: "Summer")
+        case .fall: PolarL10n.string("apple_library.animeSeasonFall", defaultValue: "Fall")
         }
     }
 
@@ -77,7 +77,18 @@ enum AnimeSeasonOption: String, CaseIterable, Identifiable, Hashable {
 
 @MainActor
 enum AnimeCatalogHelpers {
-    /// Complete AniList genre list matching `src/lib/anime/anilist.ts::ANIME_GENRES`.
+    /// `@AppStorage` key matching desktop `matureContent` preference (`"show"`, `"blur"`, `"hide"`).
+    static let matureContentStorageKey = "polarity.prefs.matureContent"
+
+    static var matureModes: [(id: String, label: String)] {
+        [
+            ("show", PolarL10n.string("apple_library.animeMatureShow", defaultValue: "Show")),
+            ("blur", PolarL10n.string("apple_library.animeMatureBlur", defaultValue: "Blur 18+")),
+            ("hide", PolarL10n.string("apple_library.animeMatureHide", defaultValue: "Hide 18+")),
+        ]
+    }
+
+    /// Complete AniList genre list matching `src/lib/anime/anilist.ts::ANIME_GENRES` (canonical English API slugs).
     static let genres: [String] = [
         "Action",
         "Adventure",
@@ -98,7 +109,7 @@ enum AnimeCatalogHelpers {
         "Thriller",
     ]
 
-    /// Complete AniList theme/tag list matching `src/lib/anime/anilist.ts::ANIME_TAGS`.
+    /// Complete AniList theme/tag list matching `src/lib/anime/anilist.ts::ANIME_TAGS` (canonical English API slugs).
     static let tags: [String] = [
         "Isekai",
         "Shounen",
@@ -119,31 +130,101 @@ enum AnimeCatalogHelpers {
         "Idol",
     ]
 
-    static let formats: [(id: String, label: String)] = [
-        ("", "All Formats"),
-        ("TV", "TV Series"),
-        ("MOVIE", "Movie"),
-        ("ONA", "ONA"),
-        ("OVA", "OVA"),
-        ("SPECIAL", "Special"),
-        ("TV_SHORT", "TV Short"),
-    ]
+    /// Localized display label for an AniList canonical genre slug (falls back to `raw` if custom/unknown).
+    static func genreLabel(_ raw: String) -> String {
+        switch raw {
+        case "Action": PolarL10n.string("apple_library.animeGenreAction", defaultValue: "Action")
+        case "Adventure": PolarL10n.string("apple_library.animeGenreAdventure", defaultValue: "Adventure")
+        case "Comedy": PolarL10n.string("apple_library.animeGenreComedy", defaultValue: "Comedy")
+        case "Drama": PolarL10n.string("apple_library.animeGenreDrama", defaultValue: "Drama")
+        case "Fantasy": PolarL10n.string("apple_library.animeGenreFantasy", defaultValue: "Fantasy")
+        case "Horror": PolarL10n.string("apple_library.animeGenreHorror", defaultValue: "Horror")
+        case "Mahou Shoujo": PolarL10n.string("apple_library.animeGenreMahouShoujo", defaultValue: "Mahou Shoujo")
+        case "Mecha": PolarL10n.string("apple_library.animeGenreMecha", defaultValue: "Mecha")
+        case "Music": PolarL10n.string("apple_library.animeGenreMusic", defaultValue: "Music")
+        case "Mystery": PolarL10n.string("apple_library.animeGenreMystery", defaultValue: "Mystery")
+        case "Psychological": PolarL10n.string("apple_library.animeGenrePsychological", defaultValue: "Psychological")
+        case "Romance": PolarL10n.string("apple_library.animeGenreRomance", defaultValue: "Romance")
+        case "Sci-Fi": PolarL10n.string("apple_library.animeGenreSciFi", defaultValue: "Sci-Fi")
+        case "Slice of Life": PolarL10n.string("apple_library.animeGenreSliceOfLife", defaultValue: "Slice of Life")
+        case "Sports": PolarL10n.string("apple_library.animeGenreSports", defaultValue: "Sports")
+        case "Supernatural": PolarL10n.string("apple_library.animeGenreSupernatural", defaultValue: "Supernatural")
+        case "Thriller": PolarL10n.string("apple_library.animeGenreThriller", defaultValue: "Thriller")
+        default: raw
+        }
+    }
 
-    static let statuses: [(id: String, label: String)] = [
-        ("", "Any Status"),
-        ("RELEASING", "Airing"),
-        ("FINISHED", "Finished"),
-        ("NOT_YET_RELEASED", "Upcoming"),
-        ("HIATUS", "On Hiatus"),
-        ("CANCELLED", "Cancelled"),
-    ]
+    /// Localized display label for an AniList canonical theme/tag slug (falls back to `raw` if custom/unknown).
+    static func tagLabel(_ raw: String) -> String {
+        switch raw {
+        case "Isekai": PolarL10n.string("apple_library.animeTagIsekai", defaultValue: "Isekai")
+        case "Shounen": PolarL10n.string("apple_library.animeTagShounen", defaultValue: "Shounen")
+        case "Seinen": PolarL10n.string("apple_library.animeTagSeinen", defaultValue: "Seinen")
+        case "Shoujo": PolarL10n.string("apple_library.animeTagShoujo", defaultValue: "Shoujo")
+        case "Josei": PolarL10n.string("apple_library.animeTagJosei", defaultValue: "Josei")
+        case "Iyashikei": PolarL10n.string("apple_library.animeTagIyashikei", defaultValue: "Iyashikei")
+        case "Super Power": PolarL10n.string("apple_library.animeTagSuperPower", defaultValue: "Super Power")
+        case "Martial Arts": PolarL10n.string("apple_library.animeTagMartialArts", defaultValue: "Martial Arts")
+        case "Military": PolarL10n.string("apple_library.animeTagMilitary", defaultValue: "Military")
+        case "School": PolarL10n.string("apple_library.animeTagSchool", defaultValue: "School")
+        case "Reincarnation": PolarL10n.string("apple_library.animeTagReincarnation", defaultValue: "Reincarnation")
+        case "Time Loop": PolarL10n.string("apple_library.animeTagTimeLoop", defaultValue: "Time Loop")
+        case "Vampire": PolarL10n.string("apple_library.animeTagVampire", defaultValue: "Vampire")
+        case "Cyberpunk": PolarL10n.string("apple_library.animeTagCyberpunk", defaultValue: "Cyberpunk")
+        case "Historical": PolarL10n.string("apple_library.animeTagHistorical", defaultValue: "Historical")
+        case "Survival": PolarL10n.string("apple_library.animeTagSurvival", defaultValue: "Survival")
+        case "Idol": PolarL10n.string("apple_library.animeTagIdol", defaultValue: "Idol")
+        default: raw
+        }
+    }
 
-    static let sorts: [(id: String, label: String)] = [
-        ("POPULARITY_DESC", "Most Popular"),
-        ("TRENDING_DESC", "Trending"),
-        ("SCORE_DESC", "Highest Rated"),
-        ("START_DATE_DESC", "Newest"),
-        ("TITLE_ROMAJI", "Title A–Z"),
+    /// Localizes standard `"Season N"` labels coming from Rust while preserving named cour/arc subtitles verbatim.
+    static func localizedSeasonLabel(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        let prefix = "Season "
+        if trimmed.hasPrefix(prefix), let num = Int(trimmed.dropFirst(prefix.count)), num > 0 {
+            return L10n.Media.seasonNumber(season: num)
+        }
+        return trimmed
+    }
+
+    static var formats: [(id: String, label: String)] {
+        [
+            ("", PolarL10n.string("apple_library.animeFormatAll", defaultValue: "All Formats")),
+            ("TV", PolarL10n.string("apple_library.animeFormatTVSeries", defaultValue: "TV Series")),
+            ("MOVIE", L10n.Media.movie),
+            ("ONA", PolarL10n.string("apple_library.animeFormatONA", defaultValue: "ONA")),
+            ("OVA", PolarL10n.string("apple_library.animeFormatOVA", defaultValue: "OVA")),
+            ("SPECIAL", PolarL10n.string("apple_library.animeFormatSpecial", defaultValue: "Special")),
+            ("TV_SHORT", PolarL10n.string("apple_library.animeFormatTVShort", defaultValue: "TV Short")),
+        ]
+    }
+
+    static var statuses: [(id: String, label: String)] {
+        [
+            ("", PolarL10n.string("apple_library.animeStatusAny", defaultValue: "Any Status")),
+            ("RELEASING", PolarL10n.string("apple_library.animeStatusAiring", defaultValue: "Airing")),
+            ("FINISHED", PolarL10n.string("apple_library.animeStatusFinished", defaultValue: "Finished")),
+            ("NOT_YET_RELEASED", L10n.Anime.upcoming),
+            ("HIATUS", PolarL10n.string("apple_library.animeStatusOnHiatus", defaultValue: "On Hiatus")),
+            ("CANCELLED", PolarL10n.string("apple_library.animeStatusCancelled", defaultValue: "Cancelled")),
+        ]
+    }
+
+    static var sorts: [(id: String, label: String)] {
+        [
+            ("POPULARITY_DESC", PolarL10n.string("apple_library.animeSortMostPopular", defaultValue: "Most Popular")),
+            ("TRENDING_DESC", L10n.Browse.trending),
+            ("SCORE_DESC", PolarL10n.string("apple_library.animeSortHighestRated", defaultValue: "Highest Rated")),
+            ("START_DATE_DESC", PolarL10n.string("apple_library.animeSortNewest", defaultValue: "Newest")),
+            ("TITLE_ROMAJI", PolarL10n.string("apple_library.sortTitleAsc", defaultValue: "Title A–Z")),
+        ]
+    }
+
+    nonisolated static let weekdayNames: [String] = [
+        "sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday",
     ]
 
     static var archiveYears: [Int] {
@@ -164,69 +245,260 @@ enum AnimeCatalogHelpers {
         return Array((1970...upper).reversed())
     }
 
-    /// Cached local time formatter (`8:30 PM` / `20:30` according to user locale & timezone).
-    private static let localClockFormatter: DateFormatter = {
-        let df = DateFormatter()
-        df.timeStyle = .short
-        df.dateStyle = .none
-        return df
-    }()
-
-    private static let shortDateFormatter: DateFormatter = {
-        let df = DateFormatter()
-        df.setLocalizedDateFormatFromTemplate("MMMd")
-        return df
-    }()
-
-    private static let shortWeekdayFormatter: DateFormatter = {
-        let df = DateFormatter()
-        df.setLocalizedDateFormatFromTemplate("EEE")
-        return df
-    }()
-
-    private static let fullDayFormatter: DateFormatter = {
-        let df = DateFormatter()
-        df.setLocalizedDateFormatFromTemplate("EEEEMMMd")
-        return df
-    }()
-
+    /// Locale-aware local clock time (`8:30 PM` / `20:30` according to `PolarL10n.shared.locale` & timezone).
     static func localClockTime(unixSeconds: UInt64) -> String {
-        localClockFormatter.string(from: Date(timeIntervalSince1970: TimeInterval(unixSeconds)))
+        let date = Date(timeIntervalSince1970: TimeInterval(unixSeconds))
+        var style = Date.FormatStyle(date: .omitted, time: .shortened, locale: PolarL10n.shared.locale)
+        style.timeZone = .current
+        return date.formatted(style)
     }
 
     static func shortMonthDay(for date: Date) -> String {
-        shortDateFormatter.string(from: date)
+        var style = Date.FormatStyle(locale: PolarL10n.shared.locale)
+            .month(.abbreviated)
+            .day()
+        style.timeZone = .current
+        return date.formatted(style)
     }
 
     static func shortWeekday(for date: Date) -> String {
-        shortWeekdayFormatter.string(from: date)
+        var style = Date.FormatStyle(locale: PolarL10n.shared.locale)
+            .weekday(.abbreviated)
+        style.timeZone = .current
+        return date.formatted(style)
     }
 
     static func fullDayHeading(for date: Date, dayOffset: Int) -> String {
         switch dayOffset {
-        case 0: return "Today · \(shortMonthDay(for: date))"
-        case 1: return "Tomorrow · \(shortMonthDay(for: date))"
-        default: return fullDayFormatter.string(from: date)
+        case 0:
+            return PolarL10n.format(
+                "apple_library.animeScheduleTodayHeading",
+                defaultValue: "Today · %1$@",
+                shortMonthDay(for: date)
+            )
+        case 1:
+            return PolarL10n.format(
+                "apple_library.animeScheduleTomorrowHeading",
+                defaultValue: "Tomorrow · %1$@",
+                shortMonthDay(for: date)
+            )
+        default:
+            var style = Date.FormatStyle(locale: PolarL10n.shared.locale)
+                .weekday(.wide)
+                .month(.abbreviated)
+                .day()
+            style.timeZone = .current
+            return date.formatted(style)
         }
     }
 
     /// Lowercase weekday string expected by `PolarClient.animeSchedule(day:)` (`"sunday"`..`"saturday"`).
     static func weekdayKey(for date: Date = .now) -> String {
-        let names = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"]
         let idx = max(1, min(7, Calendar.current.component(.weekday, from: date))) - 1
-        return names[idx]
+        return weekdayNames[idx]
+    }
+
+    /// UTC weekday index (`0 = Sunday .. 6 = Saturday`) matching `crates/anime/src/catalog.rs::weekday_utc_window`.
+    nonisolated static func utcWeekdayIndex(for date: Date) -> Int {
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(secondsFromGMT: 0) ?? .gmt
+        return max(1, min(7, utc.component(.weekday, from: date))) - 1
+    }
+
+    /// Mirrors `crates/anime/src/catalog.rs::weekday_utc_window(now_utc, target_wd)` so Swift can select
+    /// the exact 1–2 UTC weekday requests whose windows overlap any local calendar day.
+    nonisolated static func rustWeekdayUTCWindow(nowUnix: UInt64, targetWeekday: Int) -> (start: UInt64, end: UInt64) {
+        let day: UInt64 = 86_400
+        let todayDays = nowUnix / day
+        let curWd = Int((todayDays + 4) % 7)
+        let target = ((targetWeekday % 7) + 7) % 7
+        let delta = (target + 7 - curWd) % 7
+        let startDay: UInt64 = if delta == 6 && (nowUnix % day) < 12 * 3600 {
+            todayDays > 0 ? todayDays - 1 : 0
+        } else {
+            todayDays + UInt64(delta)
+        }
+        let start = startDay * day
+        return (start, start + day)
+    }
+
+    /// Returns the 1–2 UTC weekday API keys whose `crates/anime/src/catalog.rs::weekday_utc_window`
+    /// overlaps the user's local calendar day `[dayStart, nextDayStart)`.
+    nonisolated static func overlappingUTCWeekdayKeys(
+        forLocalDayStart dayStart: Date,
+        now: Date = .now,
+        calendar: Calendar = .current
+    ) -> [String] {
+        let nextDayStart = calendar.date(byAdding: .day, value: 1, to: dayStart)
+            ?? dayStart.addingTimeInterval(86_400)
+        let localStartUnix = UInt64(max(0, floor(dayStart.timeIntervalSince1970)))
+        let localEndUnix = UInt64(max(Double(localStartUnix + 1), floor(nextDayStart.timeIntervalSince1970)))
+        let nowUnix = UInt64(max(0, floor(now.timeIntervalSince1970)))
+
+        let startWd = utcWeekdayIndex(for: dayStart)
+        let endWd = utcWeekdayIndex(for: nextDayStart.addingTimeInterval(-1))
+        let candidates = startWd == endWd ? [startWd] : [startWd, endWd]
+
+        var matched: [String] = []
+        for wd in candidates {
+            let window = rustWeekdayUTCWindow(nowUnix: nowUnix, targetWeekday: wd)
+            if window.start < localEndUnix && window.end > localStartUnix {
+                matched.append(weekdayNames[wd])
+            }
+        }
+        if matched.isEmpty {
+            return candidates.map { weekdayNames[$0] }
+        }
+        return matched
+    }
+
+    /// Fetches all anime airing on the user's **local** today, bridging UTC day boundaries cleanly
+    /// and filtering returned slots by `Calendar.current.isDate(airDate, inSameDayAs: todayStart)`.
+    static func fetchLocalTodaySchedule(
+        client: PolarClient,
+        now: Date = .now,
+        calendar: Calendar = .current
+    ) async -> [AnimeCard] {
+        let todayStart = calendar.startOfDay(for: now)
+        let utcKeys = overlappingUTCWeekdayKeys(forLocalDayStart: todayStart, now: now, calendar: calendar)
+        var combined: [AnimeCard] = []
+
+        await withTaskGroup(of: [AnimeCard].self) { group in
+            for key in utcKeys {
+                group.addTask {
+                    (try? await client.animeSchedule(day: key)) ?? []
+                }
+            }
+            for await slice in group {
+                combined.append(contentsOf: slice)
+            }
+        }
+
+        let localToday = combined.filter { item in
+            guard let airingAt = item.airingAt else { return false }
+            let airDate = Date(timeIntervalSince1970: TimeInterval(airingAt))
+            return calendar.isDate(airDate, inSameDayAs: todayStart)
+        }
+        return deduplicated(localToday).sorted {
+            ($0.airingAt ?? UInt64.max) < ($1.airingAt ?? UInt64.max)
+        }
+    }
+
+    /// Fetches the full 7-day airing schedule (`animeSchedule(day: nil)`) merged with local Today's
+    /// overlapping UTC windows so already-aired earlier-today episodes are also present, ready for
+    /// instant client-side local-calendar bucketing without UTC-vs-Local weekday drift.
+    static func fetchWeeklySchedule(
+        client: PolarClient,
+        now: Date = .now,
+        calendar: Calendar = .current
+    ) async throws -> [AnimeCard] {
+        let todayStart = calendar.startOfDay(for: now)
+        let todayUTCKeys = overlappingUTCWeekdayKeys(forLocalDayStart: todayStart, now: now, calendar: calendar)
+
+        async let weekTask: [AnimeCard] = client.animeSchedule(day: nil)
+        async let todayTask: [AnimeCard] = {
+            var slices: [AnimeCard] = []
+            await withTaskGroup(of: [AnimeCard].self) { group in
+                for key in todayUTCKeys {
+                    group.addTask {
+                        (try? await client.animeSchedule(day: key)) ?? []
+                    }
+                }
+                for await slice in group {
+                    slices.append(contentsOf: slice)
+                }
+            }
+            return slices
+        }()
+
+        let weekItems = try await weekTask
+        let todayItems = await todayTask
+
+        var seenSlots = Set<String>()
+        var merged: [AnimeCard] = []
+        merged.reserveCapacity(weekItems.count + todayItems.count)
+
+        for item in todayItems + weekItems {
+            let slotKey = "\(item.id):\(item.airingAt ?? 0)"
+            if seenSlots.insert(slotKey).inserted {
+                merged.append(item)
+            }
+        }
+
+        return merged.sorted {
+            ($0.airingAt ?? UInt64.max) < ($1.airingAt ?? UInt64.max)
+        }
+    }
+
+    /// Resolves effective mature content policy: restricted profiles ALWAYS hide `18+` titles,
+    /// matching desktop `useMatureContent()`.
+    static func effectiveMatureMode(stored: String, viewingLimit: ViewingLimit) -> String {
+        if viewingLimit.isRestricted { return "hide" }
+        switch stored.lowercased() {
+        case "blur": return "blur"
+        case "hide": return "hide"
+        default: return "show"
+        }
+    }
+
+    static func filterMature(_ items: [AnimeCard], mode: String) -> [AnimeCard] {
+        guard mode == "hide" else { return items }
+        return items.filter { !$0.mature }
+    }
+
+    static func shouldBlurMature(_ item: AnimeCard, mode: String) -> Bool {
+        mode == "blur" && item.mature
+    }
+
+    /// Resolves an anime quick-play request with `ViewingLimit` enforcement and user-visible toast notice if blocked.
+    static func quickPlayRequest(
+        for item: AnimeCard,
+        card: Card,
+        model: AppModel,
+        toast: PolarToastCenter?
+    ) async -> SourceSheetRequest? {
+        let viewing = ViewingLimit.active(for: model)
+        if viewing.isRestricted {
+            let allowed = await ViewingLimitCertificationResolver.shared.isCardAllowed(
+                card,
+                anime: item,
+                limit: viewing,
+                client: model.client,
+                allowNetworkRatings: true
+            )
+            if !allowed {
+                toast?.show(ViewingLimit.notice, tone: .warning, icon: "lock.fill")
+                return nil
+            }
+        }
+        guard let req = await polarQuickPlayRequest(for: card, model: model) else {
+            return nil
+        }
+        return SourceSheetRequest(
+            card: req.card,
+            videoId: req.videoId,
+            subtitle: req.subtitle,
+            season: req.season,
+            episode: req.episode,
+            episodeTitle: req.episodeTitle,
+            resumeAt: req.resumeAt,
+            runtimeSec: req.runtimeSec,
+            episodes: req.episodes,
+            isAnime: true,
+            autoStart: req.autoStart
+        )
     }
 
     static func formatLabel(_ raw: String?) -> String? {
         guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
         switch raw.uppercased() {
-        case "TV": return "TV"
-        case "TV_SHORT": return "TV Short"
-        case "MOVIE": return "Movie"
-        case "OVA": return "OVA"
-        case "ONA": return "ONA"
-        case "SPECIAL": return "Special"
-        case "MUSIC": return "Music"
+        case "TV": return PolarL10n.string("apple_library.animeFormatTV", defaultValue: "TV")
+        case "TV_SHORT": return PolarL10n.string("apple_library.animeFormatTVShort", defaultValue: "TV Short")
+        case "MOVIE": return L10n.Media.movie
+        case "OVA": return PolarL10n.string("apple_library.animeFormatOVA", defaultValue: "OVA")
+        case "ONA": return PolarL10n.string("apple_library.animeFormatONA", defaultValue: "ONA")
+        case "SPECIAL": return PolarL10n.string("apple_library.animeFormatSpecial", defaultValue: "Special")
+        case "MUSIC": return PolarL10n.string("apple_library.animeGenreMusic", defaultValue: "Music")
         default: return raw
         }
     }
@@ -234,11 +506,11 @@ enum AnimeCatalogHelpers {
     static func statusLabel(_ raw: String?) -> String? {
         guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
         switch raw.uppercased() {
-        case "RELEASING": return "Airing"
-        case "FINISHED": return "Finished"
-        case "NOT_YET_RELEASED": return "Upcoming"
-        case "HIATUS": return "On Hiatus"
-        case "CANCELLED": return "Cancelled"
+        case "RELEASING": return PolarL10n.string("apple_library.animeStatusAiring", defaultValue: "Airing")
+        case "FINISHED": return PolarL10n.string("apple_library.animeStatusFinished", defaultValue: "Finished")
+        case "NOT_YET_RELEASED": return L10n.Anime.upcoming
+        case "HIATUS": return PolarL10n.string("apple_library.animeStatusOnHiatus", defaultValue: "On Hiatus")
+        case "CANCELLED": return PolarL10n.string("apple_library.animeStatusCancelled", defaultValue: "Cancelled")
         default: return raw
         }
     }
@@ -246,13 +518,33 @@ enum AnimeCatalogHelpers {
     /// Matches `src/lib/anime/format.ts::countdown` (`"3d 4h"`, `"5h 12m"`, `"18m"`).
     static func countdownString(until unixSeconds: UInt64, now: Date = .now) -> String {
         let remaining = Int(Double(unixSeconds) - now.timeIntervalSince1970)
-        if remaining <= 0 { return "now" }
+        if remaining <= 0 {
+            return PolarL10n.string("apple_library.countdownNow", defaultValue: "now")
+        }
         let days = remaining / 86_400
         let hours = (remaining % 86_400) / 3600
         let minutes = (remaining % 3600) / 60
-        if days > 0 { return "\(days)d \(hours)h" }
-        if hours > 0 { return "\(hours)h \(minutes)m" }
-        return "\(max(1, minutes))m"
+        if days > 0 {
+            return PolarL10n.format(
+                "apple_library.countdownDaysHours",
+                defaultValue: "%1$lldd %2$lldh",
+                Int64(days),
+                Int64(hours)
+            )
+        }
+        if hours > 0 {
+            return PolarL10n.format(
+                "apple_library.countdownHoursMinutes",
+                defaultValue: "%1$lldh %2$lldm",
+                Int64(hours),
+                Int64(minutes)
+            )
+        }
+        return PolarL10n.format(
+            "apple_library.countdownMinutes",
+            defaultValue: "%1$lldm",
+            Int64(max(1, minutes))
+        )
     }
 
     static func secondsUntil(_ unixSeconds: UInt64, now: Date = .now) -> Int {
@@ -306,10 +598,12 @@ enum AnimeCatalogHelpers {
     /// Formats a 0–10 score according to Settings → Anime → Score Format (`"ten"` → `8.6`, `"percent"` → `86%`).
     static func formatScore(_ score: Float?, format: String) -> String? {
         guard let score, score > 0 else { return nil }
+        let locale = PolarL10n.shared.locale
         if format == "percent" {
-            return "\(Int((score * 10).rounded()))%"
+            let pct = Double(Int((score * 10).rounded())) / 100.0
+            return pct.formatted(.percent.precision(.fractionLength(0)).locale(locale))
         }
-        return String(format: "%.1f", score)
+        return Double(score).formatted(.number.precision(.fractionLength(1)).locale(locale))
     }
 
     /// Builds a `Card` honoring the user's preferred anime title script and score format.
@@ -332,29 +626,227 @@ enum AnimeCatalogHelpers {
         now: Date = .now,
         titlePreference: String = "english",
         scoreFormat: String = "ten",
-        showCountdown: Bool = true
+        showCountdown: Bool = true,
+        showRatings: Bool = true,
+        isSaved: Bool = false
     ) -> String {
         var parts: [String] = [displayTitle(for: item, preference: titlePreference)]
         if let fmt = formatLabel(item.format) { parts.append(fmt) }
         if let year = item.year { parts.append(String(year)) }
-        if let formatted = formatScore(item.score, format: scoreFormat) { parts.append("Rated \(formatted)") }
+        if showRatings, let formatted = formatScore(item.score, format: scoreFormat) {
+            parts.append(PolarL10n.format("apple_library.animeRatedA11y", defaultValue: "Rated %1$@", formatted))
+        }
+        if isSaved {
+            parts.append(PolarL10n.string("apple_library.inMyList", defaultValue: "In My List"))
+        }
         if includeAiring, let ep = item.airingEpisode {
             if let airingAt = item.airingAt {
                 let left = secondsUntil(airingAt, now: now)
+                let clock = localClockTime(unixSeconds: airingAt)
                 if left <= 0 {
-                    parts.append("Episode \(ep), aired at \(localClockTime(unixSeconds: airingAt))")
+                    parts.append(
+                        PolarL10n.format(
+                            "apple_library.animeEpAiredAtA11y",
+                            defaultValue: "Episode %1$lld, aired at %2$@",
+                            Int64(ep),
+                            clock
+                        )
+                    )
                 } else if showCountdown {
-                    parts.append("Episode \(ep), airs at \(localClockTime(unixSeconds: airingAt)), in \(countdownString(until: airingAt, now: now))")
+                    parts.append(
+                        PolarL10n.format(
+                            "apple_library.animeEpAirsInA11y",
+                            defaultValue: "Episode %1$lld, airs at %2$@, in %3$@",
+                            Int64(ep),
+                            clock,
+                            countdownString(until: airingAt, now: now)
+                        )
+                    )
                 } else {
-                    parts.append("Episode \(ep), airs at \(localClockTime(unixSeconds: airingAt))")
+                    parts.append(
+                        PolarL10n.format(
+                            "apple_library.animeEpAirsAtA11y",
+                            defaultValue: "Episode %1$lld, airs at %2$@",
+                            Int64(ep),
+                            clock
+                        )
+                    )
                 }
             } else {
-                parts.append("Episode \(ep)")
+                parts.append(L10n.Media.episodeNumber(episode: Int(ep)))
             }
-        } else if let label = item.seasonLabel, !label.isEmpty {
+        } else if let label = localizedSeasonLabel(item.seasonLabel) {
             parts.append(label)
         }
+        if item.mature {
+            parts.append(PolarL10n.string("apple_library.animeMatureA11y", defaultValue: "Mature 18+"))
+        }
         return parts.joined(separator: ", ")
+    }
+}
+
+// MARK: - Shared Anime Mature Overlay & Context Menu
+
+/// Frosted 18+ cover rendered over mature anime artwork when Mature Content is set to `"blur"`.
+struct AnimeMatureCoverOverlay: View {
+    var compact: Bool = false
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    var body: some View {
+        ZStack {
+            if reduceTransparency {
+                PolarColors.onArtworkCanvas.opacity(0.92)
+            } else {
+                Rectangle()
+                    .fill(.ultraThinMaterial)
+                    .overlay(PolarColors.onArtworkScrim)
+            }
+
+            VStack(spacing: compact ? 2 : 4) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.polar(compact ? 12 : 16, weight: .semibold, relativeTo: .caption))
+                    .foregroundStyle(PolarColors.onArtworkInk.opacity(0.92))
+                Text("18+")
+                    .font(.polar(compact ? 10 : 11, weight: .bold, relativeTo: .caption2).monospacedDigit())
+                    .foregroundStyle(PolarColors.onArtworkInk)
+            }
+            .padding(.horizontal, compact ? 6 : 10)
+            .padding(.vertical, compact ? 4 : 6)
+            .background(PolarColors.onArtworkCanvas.opacity(0.55), in: Capsule())
+            .overlay(Capsule().strokeBorder(PolarColors.onArtworkHairline, lineWidth: 0.75))
+            .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+/// Anime-aware native context menu following Polarity's spec action order:
+/// `Play/Resume · My List · Watched · Add to Playlist… · Go to Show (with full AnimeCard metadata) · Share (text-only)`.
+struct AnimeCardContextMenu: View {
+    let item: AnimeCard
+    let displayCard: Card
+    @Bindable var model: AppModel
+    var onQuickPlay: (() -> Void)? = nil
+
+    @Environment(\.titleDrawer) private var drawer
+
+    private var isResumable: Bool {
+        model.continueWatching.contains { $0.metaId == item.id }
+    }
+
+    private var isMovieWatched: Bool {
+        guard displayCard.kind == "movie" else { return false }
+        return model.watchHistory.contains { entry in
+            entry.metaId == displayCard.id
+                && (entry.duration <= 0 || entry.progressFraction >= PolarWatched.threshold)
+        }
+    }
+
+    private var shareText: String {
+        if let year = item.year {
+            return "\(displayCard.name) (\(year))"
+        }
+        return displayCard.name
+    }
+
+    var body: some View {
+        let saved = model.isSaved(displayCard.id)
+
+        if let onQuickPlay {
+            Button {
+                PolarHaptics.impact(.light)
+                onQuickPlay()
+            } label: {
+                Label(isResumable ? L10n.Detail.resume : L10n.Detail.play, systemImage: "play.fill")
+            }
+        }
+
+        Button(role: saved ? .destructive : nil) {
+            PolarHaptics.impact(.light)
+            model.toggleLibrary(card: displayCard)
+        } label: {
+            Label(
+                saved
+                    ? PolarL10n.string("apple_library.removeFromMyList", defaultValue: "Remove from My List")
+                    : PolarL10n.string("apple_library.addToMyList", defaultValue: "Add to My List"),
+                systemImage: saved ? "bookmark.slash" : "bookmark"
+            )
+        }
+
+        if displayCard.kind == "movie" {
+            let watched = isMovieWatched
+            Button {
+                PolarHaptics.selection()
+                if watched {
+                    model.markUnwatched(videoId: displayCard.id)
+                } else {
+                    let entry = Resume(
+                        metaId: displayCard.id,
+                        videoId: displayCard.id,
+                        kind: displayCard.kind,
+                        name: displayCard.name,
+                        poster: displayCard.poster,
+                        background: displayCard.background,
+                        season: nil,
+                        episode: nil,
+                        episodeTitle: nil,
+                        position: 1,
+                        duration: 1,
+                        streamJson: "",
+                        updatedAt: UInt64(Date().timeIntervalSince1970 * 1000)
+                    )
+                    model.markWatched(resume: entry)
+                }
+            } label: {
+                Label(
+                    watched ? L10n.Detail.markUnwatched : L10n.Detail.markWatched,
+                    systemImage: watched ? "arrow.uturn.backward.circle" : "checkmark.circle"
+                )
+            }
+        }
+
+        if !model.playlists.isEmpty {
+            Menu {
+                ForEach(model.playlists, id: \.id) { playlist in
+                    let included = playlist.items.contains { $0.id == displayCard.id }
+                    Button {
+                        PolarHaptics.selection()
+                        try? model.togglePlaylistMembership(playlistId: playlist.id, card: displayCard)
+                    } label: {
+                        if included {
+                            Label(playlist.name, systemImage: "checkmark")
+                        } else {
+                            Text(playlist.name)
+                        }
+                    }
+                }
+            } label: {
+                Label(
+                    PolarL10n.string("apple_library.addToPlaylistEllipsis", defaultValue: "Add to Playlist…"),
+                    systemImage: "text.badge.plus"
+                )
+            }
+        }
+
+        if let drawer {
+            Button {
+                drawer.open(card: displayCard, anime: item)
+            } label: {
+                Label(
+                    displayCard.kind == "series"
+                        ? PolarL10n.string("apple_library.goToShow", defaultValue: "Go to Show")
+                        : PolarL10n.string("apple_library.goToMovie", defaultValue: "Go to Movie"),
+                    systemImage: "info.circle"
+                )
+            }
+        }
+
+        Divider()
+
+        ShareLink(item: shareText) {
+            Label(PolarL10n.string("apple_library.share", defaultValue: "Share"), systemImage: "square.and.arrow.up")
+        }
     }
 }
 
@@ -364,6 +856,8 @@ enum AnimeCatalogHelpers {
 struct AnimeBrowseView: View {
     @Bindable var model: AppModel
     var customTitle: String? = nil
+
+    private let initialFilterSignature: String
 
     @State private var searchText = ""
     @State private var genre: String
@@ -384,12 +878,21 @@ struct AnimeBrowseView: View {
     @State private var requestToken = 0
     @State private var showingFiltersSheet = false
 
+    @State private var quickPlayingId: String?
+    @State private var quickPlayRequest: SourceSheetRequest?
+    @State private var openSettingsAfterSourcesDismiss = false
+    @Namespace private var browseChipGlass
+
     @Environment(\.polarCardStyle) private var cardStyle
     @Environment(\.motionReduced) private var reduceMotion
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.polarToast) private var polarToast
 
     @AppStorage("polarity.prefs.animeTitles") private var animeTitles = "english"
     @AppStorage("polarity.prefs.animeScoreFormat") private var animeScoreFormat = "ten"
     @AppStorage("polarity.prefs.animeCardCountdown") private var animeCardCountdown = true
+    @AppStorage(AnimeCatalogHelpers.matureContentStorageKey) private var matureContent = "show"
 
     init(
         model: AppModel,
@@ -404,6 +907,7 @@ struct AnimeBrowseView: View {
     ) {
         self.model = model
         self.customTitle = customTitle
+        self.initialFilterSignature = "\(initialGenre)|\(initialTag)|\(initialFormat)|\(initialStatus)|\(initialSeason)|\(initialYear)|\(initialSort)"
         _genre = State(initialValue: initialGenre)
         _tag = State(initialValue: initialTag)
         _format = State(initialValue: initialFormat)
@@ -413,17 +917,40 @@ struct AnimeBrowseView: View {
         _sort = State(initialValue: initialSort)
     }
 
-    /// Poster columns sized by Settings → Appearance → Card Size.
+    private var isRegular: Bool {
+        horizontalSizeClass == .regular && verticalSizeClass != .compact
+    }
+
+    private var isCompactHeight: Bool {
+        verticalSizeClass == .compact
+    }
+
+    private var horizontalGutter: CGFloat {
+        isRegular ? 26 : PolarSpacing.md
+    }
+
+    private var effectiveMatureMode: String {
+        AnimeCatalogHelpers.effectiveMatureMode(
+            stored: matureContent,
+            viewingLimit: ViewingLimit.active(for: model)
+        )
+    }
+
+    /// Adaptive poster columns: `min: 140` on `.regular` (iPad gutter `26pt`, gap `16pt`),
+    /// `min: 104` on `.compact` (gap `8pt`), scaling with Settings → Appearance → Card Size.
     private var columns: [GridItem] {
-        let minWidth = max(92, cardStyle.posterWidth - 2)
-        return [GridItem(.adaptive(minimum: minWidth, maximum: minWidth * 1.5), spacing: 8)]
+        let minWidth: CGFloat = isRegular
+            ? max(140, (cardStyle.posterWidth * (164.0 / 110.0)).rounded())
+            : max(104, cardStyle.posterWidth - 2)
+        let spacing: CGFloat = isRegular ? 16 : 8
+        return [GridItem(.adaptive(minimum: minWidth, maximum: minWidth * 1.45), spacing: spacing)]
     }
 
     /// Compact removable chips only for filters set inside the Filter sheet (Genre & Sort live directly in the 2-chip bar).
     private var sheetActiveFilters: [(id: String, label: String, clear: () -> Void)] {
         var list: [(id: String, label: String, clear: () -> Void)] = []
         if !tag.isEmpty {
-            list.append(("tag", tag, { tag = "" }))
+            list.append(("tag", AnimeCatalogHelpers.tagLabel(tag), { tag = "" }))
         }
         if !format.isEmpty, let label = AnimeCatalogHelpers.formatLabel(format) {
             list.append(("format", label, { format = "" }))
@@ -444,92 +971,173 @@ struct AnimeBrowseView: View {
         !genre.isEmpty || !sheetActiveFilters.isEmpty
     }
 
-    private var filterKey: String {
-        let viewing = ViewingLimit.active(for: model)
-        let profileId = model.accountStatus.activeProfileId ?? ""
-        return "\(searchText.trimmingCharacters(in: .whitespacesAndNewlines))|\(genre)|\(tag)|\(format)|\(status)|\(season)|\(year)|\(sort)|\(profileId)|\(viewing.cacheKey)"
+    /// Discrete filter signature (excludes `searchText` so selection haptics never fire on keystrokes).
+    private var discreteFilterSignature: String {
+        "\(genre)|\(tag)|\(format)|\(status)|\(season)|\(year)|\(sort)"
     }
 
+    private var requestFilterKey: String {
+        let viewing = ViewingLimit.active(for: model)
+        let profileId = model.accountStatus.activeProfileId ?? ""
+        return "\(searchText.trimmingCharacters(in: .whitespacesAndNewlines))|\(discreteFilterSignature)|\(profileId)|\(viewing.cacheKey)|\(effectiveMatureMode)"
+    }
+
+    /// Updates dynamically whenever the user edits/clears filters or searches instead of freezing `customTitle`.
     private var navigationHeading: String {
-        if let customTitle, !customTitle.isEmpty { return customTitle }
+        let trimmedSearch = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if discreteFilterSignature == initialFilterSignature,
+           trimmedSearch.isEmpty,
+           let customTitle,
+           !customTitle.isEmpty {
+            return customTitle
+        }
         if !genre.isEmpty && tag.isEmpty && format.isEmpty && season.isEmpty && year == 0 && status.isEmpty {
-            return "\(genre) Anime"
+            return PolarL10n.format(
+                "apple_library.animeCategoryHeading",
+                defaultValue: "%1$@ Anime",
+                AnimeCatalogHelpers.genreLabel(genre)
+            )
         }
         if !tag.isEmpty && genre.isEmpty && format.isEmpty && season.isEmpty && year == 0 && status.isEmpty {
-            return "\(tag) Anime"
+            return PolarL10n.format(
+                "apple_library.animeCategoryHeading",
+                defaultValue: "%1$@ Anime",
+                AnimeCatalogHelpers.tagLabel(tag)
+            )
         }
-        return "Browse Anime"
+        if !season.isEmpty, let opt = AnimeSeasonOption(rawValue: season), year > 0, genre.isEmpty, tag.isEmpty, format.isEmpty, status.isEmpty {
+            return PolarL10n.format(
+                "apple_library.animeSeasonYearTitle",
+                defaultValue: "%1$@ %2$@ Anime",
+                opt.label,
+                String(year)
+            )
+        }
+        if format == "MOVIE" && genre.isEmpty && tag.isEmpty && season.isEmpty && year == 0 && status.isEmpty {
+            return L10n.Anime.movies
+        }
+        if !genre.isEmpty {
+            return PolarL10n.format(
+                "apple_library.animeCategoryHeading",
+                defaultValue: "%1$@ Anime",
+                AnimeCatalogHelpers.genreLabel(genre)
+            )
+        }
+        if !hasAnyFilter && trimmedSearch.isEmpty {
+            switch sort {
+            case "TRENDING_DESC": return PolarL10n.string("apple_library.animeTrendingNow", defaultValue: "Trending Now")
+            case "SCORE_DESC": return PolarL10n.string("apple_library.animeHighestRatedTitle", defaultValue: "Highest Rated Anime")
+            default: break
+            }
+        }
+        return L10n.Anime.browseAll
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            filterBar
+            if !isCompactHeight {
+                filterBar
 
-            if !sheetActiveFilters.isEmpty {
-                activeFilterChipsBar
+                if !sheetActiveFilters.isEmpty {
+                    activeFilterChipsBar
+                }
             }
 
             ScrollView {
+                if isCompactHeight {
+                    filterBar
+                    if !sheetActiveFilters.isEmpty {
+                        activeFilterChipsBar
+                    }
+                }
+
                 if items.isEmpty && loading {
-                    LazyVGrid(columns: columns, spacing: 14) {
+                    LazyVGrid(columns: columns, spacing: isRegular ? 18 : 14) {
                         ForEach(0..<12, id: \.self) { _ in
-                            PolarSkeleton(cornerRadius: PolarRadii.card)
+                            PolarSkeleton(cornerRadius: PolarRadii.poster)
                                 .aspectRatio(2.0 / 3.0, contentMode: .fit)
                         }
                     }
-                    .padding(PolarSpacing.md)
+                    .padding(.horizontal, horizontalGutter)
+                    .padding(.vertical, PolarSpacing.md)
                 } else if let errorMessage, items.isEmpty {
                     PolarErrorState(
-                        title: "Couldn't Load Anime",
+                        title: PolarL10n.string("apple_library.animeLoadErrorTitle", defaultValue: "Couldn't Load Anime"),
                         message: errorMessage,
                         icon: "wifi.exclamationmark",
                         onRetry: { Task { await loadPage(reset: true) } }
                     )
                     .padding(.top, 48)
                 } else if items.isEmpty {
+                    let restricted = ViewingLimit.active(for: model).isRestricted
                     PolarEmptyState(
                         icon: "sparkles",
-                        title: "No Anime Matched",
-                        message: "Try clearing a filter or searching another title.",
-                        actionTitle: (hasAnyFilter || !searchText.isEmpty) ? "Clear All Filters" : nil,
+                        title: PolarL10n.string("apple_library.animeNoMatchesTitle", defaultValue: "No Anime Matched"),
+                        message: restricted
+                            ? PolarL10n.format(
+                                "apple_library.animeNoMatchesRestricted",
+                                defaultValue: "%1$@. Try clearing a filter or searching another title.",
+                                ViewingLimit.notice
+                            )
+                            : PolarL10n.string(
+                                "apple_library.animeNoMatchesMessage",
+                                defaultValue: "Try clearing a filter or searching another title."
+                            ),
+                        actionTitle: (hasAnyFilter || !searchText.isEmpty)
+                            ? PolarL10n.string("apple_library.clearAllFilters", defaultValue: "Clear All Filters")
+                            : nil,
                         actionIcon: "arrow.counterclockwise",
                         action: (hasAnyFilter || !searchText.isEmpty) ? { clearAllFilters() } : nil
                     )
                     .padding(.top, 48)
                 } else {
-                    LazyVGrid(columns: columns, spacing: 14) {
-                        ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                            browsePosterCell(item)
-                                .onAppear {
-                                    let threshold = max(0, items.count - 4)
-                                    if index >= threshold, hasNextPage, !loading, !loadingMore, paginationError == nil {
-                                        Task { await loadPage(reset: false) }
+                    ZStack(alignment: .top) {
+                        LazyVGrid(columns: columns, spacing: isRegular ? 18 : 14) {
+                            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                                browsePosterCell(item)
+                                    .onAppear {
+                                        let threshold = max(0, items.count - 4)
+                                        if index >= threshold, hasNextPage, !loading, !loadingMore, paginationError == nil {
+                                            Task { await loadPage(reset: false) }
+                                        }
                                     }
-                                }
-                        }
+                            }
 
-                        if loadingMore {
-                            ForEach(0..<3, id: \.self) { _ in
-                                PolarSkeleton(cornerRadius: PolarRadii.card)
-                                    .aspectRatio(2.0 / 3.0, contentMode: .fit)
+                            if loadingMore {
+                                ForEach(0..<3, id: \.self) { _ in
+                                    PolarSkeleton(cornerRadius: PolarRadii.poster)
+                                        .aspectRatio(2.0 / 3.0, contentMode: .fit)
+                                }
                             }
                         }
+                        .padding(.horizontal, horizontalGutter)
+                        .padding(.vertical, PolarSpacing.md)
+                        .opacity(loading ? 0.52 : 1.0)
+                        .animation(PolarMotion.adaptive(PolarMotion.imageFade, reduced: reduceMotion), value: loading)
+
+                        if loading {
+                            PolarSpinner(controlSize: .small)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 8)
+                                .polarGlass(in: Capsule())
+                                .padding(.top, PolarSpacing.sm)
+                                .transition(.opacity)
+                        }
                     }
-                    .padding(PolarSpacing.md)
 
                     if let paginationError {
                         VStack(spacing: 8) {
-                            Text(paginationError)
-                                .font(.polar(.caption))
+                            Text(CoreDiagnostics.redact(paginationError))
+                                .polarText(.caption)
                                 .foregroundStyle(PolarColors.inkSecondary)
                                 .multilineTextAlignment(.center)
-                            Button("Retry Loading More") {
+                            Button(PolarL10n.string("apple_library.retryLoadingMore", defaultValue: "Retry Loading More")) {
                                 self.paginationError = nil
                                 Task { await loadPage(reset: false) }
                             }
                             .buttonStyle(PolarGlassButtonStyle())
                         }
-                        .padding(.horizontal, PolarSpacing.md)
+                        .padding(.horizontal, horizontalGutter)
                         .padding(.bottom, PolarSpacing.lg)
                     }
                 }
@@ -542,25 +1150,67 @@ struct AnimeBrowseView: View {
         .background(PolarColors.canvas.ignoresSafeArea())
         .navigationTitle(navigationHeading)
         .navigationBarTitleDisplayMode(.inline)
-        .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search anime")
+        .searchable(
+            text: $searchText,
+            placement: .navigationBarDrawer(displayMode: isCompactHeight ? .automatic : .always),
+            prompt: PolarL10n.string("apple_library.animeSearchPrompt", defaultValue: "Search anime")
+        )
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
                     showingFiltersSheet = true
                 } label: {
                     Image(systemName: sheetActiveFilters.isEmpty ? "slider.horizontal.3" : "line.3.horizontal.decrease.circle.fill")
+                        .font(.polar(18, weight: .regular, relativeTo: .body))
                         .foregroundStyle(PolarColors.ink)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
-                .accessibilityLabel(sheetActiveFilters.isEmpty ? "All Filters" : "All Filters, \(sheetActiveFilters.count) active")
+                .accessibilityLabel(
+                    sheetActiveFilters.isEmpty
+                        ? PolarL10n.string("apple_library.allFilters", defaultValue: "All Filters")
+                        : PolarL10n.format(
+                            "apple_library.allFiltersActiveA11y",
+                            defaultValue: "All Filters, %1$lld active",
+                            Int64(sheetActiveFilters.count)
+                        )
+                )
             }
         }
         .sheet(isPresented: $showingFiltersSheet) {
-            filterSheet
-                .preferredColorScheme(model.settings.resolvedColorScheme)
-                .tint(PolarColors.ink)
+            AnimeFiltersSheetView(
+                model: model,
+                sort: $sort,
+                genre: $genre,
+                tag: $tag,
+                format: $format,
+                status: $status,
+                season: $season,
+                year: $year,
+                matureContent: $matureContent,
+                hasActiveFilters: hasAnyFilter,
+                onReset: clearAllFilters,
+                onDone: { showingFiltersSheet = false }
+            )
+            .polarityPreferences(model.settings)
+            .preferredColorScheme(model.settings.resolvedColorScheme)
+            .tint(PolarColors.ink)
         }
-        .sensoryFeedback(.selection, trigger: filterKey)
-        .task(id: filterKey) {
+        .fullScreenCover(item: $quickPlayRequest, onDismiss: {
+            if openSettingsAfterSourcesDismiss {
+                openSettingsAfterSourcesDismiss = false
+                model.showingSettings = true
+            }
+        }) { request in
+            SourcesOverlayView(
+                request: request,
+                model: model,
+                onRequestSettings: { openSettingsAfterSourcesDismiss = true }
+            )
+            .polarityPreferences(model.settings)
+        }
+        .sensoryFeedback(.selection, trigger: discreteFilterSignature)
+        .task(id: requestFilterKey) {
             let debounceMs = searchText.isEmpty ? 60 : 280
             try? await Task.sleep(for: .milliseconds(debounceMs))
             guard !Task.isCancelled else { return }
@@ -571,10 +1221,16 @@ struct AnimeBrowseView: View {
     private func browsePosterCell(_ item: AnimeCard) -> some View {
         let displayCard = AnimeCatalogHelpers.card(for: item, titlePreference: animeTitles, scoreFormat: animeScoreFormat)
         let titleText = AnimeCatalogHelpers.displayTitle(for: item, preference: animeTitles)
+        let blurMature = AnimeCatalogHelpers.shouldBlurMature(item, mode: effectiveMatureMode)
+        let hasInlineRating = cardStyle.ratingsShown && !cardStyle.ratingOnPoster && !(displayCard.rating ?? "").isEmpty
         let subtitleText: String? = {
-            if let label = item.seasonLabel, !label.isEmpty { return label }
+            if let label = AnimeCatalogHelpers.localizedSeasonLabel(item.seasonLabel) { return label }
             if animeCardCountdown, let airingAt = item.airingAt, AnimeCatalogHelpers.secondsUntil(airingAt) > 0 {
-                return "in \(AnimeCatalogHelpers.countdownString(until: airingAt))"
+                return PolarL10n.format(
+                    "apple_library.inCountdown",
+                    defaultValue: "in %1$@",
+                    AnimeCatalogHelpers.countdownString(until: airingAt)
+                )
             }
             var parts: [String] = []
             if let year = item.year { parts.append(String(year)) }
@@ -582,7 +1238,21 @@ struct AnimeBrowseView: View {
             return parts.isEmpty ? nil : parts.joined(separator: " · ")
         }()
 
-        return TitleDrawerButton(card: displayCard, anime: item, imageURL: item.poster ?? item.posterFallback ?? item.background, cornerRadius: PolarRadii.poster) {
+        return TitleDrawerButton(
+            card: displayCard,
+            anime: item,
+            imageURL: item.poster ?? item.posterFallback ?? item.background,
+            cornerRadius: PolarRadii.poster,
+            accessibilityLabel: AnimeCatalogHelpers.cardAccessibilityLabel(
+                for: item,
+                includeAiring: item.airingEpisode != nil,
+                titlePreference: animeTitles,
+                scoreFormat: animeScoreFormat,
+                showCountdown: animeCardCountdown,
+                showRatings: cardStyle.ratingsShown,
+                isSaved: model.isSaved(item.id)
+            )
+        ) {
             VStack(alignment: .leading, spacing: 6) {
                 PosterCard(
                     card: displayCard,
@@ -592,22 +1262,43 @@ struct AnimeBrowseView: View {
                     logoURL: item.logo,
                     overlayTitleOnTextlessArt: true
                 )
+                .overlay {
+                    if blurMature {
+                        AnimeMatureCoverOverlay()
+                            .clipShape(RoundedRectangle(cornerRadius: PolarRadii.poster, style: .continuous))
+                    }
+                }
                 .aspectRatio(2.0 / 3.0, contentMode: .fit)
 
-                if cardStyle.showTitles || cardStyle.showDetails {
+                if cardStyle.showTitles || cardStyle.showDetails || hasInlineRating {
                     VStack(alignment: .leading, spacing: 2) {
                         if cardStyle.showTitles {
                             Text(titleText)
-                                .font(.polar(.caption, weight: .semibold))
+                                .font(.polar(12, weight: .semibold, relativeTo: .caption))
                                 .foregroundStyle(PolarColors.ink)
                                 .lineLimit(1)
                         }
-                        if cardStyle.showDetails {
-                            Text(subtitleText ?? " ")
-                                .font(.polar(.caption2).monospacedDigit())
-                                .foregroundStyle(PolarColors.inkSecondary)
-                                .lineLimit(1)
-                                .opacity(subtitleText == nil ? 0 : 1)
+                        if cardStyle.showDetails || hasInlineRating {
+                            HStack(spacing: 6) {
+                                if hasInlineRating, let rating = displayCard.rating {
+                                    PolarInlineRating(rating: rating)
+                                        .fixedSize(horizontal: true, vertical: false)
+                                }
+                                if cardStyle.showDetails {
+                                    if let subtitleText {
+                                        Text(subtitleText)
+                                            .font(.polar(11, weight: .regular, relativeTo: .caption2).monospacedDigit())
+                                            .foregroundStyle(PolarColors.inkSecondary)
+                                            .lineLimit(1)
+                                    } else if !hasInlineRating {
+                                        Text(" ")
+                                            .font(.polar(11, weight: .regular, relativeTo: .caption2))
+                                            .lineLimit(1)
+                                            .opacity(0)
+                                            .accessibilityHidden(true)
+                                    }
+                                }
+                            }
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .topLeading)
@@ -615,189 +1306,131 @@ struct AnimeBrowseView: View {
             }
         }
         .contextMenu {
-            CardContextMenu(card: displayCard, model: model)
-        }
-        .accessibilityLabel(
-            AnimeCatalogHelpers.cardAccessibilityLabel(
-                for: item,
-                includeAiring: item.airingEpisode != nil,
-                titlePreference: animeTitles,
-                scoreFormat: animeScoreFormat,
-                showCountdown: animeCardCountdown
+            AnimeCardContextMenu(
+                item: item,
+                displayCard: displayCard,
+                model: model,
+                onQuickPlay: {
+                    Task { await quickPlay(item, card: displayCard) }
+                }
             )
-        )
-        .accessibilityHint("Opens anime details")
+        }
+        .accessibilityHint(PolarL10n.string("apple_library.opensAnimeDetailsHint", defaultValue: "Opens anime details"))
     }
 
     private var filterBar: some View {
-        HStack(spacing: 8) {
-            Menu {
-                Picker("Genre", selection: $genre) {
-                    Text("All Genres").tag("")
-                    ForEach(AnimeCatalogHelpers.genres, id: \.self) { g in
-                        Text(g).tag(g)
-                    }
-                }
-            } label: {
-                filterChip(title: genre.isEmpty ? "Genre" : genre, active: !genre.isEmpty)
-            }
-            .accessibilityLabel(genre.isEmpty ? "Genre filter" : "Genre: \(genre)")
-
-            Menu {
-                Picker("Sort", selection: $sort) {
-                    ForEach(AnimeCatalogHelpers.sorts, id: \.id) { s in
-                        Text(s.label).tag(s.id)
-                    }
-                }
-            } label: {
-                let lbl = AnimeCatalogHelpers.sorts.first(where: { $0.id == sort })?.label ?? "Sort"
-                filterChip(title: lbl, active: sort != "POPULARITY_DESC")
-            }
-            .accessibilityLabel("Sort by \(AnimeCatalogHelpers.sorts.first(where: { $0.id == sort })?.label ?? "Most Popular")")
-
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, PolarSpacing.md)
-        .padding(.vertical, PolarSpacing.xxs)
-    }
-
-    private var activeFilterChipsBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(sheetActiveFilters, id: \.id) { filter in
-                    Button {
-                        withAnimation(reduceMotion ? nil : PolarMotion.quick) {
-                            filter.clear()
+        let currentGenreLabel = genre.isEmpty
+            ? PolarL10n.string("apple_library.animeGenreLabel", defaultValue: "Genre")
+            : AnimeCatalogHelpers.genreLabel(genre)
+        let currentSortLabel = AnimeCatalogHelpers.sorts.first(where: { $0.id == sort })?.label
+            ?? PolarL10n.string("apple_library.sortLabel", defaultValue: "Sort")
+        return ScrollView(.horizontal, showsIndicators: false) {
+            PolarGlassChipGroup {
+                Menu {
+                    Picker(PolarL10n.string("apple_library.animeGenreLabel", defaultValue: "Genre"), selection: $genre) {
+                        Text(L10n.Browse.allGenres).tag("")
+                        ForEach(AnimeCatalogHelpers.genres, id: \.self) { g in
+                            Text(AnimeCatalogHelpers.genreLabel(g)).tag(g)
                         }
-                    } label: {
-                        HStack(spacing: 5) {
-                            Text(filter.label)
-                                .font(.polar(.caption, weight: .semibold).monospacedDigit())
-                            Image(systemName: "xmark")
-                                .font(.polar(10, weight: .bold))
-                        }
-                        .foregroundStyle(PolarColors.pillInk)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
-                        .background(PolarColors.pillLight, in: Capsule())
-                        .frame(minHeight: 40)
-                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Remove \(filter.label) filter")
+                } label: {
+                    filterMenuChipLabel(title: currentGenreLabel, selected: !genre.isEmpty)
                 }
+                .accessibilityLabel(
+                    genre.isEmpty
+                        ? PolarL10n.string("apple_library.animeGenreFilterA11y", defaultValue: "Genre filter")
+                        : PolarL10n.format("apple_library.animeGenreSelectedA11y", defaultValue: "Genre: %1$@", currentGenreLabel)
+                )
 
-                if sheetActiveFilters.count > 1 {
-                    Button {
-                        withAnimation(reduceMotion ? nil : PolarMotion.quick) {
-                            clearAllFilters()
-                        }
-                    } label: {
-                        Text("Clear All")
-                            .font(.polar(.caption, weight: .semibold))
-                            .foregroundStyle(PolarColors.inkSecondary)
-                            .padding(.horizontal, 10)
-                            .frame(minHeight: 40)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Clear all active filters")
-                }
-            }
-            .padding(.horizontal, PolarSpacing.md)
-        }
-    }
-
-    private var filterSheet: some View {
-        NavigationStack {
-            Form {
-                Section("Sort") {
-                    Picker("Sort By", selection: $sort) {
+                Menu {
+                    Picker(PolarL10n.string("apple_library.sortLabel", defaultValue: "Sort"), selection: $sort) {
                         ForEach(AnimeCatalogHelpers.sorts, id: \.id) { s in
                             Text(s.label).tag(s.id)
                         }
                     }
+                } label: {
+                    filterMenuChipLabel(title: currentSortLabel, selected: sort != "POPULARITY_DESC")
                 }
-                .polarGroupedRow()
-
-                Section("Filter Catalog") {
-                    Picker("Genre", selection: $genre) {
-                        Text("All Genres").tag("")
-                        ForEach(AnimeCatalogHelpers.genres, id: \.self) { g in
-                            Text(g).tag(g)
-                        }
-                    }
-                    Picker("Theme", selection: $tag) {
-                        Text("Any Theme").tag("")
-                        ForEach(AnimeCatalogHelpers.tags, id: \.self) { t in
-                            Text(t).tag(t)
-                        }
-                    }
-                    Picker("Format", selection: $format) {
-                        ForEach(AnimeCatalogHelpers.formats, id: \.id) { f in
-                            Text(f.label).tag(f.id)
-                        }
-                    }
-                    Picker("Status", selection: $status) {
-                        ForEach(AnimeCatalogHelpers.statuses, id: \.id) { s in
-                            Text(s.label).tag(s.id)
-                        }
-                    }
-                    Picker("Season", selection: $season) {
-                        Text("Any Season").tag("")
-                        ForEach(AnimeSeasonOption.allCases) { opt in
-                            Text(opt.label).tag(opt.rawValue)
-                        }
-                    }
-                    Picker("Year", selection: $year) {
-                        Text("Any Year").tag(0)
-                        ForEach(AnimeCatalogHelpers.archiveYears, id: \.self) { y in
-                            Text(String(y)).tag(y)
-                        }
-                    }
-                }
-                .polarGroupedRow()
-
-                if hasAnyFilter {
-                    Section {
-                        Button("Reset All Filters", role: .destructive) {
-                            clearAllFilters()
-                        }
-                    }
-                    .polarGroupedRow()
-                }
+                .accessibilityLabel(
+                    PolarL10n.format("apple_library.sortByValueA11y", defaultValue: "Sort by %1$@", currentSortLabel)
+                )
             }
-            .polarGroupedList()
-            .navigationTitle("Filters")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { showingFiltersSheet = false }
-                        .foregroundStyle(PolarColors.ink)
-                }
-            }
+            .padding(.horizontal, horizontalGutter)
+            .padding(.vertical, PolarSpacing.xs)
         }
-        .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
+        .scrollClipDisabled(!isCompactHeight)
     }
 
-    private func filterChip(title: String, active: Bool) -> some View {
-        HStack(spacing: 5) {
-            Text(title)
-                .font(.polar(.subheadline, weight: .semibold).monospacedDigit())
-            Image(systemName: "chevron.down")
-                .font(.polar(10, weight: .semibold))
+    private var activeFilterChipsBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            PolarGlassChipGroup {
+                ForEach(sheetActiveFilters, id: \.id) { filter in
+                    PolarGlassChip(
+                        active: true,
+                        glassID: ("browse-filter-\(filter.id)", browseChipGlass),
+                        action: {
+                            withAnimation(reduceMotion ? PolarMotion.reduced : PolarMotion.snappy) {
+                                filter.clear()
+                            }
+                        }
+                    ) {
+                        Text(filter.label)
+                            .monospacedDigit()
+                            .lineLimit(1)
+                        Image(systemName: "xmark")
+                            .font(.polar(11, weight: .bold, relativeTo: .caption2))
+                    }
+                    .accessibilityLabel(
+                        PolarL10n.format("apple_library.removeFilterA11y", defaultValue: "Remove %1$@ filter", filter.label)
+                    )
+                }
+
+                if sheetActiveFilters.count > 1 {
+                    PolarGlassChip(
+                        active: false,
+                        glassID: ("browse-clear-all", browseChipGlass),
+                        action: {
+                            withAnimation(reduceMotion ? PolarMotion.reduced : PolarMotion.snappy) {
+                                clearAllFilters()
+                            }
+                        }
+                    ) {
+                        Text(PolarL10n.string("apple_library.clearAll", defaultValue: "Clear All"))
+                            .lineLimit(1)
+                    }
+                    .accessibilityLabel(
+                        PolarL10n.string("apple_library.clearAllFiltersA11y", defaultValue: "Clear all active filters")
+                    )
+                }
+            }
+            .padding(.horizontal, horizontalGutter)
+            .padding(.vertical, 4)
+            .padding(.bottom, 4)
         }
-        .foregroundStyle(active ? PolarColors.pillInk : PolarColors.inkSecondary)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(active ? PolarColors.pillLight : PolarColors.surfaceElevated, in: Capsule())
-        .overlay(
-            Capsule()
-                .strokeBorder(active ? Color.clear : PolarColors.hairline, lineWidth: 0.75)
-        )
+        .scrollClipDisabled(!isCompactHeight)
+    }
+
+    /// Native `Menu` label styled identically to `PolarGlassChip` (`r11`, `minHeight: 44`, iOS 26 Liquid Glass).
+    private func filterMenuChipLabel(title: String, selected: Bool) -> some View {
+        let shape = RoundedRectangle(cornerRadius: PolarRadii.chip, style: .continuous)
+        return HStack(spacing: 6) {
+            Text(title)
+                .monospacedDigit()
+                .lineLimit(1)
+            Image(systemName: "chevron.down")
+                .font(.polar(11, weight: .bold, relativeTo: .caption2))
+                .foregroundStyle(PolarColors.inkSecondary)
+        }
+        .polarText(.chip)
+        .foregroundStyle(PolarColors.ink)
+        .padding(.horizontal, 15)
         .frame(minHeight: 44)
-        .contentShape(Rectangle())
+        .contentShape(shape)
+        .polarGlass(
+            in: shape,
+            interactive: true,
+            tint: selected ? PolarColors.ink.opacity(0.22) : nil
+        )
     }
 
     private func clearAllFilters() {
@@ -810,10 +1443,24 @@ struct AnimeBrowseView: View {
         searchText = ""
     }
 
+    private func quickPlay(_ item: AnimeCard, card: Card) async {
+        guard quickPlayingId == nil else { return }
+        quickPlayingId = item.id
+        defer { quickPlayingId = nil }
+        if let req = await AnimeCatalogHelpers.quickPlayRequest(
+            for: item,
+            card: card,
+            model: model,
+            toast: polarToast
+        ) {
+            quickPlayRequest = req
+        }
+    }
+
     private func loadPage(reset: Bool) async {
         guard let client = model.client else {
             loading = false
-            errorMessage = "Polarity core is unavailable."
+            errorMessage = PolarL10n.string("apple_library.coreUnavailable", defaultValue: "Polarity core is unavailable.")
             return
         }
 
@@ -832,43 +1479,61 @@ struct AnimeBrowseView: View {
             paginationError = nil
         }
 
-        let nextPage: UInt32 = reset ? 1 : page + 1
         let trimmedSearch = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         let clampedYear: UInt16 = year > 0 && year <= Int(UInt16.max) ? UInt16(year) : 0
+        let viewing = ViewingLimit.active(for: model)
+        let matureMode = effectiveMatureMode
 
-        let browseFilter = AnimeBrowseFilter(
-            search: trimmedSearch,
-            genre: genre,
-            season: season,
-            year: clampedYear,
-            format: format,
-            status: status,
-            sort: sort,
-            page: nextPage
-        )
+        var currentPage: UInt32 = reset ? 1 : page + 1
+        var collected: [AnimeCard] = []
+        var moreAvailable = false
+        let maxBackfillPages = 3
+        var pagesFetched = 0
 
         do {
-            let result = tag.isEmpty
-                ? try await client.animeBrowse(filter: browseFilter)
-                : try await client.animeBrowseTagged(filter: browseFilter, tag: tag)
-            guard token == requestToken, !Task.isCancelled else { return }
+            while pagesFetched < maxBackfillPages {
+                let browseFilter = AnimeBrowseFilter(
+                    search: trimmedSearch,
+                    genre: genre,
+                    season: season,
+                    year: clampedYear,
+                    format: format,
+                    status: status,
+                    sort: sort,
+                    page: currentPage
+                )
 
-            let viewing = ViewingLimit.active(for: model)
-            let allowedItems = await ViewingLimitCertificationResolver.shared.filterAnime(
-                result.items,
-                limit: viewing,
-                client: client
-            )
-            guard token == requestToken, !Task.isCancelled else { return }
+                let result = tag.isEmpty
+                    ? try await client.animeBrowse(filter: browseFilter)
+                    : try await client.animeBrowseTagged(filter: browseFilter, tag: tag)
+                guard token == requestToken, !Task.isCancelled else { return }
+
+                let viewingAllowed = await ViewingLimitCertificationResolver.shared.filterAnime(
+                    result.items,
+                    limit: viewing,
+                    client: client
+                )
+                guard token == requestToken, !Task.isCancelled else { return }
+
+                let filtered = AnimeCatalogHelpers.filterMature(viewingAllowed, mode: matureMode)
+                collected.append(contentsOf: filtered)
+                moreAvailable = result.hasNextPage
+                pagesFetched += 1
+
+                if !collected.isEmpty || !moreAvailable {
+                    break
+                }
+                currentPage += 1
+            }
 
             if reset {
-                items = AnimeCatalogHelpers.deduplicated(allowedItems)
+                items = AnimeCatalogHelpers.deduplicated(collected)
             } else {
                 var seen = Set(items.map(\.id))
-                items.append(contentsOf: allowedItems.filter { seen.insert($0.id).inserted })
+                items.append(contentsOf: collected.filter { seen.insert($0.id).inserted })
             }
-            page = nextPage
-            hasNextPage = result.hasNextPage
+            page = currentPage
+            hasNextPage = moreAvailable
             errorMessage = nil
             paginationError = nil
         } catch is CancellationError {
@@ -891,55 +1556,225 @@ struct AnimeBrowseView: View {
     }
 }
 
+// MARK: - Shared Anime Filters Sheet
+
+/// Shared Anime catalog filters sheet (Sort, Genre/Theme, Format, Status, Season, Year, Mature content)
+/// reused by both `AnimeBrowseView` and `AnimeHubView`'s inline category view.
+struct AnimeFiltersSheetView: View {
+    @Bindable var model: AppModel
+    @Binding var sort: String
+    @Binding var genre: String
+    @Binding var tag: String
+    @Binding var format: String
+    @Binding var status: String
+    @Binding var season: String
+    @Binding var year: Int
+    @Binding var matureContent: String
+    var showGenrePicker: Bool = true
+    var showThemePicker: Bool = true
+    var title: String? = nil
+    var hasActiveFilters: Bool
+    var onReset: () -> Void
+    var onDone: () -> Void
+
+    private var resolvedTitle: String {
+        if let title, !title.isEmpty { return title }
+        return PolarL10n.string("apple_library.filtersTitle", defaultValue: "Filters")
+    }
+
+    var body: some View {
+        let viewing = ViewingLimit.active(for: model)
+        NavigationStack {
+            Form {
+                Section {
+                    Picker(L10n.Browse.sortBy, selection: $sort) {
+                        ForEach(AnimeCatalogHelpers.sorts, id: \.id) { s in
+                            Text(s.label).tag(s.id)
+                        }
+                    }
+                } header: {
+                    PolarGroupedSectionHeader(PolarL10n.string("apple_library.sortLabel", defaultValue: "Sort"))
+                }
+                .polarGroupedRow()
+
+                Section {
+                    if showGenrePicker {
+                        Picker(PolarL10n.string("apple_library.animeGenreLabel", defaultValue: "Genre"), selection: $genre) {
+                            Text(L10n.Browse.allGenres).tag("")
+                            ForEach(AnimeCatalogHelpers.genres, id: \.self) { g in
+                                Text(AnimeCatalogHelpers.genreLabel(g)).tag(g)
+                            }
+                        }
+                    }
+                    if showThemePicker {
+                        Picker(PolarL10n.string("apple_library.animeThemeLabel", defaultValue: "Theme"), selection: $tag) {
+                            Text(PolarL10n.string("apple_library.animeAnyTheme", defaultValue: "Any Theme")).tag("")
+                            ForEach(AnimeCatalogHelpers.tags, id: \.self) { t in
+                                Text(AnimeCatalogHelpers.tagLabel(t)).tag(t)
+                            }
+                        }
+                    }
+                    Picker(PolarL10n.string("apple_library.animeFormatLabel", defaultValue: "Format"), selection: $format) {
+                        ForEach(AnimeCatalogHelpers.formats, id: \.id) { f in
+                            Text(f.label).tag(f.id)
+                        }
+                    }
+                    Picker(PolarL10n.string("apple_library.animeStatusLabel", defaultValue: "Status"), selection: $status) {
+                        ForEach(AnimeCatalogHelpers.statuses, id: \.id) { s in
+                            Text(s.label).tag(s.id)
+                        }
+                    }
+                    Picker(PolarL10n.string("apple_library.animeSeasonLabel", defaultValue: "Season"), selection: $season) {
+                        Text(PolarL10n.string("apple_library.animeAnySeason", defaultValue: "Any Season")).tag("")
+                        ForEach(AnimeSeasonOption.allCases) { opt in
+                            Text(opt.label).tag(opt.rawValue)
+                        }
+                    }
+                    Picker(PolarL10n.string("apple_library.animeYearLabel", defaultValue: "Year"), selection: $year) {
+                        Text(PolarL10n.string("apple_library.animeAnyYear", defaultValue: "Any Year")).tag(0)
+                        ForEach(AnimeCatalogHelpers.archiveYears, id: \.self) { y in
+                            Text(String(y)).tag(y)
+                        }
+                    }
+                } header: {
+                    PolarGroupedSectionHeader(
+                        PolarL10n.string("apple_library.animeFilterCatalogHeader", defaultValue: "Filter Catalog")
+                    )
+                }
+                .polarGroupedRow()
+
+                if !viewing.isRestricted {
+                    Section {
+                        Picker(PolarL10n.string("apple_library.animeMatureLabel", defaultValue: "Mature (18+)"), selection: $matureContent) {
+                            ForEach(AnimeCatalogHelpers.matureModes, id: \.id) { mode in
+                                Text(mode.label).tag(mode.id)
+                            }
+                        }
+                    } header: {
+                        PolarGroupedSectionHeader(
+                            PolarL10n.string("apple_library.animeContentHeader", defaultValue: "Content")
+                        )
+                    }
+                    .polarGroupedRow()
+                }
+
+                if hasActiveFilters {
+                    Section {
+                        Button(
+                            PolarL10n.string("apple_library.resetAllFilters", defaultValue: "Reset All Filters"),
+                            role: .destructive
+                        ) {
+                            onReset()
+                        }
+                    }
+                    .polarGroupedRow()
+                }
+            }
+            .polarGroupedList()
+            .navigationTitle(resolvedTitle)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(L10n.Common.done, action: onDone)
+                        .foregroundStyle(PolarColors.ink)
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        .presentationBackground(PolarColors.sheet)
+    }
+}
+
 // MARK: - Weekly Airing Schedule
 
-/// Weekly Anime Airing Schedule powered by `PolarClient.animeSchedule` with local timezone conversion,
-/// live minute-by-minute countdowns, Today highlight, and Watchlist filtering.
+/// Weekly Anime Airing Schedule powered by `PolarClient.animeSchedule` with local calendar-day bucketing
+/// (aligned to UTC day windows in `crates/anime/src/catalog.rs`), dynamic midnight rollover,
+/// live minute-by-minute countdowns, Today highlight, and My List filtering.
 struct AnimeScheduleView: View {
     @Bindable var model: AppModel
 
+    private enum SlotSelection: Hashable {
+        case dayOffset(Int)
+        case allWeek
+    }
+
     private struct ScheduleSlotOption: Identifiable, Hashable {
-        let id: String
-        let apiDay: String?
+        let selection: SlotSelection
+        let date: Date?
         let topLabel: String
         let bottomLabel: String
         let heading: String
         let isToday: Bool
+
+        var id: SlotSelection { selection }
     }
 
-    @State private var selectedSlotID: String
+    @State private var currentDayStart: Date = Calendar.current.startOfDay(for: .now)
+    @State private var timeZoneID: String = TimeZone.current.identifier
+    @State private var selectedSlot: SlotSelection = .dayOffset(0)
     @State private var myListOnly = false
-    @State private var items: [AnimeCard] = []
+    @State private var allWeekItems: [AnimeCard] = []
     @State private var loading = true
     @State private var errorMessage: String?
     @State private var requestToken = 0
+    @State private var loadedScopeKey = ""
+
+    @State private var quickPlayingId: String?
+    @State private var quickPlayRequest: SourceSheetRequest?
+    @State private var openSettingsAfterSourcesDismiss = false
 
     @Environment(\.polarCardStyle) private var cardStyle
     @Environment(\.motionReduced) private var reduceMotion
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.polarToast) private var polarToast
 
     @AppStorage("polarity.prefs.animeTitles") private var animeTitles = "english"
     @AppStorage("polarity.prefs.animeScoreFormat") private var animeScoreFormat = "ten"
     @AppStorage("polarity.prefs.animeCardCountdown") private var animeCardCountdown = true
-
-    private let daySlots: [ScheduleSlotOption]
+    @AppStorage(AnimeCatalogHelpers.matureContentStorageKey) private var matureContent = "show"
 
     init(model: AppModel) {
         self.model = model
+    }
+
+    private var isRegular: Bool {
+        horizontalSizeClass == .regular && verticalSizeClass != .compact
+    }
+
+    private var isCompactHeight: Bool {
+        verticalSizeClass == .compact
+    }
+
+    private var horizontalGutter: CGFloat {
+        isRegular ? 26 : PolarSpacing.md
+    }
+
+    private var effectiveMatureMode: String {
+        AnimeCatalogHelpers.effectiveMatureMode(
+            stored: matureContent,
+            viewingLimit: ViewingLimit.active(for: model)
+        )
+    }
+
+    /// Recomputed dynamically from `currentDayStart` so day tabs never go stale across midnight or timezone changes.
+    private var daySlots: [ScheduleSlotOption] {
         let calendar = Calendar.current
-        let todayStart = calendar.startOfDay(for: .now)
         var slots: [ScheduleSlotOption] = []
+        slots.reserveCapacity(8)
         for offset in 0..<7 {
-            let date = calendar.date(byAdding: .day, value: offset, to: todayStart) ?? todayStart
-            let key = AnimeCatalogHelpers.weekdayKey(for: date)
+            let date = calendar.date(byAdding: .day, value: offset, to: currentDayStart) ?? currentDayStart
             let top: String = switch offset {
-            case 0: "Today"
-            case 1: "Tmrw"
+            case 0: PolarL10n.string("apple_library.today", defaultValue: "Today")
+            case 1: PolarL10n.string("apple_library.tomorrowShort", defaultValue: "Tmrw")
             default: AnimeCatalogHelpers.shortWeekday(for: date)
             }
             slots.append(
                 ScheduleSlotOption(
-                    id: key,
-                    apiDay: key,
+                    selection: .dayOffset(offset),
+                    date: date,
                     topLabel: top,
                     bottomLabel: AnimeCatalogHelpers.shortMonthDay(for: date),
                     heading: AnimeCatalogHelpers.fullDayHeading(for: date, dayOffset: offset),
@@ -949,20 +1784,19 @@ struct AnimeScheduleView: View {
         }
         slots.append(
             ScheduleSlotOption(
-                id: "all-week",
-                apiDay: nil,
-                topLabel: "7 Days",
-                bottomLabel: "All",
-                heading: "Next 7 Days",
+                selection: .allWeek,
+                date: nil,
+                topLabel: PolarL10n.string("apple_library.animeScheduleSevenDays", defaultValue: "7 Days"),
+                bottomLabel: PolarL10n.string("apple_library.filterAll", defaultValue: "All"),
+                heading: PolarL10n.string("apple_library.animeScheduleNextSevenDays", defaultValue: "Next 7 Days"),
                 isToday: false
             )
         )
-        self.daySlots = slots
-        _selectedSlotID = State(initialValue: slots.first?.id ?? "all-week")
+        return slots
     }
 
     private var activeSlot: ScheduleSlotOption {
-        daySlots.first(where: { $0.id == selectedSlotID }) ?? daySlots[0]
+        daySlots.first(where: { $0.selection == selectedSlot }) ?? daySlots[0]
     }
 
     private var trackedIDs: Set<String> {
@@ -973,14 +1807,54 @@ struct AnimeScheduleView: View {
         return ids
     }
 
+    /// Buckets the fetched weekly schedule strictly by local `Calendar.current` day to prevent UTC-vs-Local mismatch.
+    private var slotItems: [AnimeCard] {
+        let calendar = Calendar.current
+        let matureFiltered = AnimeCatalogHelpers.filterMature(allWeekItems, mode: effectiveMatureMode)
+        let bucketed: [AnimeCard]
+        switch activeSlot.selection {
+        case .dayOffset:
+            if let slotDate = activeSlot.date {
+                let matching = matureFiltered.filter { item in
+                    guard let airingAt = item.airingAt else { return false }
+                    let airDate = Date(timeIntervalSince1970: TimeInterval(airingAt))
+                    return calendar.isDate(airDate, inSameDayAs: slotDate)
+                }
+                bucketed = AnimeCatalogHelpers.deduplicated(matching)
+            } else {
+                bucketed = []
+            }
+        case .allWeek:
+            let startUnix = UInt64(max(0, floor(currentDayStart.timeIntervalSince1970)))
+            let weekEnd = calendar.date(byAdding: .day, value: 7, to: currentDayStart)
+                ?? currentDayStart.addingTimeInterval(7 * 86_400)
+            let endUnix = UInt64(max(Double(startUnix), floor(weekEnd.timeIntervalSince1970)))
+            bucketed = matureFiltered.filter { item in
+                guard let airingAt = item.airingAt else { return false }
+                return airingAt >= startUnix && airingAt < endUnix
+            }
+        }
+        return bucketed.sorted { ($0.airingAt ?? UInt64.max) < ($1.airingAt ?? UInt64.max) }
+    }
+
     private var displayedItems: [AnimeCard] {
+        let items = slotItems
         guard myListOnly else { return items }
         let tracked = trackedIDs
         return items.filter { tracked.contains($0.id) }
     }
 
     private var localTimeZoneLabel: String {
-        TimeZone.current.abbreviation() ?? "Local"
+        TimeZone.current.abbreviation() ?? PolarL10n.string("apple_library.localTimeFallback", defaultValue: "Local")
+    }
+
+    private var profileScopeKey: String {
+        "\(model.accountStatus.activeProfileId ?? "")|\(ViewingLimit.active(for: model).cacheKey)"
+    }
+
+    private var scheduleTaskKey: String {
+        let dayEpoch = Int(currentDayStart.timeIntervalSince1970)
+        return "\(dayEpoch)|\(timeZoneID)|\(profileScopeKey)"
     }
 
     var body: some View {
@@ -989,11 +1863,11 @@ struct AnimeScheduleView: View {
             scheduleSubheader
 
             ScrollView {
-                if loading && items.isEmpty {
+                if loading && allWeekItems.isEmpty {
                     scheduleSkeletonList
-                } else if let errorMessage, items.isEmpty {
+                } else if let errorMessage, allWeekItems.isEmpty {
                     PolarErrorState(
-                        title: "Couldn't Load Schedule",
+                        title: PolarL10n.string("apple_library.animeScheduleLoadErrorTitle", defaultValue: "Couldn't Load Schedule"),
                         message: errorMessage,
                         icon: "calendar.badge.exclamationmark",
                         onRetry: { Task { await loadSchedule() } }
@@ -1002,33 +1876,44 @@ struct AnimeScheduleView: View {
                 } else if displayedItems.isEmpty {
                     PolarEmptyState(
                         icon: "calendar",
-                        title: myListOnly ? "No Saved Anime Airing" : "Nothing Scheduled",
+                        title: myListOnly
+                            ? PolarL10n.string(
+                                "apple_library.animeScheduleMyListEmptyTitle",
+                                defaultValue: "No My List Anime Airing"
+                            )
+                            : PolarL10n.string("apple_library.animeScheduleEmptyTitle", defaultValue: "Nothing Scheduled"),
                         message: myListOnly
-                            ? "None of your Watchlist or Continue Watching anime air on this day."
-                            : "No airing episodes listed for this day.",
-                        actionTitle: myListOnly ? "Show All Airing" : nil,
+                            ? PolarL10n.string(
+                                "apple_library.animeScheduleMyListEmptyMessage",
+                                defaultValue: "None of your My List or Continue Watching anime air on this day."
+                            )
+                            : PolarL10n.string(
+                                "apple_library.animeScheduleEmptyMessage",
+                                defaultValue: "No airing episodes listed for this day."
+                            ),
+                        actionTitle: myListOnly
+                            ? PolarL10n.string("apple_library.animeScheduleShowAllAiring", defaultValue: "Show All Airing")
+                            : nil,
                         actionIcon: "calendar",
                         action: myListOnly ? { myListOnly = false } : nil
                     )
                     .padding(.top, 48)
                 } else {
                     TimelineView(.periodic(from: .now, by: 60)) { context in
-                        LazyVStack(spacing: 10) {
-                            ForEach(displayedItems, id: \.id) { item in
-                                scheduleRow(item: item, now: context.date)
+                        scheduleItemsLayout(now: context.date)
+                            .onChange(of: Calendar.current.startOfDay(for: context.date)) { _, newDayStart in
+                                syncDayClock(now: context.date, newDayStart: newDayStart)
                             }
-                        }
-                        .padding(.horizontal, PolarSpacing.md)
-                        .padding(.vertical, PolarSpacing.sm)
                     }
                 }
             }
             .refreshable {
+                syncDayClock(now: .now)
                 await loadSchedule()
             }
         }
         .background(PolarColors.canvas.ignoresSafeArea())
-        .navigationTitle("Airing Schedule")
+        .navigationTitle(PolarL10n.string("apple_library.animeAiringSchedule", defaultValue: "Airing Schedule"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -1038,16 +1923,86 @@ struct AnimeScheduleView: View {
                     }
                 } label: {
                     Image(systemName: myListOnly ? "bookmark.fill" : "bookmark")
+                        .font(.polar(18, weight: .regular, relativeTo: .body))
                         .foregroundStyle(PolarColors.ink)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
-                .accessibilityLabel(myListOnly ? "Showing My List only. Tap to show all." : "Filter by My List")
+                .accessibilityLabel(
+                    myListOnly
+                        ? PolarL10n.string(
+                            "apple_library.animeScheduleShowingMyListA11y",
+                            defaultValue: "Showing My List only. Tap to show all."
+                        )
+                        : PolarL10n.string("apple_library.animeScheduleFilterMyListA11y", defaultValue: "Filter by My List")
+                )
                 .accessibilityAddTraits(myListOnly ? .isSelected : [])
             }
         }
-        .sensoryFeedback(.selection, trigger: selectedSlotID)
+        .fullScreenCover(item: $quickPlayRequest, onDismiss: {
+            if openSettingsAfterSourcesDismiss {
+                openSettingsAfterSourcesDismiss = false
+                model.showingSettings = true
+            }
+        }) { request in
+            SourcesOverlayView(
+                request: request,
+                model: model,
+                onRequestSettings: { openSettingsAfterSourcesDismiss = true }
+            )
+            .polarityPreferences(model.settings)
+        }
+        .sensoryFeedback(.selection, trigger: selectedSlot)
         .sensoryFeedback(.selection, trigger: myListOnly)
-        .task(id: "\(selectedSlotID)|\(model.accountStatus.activeProfileId ?? "")|\(ViewingLimit.active(for: model).cacheKey)") {
+        .task(id: scheduleTaskKey) {
             await loadSchedule()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+            syncDayClock(now: .now)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in
+            syncDayClock(now: .now)
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                syncDayClock(now: .now)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func scheduleItemsLayout(now: Date) -> some View {
+        let items = displayedItems
+        if isRegular || isCompactHeight {
+            LazyVGrid(
+                columns: [GridItem(.adaptive(minimum: isRegular ? 340 : 320), spacing: 12)],
+                spacing: 12
+            ) {
+                ForEach(items, id: \.scheduleSlotKey) { item in
+                    scheduleRow(item: item, now: now)
+                }
+            }
+            .padding(.horizontal, horizontalGutter)
+            .padding(.vertical, PolarSpacing.sm)
+        } else {
+            LazyVStack(spacing: 10) {
+                ForEach(items, id: \.scheduleSlotKey) { item in
+                    scheduleRow(item: item, now: now)
+                }
+            }
+            .padding(.horizontal, horizontalGutter)
+            .padding(.vertical, PolarSpacing.sm)
+        }
+    }
+
+    private func syncDayClock(now: Date, newDayStart: Date? = nil) {
+        let nextDay = newDayStart ?? Calendar.current.startOfDay(for: now)
+        let nextTZ = TimeZone.current.identifier
+        if nextDay != currentDayStart {
+            currentDayStart = nextDay
+        }
+        if nextTZ != timeZoneID {
+            timeZoneID = nextTZ
         }
     }
 
@@ -1055,48 +2010,69 @@ struct AnimeScheduleView: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 ForEach(daySlots) { slot in
-                    let isSelected = slot.id == selectedSlotID
+                    let isSelected = slot.selection == selectedSlot
+                    let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
                     Button {
                         withAnimation(reduceMotion ? nil : PolarMotion.quick) {
-                            selectedSlotID = slot.id
+                            selectedSlot = slot.selection
                         }
                     } label: {
                         VStack(spacing: 3) {
                             HStack(spacing: 4) {
                                 Text(slot.topLabel)
-                                    .font(.polar(.caption, weight: .bold))
+                                    .font(.polar(12.5, weight: .bold, relativeTo: .caption))
                                 if slot.isToday {
                                     Circle()
-                                        .fill(isSelected ? PolarColors.pillInk : PolarColors.ink)
+                                        .fill(PolarColors.ink)
                                         .frame(width: 5, height: 5)
                                 }
                             }
                             Text(slot.bottomLabel)
-                                .font(.polar(.caption2, weight: .medium).monospacedDigit())
-                                .opacity(isSelected ? 0.92 : 0.78)
+                                .font(.polar(11, weight: .medium, relativeTo: .caption2).monospacedDigit())
+                                .foregroundStyle(isSelected ? PolarColors.ink.opacity(0.85) : PolarColors.inkSecondary)
                         }
-                        .foregroundStyle(isSelected ? PolarColors.pillInk : PolarColors.inkSecondary)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .frame(minWidth: 64, minHeight: 48)
+                        .foregroundStyle(isSelected ? PolarColors.ink : PolarColors.inkSecondary)
+                        .padding(.horizontal, isCompactHeight ? 11 : 14)
+                        .padding(.vertical, isCompactHeight ? 5 : 8)
+                        .frame(minWidth: isCompactHeight ? 58 : 66, minHeight: isCompactHeight ? 38 : 48)
                         .background(
-                            isSelected ? PolarColors.pillLight : PolarColors.surfaceElevated,
-                            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            isSelected ? PolarColors.ink.opacity(0.24) : PolarColors.ink.opacity(0.16),
+                            in: shape
                         )
                         .overlay(
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .strokeBorder(
-                                    slot.isToday && !isSelected ? PolarColors.ink.opacity(0.45) : PolarColors.hairline,
-                                    lineWidth: slot.isToday && !isSelected ? 1 : 0.5
-                                )
+                            shape.strokeBorder(
+                                LinearGradient(
+                                    colors: [PolarColors.ink.opacity(isSelected ? 0.22 : 0.16), .clear],
+                                    startPoint: .top,
+                                    endPoint: UnitPoint(x: 0.5, y: 0.35)
+                                ),
+                                lineWidth: 0.75
+                            )
                         )
+                        .overlay(
+                            shape.strokeBorder(
+                                isSelected
+                                    ? PolarColors.ink.opacity(0.60)
+                                    : (slot.isToday ? PolarColors.ink.opacity(0.32) : PolarColors.ink.opacity(0.13)),
+                                lineWidth: isSelected ? 1.2 : 1
+                            )
+                        )
+                        .contentShape(shape)
                     }
-                    .buttonStyle(PolarPressStyle())
-                    .accessibilityLabel("\(slot.heading)\(slot.isToday ? ", Today" : "")")
+                    .buttonStyle(PolarChipPressStyle())
+                    .accessibilityLabel(
+                        slot.isToday
+                            ? PolarL10n.format(
+                                "apple_library.animeScheduleSlotTodayA11y",
+                                defaultValue: "%1$@, Today",
+                                slot.heading
+                            )
+                            : slot.heading
+                    )
                     .accessibilityAddTraits(isSelected ? .isSelected : [])
                 }
             }
-            .padding(.horizontal, PolarSpacing.md)
+            .padding(.horizontal, horizontalGutter)
             .padding(.vertical, PolarSpacing.xs)
         }
     }
@@ -1104,20 +2080,20 @@ struct AnimeScheduleView: View {
     private var scheduleSubheader: some View {
         HStack(spacing: 8) {
             Text(activeSlot.heading)
-                .font(.polar(.subheadline, weight: .bold))
+                .polarText(.headline)
                 .foregroundStyle(PolarColors.ink)
 
             Spacer()
 
             HStack(spacing: 4) {
                 Image(systemName: "clock")
-                    .font(.polar(10, weight: .semibold))
-                Text("\(localTimeZoneLabel)\(!loading ? " · \(displayedItems.count)" : "")")
-                    .font(.polar(.caption2, weight: .medium).monospacedDigit())
+                    .font(.polar(10, weight: .semibold, relativeTo: .caption2))
+                Text("\(localTimeZoneLabel)\(!loading ? " · \(PolarL10n.shared.formatNumber(displayedItems.count))" : "")")
+                    .font(.polar(11, weight: .medium, relativeTo: .caption2).monospacedDigit())
             }
             .foregroundStyle(PolarColors.inkSecondary)
         }
-        .padding(.horizontal, PolarSpacing.md)
+        .padding(.horizontal, horizontalGutter)
         .padding(.top, 4)
         .padding(.bottom, 6)
     }
@@ -1128,7 +2104,7 @@ struct AnimeScheduleView: View {
                 HStack(spacing: 12) {
                     PolarSkeleton(cornerRadius: 6)
                         .frame(width: 54, height: 18)
-                    PolarSkeleton(cornerRadius: 8)
+                    PolarSkeleton(cornerRadius: PolarRadii.poster)
                         .frame(width: 54, height: 81)
                     VStack(alignment: .leading, spacing: 8) {
                         PolarSkeleton(cornerRadius: 5)
@@ -1137,14 +2113,14 @@ struct AnimeScheduleView: View {
                             .frame(width: 120, height: 12)
                     }
                     Spacer()
-                    PolarSkeleton(cornerRadius: 999)
+                    PolarSkeleton(cornerRadius: PolarRadii.pill)
                         .frame(width: 62, height: 24)
                 }
                 .padding(10)
                 .background(PolarColors.surface, in: RoundedRectangle(cornerRadius: PolarRadii.card, style: .continuous))
             }
         }
-        .padding(.horizontal, PolarSpacing.md)
+        .padding(.horizontal, horizontalGutter)
         .padding(.vertical, PolarSpacing.sm)
     }
 
@@ -1152,23 +2128,40 @@ struct AnimeScheduleView: View {
         let left = item.airingAt.map { AnimeCatalogHelpers.secondsUntil($0, now: now) }
         let isAired = (left ?? 1) <= 0
         let isImminent = !isAired && (left ?? Int.max) <= 3600
-        let localTime = item.airingAt.map(AnimeCatalogHelpers.localClockTime) ?? "TBA"
+        let localTime = item.airingAt.map(AnimeCatalogHelpers.localClockTime)
+            ?? PolarL10n.string("apple_library.tba", defaultValue: "TBA")
         let isSaved = model.isSaved(item.id)
         let displayCard = AnimeCatalogHelpers.card(for: item, titlePreference: animeTitles, scoreFormat: animeScoreFormat)
         let titleText = AnimeCatalogHelpers.displayTitle(for: item, preference: animeTitles)
+        let blurMature = AnimeCatalogHelpers.shouldBlurMature(item, mode: effectiveMatureMode)
 
-        return TitleDrawerButton(card: displayCard, anime: item, imageURL: item.poster ?? item.posterFallback ?? item.background, cornerRadius: PolarRadii.poster) {
+        return TitleDrawerButton(
+            card: displayCard,
+            anime: item,
+            imageURL: item.poster ?? item.posterFallback ?? item.background,
+            cornerRadius: PolarRadii.poster,
+            accessibilityLabel: AnimeCatalogHelpers.cardAccessibilityLabel(
+                for: item,
+                includeAiring: true,
+                now: now,
+                titlePreference: animeTitles,
+                scoreFormat: animeScoreFormat,
+                showCountdown: animeCardCountdown,
+                showRatings: cardStyle.ratingsShown,
+                isSaved: isSaved
+            )
+        ) {
             HStack(spacing: 12) {
                 // Local broadcast time column
                 VStack(alignment: .trailing, spacing: 2) {
                     Text(localTime)
-                        .font(.polar(.caption, weight: .bold).monospacedDigit())
+                        .font(.polar(12, weight: .bold, relativeTo: .caption).monospacedDigit())
                         .foregroundStyle(isAired ? PolarColors.inkTertiary : PolarColors.ink)
                         .lineLimit(1)
                         .minimumScaleFactor(0.85)
-                    if activeSlot.apiDay == nil, let airingAt = item.airingAt {
+                    if activeSlot.selection == .allWeek, let airingAt = item.airingAt {
                         Text(AnimeCatalogHelpers.shortWeekday(for: Date(timeIntervalSince1970: TimeInterval(airingAt))))
-                            .font(.polar(.caption2, weight: .medium))
+                            .font(.polar(11, weight: .medium, relativeTo: .caption2))
                             .foregroundStyle(PolarColors.inkSecondary)
                     }
                 }
@@ -1181,21 +2174,26 @@ struct AnimeScheduleView: View {
                         fallbackURL: item.posterFallback,
                         maxPixelSize: 220
                     )
-                        .aspectRatio(2.0 / 3.0, contentMode: .fill)
-                        .frame(width: 54, height: 81)
-                        .clipShape(RoundedRectangle(cornerRadius: PolarRadii.poster, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: PolarRadii.poster, style: .continuous)
-                                .strokeBorder(PolarColors.hairline, lineWidth: 0.5)
-                        )
-                        .drawerArt(cornerRadius: PolarRadii.poster)
+                    .aspectRatio(2.0 / 3.0, contentMode: .fill)
+                    .frame(width: 54, height: 81)
+                    .overlay {
+                        if blurMature {
+                            AnimeMatureCoverOverlay(compact: true)
+                        }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: PolarRadii.poster, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: PolarRadii.poster, style: .continuous)
+                            .strokeBorder(PolarColors.hairline, lineWidth: 0.5)
+                    )
+                    .drawerArt(cornerRadius: PolarRadii.poster)
 
                     if isSaved {
                         Image(systemName: "bookmark.fill")
-                            .font(.polar(8, weight: .bold))
-                            .foregroundStyle(.white)
+                            .font(.polar(8, weight: .bold, relativeTo: .caption2))
+                            .foregroundStyle(PolarColors.onArtworkInk)
                             .padding(4)
-                            .background(Color.black.opacity(0.72), in: Circle())
+                            .background(PolarColors.onArtworkScrim, in: Circle())
                             .padding(3)
                             .accessibilityHidden(true)
                     }
@@ -1204,34 +2202,27 @@ struct AnimeScheduleView: View {
                 // Title & episode details
                 VStack(alignment: .leading, spacing: 4) {
                     Text(titleText)
-                        .font(.polar(.subheadline, weight: .semibold))
+                        .polarText(.headline)
                         .foregroundStyle(PolarColors.ink)
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
 
                     HStack(spacing: 6) {
                         if let ep = item.airingEpisode {
-                            Text("Ep \(ep)")
-                                .font(.polar(.caption, weight: .bold).monospacedDigit())
+                            Text(PolarL10n.format("apple_library.episodeShort", defaultValue: "Ep %1$lld", Int64(ep)))
+                                .font(.polar(12, weight: .bold, relativeTo: .caption).monospacedDigit())
                                 .foregroundStyle(PolarColors.ink)
                         }
                         if let meta = scheduleMetaSummary(item) {
                             Text(meta)
-                                .font(.polar(.caption2, weight: .medium).monospacedDigit())
+                                .font(.polar(11, weight: .medium, relativeTo: .caption2).monospacedDigit())
                                 .foregroundStyle(PolarColors.inkSecondary)
                                 .lineLimit(1)
                         }
                     }
 
                     if cardStyle.ratingsShown, let formattedScore = AnimeCatalogHelpers.formatScore(item.score, format: animeScoreFormat) {
-                        HStack(spacing: 3) {
-                            Image(systemName: "star.fill")
-                                .font(.polar(9, weight: .bold))
-                                .foregroundStyle(PolarColors.imdbGold)
-                            Text(formattedScore)
-                                .font(.polar(.caption2, weight: .semibold).monospacedDigit())
-                                .foregroundStyle(PolarColors.inkSecondary)
-                        }
+                        PolarInlineRating(rating: formattedScore)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -1250,29 +2241,30 @@ struct AnimeScheduleView: View {
             .opacity(isAired ? 0.78 : 1.0)
         }
         .contextMenu {
-            CardContextMenu(card: displayCard, model: model)
-        }
-        .accessibilityLabel(
-            AnimeCatalogHelpers.cardAccessibilityLabel(
-                for: item,
-                includeAiring: true,
-                now: now,
-                titlePreference: animeTitles,
-                scoreFormat: animeScoreFormat,
-                showCountdown: animeCardCountdown
+            AnimeCardContextMenu(
+                item: item,
+                displayCard: displayCard,
+                model: model,
+                onQuickPlay: {
+                    Task { await quickPlay(item, card: displayCard) }
+                }
             )
-        )
-        .accessibilityHint("Opens anime details")
+        }
+        .accessibilityHint(PolarL10n.string("apple_library.opensAnimeDetailsHint", defaultValue: "Opens anime details"))
     }
 
     private func countdownBadge(airingAt: UInt64, now: Date, isAired: Bool, isImminent: Bool) -> some View {
         let label: String = if isAired {
-            "Aired"
+            PolarL10n.string("apple_library.aired", defaultValue: "Aired")
         } else {
-            "in \(AnimeCatalogHelpers.countdownString(until: airingAt, now: now))"
+            PolarL10n.format(
+                "apple_library.inCountdown",
+                defaultValue: "in %1$@",
+                AnimeCatalogHelpers.countdownString(until: airingAt, now: now)
+            )
         }
         return Text(label)
-            .font(.polar(.caption2, weight: .bold).monospacedDigit())
+            .font(.polar(11, weight: .bold, relativeTo: .caption2).monospacedDigit())
             .foregroundStyle(
                 isImminent ? PolarColors.pillInk : (isAired ? PolarColors.inkTertiary : PolarColors.ink)
             )
@@ -1291,30 +2283,50 @@ struct AnimeScheduleView: View {
 
     private func scheduleMetaSummary(_ item: AnimeCard) -> String? {
         var parts: [String] = []
-        if let label = item.seasonLabel, !label.isEmpty {
+        if let label = AnimeCatalogHelpers.localizedSeasonLabel(item.seasonLabel) {
             parts.append(label)
-        } else if let fmt = AnimeCatalogHelpers.formatLabel(item.format), fmt != "TV" {
+        } else if item.format?.uppercased() != "TV", let fmt = AnimeCatalogHelpers.formatLabel(item.format) {
             parts.append(fmt)
         }
         if let episodes = item.episodes, episodes > 0 {
-            parts.append("\(episodes) eps")
+            parts.append(
+                PolarL10n.format("apple_library.episodesShortCount", defaultValue: "%1$lld eps", Int64(episodes))
+            )
         }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    private func quickPlay(_ item: AnimeCard, card: Card) async {
+        guard quickPlayingId == nil else { return }
+        quickPlayingId = item.id
+        defer { quickPlayingId = nil }
+        if let req = await AnimeCatalogHelpers.quickPlayRequest(
+            for: item,
+            card: card,
+            model: model,
+            toast: polarToast
+        ) {
+            quickPlayRequest = req
+        }
     }
 
     private func loadSchedule() async {
         guard let client = model.client else {
             loading = false
-            errorMessage = "Polarity core is unavailable."
+            errorMessage = PolarL10n.string("apple_library.coreUnavailable", defaultValue: "Polarity core is unavailable.")
             return
         }
         requestToken += 1
         let token = requestToken
+        let scope = profileScopeKey
+        if loadedScopeKey != scope {
+            allWeekItems = []
+            loadedScopeKey = scope
+        }
         loading = true
         errorMessage = nil
-        let targetDay = activeSlot.apiDay
         do {
-            let fetched = try await client.animeSchedule(day: targetDay)
+            let fetched = try await AnimeCatalogHelpers.fetchWeeklySchedule(client: client, now: .now)
             guard token == requestToken, !Task.isCancelled else { return }
             let viewing = ViewingLimit.active(for: model)
             let allowed = await ViewingLimitCertificationResolver.shared.filterAnime(
@@ -1323,17 +2335,24 @@ struct AnimeScheduleView: View {
                 client: client
             )
             guard token == requestToken, !Task.isCancelled else { return }
-            items = AnimeCatalogHelpers.deduplicated(allowed)
+            allWeekItems = allowed
             errorMessage = nil
         } catch is CancellationError {
             return
         } catch {
             guard token == requestToken, !Task.isCancelled else { return }
-            items = []
-            errorMessage = error.localizedDescription
+            if allWeekItems.isEmpty {
+                errorMessage = error.localizedDescription
+            }
         }
         if token == requestToken {
             loading = false
         }
+    }
+}
+
+private extension AnimeCard {
+    var scheduleSlotKey: String {
+        "\(id):\(airingAt ?? 0)"
     }
 }

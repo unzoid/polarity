@@ -22,7 +22,10 @@ pub struct Settings {
     pub tmdb_enabled: bool,
     pub tmdb_anime_catalogs: bool,
     pub tmdb_modules: polar_index::TmdbModules,
+    /// TMDB metadata language & regional age-certification locale (e.g. `"en-US"`).
     pub language: String,
+    /// UI interface language (BCP 47 code, e.g. `"ar"`, `"pt-BR"`, `"zh-Hans"`); empty = follow OS locale.
+    pub display_language: String,
     pub autoplay_next: bool,
     pub seekr_key: Option<String>,
     pub seek_previews: bool,
@@ -187,6 +190,7 @@ impl Default for Settings {
             tmdb_anime_catalogs: true,
             tmdb_modules: polar_index::TmdbModules::default(),
             language: "en-US".into(),
+            display_language: String::new(),
             autoplay_next: true,
             seekr_key: None,
             seek_previews: true,
@@ -456,5 +460,27 @@ mod tests {
         let settings: Settings = serde_json::from_str(r##"{"theme":"black","accentColor":"#FF375F"}"##).unwrap();
         assert_eq!(settings.theme, "black");
         assert!(settings.custom_themes.is_empty());
+        assert_eq!(settings.display_language, "");
+    }
+
+    #[test]
+    fn display_language_defaults_empty_and_stays_separate_from_tmdb_language() {
+        let defaults = Settings::default();
+        assert_eq!(defaults.display_language, "");
+        assert_eq!(defaults.language, "en-US");
+
+        let json = serde_json::to_value(&defaults).unwrap();
+        assert_eq!(json.get("displayLanguage").and_then(|v| v.as_str()), Some(""));
+        assert_eq!(json.get("language").and_then(|v| v.as_str()), Some("en-US"));
+
+        let parsed: Settings = serde_json::from_str(r#"{"displayLanguage":"ar","language":"fr-FR"}"#).unwrap();
+        assert_eq!(parsed.display_language, "ar");
+        assert_eq!(parsed.language, "fr-FR");
+        assert_eq!(parsed.index_config().language.as_deref(), Some("fr-FR"));
+
+        let only_ui: Settings = serde_json::from_str(r#"{"displayLanguage":"pt-BR"}"#).unwrap();
+        assert_eq!(only_ui.display_language, "pt-BR");
+        assert_eq!(only_ui.language, "en-US");
+        assert_eq!(only_ui.index_config().language.as_deref(), Some("en-US"));
     }
 }

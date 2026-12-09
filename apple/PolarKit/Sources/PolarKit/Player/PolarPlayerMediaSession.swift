@@ -119,6 +119,10 @@ public final class PolarPlayerMediaSession {
     public var onSkipBackward: ((Double) -> Void)?
     public var onSeekAbsolute: ((Double) -> Void)?
     public var onNextTrack: (() -> Void)?
+    public var onPreviousTrack: (() -> Void)?
+    public var onChangePlaybackRate: ((Double) -> Void)?
+    public var onMediaServicesReset: (() -> Void)?
+    public var onAirPlayRouteChanged: ((Bool) -> Void)?
 
     private var active = false
     private var isPlaying = false
@@ -161,12 +165,17 @@ public final class PolarPlayerMediaSession {
             object: session,
             queue: .main
         ) { [weak self] note in
-            guard let reasonRaw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
-                  let reason = AVAudioSession.RouteChangeReason(rawValue: reasonRaw),
-                  reason == .oldDeviceUnavailable
-            else { return }
+            let reasonRaw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+            let reason = reasonRaw.flatMap(AVAudioSession.RouteChangeReason.init(rawValue:))
+            let hasAirPlay = AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portType == .airPlay }
             Task { @MainActor in
-                self?.onPause?()
+                guard let self, self.active else { return }
+                if reason == .oldDeviceUnavailable {
+                    self.onPause?()
+                }
+                if reason == .newDeviceAvailable || reason == .oldDeviceUnavailable || reason == .routeConfigurationChange {
+                    self.onAirPlayRouteChanged?(hasAirPlay)
+                }
             }
         }
         let interruptObs = nc.addObserver(
@@ -186,11 +195,13 @@ public final class PolarPlayerMediaSession {
                     self.wasPlayingBeforeInterruption = self.isPlaying
                     self.onPause?()
                 case .ended:
-                    self.configureAudioSession()
                     let shouldResume = self.wasPlayingBeforeInterruption && opts.contains(.shouldResume)
                     self.wasPlayingBeforeInterruption = false
-                    if shouldResume {
-                        self.onPlay?()
+                    Self.activateAudioSessionAsync { [weak self] in
+                        Task { @MainActor in
+                            guard let self, self.active, shouldResume else { return }
+                            self.onPlay?()
+                        }
                     }
                 @unknown default:
                     break
@@ -202,8 +213,12 @@ public final class PolarPlayerMediaSession {
             object: session,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor in
-                self?.configureAudioSession()
+            guard let strongSelf = self else { return }
+            Self.activateAudioSessionAsync { [weak strongSelf] in
+                Task { @MainActor in
+                    guard let strongSelf, strongSelf.active else { return }
+                    strongSelf.onMediaServicesReset?()
+                }
             }
         }
         cleanup.setObservers([routeObs, interruptObs, resetObs])
@@ -224,14 +239,20 @@ public final class PolarPlayerMediaSession {
         let interval = [NSNumber(value: skipIntervalSeconds)]
         center.skipForwardCommand.preferredIntervals = interval
         register(center.skipForwardCommand) { [weak self] event in
-            let secs = (event as? MPSkipIntervalCommandEvent)?.interval ?? 10
-            Task { @MainActor in self?.onSkipForward?(secs) }
+            let explicit = (event as? MPSkipIntervalCommandEvent)?.interval
+            Task { @MainActor in
+                guard let self else { return }
+                self.onSkipForward?(explicit ?? self.skipIntervalSeconds)
+            }
             return .success
         }
         center.skipBackwardCommand.preferredIntervals = interval
         register(center.skipBackwardCommand) { [weak self] event in
-            let secs = (event as? MPSkipIntervalCommandEvent)?.interval ?? 10
-            Task { @MainActor in self?.onSkipBackward?(secs) }
+            let explicit = (event as? MPSkipIntervalCommandEvent)?.interval
+            Task { @MainActor in
+                guard let self else { return }
+                self.onSkipBackward?(explicit ?? self.skipIntervalSeconds)
+            }
             return .success
         }
         register(center.changePlaybackPositionCommand) { [weak self] event in
@@ -246,6 +267,26 @@ public final class PolarPlayerMediaSession {
             Task { @MainActor in self?.onNextTrack?() }
             return .success
         }
+        register(center.previousTrackCommand, enabled: false) { [weak self] _ in
+            Task { @MainActor in self?.onPreviousTrack?() }
+            return .success
+        }
+        center.changePlaybackRateCommand.supportedPlaybackRates = [
+            NSNumber(value: 0.5),
+            NSNumber(value: 0.75),
+            NSNumber(value: 1.0),
+            NSNumber(value: 1.25),
+            NSNumber(value: 1.5),
+            NSNumber(value: 2.0),
+        ]
+        register(center.changePlaybackRateCommand) { [weak self] event in
+            guard let rateEvent = event as? MPChangePlaybackRateCommandEvent else {
+                return .commandFailed
+            }
+            let rate = Double(rateEvent.playbackRate)
+            Task { @MainActor in self?.onChangePlaybackRate?(rate) }
+            return .success
+        }
     }
 
     public func updateNowPlaying(
@@ -255,8 +296,11 @@ public final class PolarPlayerMediaSession {
         duration: Double,
         rate: Double,
         paused: Bool,
+        buffering: Bool = false,
         artworkURL: String? = nil,
-        hasNextTrack: Bool = false
+        hasNextTrack: Bool = false,
+        hasPreviousTrack: Bool = false,
+        keepScreenAwake: Bool? = nil
     ) {
         isPlaying = !paused
         let safePosition = position.isFinite ? max(0, position) : 0
@@ -264,7 +308,7 @@ public final class PolarPlayerMediaSession {
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: title,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: safePosition,
-            MPNowPlayingInfoPropertyPlaybackRate: paused ? 0.0 : safeRate,
+            MPNowPlayingInfoPropertyPlaybackRate: (paused || buffering) ? 0.0 : safeRate,
             MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
             MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.video.rawValue,
         ]
@@ -283,9 +327,11 @@ public final class PolarPlayerMediaSession {
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
         if active {
-            MPRemoteCommandCenter.shared().nextTrackCommand.isEnabled = hasNextTrack
+            let center = MPRemoteCommandCenter.shared()
+            center.nextTrackCommand.isEnabled = hasNextTrack
+            center.previousTrackCommand.isEnabled = hasPreviousTrack
         }
-        let disableIdle = !paused
+        let disableIdle = keepScreenAwake ?? !paused
         UIApplication.shared.isIdleTimerDisabled = disableIdle
         cleanup.noteIdleTimerDisabled(disableIdle)
     }
@@ -314,17 +360,28 @@ public final class PolarPlayerMediaSession {
         onSkipBackward = nil
         onSeekAbsolute = nil
         onNextTrack = nil
+        onPreviousTrack = nil
+        onChangePlaybackRate = nil
+        onMediaServicesReset = nil
+        onAirPlayRouteChanged = nil
     }
 
     private func configureAudioSession() {
         Self.activateAudioSessionAsync()
     }
 
-    private nonisolated static func activateAudioSessionAsync() {
+    private nonisolated static func activateAudioSessionAsync(completion: (@Sendable () -> Void)? = nil) {
         audioSessionQueue.async {
             let session = AVAudioSession.sharedInstance()
+            #if os(iOS)
+            try? session.setCategory(.playback, mode: .moviePlayback, policy: .longFormVideo, options: [])
+            #else
             try? session.setCategory(.playback, mode: .moviePlayback, options: [])
+            #endif
             try? session.setActive(true)
+            if let completion {
+                DispatchQueue.main.async(execute: completion)
+            }
         }
     }
 

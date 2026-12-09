@@ -1,4 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, type CSSProperties, type ReactNode, type RefObject } from "react";
+import { useT } from "../lib/i18n";
 import { useNavigation } from "../lib/router";
 import { openSettings } from "../lib/settings";
 import { IconBell, IconDownload, IconSettings } from "./icons";
@@ -42,6 +43,7 @@ export const TabHeader = memo(function TabHeader({
   tintSource?: TintSource;
   chips?: RefObject<HTMLElement | null>;
 }) {
+  const t = useT();
   const head = useRef<HTMLElement>(null);
   useCollapse(scroller, head, 56, chips);
   const { navigate } = useNavigation();
@@ -58,13 +60,13 @@ export const TabHeader = memo(function TabHeader({
         </div>
         {actions && (
           <div className="ph-head-actions">
-            <button type="button" className="ph-icon-btn" aria-label="Downloads" onClick={openDownloads}>
+            <button type="button" className="ph-icon-btn" aria-label={t("nav.downloads")} onClick={openDownloads}>
               <IconDownload size={26} />
             </button>
-            <button type="button" className="ph-icon-btn" aria-label="Notifications" onClick={openNotifications}>
+            <button type="button" className="ph-icon-btn" aria-label={t("nav.notifications")} onClick={openNotifications}>
               <IconBell size={26} />
             </button>
-            <button type="button" className="ph-icon-btn" aria-label="Settings" onClick={openPrefs}>
+            <button type="button" className="ph-icon-btn" aria-label={t("nav.settings")} onClick={openPrefs}>
               <IconSettings size={26} />
             </button>
           </div>

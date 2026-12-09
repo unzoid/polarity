@@ -1,4 +1,4 @@
-.empty-state { padding: 3rem var(--gutter) 3rem var(--content-start); }
+.empty-state { padding-block: 3rem; padding-inline: var(--content-start) var(--gutter); }
 :root[data-form="phone"] .empty-state {
   max-width: 30rem;
   margin: 0 auto; padding: 4rem var(--gutter);

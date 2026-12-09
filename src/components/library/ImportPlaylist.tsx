@@ -2,6 +2,7 @@ import { Dialog } from "@base-ui/react/dialog";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../../lib/api";
 import { errorMessage } from "../../lib/errors";
+import { useT } from "../../lib/i18n";
 import { createPlaylistOf, isLetterboxdListLink, listFilms, matchFilm, MAX_PLAYLISTS, yearOf, type LetterboxdFilm } from "../../lib/library";
 import { concurrency } from "../../lib/net";
 import type { MetaPreview } from "../../lib/types";
@@ -13,15 +14,15 @@ import { TextField } from "../ui/TextField";
 
 interface Entry { film: LetterboxdFilm; found?: MetaPreview; choices: MetaPreview[]; picked?: MetaPreview; }
 interface Read { name: string; entries: Entry[]; truncated: boolean; }
+type StepState = { kind: "reading" } | { kind: "finding"; done: number; total: number } | null;
 
 const SEARCHES = 2;
-const INTRO = "Paste a link to a public Letterboxd list. Its films are found in your catalog and kept in the list's order.";
 const titled = (name: string, year?: number) => (year ? `${name} (${year})` : name);
-const films = (n: number) => `${n.toLocaleString()} ${n === 1 ? "film" : "films"}`;
 
 export function ImportPlaylistDialog({ open, onClose, onCreated }: { open: boolean; onClose: () => void; onCreated: (id: string) => void }) {
+  const t = useT();
   const [link, setLink] = useState("");
-  const [step, setStep] = useState<string | null>(null);
+  const [step, setStep] = useState<StepState>(null);
   const [error, setError] = useState<string | null>(null);
   const [read, setRead] = useState<Read | null>(null);
   const run = useRef(0);
@@ -44,14 +45,17 @@ export function ImportPlaylistDialog({ open, onClose, onCreated }: { open: boole
     setError(null);
     setRead(null);
     try {
-      setStep("Reading the list…");
+      setStep({ kind: "reading" });
       const list = await api.letterboxdList(link.trim());
       if (!live()) return;
-      if (!list.films.length) throw new Error("That list has no films in it.");
+      if (!list.films.length) {
+        setError(t("library.import.noFilms"));
+        return;
+      }
       const entries: Entry[] = listFilms(list.films).map((film) => ({ film, choices: [] }));
       const search = concurrency(SEARCHES);
       let done = 0;
-      setStep(`Finding films… 0 of ${entries.length.toLocaleString()}`);
+      setStep({ kind: "finding", done: 0, total: entries.length });
       await Promise.all(
         entries.map((e) =>
           search(async () => {
@@ -59,7 +63,7 @@ export function ImportPlaylistDialog({ open, onClose, onCreated }: { open: boole
             const m = await matchFilm(e.film, (q, y) => (live() ? api.searchMovies(q, y) : Promise.resolve([]))).catch(() => ({ choose: [] as MetaPreview[] }));
             if ("found" in m) e.found = m.found;
             else e.choices = m.choose;
-            if (live()) setStep(`Finding films… ${(++done).toLocaleString()} of ${entries.length.toLocaleString()}`);
+            if (live()) setStep({ kind: "finding", done: ++done, total: entries.length });
           }),
         ),
       );
@@ -78,7 +82,7 @@ export function ImportPlaylistDialog({ open, onClose, onCreated }: { open: boole
     if (!read) return;
     const titles = read.entries.flatMap((e) => (e.found ?? e.picked ? [(e.found ?? e.picked)!] : []));
     const made = createPlaylistOf(read.name, titles);
-    if (!made) return setError(`You already have ${MAX_PLAYLISTS} playlists. Delete one to make room.`);
+    if (!made) return setError(t("library.playlist.limitError", { count: MAX_PLAYLISTS }));
     close();
     onCreated(made.id);
   };
@@ -88,16 +92,22 @@ export function ImportPlaylistDialog({ open, onClose, onCreated }: { open: boole
   const found = read?.entries.filter((e) => e.found).length ?? 0;
   const toPick = read?.entries.filter((e) => !e.found) ?? [];
   const chosen = found + toPick.filter((e) => e.picked).length;
-  const status = step ?? (link.trim() && !valid ? "That doesn't look like a link to a Letterboxd list." : "");
-  const title = read ? read.name : "Import Playlist";
-  const createLabel = chosen ? `Make Playlist of ${films(chosen)}` : "No films to add";
+  const stepText = step?.kind === "reading"
+    ? t("library.import.reading")
+    : step?.kind === "finding"
+      ? t("library.import.findingProgress", { done: step.done, total: step.total })
+      : null;
+  const status = stepText ?? (link.trim() && !valid ? t("library.import.invalidLink") : "");
+  const title = read ? read.name : t("library.playlist.import");
+  const createLabel = chosen ? t("library.import.makePlaylist", { count: chosen }) : t("library.import.noFilmsToAdd");
+  const intro = t("library.import.intro");
   const onSubmit = (e: React.FormEvent) => { e.preventDefault(); if (!busy && valid) void start(); };
   const onLink = (v: string) => { setLink(v); setError(null); };
   const summary = read && (
     <>
-      Found {found.toLocaleString()} of {films(read.entries.length)}.
-      {read.truncated && " The list is longer than a playlist holds, so only its first 500 films were read."}
-      {toPick.length > 0 && " Pick the right film for the rest, or leave them out."}
+      {t("library.import.foundSummary", { found, count: read.entries.length })}
+      {read.truncated && ` ${t("library.import.truncatedNote")}`}
+      {toPick.length > 0 && ` ${t("library.import.pickRestNote")}`}
     </>
   );
   const picks = toPick.length > 0 && (
@@ -113,7 +123,7 @@ export function ImportPlaylistDialog({ open, onClose, onCreated }: { open: boole
                 </button>
               ))}
             </span>
-          ) : <span className="import-playlist-none">Not found, left out</span>}
+          ) : <span className="import-playlist-none">{t("library.import.notFoundLeftOut")}</span>}
         </li>
       ))}
     </ul>
@@ -124,13 +134,13 @@ export function ImportPlaylistDialog({ open, onClose, onCreated }: { open: boole
       <FamilyTray open={open} onClose={close} title={title} stepKey={read ? "picks" : "link"}>
         {!read ? (
           <>
-            <p className="ft-desc">{INTRO}</p>
+            <p className="ft-desc">{intro}</p>
             <form className="ft-input-form" onSubmit={onSubmit}>
-              <input className="text-field" value={link} onChange={(e) => onLink(e.target.value)} placeholder="letterboxd.com/name/list/…" aria-label="Letterboxd list link" inputMode="url" enterKeyHint="go" spellCheck={false} autoComplete="off" autoCapitalize="off" disabled={busy} autoFocus />
+              <input className="text-field" value={link} onChange={(e) => onLink(e.target.value)} placeholder={t("library.import.linkPlaceholder")} aria-label={t("library.import.linkAria")} inputMode="url" enterKeyHint="go" spellCheck={false} autoComplete="off" autoCapitalize="off" disabled={busy} autoFocus />
               <p className="ft-import-status" role="status">{status}</p>
               {error && <p className="ft-desc-error" role="alert">{error}</p>}
               <div className="ft-actions">
-                <button type="submit" className="ft-pill ft-pill-cta" disabled={busy || !valid}>{busy ? "Importing…" : "Import"}</button>
+                <button type="submit" className="ft-pill ft-pill-cta" disabled={busy || !valid}>{busy ? t("library.import.importing") : t("library.import.action")}</button>
               </div>
             </form>
           </>
@@ -141,7 +151,7 @@ export function ImportPlaylistDialog({ open, onClose, onCreated }: { open: boole
             {error && <p className="ft-desc-error" role="alert">{error}</p>}
             <div className="ft-actions ft-actions-stack">
               <button type="button" className="ft-pill ft-pill-cta" disabled={!chosen} onClick={create}>{createLabel}</button>
-              <button type="button" className="ft-pill ft-pill-secondary" onClick={reset}>Use Another Link</button>
+              <button type="button" className="ft-pill ft-pill-secondary" onClick={reset}>{t("library.import.useAnotherLink")}</button>
             </div>
           </>
         )}
@@ -158,10 +168,10 @@ export function ImportPlaylistDialog({ open, onClose, onCreated }: { open: boole
           <Dialog.Title className="party-dialog-title">{title}</Dialog.Title>
           {!read ? (
             <>
-              <Dialog.Description className="party-dialog-text">{INTRO}</Dialog.Description>
+              <Dialog.Description className="party-dialog-text">{intro}</Dialog.Description>
               <form className="import-playlist-form" onSubmit={onSubmit}>
-                <TextField look="block" value={link} onChange={onLink} placeholder="letterboxd.com/name/list/…" aria-label="Letterboxd list link" inputMode="url" spellCheck={false} autoComplete="off" disabled={busy} autoFocus />
-                <Button variant="primary" busy={busy} disabled={busy || !valid}>Import</Button>
+                <TextField look="block" value={link} onChange={onLink} placeholder={t("library.import.linkPlaceholder")} aria-label={t("library.import.linkAria")} inputMode="url" spellCheck={false} autoComplete="off" disabled={busy} autoFocus />
+                <Button variant="primary" busy={busy} disabled={busy || !valid}>{t("library.import.action")}</Button>
               </form>
               <p className="import-playlist-status" role="status">{status}</p>
             </>
@@ -171,12 +181,12 @@ export function ImportPlaylistDialog({ open, onClose, onCreated }: { open: boole
               {picks}
               <div className="import-playlist-actions">
                 <Button variant="primary" disabled={!chosen} onClick={create}>{createLabel}</Button>
-                <Button onClick={reset}>Use Another Link</Button>
+                <Button onClick={reset}>{t("library.import.useAnotherLink")}</Button>
               </div>
             </>
           )}
           {error && <p className="import-playlist-error" role="alert">{error}</p>}
-          <Dialog.Close className={iconButtonClass("party")} aria-label="Close"><Close size={18} /></Dialog.Close>
+          <Dialog.Close className={iconButtonClass("party")} aria-label={t("common.close")}><Close size={18} /></Dialog.Close>
         </Dialog.Popup>
       </Dialog.Portal>
     </Dialog.Root>

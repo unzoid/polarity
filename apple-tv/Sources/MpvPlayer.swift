@@ -47,7 +47,7 @@ final class MpvPlayer: ObservableObject {
         lifetime.markAudioRegistered()
 
         guard let h = mpv_create() else {
-            problem = "The player couldn't start (mpv_create failed)."
+            problem = PolarL10n.string("apple_player.tvMpvCreateFailed", defaultValue: "The player couldn't start (mpv_create failed).")
             lifetime.teardown()
             return
         }
@@ -59,7 +59,11 @@ final class MpvPlayer: ObservableObject {
         if start > 0 { mpv_set_option_string(h, "start", String(format: "%.3f", start)) }
         let r = mpv_initialize(h)
         if r < 0 {
-            problem = "The player couldn't start: \(String(cString: mpv_error_string(r)))."
+            problem = PolarL10n.format(
+                "apple_player.tvMpvStartFailed",
+                defaultValue: "The player couldn't start: %1$@.",
+                String(cString: mpv_error_string(r))
+            )
             mpv_terminate_destroy(h)
             lifetime.teardown()
             return
@@ -87,7 +91,11 @@ final class MpvPlayer: ObservableObject {
             video = videoView
             lifetime.setRenderTeardown(videoView.rendererTeardown)
         } catch {
-            problem = "The player couldn't draw: \(error.localizedDescription)"
+            problem = PolarL10n.format(
+                "apple_player.tvMpvDrawFailed",
+                defaultValue: "The player couldn't draw: %1$@",
+                error.localizedDescription
+            )
             close()
             return
         }
@@ -192,9 +200,14 @@ final class MpvPlayer: ObservableObject {
             else { return nil }
             var parts: [String] = []
             if let title = item["title"] as? String, !title.isEmpty { parts.append(title) }
-            if let lang = item["lang"] as? String, !lang.isEmpty { parts.append(lang.uppercased()) }
+            if let lang = item["lang"] as? String, !lang.isEmpty {
+                let localized = PolarL10n.shared.languageDisplayName(for: lang)
+                parts.append(localized.isEmpty ? lang.uppercased() : localized)
+            }
             if let codec = item["codec"] as? String, !codec.isEmpty { parts.append(codec) }
-            let label = parts.isEmpty ? "Track \(id)" : parts.joined(separator: " · ")
+            let label = parts.isEmpty
+                ? PolarL10n.format("apple_player.trackNumber", defaultValue: "Track %1$lld", id)
+                : parts.joined(separator: " · ")
             return Track(id: id, kind: kind, label: label, selected: (item["selected"] as? Bool) ?? false)
         }
     }
@@ -392,7 +405,13 @@ final class EventPump: @unchecked Sendable {
             guard let end = event.data?.assumingMemoryBound(to: mpv_event_end_file.self).pointee else { return nil }
             if end.reason == MPV_END_FILE_REASON_EOF { return .ended }
             if end.reason == MPV_END_FILE_REASON_ERROR {
-                return .failed("The source couldn't be played: \(String(cString: mpv_error_string(end.error))).")
+                return .failed(
+                    PolarL10n.format(
+                        "apple_player.tvSourceCouldntPlay",
+                        defaultValue: "The source couldn't be played: %1$@.",
+                        String(cString: mpv_error_string(end.error))
+                    )
+                )
             }
             return nil
         case MPV_EVENT_PROPERTY_CHANGE:

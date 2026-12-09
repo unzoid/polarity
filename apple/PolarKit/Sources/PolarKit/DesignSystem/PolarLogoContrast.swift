@@ -30,7 +30,10 @@ public struct PolarLogoSpot: Equatable, Sendable {
         self.onPage = onPage
     }
 
+    /// Left-aligned hero logo (desktop/iPad billboard).
     public static let hero = PolarLogoSpot(x0: 0.03, y0: 0.45, x1: 0.40, y1: 0.80, scrim: 0.50, onPage: false)
+    /// Centered hero logo on portrait iPhone hero cards (`x: 0.08...0.92, y: 0.55...0.85`).
+    public static let heroCentered = PolarLogoSpot(x0: 0.08, y0: 0.55, x1: 0.92, y1: 0.85, scrim: 0.52, onPage: false)
     public static let detail = PolarLogoSpot(x0: 0.03, y0: 0.40, x1: 0.40, y1: 0.75, scrim: 0.70, onPage: true)
     public static let detailDark = PolarLogoSpot(x0: 0.03, y0: 0.40, x1: 0.40, y1: 0.75, scrim: 0.70, onPage: false)
     public static let landscapeCard = PolarLogoSpot(x0: 0.04, y0: 0.55, x1: 0.72, y1: 0.92, scrim: 0.65, onPage: false)
@@ -97,13 +100,14 @@ public enum PolarLogoContrast {
         let h = max(1, Int((Double(origH) * scale).rounded()))
 
         var pixels = [UInt8](repeating: 0, count: w * h * 4)
+        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
         guard let ctx = CGContext(
             data: &pixels,
             width: w,
             height: h,
             bitsPerComponent: 8,
             bytesPerRow: w * 4,
-            space: CGColorSpaceCreateDeviceRGB(),
+            space: colorSpace,
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
         ) else { return nil }
 
@@ -190,13 +194,14 @@ public enum PolarLogoContrast {
         let w = 24
         let h = 16
         var pixels = [UInt8](repeating: 0, count: w * h * 4)
+        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
         guard let ctx = CGContext(
             data: &pixels,
             width: w,
             height: h,
             bitsPerComponent: 8,
             bytesPerRow: w * 4,
-            space: CGColorSpaceCreateDeviceRGB(),
+            space: colorSpace,
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
         ) else {
             return (spot.onPage && lightPage) ? lightPageLuminance : darkPageLuminance
@@ -240,7 +245,7 @@ public enum PolarLogoContrast {
             return .silhouetteDark
         }
         if !lightPage {
-            // On dark surfaces (Hero scrim, Title Sheet #0C0C0E), never muddy mid-tone logos
+            // On dark surfaces (Hero scrim, Title Sheet #000000), never muddy mid-tone logos
             // (e.g. orange/gold) with a dark halo — keep crisp as-is unless dark ink needs a light halo.
             return contrast(ink.medianLuminance, 0.0) >= 2.2 ? .asIs : .haloLight
         }
@@ -275,11 +280,29 @@ public actor PolarLogoAnalyzer {
         spot: PolarLogoSpot,
         lightPage: Bool
     ) async -> Result? {
-        let key = "\(logoURL)|\(backdropURL ?? "")|\(spot.onPage)|\(spot.scrim)|\(lightPage)"
+        await analyze(logoURL: logoURL, logoImage: nil, backdropURL: backdropURL, spot: spot, lightPage: lightPage)
+    }
+
+    /// Analyzes a logo's ink contrast against its backdrop spot, reusing `logoImage` when already decoded
+    /// to avoid redundant downloads and downsampling.
+    public func analyze(
+        logoURL: String,
+        logoImage: UIImage?,
+        backdropURL: String?,
+        spot: PolarLogoSpot,
+        lightPage: Bool
+    ) async -> Result? {
+        let spotKey = "\(spot.x0),\(spot.y0),\(spot.x1),\(spot.y1),\(spot.scrim),\(spot.onPage)"
+        let key = "\(logoURL)|\(backdropURL ?? "")|\(spotKey)|\(lightPage)"
         if let hit = cache[key] { return hit }
 
-        guard let logoImg = await ImagePipeline.shared.load(urlString: logoURL, maxPixelSize: 480),
-              let measured = PolarLogoContrast.measureInk(from: logoImg) else {
+        let resolvedLogo: UIImage?
+        if let logoImage {
+            resolvedLogo = logoImage
+        } else {
+            resolvedLogo = await ImagePipeline.shared.load(urlString: logoURL, maxPixelSize: 480)
+        }
+        guard let resolvedLogo, let measured = PolarLogoContrast.measureInk(from: resolvedLogo) else {
             return nil
         }
 
@@ -301,8 +324,9 @@ public actor PolarLogoAnalyzer {
     }
 }
 
-/// Renders a title logo with automatic WCAG contrast adaptation (silhouette or soft halo)
-/// and clean typographic fallback when no well-shaped logo is available.
+/// Renders a title logo with automatic WCAG contrast adaptation (silhouette or soft halo).
+/// Keeps fallback title typography visible until the logo image is actually decoded and verified
+/// so lazy logo URLs never flash a blank empty gap.
 public struct PolarTitleLogo: View {
     private let logoURL: String?
     private let backdropURL: String?
@@ -313,6 +337,7 @@ public struct PolarTitleLogo: View {
     private let fallbackFont: Font?
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.motionReduced) private var reduceMotion
     @State private var logoImage: UIImage?
     @State private var loadedLogoURL: String?
     @State private var look: PolarLogoLook = .asIs
@@ -334,29 +359,28 @@ public struct PolarTitleLogo: View {
         self.maxHeight = maxHeight
         self.alignment = alignment
         self.fallbackFont = fallbackFont
-        let hasURL = !(logoURL ?? "").isEmpty
-        _useFallbackText = State(initialValue: !hasURL)
+        let cleaned = logoURL.flatMap { $0.isEmpty ? nil : $0 }
+        if let cleaned,
+           let cached = ImagePipeline.shared.cachedImageNow(for: cleaned, sizes: [640, 480, 600, 520]) {
+            _logoImage = State(initialValue: cached)
+            _loadedLogoURL = State(initialValue: cleaned)
+            _useFallbackText = State(initialValue: false)
+        } else {
+            _useFallbackText = State(initialValue: cleaned == nil)
+        }
     }
 
     public var body: some View {
-        let taskKey = "\(logoURL ?? "")|\(backdropURL ?? "")|\(colorScheme == .light)"
+        let taskKey = "\(logoURL ?? "")|\(backdropURL ?? "")|\(spot.x0),\(spot.y0),\(spot.x1),\(spot.y1),\(spot.onPage)|\(colorScheme == .light)"
         Group {
             if let logoImage, loadedLogoURL == logoURL, !useFallbackText {
                 styledLogo(logoImage)
                     .frame(maxHeight: maxHeight, alignment: alignment)
-                    .accessibilityLabel(title)
-            } else if !useFallbackText, !(logoURL ?? "").isEmpty {
-                // Hold layout space while the logo fetches so bold fallback text doesn't flash before the image arrives.
-                Color.clear
-                    .frame(height: maxHeight * 0.65)
+                    .transition(reduceMotion ? .identity : .opacity)
                     .accessibilityLabel(title)
             } else {
-                Text(title)
-                    .font(fallbackFont ?? .polar(.title, weight: .bold))
-                    .foregroundStyle(spot.onPage ? PolarColors.ink : PolarColors.onArtworkInk)
-                    .lineLimit(2)
-                    .multilineTextAlignment(alignment == .center ? .center : .leading)
-                    .shadow(color: spot.onPage ? .clear : .black.opacity(0.55), radius: 5, y: 1.5)
+                fallbackTitleView
+                    .transition(reduceMotion ? .identity : .opacity)
             }
         }
         .task(id: taskKey) {
@@ -367,12 +391,23 @@ public struct PolarTitleLogo: View {
                 return
             }
             if loadedLogoURL != logoURL {
-                logoImage = nil
-                loadedLogoURL = nil
+                if let cached = ImagePipeline.shared.cachedImageNow(for: logoURL, sizes: [640, 480, 600, 520]) {
+                    logoImage = cached
+                    loadedLogoURL = logoURL
+                } else {
+                    logoImage = nil
+                    loadedLogoURL = nil
+                }
                 look = .asIs
             }
             useFallbackText = false
-            let loaded = await ImagePipeline.shared.load(urlString: logoURL, maxPixelSize: 640)
+
+            let loaded: UIImage?
+            if let existing = logoImage, loadedLogoURL == logoURL {
+                loaded = existing
+            } else {
+                loaded = await ImagePipeline.shared.load(urlString: logoURL, maxPixelSize: 640)
+            }
             guard !Task.isCancelled else { return }
             guard let loaded else {
                 logoImage = nil
@@ -383,6 +418,7 @@ public struct PolarTitleLogo: View {
             let lightPage = spot.onPage && colorScheme == .light
             let analysis = await PolarLogoAnalyzer.shared.analyze(
                 logoURL: logoURL,
+                logoImage: loaded,
                 backdropURL: backdropURL,
                 spot: spot,
                 lightPage: lightPage
@@ -393,11 +429,38 @@ public struct PolarTitleLogo: View {
                 loadedLogoURL = nil
                 useFallbackText = true
             } else {
-                look = analysis?.look ?? .asIs
-                logoImage = loaded
-                loadedLogoURL = logoURL
-                useFallbackText = false
+                let nextLook = analysis?.look ?? .asIs
+                let animateSwap = (logoImage == nil || loadedLogoURL != logoURL) && !reduceMotion
+                if animateSwap {
+                    withAnimation(PolarMotion.imageFade) {
+                        look = nextLook
+                        logoImage = loaded
+                        loadedLogoURL = logoURL
+                        useFallbackText = false
+                    }
+                } else {
+                    look = nextLook
+                    logoImage = loaded
+                    loadedLogoURL = logoURL
+                    useFallbackText = false
+                }
             }
+        }
+    }
+
+    @ViewBuilder
+    private var fallbackTitleView: some View {
+        let text = Text(title)
+            .font(fallbackFont ?? .polar(.title, weight: .bold))
+            .foregroundStyle(spot.onPage ? PolarColors.ink : PolarColors.onArtworkInk)
+            .lineLimit(2)
+            .minimumScaleFactor(0.75)
+            .multilineTextAlignment(alignment == .center ? .center : .leading)
+            .shadow(color: spot.onPage ? .clear : .black.opacity(0.55), radius: 6, y: 1.5)
+        if spot.onPage {
+            text
+        } else {
+            text.dynamicTypeSize(...DynamicTypeSize.accessibility2)
         }
     }
 
@@ -408,30 +471,33 @@ public struct PolarTitleLogo: View {
             Image(uiImage: uiImage)
                 .resizable()
                 .scaledToFit()
+                .shadow(color: spot.onPage ? .clear : Color.black.opacity(0.40), radius: 7, y: 2)
         case .silhouette:
             Image(uiImage: uiImage)
                 .renderingMode(.template)
                 .resizable()
                 .scaledToFit()
                 .foregroundStyle(Color.white)
+                .shadow(color: Color.black.opacity(0.35), radius: 9, y: 2)
         case .silhouetteDark:
             Image(uiImage: uiImage)
                 .renderingMode(.template)
                 .resizable()
                 .scaledToFit()
                 .foregroundStyle(Color(red: 0.08, green: 0.08, blue: 0.10))
+                .shadow(color: Color.white.opacity(0.55), radius: 7, y: 2)
         case .haloLight:
             Image(uiImage: uiImage)
                 .resizable()
                 .scaledToFit()
-                .shadow(color: Color.white.opacity(0.85), radius: 8, y: 0)
-                .shadow(color: Color.white.opacity(0.55), radius: 16, y: 0)
+                .shadow(color: Color.white.opacity(0.85), radius: 1.5, y: 0)
+                .shadow(color: Color.white.opacity(0.55), radius: 8, y: 0)
         case .haloDark:
             Image(uiImage: uiImage)
                 .resizable()
                 .scaledToFit()
-                .shadow(color: Color.black.opacity(0.85), radius: 8, y: 2)
-                .shadow(color: Color.black.opacity(0.55), radius: 16, y: 4)
+                .shadow(color: Color.black.opacity(0.70), radius: 1.5, y: 0)
+                .shadow(color: Color.black.opacity(0.60), radius: 10, y: 1)
         }
     }
 }

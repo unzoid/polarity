@@ -1,5 +1,6 @@
 import { memo, useCallback, useRef, type MouseEvent } from "react";
 import { airLabel, formatRemaining, shortRuntime } from "../../lib/format";
+import { useT } from "../../lib/i18n";
 import { episodeState, watchedFraction } from "../../lib/library";
 import { prefetchStreams } from "../../lib/net";
 import type { EpisodeLayout, MetaPreview, Progress, Video } from "../../lib/types";
@@ -22,6 +23,7 @@ export const EpisodeCard = memo(function EpisodeCard({
   onContextMenu?: (v: Video, e: MouseEvent<HTMLElement>) => void;
   slotIndex?: number;
 }) {
+  const t = useT();
   const { released, openable, fraction, watched, inProgress } = episodeState(v, p, watchedFraction());
   const intent = useCardIntent(() => openable && prefetchStreams("series", v.id), 150);
   const label = inProgress && p ? formatRemaining(p.position, p.duration) : shortRuntime(runtime);
@@ -56,22 +58,22 @@ export const EpisodeCard = memo(function EpisodeCard({
           <div className="card-art-scrim" />
           {layout === "list" && openable && <span className="episode-still-play" aria-hidden><Play size={18} fill="currentColor" /></span>}
           {released && label && <span className="episode-runtime t-callout"><Play size={13} fill="currentColor" /> {label}</span>}
-          {watched && <span className="episode-watched" aria-label="Watched" data-animate={checkIn.current}><Check size={12} strokeWidth={3} /></span>}
+          {watched && <span className="episode-watched" aria-label={t("detail.episode.watched")} data-animate={checkIn.current}><Check size={12} strokeWidth={3} /></span>}
           {inProgress && <ProgressBar fraction={fraction} />}
           {v.tag && <span className="episode-tag t-micro">{v.tag}</span>}
         </div>
         {layout === "list" && <span className="episode-number tabular">{number}</span>}
         <div className="episode-card-text">
           {layout === "list"
-            ? (upNext && released ? <span className="t-micro episode-kicker">Up Next</span> : null)
-            : <span className="t-micro episode-kicker">{upNext && released ? `Up Next · Episode ${number}` : `Episode ${number}`}</span>}
-          <span className="t-headline episode-card-title">{layout === "list" && <span className="episode-title-num tabular">{number}. </span>}{v.title?.trim() || `Episode ${number}`}</span>
+            ? (upNext && released ? <span className="t-micro episode-kicker">{t("browse.continue.upNext")}</span> : null)
+            : <span className="t-micro episode-kicker">{upNext && released ? t("detail.episode.upNext", { episode: number }) : t("media.episodeNumber", { episode: number })}</span>}
+          <span className="t-headline episode-card-title">{layout === "list" && <span className="episode-title-num tabular">{number}. </span>}{v.title?.trim() || t("media.episodeNumber", { episode: number })}</span>
           {v.overview && <p className="t-callout episode-card-overview">{v.overview}</p>}
           <span className="t-caption faint tabular">{airLabel(v)}{Number(v.rating) > 0 && <span className="episode-rating">★ {v.rating}</span>}</span>
         </div>
       </button>
       {v.overview && <OverviewMore video={v} />}
-      {openable && <Tip content="Choose source" side="top"><IconButton variant="glass" className="episode-sources pressable" onClick={handleSources} label={`Sources for episode ${number}`}><Sources size={15} /></IconButton></Tip>}
+      {openable && <Tip content={t("detail.chooseSource")} side="top"><IconButton variant="glass" className="episode-sources pressable" onClick={handleSources} label={t("detail.episode.sourcesFor", { episode: number })}><Sources size={15} /></IconButton></Tip>}
       {openable && item && <DownloadButton item={item} video={v} className={buttonClass("glass", true, "episode-download pressable")} size={16} />}
     </div>
   );

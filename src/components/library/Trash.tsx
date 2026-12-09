@@ -1,6 +1,7 @@
 import "../../styles/trash.css";
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
+import { useT } from "../../lib/i18n";
 import { prefersReducedMotion } from "../../lib/ui";
 import { ArrowLeft, Check, CheckAll, Trash } from "../icons";
 import { Tip } from "../ui/Tooltip";
@@ -135,7 +136,8 @@ export function Selectable({ id, label, selection, className, children }: { id: 
 }
 
 export function SelectButton({ selection, className, disabled }: { selection: Selection; className: string; disabled?: boolean }) {
-  const label = selection.selecting ? "Done" : "Select";
+  const t = useT();
+  const label = selection.selecting ? t("common.done") : t("library.select.button");
   return (
     <Tip content={label} shortcut="Shift" side="bottom" disabled={disabled}>
       <button type="button" className={className} disabled={disabled} aria-keyshortcuts="Shift" onClick={() => (selection.selecting ? selection.stop() : selection.start())}>{label}</button>
@@ -146,11 +148,12 @@ export function SelectButton({ selection, className, disabled }: { selection: Se
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 const isTyping = (t: Element | null) => t instanceof HTMLElement && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
 
-export function TrashFlow({ selection, scope, noun, verb, title, body, note, onDelete }: {
-  selection: Selection; scope: RefObject<HTMLElement | null>; noun: readonly [one: string, many: string];
+export function TrashFlow({ selection, scope, noun, verb, title, body, note, selectedLabel, emptyPrompt, actionLabel, onDelete }: {
+  selection: Selection; scope: RefObject<HTMLElement | null>; noun?: readonly [one: string, many: string];
   verb: "Delete" | "Remove"; title: string | ((n: number) => string); body: string | ((n: number) => string);
-  note?: string; onDelete: (ids: string[]) => void;
+  note?: string; selectedLabel?: (n: number) => string; emptyPrompt?: string; actionLabel?: (n: number) => string; onDelete: (ids: string[]) => void;
 }) {
+  const t = useT();
   const [confirming, setConfirming] = useState<string[] | null>(null);
   const n = selection.selected.length;
   const refs = useRef({ selection, confirming });
@@ -189,21 +192,25 @@ export function TrashFlow({ selection, scope, noun, verb, title, body, note, onD
   }, [scope]);
 
   useEscape(selection.selecting && !confirming, selection.stop);
-  const what = (k: number) => `${k} ${k === 1 ? noun[0] : noun[1]}`;
+  const verbLabel = verb === "Delete" ? t("common.delete") : t("common.remove");
+  const fallbackNoun = noun ?? ["item", "items"];
+  const what = (k: number) => `${k} ${k === 1 ? fallbackNoun[0] : fallbackNoun[1]}`;
+  const statusText = n ? (selectedLabel ? selectedLabel(n) : `${what(n)} selected`) : (emptyPrompt ?? `Select ${fallbackNoun[1]}`);
+  const actionFor = (k: number) => (actionLabel ? actionLabel(k) : `${verbLabel} ${k} ${cap(k === 1 ? fallbackNoun[0] : fallbackNoun[1])}`);
   const resolve = (v: string | ((k: number) => string), k: number) => (typeof v === "function" ? v(k) : v);
 
   return (
     <>
       {selection.selecting && createPortal(
-        <div className="select-bar" role="toolbar" aria-label="Selection" data-paused={!!confirming || undefined}>
-          <span className="select-bar-status" aria-live="polite">{n ? `${what(n)} selected` : `Select ${noun[1]}`}</span>
-          <button type="button" className="select-key" onClick={selection.stop}><ArrowLeft size={22} strokeWidth={2} /><span>Back</span></button>
+        <div className="select-bar" role="toolbar" aria-label={t("library.select.toolbarAria")} data-paused={!!confirming || undefined}>
+          <span className="select-bar-status" aria-live="polite">{statusText}</span>
+          <button type="button" className="select-key" onClick={selection.stop}><ArrowLeft size={22} strokeWidth={2} /><span>{t("common.back")}</span></button>
           <button type="button" className="select-key" aria-pressed={selection.allSelected} onClick={selection.toggleAll}>
-            <CheckAll size={22} strokeWidth={1.8} /><span>{selection.allSelected ? "Deselect All" : "Select All"}</span>
+            <CheckAll size={22} strokeWidth={1.8} /><span>{selection.allSelected ? t("library.select.deselectAll") : t("library.select.selectAll")}</span>
           </button>
-          <button type="button" className="select-key" aria-label={`${verb} ${what(n)}`} disabled={!n} onClick={() => n && setConfirming(selection.selected)}>
+          <button type="button" className="select-key" aria-label={actionFor(n)} disabled={!n} onClick={() => n && setConfirming(selection.selected)}>
             <span className="select-key-glyph"><Trash size={22} strokeWidth={1.8} />{n > 0 && <b className="select-key-count tabular" key={n}>{n}</b>}</span>
-            <span>{verb}</span>
+            <span>{verbLabel}</span>
           </button>
         </div>,
         document.body,
@@ -215,7 +222,7 @@ export function TrashFlow({ selection, scope, noun, verb, title, body, note, onD
           title={resolve(title, confirming.length)}
           body={resolve(body, confirming.length)}
           note={note}
-          action={`${verb} ${confirming.length} ${cap(confirming.length === 1 ? noun[0] : noun[1])}`}
+          action={actionFor(confirming.length)}
           onConfirm={() => onDelete(confirming)}
           onClosed={(done) => { setConfirming(null); if (done) selection.stop(); }}
         />
@@ -289,6 +296,7 @@ function TrashConfirm({ keys, scope, title, body, note, action, onConfirm, onClo
   keys: string[]; scope: RefObject<HTMLElement | null>; title: string; body: string; note?: string; action: string;
   onConfirm: () => void; onClosed: (confirmed: boolean) => void;
 }) {
+  const t = useT();
   const ids = useId();
   const root = useRef<HTMLDivElement>(null), stage = useRef<HTMLDivElement>(null), layer = useRef<HTMLDivElement>(null), cancelBtn = useRef<HTMLButtonElement>(null);
   const flights = useRef<Flight[]>([]), others = useRef<HTMLElement[]>([]), phase = useRef<"open" | "confirming" | "cancelling">("open");
@@ -385,7 +393,7 @@ function TrashConfirm({ keys, scope, title, body, note, action, onConfirm, onClo
         <BinStage stageRef={stage} id={ids} />
         <div className="trash-actions" data-trash-fade="110">
           <button type="button" className="trash-go" onClick={() => finish(true)}>{action}</button>
-          <button type="button" className="trash-cancel" ref={cancelBtn} onClick={() => finish(false)}>Cancel</button>
+          <button type="button" className="trash-cancel" ref={cancelBtn} onClick={() => finish(false)}>{t("common.cancel")}</button>
         </div>
         {note && <p className="trash-note" data-trash-fade="160">{note}</p>}
       </div>

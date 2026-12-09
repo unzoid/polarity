@@ -1,8 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 import { Fragment, memo, useMemo, useState, type ReactNode } from "react";
 import { api } from "../../lib/api";
-import { BROWSE_GENRES, personIds, usePersonPhoto } from "../../lib/catalog";
-import { formatDate, formatRuntime } from "../../lib/format";
+import { BROWSE_GENRES, genreLabel, personIds, usePersonPhoto } from "../../lib/catalog";
+import { formatRuntime } from "../../lib/format";
+import { useLocale, useT } from "../../lib/i18n";
+import { formatDate, formatNumber } from "../../lib/i18n/format";
 import { keys, useRatings, useSettings, useStreams } from "../../lib/net";
 import { useNavigation } from "../../lib/router";
 import type { ContentType, ExternalRatings, Meta } from "../../lib/types";
@@ -16,38 +18,49 @@ import { Chip } from "../ui/Chip";
 import { Tip } from "../ui/Tooltip";
 import { NameList } from "./NameList";
 
-const MONEY_FORMAT = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", notation: "compact", maximumFractionDigits: 1 });
-
 export function TitleDetails({ meta, links: showLinks = true }: { meta: Meta; links?: boolean }) {
+  const t = useT();
+  const { locale } = useLocale();
   const { data: ratings } = useRatings(meta.type, meta.id);
   const { navigate } = useNavigation();
   const d = meta.details ?? {}, isSeries = meta.type === "series", ids = personIds(meta), browseGenres = BROWSE_GENRES[meta.type];
+  const formatMoney = (value: number) =>
+    formatNumber(value, { style: "currency", currency: "USD", notation: "compact", maximumFractionDigits: 1 }, locale);
 
   const genresNode = meta.genres?.length
     ? showLinks
       ? meta.genres.map((g, i) => (
           <Fragment key={g}>
             {i > 0 && ", "}
-            {browseGenres.includes(g) ? <button type="button" className="name-link" onClick={() => navigate({ name: "discover", type: meta.type, genre: g })}>{g}</button> : g}
+            {browseGenres.includes(g) ? <button type="button" className="name-link" onClick={() => navigate({ name: "discover", type: meta.type, genre: g })}>{genreLabel(g, t)}</button> : genreLabel(g, t)}
           </Fragment>
         ))
-      : meta.genres.join(", ")
+      : meta.genres.map((g) => genreLabel(g, t)).join(", ")
+    : undefined;
+
+  const seasonsValue = d.seasons
+    ? d.episodes
+      ? t("detail.seasonsAndEpisodes", {
+          seasons: t("detail.seasonsLower", { count: d.seasons }),
+          episodes: t("detail.episode.countLower", { count: d.episodes }),
+        })
+      : t("detail.seasonsLower", { count: d.seasons })
     : undefined;
 
   const info: [string, ReactNode][] = [
-    ["Genres", genresNode],
-    [isSeries ? "First aired" : "Released", d.released ? formatDate(d.released) : meta.releaseInfo],
-    ["Runtime", formatRuntime(meta.runtime)],
-    ["Status", isSeries ? d.status : undefined],
-    ["Seasons", d.seasons ? `${d.seasons} ${d.seasons === 1 ? "season" : "seasons"}${d.episodes ? ` · ${d.episodes} episodes` : ""}` : undefined],
-    ["Rated", meta.certification ?? ratings?.rated ?? undefined],
-    [isSeries ? "Created by" : "Director", meta.director?.length ? <NameList names={meta.director} ids={ids} /> : undefined],
-    ["Writers", d.writers?.length ? <NameList names={d.writers} ids={ids} /> : undefined],
-    [isSeries ? "Network" : "Studio", d.studios?.join(", ")],
-    ["Country", d.countries?.join(", ")],
-    ["Language", d.languages?.join(", ")],
-    ["Budget", d.budget ? MONEY_FORMAT.format(d.budget) : undefined],
-    ["Box office", d.revenue ? MONEY_FORMAT.format(d.revenue) : undefined],
+    [t("browse.genres"), genresNode],
+    [isSeries ? t("detail.firstAired") : t("detail.released"), d.released ? formatDate(d.released, undefined, locale) : meta.releaseInfo],
+    [t("detail.runtime"), formatRuntime(meta.runtime)],
+    [t("detail.status"), isSeries ? d.status : undefined],
+    [t("detail.seasons"), seasonsValue],
+    [t("detail.rated"), meta.certification ?? ratings?.rated ?? undefined],
+    [isSeries ? t("detail.createdBy") : t("detail.director"), meta.director?.length ? <NameList names={meta.director} ids={ids} /> : undefined],
+    [t("detail.writers"), d.writers?.length ? <NameList names={d.writers} ids={ids} /> : undefined],
+    [isSeries ? t("detail.network") : t("detail.studio"), d.studios?.join(", ")],
+    [t("detail.country"), d.countries?.join(", ")],
+    [t("detail.language"), d.languages?.join(", ")],
+    [t("detail.budget"), d.budget ? formatMoney(d.budget) : undefined],
+    [t("detail.boxOffice"), d.revenue ? formatMoney(d.revenue) : undefined],
   ];
   const awards = d.awards ?? ratings?.awards ?? undefined;
   const people = meta.people?.length ? meta.people : (meta.cast ?? []).map((name) => ({ name, character: undefined, photo: undefined }));
@@ -57,20 +70,20 @@ export function TitleDetails({ meta, links: showLinks = true }: { meta: Meta; li
     <div className="details">
       {d.tagline && <p className="details-tagline">“{d.tagline}”</p>}
       {people.length > 0 && (
-        <DetailsSection label="Cast">
+        <DetailsSection label={t("detail.cast")}>
           <ul className="people">{people.slice(0, 18).map((p, i) => <Cast key={`${p.name}/${p.character ?? ""}/${i}`} person={p} />)}</ul>
         </DetailsSection>
       )}
       <DetailsColumns facts={info}>
         {(meta.description || awards) && (
           <div className="details-main">
-            {meta.description && <DetailsSection as="div" label="Story"><p className="details-story">{meta.description}</p></DetailsSection>}
-            {awards && <DetailsSection as="div" label="Awards"><p className="details-awards">{awards}</p></DetailsSection>}
+            {meta.description && <DetailsSection as="div" label={t("detail.story")}><p className="details-story">{meta.description}</p></DetailsSection>}
+            {awards && <DetailsSection as="div" label={t("detail.awards")}><p className="details-awards">{awards}</p></DetailsSection>}
           </div>
         )}
       </DetailsColumns>
       {showLinks && links.length > 0 && (
-        <DetailsLinks label="Elsewhere">
+        <DetailsLinks label={t("detail.elsewhere")}>
           {links.map((l) => (
             <Chip key={l.label} variant="link" data-site={l.site} onClick={() => void api.openExternal(l.url)}>
               <BrandIcon site={l.site} size={15} />{l.label}<ArrowUpRight className="details-link-out" size={13} aria-hidden />
@@ -125,6 +138,7 @@ type ScoreKey = keyof NonNullable<ExternalRatings["links"]>;
 type ScoreEntry = { key: ScoreKey; site: string; icon: ReactNode; value: string; tone?: string };
 
 export function ScoreRow({ ratings: r }: { ratings?: ExternalRatings }) {
+  const t = useT();
   const { data: settings } = useSettings();
   if (!r) return null;
   const p = settings?.ratingsProviders, links = r.links ?? {};
@@ -133,22 +147,22 @@ export function ScoreRow({ ratings: r }: { ratings?: ExternalRatings }) {
     ["tmdb", r.tmdb, (n) => ({ site: "TMDB", icon: <BrandIcon site="tmdb" />, value: String(n) })],
     ["trakt", r.trakt, (n) => ({ site: "Trakt", icon: <BrandIcon site="trakt" />, value: String(n) })],
     ["letterboxd", r.letterboxd, (n) => ({ site: "Letterboxd", icon: <LetterboxdDots />, value: n.toFixed(1) })],
-    ["rottenTomatoes", r.rottenTomatoes, (n) => { const f = isFresh(n); return { site: `Rotten Tomatoes (${f ? "Fresh" : "Rotten"})`, icon: f ? <Tomato /> : <Splat />, value: `${n}%`, tone: f ? "fresh" : "rotten" }; }],
-    ["audience", r.audience, (n) => { const f = isFresh(n); return { site: "Rotten Tomatoes audience", icon: <Popcorn spilled={!f} />, value: `${n}%`, tone: f ? "fresh" : "rotten" }; }],
+    ["rottenTomatoes", r.rottenTomatoes, (n) => { const f = isFresh(n); return { site: f ? t("detail.scoreFresh") : t("detail.scoreRotten"), icon: f ? <Tomato /> : <Splat />, value: `${n}%`, tone: f ? "fresh" : "rotten" }; }],
+    ["audience", r.audience, (n) => { const f = isFresh(n); return { site: t("detail.scoreAudience"), icon: <Popcorn spilled={!f} />, value: `${n}%`, tone: f ? "fresh" : "rotten" }; }],
     ["metacritic", r.metacritic, (n) => ({ site: "Metacritic", icon: <BrandIcon site="metacritic" />, value: String(n), tone: metacriticTone(n) })],
     ["mal", r.mal, (n) => ({ site: "MyAnimeList", icon: <BrandIcon site="myanimelist" />, value: n.toFixed(1) })],
   ];
   const scores: ScoreEntry[] = specs.flatMap(([key, val, make]) => (val != null && (p?.[key] ?? true) ? [{ key, ...make(val) }] : []));
   if (!scores.length) return null;
   return (
-    <ul className="score-row t-callout tabular" aria-label="Scores">
+    <ul className="score-row t-callout tabular" aria-label={t("detail.scores")}>
       {scores.map((s) => {
         const href = links[s.key], body = <><span className="score-row-icon">{s.icon}</span><span className="score-row-value">{s.value}</span></>;
         return (
           <li key={s.key} className="score-row-item" data-site={s.key} data-tone={s.tone}>
             {href ? (
-              <Tip content={`${s.site}: open the page`} side="top"><button className="score-row-link" onClick={(e) => { e.stopPropagation(); void api.openExternal(href); }} aria-label={`${s.site} ${s.value}, open on the site`}>{body}</button></Tip>
-            ) : <Tip content={s.site} side="top"><span aria-label={`${s.site} ${s.value}`}>{body}</span></Tip>}
+              <Tip content={t("detail.scoreOpenTip", { site: s.site })} side="top"><button className="score-row-link" onClick={(e) => { e.stopPropagation(); void api.openExternal(href); }} aria-label={t("detail.scoreOpenSite", { site: s.site, value: s.value })}>{body}</button></Tip>
+            ) : <Tip content={s.site} side="top"><span aria-label={t("detail.scoreValueAria", { site: s.site, value: s.value })}>{body}</span></Tip>}
           </li>
         );
       })}
@@ -169,7 +183,8 @@ const Tomato = () => <svg viewBox="0 0 16 16" aria-hidden><circle cx="8" cy="9" 
 const Splat = () => <svg viewBox="0 0 16 16" aria-hidden><path d="M8.2 1.5c.7 1.6.4 2.6 1.3 2.8 1 .2 1.6-1.4 3-1.2-.5 1.4-1.6 2-1 2.8.7.8 2.2-.2 3.1.6-1.3.8-2.4.6-2.3 1.6 0 1 1.7 1.3 1.7 2.6-1.4-.3-2-1.4-2.9-.8-.8.6.2 2.2-.6 3.2-.9-1.2-.6-2.5-1.6-2.6-1 0-1.2 1.6-2.6 2 .2-1.5 1.3-2.1.7-2.9-.6-.8-2.2.2-3.4-.5 1.2-.8 2.5-.8 2.5-1.7 0-.9-1.6-1-2.3-2.3 1.5 0 2.2.9 3 .4.8-.6.1-2 .4-3.5 1 .9 1 2.2 1.9 2.1.8-.1.6-1.5 1.8-3.7Z" fill="#0ac855" /></svg>;
 
 export function AgeRatingBadge({ certification }: { certification?: string }) {
-  return certification ? <Tip content="Age rating" side="top"><span className="format-badge" role="img" aria-label={`Rated ${certification}`}>{certification}</span></Tip> : null;
+  const t = useT();
+  return certification ? <Tip content={t("detail.ageRating")} side="top"><span className="format-badge" role="img" aria-label={t("detail.ratedCertification", { certification })}>{certification}</span></Tip> : null;
 }
 
 export const FormatBadges = memo(function FormatBadges({ type, videoId }: { type: ContentType; videoId?: string }) {

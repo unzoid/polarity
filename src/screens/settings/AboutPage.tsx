@@ -9,7 +9,9 @@ import { Button } from "../../components/ui/Button";
 import { ReleaseNotes } from "../../components/Updates";
 import { api } from "../../lib/api";
 import { errorMessage } from "../../lib/errors";
-import { FEEDBACK_EMAIL, FEEDBACK_KINDS, feedbackContext, feedbackUrl } from "../../lib/feedback";
+import { FEEDBACK_EMAIL, FEEDBACK_KINDS, feedbackContext, feedbackUrl, type FeedbackKind } from "../../lib/feedback";
+import { useT } from "../../lib/i18n";
+import { formatNumber } from "../../lib/i18n/format";
 import { cachedBytes, clearCached, keys } from "../../lib/net";
 import { appName, appUpdates, buildChannel, buildCommit, buildLabel } from "../../lib/platform";
 import { forgetTracks, rememberedSources } from "../../lib/playback";
@@ -17,7 +19,15 @@ import { CREDITS, PRIVACY_URL, TERMS_URL, TMDB_NOTICE } from "../../lib/settings
 import { useFormFactor } from "../../lib/ui";
 import { appVersion, checkForUpdates, devBuilds, downloadUpdate, installDevBuild, installUpdate, releaseUrl, setDevUpdatesPaused, useDevUpdatesPaused, useUpdate } from "../../lib/updater";
 
+const FEEDBACK_LABEL_KEYS = {
+  bug: "settings.about.feedback.bug",
+  playback: "settings.about.feedback.playback",
+  look: "settings.about.feedback.look",
+  idea: "settings.about.feedback.idea",
+} as const satisfies Record<FeedbackKind, string>;
+
 export function AboutPage() {
+  const t = useT();
   const s = useUpdate();
   const expand = useExpanded();
   const { data: version } = useQuery({ queryKey: keys.appVersion, queryFn: appVersion, staleTime: Infinity });
@@ -26,41 +36,43 @@ export function AboutPage() {
   const dev = buildChannel === "dev" && appUpdates.canUpdate;
 
   const status =
-    s.phase === "checking" ? "Checking…" : s.phase === "current" ? "You're on the latest version"
-    : s.phase === "available" ? `${s.name} is available`
-    : s.phase === "downloading" ? `Downloading ${s.name}${s.progress == null ? "…" : ` · ${Math.round(s.progress * 100)}%`}`
-    : s.phase === "ready" ? `${s.name} is downloaded. Restart to finish.` : s.phase === "installing" ? `Installing ${s.name}…`
+    s.phase === "checking" ? t("settings.about.update.checking")
+    : s.phase === "current" ? t("settings.about.update.current")
+    : s.phase === "available" ? t("settings.about.update.available", { name: s.name })
+    : s.phase === "downloading" ? (s.progress == null ? t("settings.about.update.downloading", { name: s.name }) : t("settings.about.update.downloadingPct", { name: s.name, percent: Math.round(s.progress * 100) }))
+    : s.phase === "ready" ? t("settings.about.update.ready", { name: s.name })
+    : s.phase === "installing" ? t("settings.about.update.installing", { name: s.name })
     : s.phase === "error" ? s.message : undefined;
 
   return (
     <>
       <Card title={appName}>
-        <PickRow title="Version" caption={updates ? status : "Local build"}>
+        <PickRow data-setting="version" title={t("settings.about.versionTitle")} caption={updates ? status : t("settings.about.localBuild")}>
           <span className="settings-row-value settings-version">{version ? buildLabel(buildChannel, version) : "…"}</span>
         </PickRow>
-        {buildChannel === "release" && <PickRow title="Commit"><span className="settings-row-value settings-version">{buildCommit}</span></PickRow>}
+        {buildChannel === "release" && <PickRow title={t("settings.about.commit")}><span className="settings-row-value settings-version">{buildCommit}</span></PickRow>}
         {updates && (
-          <div className="settings-row">
-            <RowText title="Software update" />
+          <div className="settings-row" data-setting="softwareUpdate">
+            <RowText title={t("settings.about.update.title")} />
             <div className="settings-expand-actions">
-              {s.phase === "available" ? <Button variant="primary" onClick={() => void downloadUpdate()}><Download size={15} /> Download {s.version}</Button>
-                : s.phase === "ready" ? <Button variant="primary" onClick={() => void installUpdate()}><Reset size={15} /> Restart to Update</Button>
-                : <Button disabled={s.phase === "checking" || s.phase === "downloading" || s.phase === "installing"} onClick={() => void checkForUpdates()}>Check for Updates</Button>}
+              {s.phase === "available" ? <Button variant="primary" onClick={() => void downloadUpdate()}><Download size={15} /> {t("settings.about.update.downloadBtn", { version: s.version })}</Button>
+                : s.phase === "ready" ? <Button variant="primary" onClick={() => void installUpdate()}><Reset size={15} /> {t("settings.about.update.restartBtn")}</Button>
+                : <Button disabled={s.phase === "checking" || s.phase === "downloading" || s.phase === "installing"} onClick={() => void checkForUpdates()}>{t("settings.about.update.checkBtn")}</Button>}
             </div>
           </div>
         )}
         {updates && <SettingRow id="autoDownloadUpdates" onChanged={(v) => { if (v && s.phase === "available") void downloadUpdate(); }} />}
         {dev && <ToggleRow title="Pause updates" checked={paused} onChange={setDevUpdatesPaused} />}
-        {"notes" in s && s.notes && <ExpandRow icon={Info} title={`What's new in ${s.version}`} {...expand("notes")}><div className="whats-new"><ReleaseNotes text={s.notes} /></div></ExpandRow>}
+        {"notes" in s && s.notes && <ExpandRow icon={Info} title={t("settings.about.update.whatsNew", { version: s.version })} {...expand("notes")}><div className="whats-new"><ReleaseNotes text={s.notes} /></div></ExpandRow>}
         {dev && <DevBuildsRow current={version} {...expand("builds")} />}
-        <LinkRow icon={Info} title={dev ? "Dev build notes" : "Release notes"} onClick={() => void api.openExternal(releaseUrl())} />
+        <LinkRow data-setting="releaseNotes" icon={Info} title={dev ? "Dev build notes" : t("settings.about.releaseNotes")} onClick={() => void api.openExternal(releaseUrl())} />
       </Card>
-      <Card title="Send Feedback" footer={`No GitHub account? Write to ${FEEDBACK_EMAIL}.`}>
-        {FEEDBACK_KINDS.map((k) => <LinkRow key={k.id} icon={Feedback} title={k.label} onClick={() => void api.openExternal(feedbackUrl(k.id, feedbackContext(version)))} />)}
+      <Card title={t("settings.about.feedback.heading")} footer={t("settings.about.feedback.footer", { email: FEEDBACK_EMAIL })}>
+        {FEEDBACK_KINDS.map((k) => <LinkRow key={k.id} icon={Feedback} title={t(FEEDBACK_LABEL_KEYS[k.id])} onClick={() => void api.openExternal(feedbackUrl(k.id, feedbackContext(version)))} />)}
       </Card>
       <CacheCard />
-      <Card title="Credits" footer={<span className="settings-credits-tmdb-block">{TMDB_NOTICE}<img className="settings-credits-tmdb" src={tmdbLogo} alt="TMDB" draggable={false} /></span>}>
-        <ExpandRow icon={Info} title="Data sources" {...expand("credits")}>
+      <Card title={t("settings.about.creditsHeading")} footer={<span className="settings-credits-tmdb-block">{TMDB_NOTICE}<img className="settings-credits-tmdb" src={tmdbLogo} alt="TMDB" draggable={false} /></span>}>
+        <ExpandRow data-setting="credits" icon={Info} title={t("settings.about.dataSources")} {...expand("credits")}>
           <ul className="settings-credits">
             {CREDITS.map((c) => (
               <li key={c.name}>
@@ -70,8 +82,8 @@ export function AboutPage() {
             ))}
           </ul>
         </ExpandRow>
-        <LinkRow icon={Lock} title="Privacy Policy" onClick={() => void api.openExternal(PRIVACY_URL)} />
-        <LinkRow icon={Info} title="Terms of Use" onClick={() => void api.openExternal(TERMS_URL)} />
+        <LinkRow data-setting="privacyPolicy" icon={Lock} title={t("settings.about.privacyPolicy")} onClick={() => void api.openExternal(PRIVACY_URL)} />
+        <LinkRow data-setting="termsOfUse" icon={Info} title={t("settings.about.termsOfUse")} onClick={() => void api.openExternal(TERMS_URL)} />
       </Card>
     </>
   );
@@ -99,6 +111,7 @@ function DevBuildsRow({ current, ...props }: Expandable & { current?: string }) 
 }
 
 function CacheCard() {
+  const t = useT();
   const qc = useQueryClient();
   const phone = useFormFactor().form === "phone";
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -110,20 +123,26 @@ function CacheCard() {
     onSuccess: () => { setConfirmOpen(false); void qc.invalidateQueries({ queryKey: keys.animeCache }); void qc.removeQueries({ queryKey: keys.anime.episodeFlagsAll }); },
   });
   const bytes = data && data.bytes + kept;
-  const size = bytes === undefined ? "…" : !bytes ? "Empty" : bytes >= 1e6 ? `${(bytes / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1000))} KB`;
+  const size = bytes === undefined
+    ? "…"
+    : !bytes
+      ? t("settings.about.cache.empty")
+      : bytes >= 1e6
+        ? t("settings.about.cache.mb", { size: formatNumber(bytes / 1e6, { minimumFractionDigits: 1, maximumFractionDigits: 1 }) })
+        : t("settings.about.cache.kb", { size: formatNumber(Math.max(1, Math.round(bytes / 1000))) });
   const forget = () => { forgetTracks(); setSources(0); };
-  const tracksLabel = sources === 1 ? "1 source" : sources ? `${sources} sources` : phone ? "Empty" : "empty";
+  const tracksLabel = sources ? t("settings.about.cache.sourceCount", { count: sources }) : phone ? t("settings.about.cache.empty") : t("settings.about.cache.emptyLower");
   return (
-    <Card title="Cache" footer={data ? data.path : undefined}>
+    <Card title={t("settings.about.cache.heading")} footer={data ? data.path : undefined}>
       {phone ? (
         <>
-          <PhoneConfirmRow setting="animeCache" title="Clear Anime Cache" value={size} disabled={!bytes} open={confirmOpen} onOpenChange={setConfirmOpen} trayTitle="Clear Cache" description={`Clearing this cache wipes ${size} of locally stored anime metadata and shelves. Polarity will re-fetch it as needed.`} confirmLabel={clear.isPending ? "Clearing…" : "Clear Cache"} pending={clear.isPending} onConfirm={() => clear.mutate()} />
-          <PhoneConfirmRow setting="pickedTracks" title="Clear Picked Tracks" value={tracksLabel} disabled={!sources} trayTitle="Clear Picked Tracks" description="Forgets remembered audio tracks, subtitle choices, and subtitle timing saved per source on this device." confirmLabel="Clear Tracks" onConfirm={forget} />
+          <PhoneConfirmRow data-setting="animeCache" title={t("settings.about.cache.clearAnimeTitle")} value={size} disabled={!bytes} open={confirmOpen} onOpenChange={setConfirmOpen} trayTitle={t("settings.about.cache.clearCacheBtn")} description={t("settings.about.cache.clearAnimeDesc", { size })} confirmLabel={clear.isPending ? t("settings.about.cache.clearing") : t("settings.about.cache.clearCacheBtn")} pending={clear.isPending} onConfirm={() => clear.mutate()} />
+          <PhoneConfirmRow data-setting="pickedTracks" title={t("settings.about.cache.clearTracksTitle")} value={tracksLabel} disabled={!sources} trayTitle={t("settings.about.cache.clearTracksTitle")} description={t("settings.about.cache.clearTracksDesc")} confirmLabel={t("settings.about.cache.clearTracksBtn")} onConfirm={forget} />
         </>
       ) : (
         <>
-          <ActionRow title="Anime data" caption={size} label="Clear" glyph={<Trash size={15} />} disabled={!bytes} pending={clear.isPending} onClick={() => clear.mutate()} />
-          <ActionRow title="Picked tracks" caption={tracksLabel} label="Clear" glyph={<Trash size={15} />} disabled={!sources} onClick={forget} />
+          <ActionRow data-setting="animeCache" title={t("settings.about.cache.animeData")} caption={size} label={t("common.clear")} glyph={<Trash size={15} />} disabled={!bytes} pending={clear.isPending} onClick={() => clear.mutate()} />
+          <ActionRow data-setting="pickedTracks" title={t("settings.about.cache.pickedTracks")} caption={tracksLabel} label={t("common.clear")} glyph={<Trash size={15} />} disabled={!sources} onClick={forget} />
         </>
       )}
     </Card>

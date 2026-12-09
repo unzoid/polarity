@@ -19,13 +19,14 @@
   white-space: pre-line;
 }
 .episode-card[data-layout="list"] .overview-more {
-  margin: -0.5rem 0 0.5rem calc(0.25rem + 2.5rem + clamp(10rem, 14vw, 15rem) + 2.5rem);
+  margin-block: -0.5rem 0.5rem;
+  margin-inline: calc(0.25rem + 2.5rem + clamp(10rem, 14vw, 15rem) + 2.5rem) 0;
 }
 @media (max-width: 600px) {
-  .episode-card[data-layout="list"] .overview-more { margin-left: calc(0.25rem + 8.5rem + 0.75rem); }
+  .episode-card[data-layout="list"] .overview-more { margin-inline-start: calc(0.25rem + 8.5rem + 0.75rem); }
 }
 @media (max-width: 400px) {
-  .episode-card[data-layout="list"] .overview-more { margin-left: 0.25rem; }
+  .episode-card[data-layout="list"] .overview-more { margin-inline-start: 0.25rem; }
 }
 :root[data-form="phone"] .episode-card[data-layout="list"] .overview-more { margin: 0.375rem 0 0; padding: 0; }
 .tv-more, .tv-episode-more {

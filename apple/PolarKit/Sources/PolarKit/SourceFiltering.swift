@@ -14,6 +14,16 @@ public struct SourceFilterState: Sendable, Equatable {
         case other = "SD"
 
         public var id: String { rawValue }
+
+        /// Localized display label (keeps technical resolution badges verbatim).
+        public var localizedLabel: String {
+            switch self {
+            case .all:
+                return PolarL10n.string("apple_detail.filterAll", defaultValue: "All")
+            case .uhd, .fhd, .hd, .other:
+                return rawValue
+            }
+        }
     }
 
     public enum Sort: String, CaseIterable, Sendable, Identifiable {
@@ -23,6 +33,20 @@ public struct SourceFilterState: Sendable, Equatable {
         case sizeAsc = "Smallest File"
 
         public var id: String { rawValue }
+
+        /// Localized display label for the sort mode.
+        public var localizedLabel: String {
+            switch self {
+            case .best:
+                return PolarL10n.string("apple_detail.sourceSortBestMatch", defaultValue: "Best Match")
+            case .quality:
+                return PolarL10n.string("apple_detail.sourceSortHighestQuality", defaultValue: "Highest Quality")
+            case .sizeDesc:
+                return PolarL10n.string("apple_detail.sourceSortLargestFile", defaultValue: "Largest File")
+            case .sizeAsc:
+                return PolarL10n.string("apple_detail.sourceSortSmallestFile", defaultValue: "Smallest File")
+            }
+        }
     }
 
     /// A size range in GB, inclusive; sources of unknown size always pass.
@@ -30,6 +54,22 @@ public struct SourceFilterState: Sendable, Equatable {
         public let low: Double
         public let high: Double
         public let label: String
+
+        /// Localized display label for standard size presets.
+        public var localizedLabel: String {
+            switch (low, high) {
+            case (0, 2):
+                return PolarL10n.string("apple_detail.sourceSizeUnder2GB", defaultValue: "Under 2 GB")
+            case (2, 8):
+                return PolarL10n.string("apple_detail.sourceSize2To8GB", defaultValue: "2–8 GB")
+            case (8, 20):
+                return PolarL10n.string("apple_detail.sourceSize8To20GB", defaultValue: "8–20 GB")
+            case (20, 10_000):
+                return PolarL10n.string("apple_detail.sourceSizeOver20GB", defaultValue: "Over 20 GB")
+            default:
+                return label
+            }
+        }
     }
 
     public static let sizePresets: [SizeRange] = [
@@ -65,8 +105,9 @@ public struct SourceFilterState: Sendable, Equatable {
 
     public init() {}
 
-    /// Builds the default filter state from user settings (`sources.ts::defaultFilter`), applying
-    /// `sourceAutoTags` only while at least one source remains playable.
+    /// Builds the default filter state from user settings (`sources.ts::defaultFilter`), honoring
+    /// `audioLanguage` (when non-English and present in `items`) and `sourceAutoTags` only while at
+    /// least one source remains playable.
     public static func defaultFilter(
         for items: [ScoredSourceItem],
         settings: PolarSettingsDocument
@@ -74,14 +115,43 @@ public struct SourceFilterState: Sendable, Equatable {
         var state = SourceFilterState()
         state.sort = sort(fromSetting: settings.sourceSort)
         state.hideNonMatching = settings.sourceFiltersHide
+        guard !items.isEmpty else { return state }
+
+        var remaining = items
+        let rawPref = settings.audioLanguage.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let prefBase = (rawPref.isEmpty || rawPref == "original" || rawPref == "same")
+            ? ""
+            : PlayerPreferences.base(rawPref)
+        if !prefBase.isEmpty && prefBase != "en" {
+            var matchedKey: String?
+            outer: for item in items {
+                for lang in item.quality.languages {
+                    if PlayerPreferences.base(lang) == prefBase {
+                        matchedKey = lang
+                        break outer
+                    }
+                }
+            }
+            if let langKey = matchedKey {
+                let matched = items.filter { item in
+                    let langs = languagesOf(item.quality)
+                    return langs.contains(langKey) || (langKey != "multi" && langs.contains("multi"))
+                }
+                if !matched.isEmpty {
+                    state.language = langKey
+                    remaining = matched
+                }
+            }
+        }
 
         var keptTags: Set<String> = []
         for rawTag in settings.sourceAutoTags {
             let tag = rawTag.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             guard !tag.isEmpty else { continue }
-            let candidate = keptTags.union([tag])
-            if items.contains(where: { candidate.isSubset(of: Set(tagsOf($0.quality))) }) {
-                keptTags = candidate
+            let next = remaining.filter { Set(tagsOf($0.quality)).contains(tag) }
+            if !next.isEmpty {
+                keptTags.insert(tag)
+                remaining = next
             }
         }
         state.tags = keptTags
@@ -186,7 +256,10 @@ public struct SourceFilterState: Sendable, Equatable {
         }
     }
 
-    // MARK: Tags
+    // MARK: Tags & Badges
+
+    private static let channels71Regex = try! NSRegularExpression(pattern: #"(?:^|\b)7\.1(?:\b|$)"#)
+    private static let channels51Regex = try! NSRegularExpression(pattern: #"(?:^|\b)5\.1(?:\b|$)"#)
 
     /// Tag keys in the order the chips show, with their labels (`TAG_LABELS`).
     public static let tagLabels: [(key: String, label: String)] = [
@@ -210,8 +283,8 @@ public struct SourceFilterState: Sendable, Equatable {
             if low.contains("truehd") { out.insert("truehd") }
             if low.contains("atmos") { out.insert("atmos") }
             if low.contains("dts:x") || low.contains("dtsx") { out.insert("dts:x") } else if low.contains("dts-hd") || low.contains("dtshd") { out.insert("dts-hd") }
-            if low.range(of: #"(^|\b)7\.1(\b|$)"#, options: .regularExpression) != nil { out.insert("7.1") }
-            if low.range(of: #"(^|\b)5\.1(\b|$)"#, options: .regularExpression) != nil { out.insert("5.1") }
+            if low.contains("7.1"), matchesPrecompiled(channels71Regex, in: low) { out.insert("7.1") }
+            if low.contains("5.1"), matchesPrecompiled(channels51Regex, in: low) { out.insert("5.1") }
             if low.contains("hevc") || low == "x265" || low == "h.265" || low == "h265" { out.insert("hevc") }
             if low == "av1" { out.insert("av1") }
             if low == "av2" { out.insert("av2") }
@@ -226,10 +299,84 @@ public struct SourceFilterState: Sendable, Equatable {
         return Array(out)
     }
 
-    /// A language code as its name ("Multi-audio" for "multi").
+    private static func matchesPrecompiled(_ regex: NSRegularExpression, in text: String) -> Bool {
+        let range = NSRange(location: 0, length: (text as NSString).length)
+        return regex.firstMatch(in: text, range: range) != nil
+    }
+
+    /// Ordered feature badges for a source row (`src/lib/playback/sources.ts::sourceBadges`),
+    /// emitting both `Atmos` and `TrueHD` on TrueHD Atmos remuxes and including `AV2`, `10-bit`, and `3D`.
+    public static func badges(
+        for quality: SourceQualityInfo,
+        isSaved: Bool = false,
+        maxCount: Int = 5
+    ) -> [SourceBadge] {
+        let has = Set(tagsOf(quality))
+        var out: [SourceBadge] = []
+
+        if has.contains("dv") { out.append(SourceBadge(key: "dv", label: "DV", kind: .range)) }
+        if has.contains("hdr10+") {
+            out.append(SourceBadge(key: "hdr10+", label: "HDR10+", kind: .range))
+        } else if !has.contains("dv") && has.contains("hdr") {
+            out.append(SourceBadge(key: "hdr", label: "HDR", kind: .range))
+        }
+
+        if has.contains("atmos") { out.append(SourceBadge(key: "atmos", label: "Atmos", kind: .audio)) }
+        if has.contains("truehd") { out.append(SourceBadge(key: "truehd", label: "TrueHD", kind: .audio)) }
+        if has.contains("dts:x") {
+            out.append(SourceBadge(key: "dts:x", label: "DTS:X", kind: .audio))
+        } else if has.contains("dts-hd") {
+            out.append(SourceBadge(key: "dts-hd", label: "DTS-HD", kind: .audio))
+        }
+        if has.contains("7.1") {
+            out.append(SourceBadge(key: "7.1", label: "7.1", kind: .audio))
+        } else if has.contains("5.1") {
+            out.append(SourceBadge(key: "5.1", label: "5.1", kind: .audio))
+        }
+
+        if has.contains("av2") {
+            out.append(SourceBadge(key: "av2", label: "AV2", kind: .codec))
+        } else if has.contains("av1") {
+            out.append(SourceBadge(key: "av1", label: "AV1", kind: .codec))
+        } else if has.contains("hevc") {
+            out.append(SourceBadge(key: "hevc", label: "HEVC", kind: .codec))
+        }
+
+        if has.contains("remux") { out.append(SourceBadge(key: "remux", label: "Remux", kind: .edition)) }
+        if has.contains("imax") { out.append(SourceBadge(key: "imax", label: "IMAX", kind: .edition)) }
+        if has.contains("10-bit") { out.append(SourceBadge(key: "10-bit", label: "10-bit", kind: .edition)) }
+        if has.contains("3d") { out.append(SourceBadge(key: "3d", label: "3D", kind: .edition)) }
+        if quality.lowQualitySource { out.append(SourceBadge(key: "cam", label: "CAM", kind: .warning)) }
+
+        let limit = max(0, isSaved ? maxCount - 1 : maxCount)
+        var capped = Array(out.prefix(limit))
+        if isSaved {
+            capped.append(
+                SourceBadge(
+                    key: "saved",
+                    label: PolarL10n.string("apple_detail.sourceLastPlayed", defaultValue: "Last Played"),
+                    kind: .saved
+                )
+            )
+        }
+        return capped
+    }
+
+    /// A language code as its name ("Multi-audio" for "multi"), localized to the active display language.
     public static func languageLabel(_ code: String) -> String {
-        if code == "multi" { return "Multi-audio" }
-        return Locale.current.localizedString(forLanguageCode: code) ?? code.uppercased()
+        if code == "multi" {
+            return PolarL10n.string("apple_detail.sourceMultiAudio", defaultValue: "Multi-audio")
+        }
+        let activeLocale: Locale = Thread.isMainThread
+            ? MainActor.assumeIsolated { PolarL10n.shared.locale }
+            : .current
+        if let localized = activeLocale.localizedString(forLanguageCode: code), !localized.isEmpty {
+            return localized
+        }
+        if let localized = activeLocale.localizedString(forIdentifier: code), !localized.isEmpty {
+            return localized
+        }
+        return code.uppercased()
     }
 }
 
@@ -269,7 +416,7 @@ public struct SourceFacets: Sendable {
         let addonCounts = count(.addon) { [$0.source.addon] }
         addons = addonOrder.map { Option(key: $0, label: $0, count: addonCounts[$0] ?? 0) }
 
-        let allLangs = Set(items.flatMap { SourceFilterState.languagesOf($0.quality) }).subtracting(["multi"])
+        let allLangs = Set(items.flatMap { SourceFilterState.languagesOf($0.quality) })
         var langCounts: [String: Int] = [:]
         for item in items where filter.matches(item, except: .language) {
             let langs = SourceFilterState.languagesOf(item.quality)
@@ -302,5 +449,135 @@ public struct SourceFacets: Sendable {
 
         let maxBytes = items.compactMap(\.quality.sizeBytes).max() ?? 0
         maxGB = maxBytes > 0 ? ceil(Double(maxBytes) / 1e9) : 0
+    }
+}
+
+/// A compact feature badge displayed on a source row (`src/lib/playback/sources.ts::sourceBadges`).
+public struct SourceBadge: Sendable, Equatable, Hashable, Identifiable {
+    public enum Kind: String, Sendable, Equatable, Hashable {
+        case range
+        case audio
+        case codec
+        case edition
+        case warning
+        case saved
+    }
+
+    public let key: String
+    public let label: String
+    public let kind: Kind
+    public var id: String { key }
+    public var isHighlighted: Bool { kind == .range || kind == .saved }
+    public var isWarning: Bool { kind == .warning }
+
+    public init(key: String, label: String, kind: Kind) {
+        self.key = key
+        self.label = label
+        self.kind = kind
+    }
+}
+
+/// Redacts stream URLs, tokens, query values, home paths, and private/LAN/ULA/link-local/CGNAT hosts
+/// before showing or copying source details (AGENTS.md Rule 7 & `src/lib/playback/sourceInfo.ts`).
+public enum SourceRedactor {
+    public static let mask = "•••"
+
+    private static let secretWords: Set<String> = [
+        "apikey", "api-key", "api_key", "key", "token", "access-token", "access_token",
+        "auth", "authorization", "secret", "password", "passwd", "pass", "pwd",
+        "session", "sid", "sig", "signature", "credential", "credentials", "bearer", "cookie",
+    ]
+
+    private static let uuidRegex = try! NSRegularExpression(
+        pattern: #"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b"#
+    )
+    private static let hex16Regex = try! NSRegularExpression(pattern: #"^[0-9a-fA-F]{16,}$"#)
+    private static let digitRegex = try! NSRegularExpression(pattern: #"\d"#)
+    private static let letterRegex = try! NSRegularExpression(pattern: #"[A-Za-z]"#)
+    private static let urlRegex = try! NSRegularExpression(pattern: #"\b[a-zA-Z][a-zA-Z0-9+.-]*://[^\s"'<>()]+"#)
+    private static let homePathRegex = try! NSRegularExpression(pattern: #"(?:/home/|/Users/|[A-Za-z]:\\Users\\)[^\s/\\"']+"#)
+
+    private static func matches(_ regex: NSRegularExpression, in text: String) -> Bool {
+        let range = NSRange(location: 0, length: (text as NSString).length)
+        return regex.firstMatch(in: text, range: range) != nil
+    }
+
+    public static func looksSecret(_ segment: String) -> Bool {
+        let decoded = segment.removingPercentEncoding ?? segment
+        if decoded.contains("{") || decoded.contains("}") { return true }
+        if matches(uuidRegex, in: decoded) { return true }
+        if decoded.count >= 24 && !decoded.contains(".") && !decoded.contains(" ") { return true }
+        if matches(hex16Regex, in: decoded) { return true }
+        if decoded.count >= 16
+            && matches(digitRegex, in: decoded)
+            && matches(letterRegex, in: decoded)
+            && !decoded.contains(" ")
+            && !decoded.contains(".") {
+            return true
+        }
+        return false
+    }
+
+    public static func hostLabel(_ url: URL) -> String {
+        guard let rawHost = url.host?.trimmingCharacters(in: .whitespacesAndNewlines), !rawHost.isEmpty else {
+            return mask
+        }
+        var host = rawHost.lowercased()
+        if host.hasPrefix("[") && host.hasSuffix("]") && host.count >= 2 {
+            host = String(host.dropFirst().dropLast())
+        }
+        if host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "0:0:0:0:0:0:0:1" {
+            return "this-computer"
+        }
+        if CoreDiagnostics.isNonPublicHost(rawHost) {
+            return "a-device-on-your-network"
+        }
+        if let port = url.port {
+            return host.contains(":") ? "[\(host)]:\(port)" : "\(host):\(port)"
+        }
+        return host
+    }
+
+    public static func maskURL(_ raw: String) -> String {
+        guard let url = URL(string: raw), let scheme = url.scheme else { return mask }
+        if scheme == "file" { return "file://~/" + mask }
+        guard url.host != nil else { return "\(scheme):\(mask)" }
+
+        let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        let rawSegments = url.path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        var maskedSegments: [String] = []
+        for (i, seg) in rawSegments.enumerated() {
+            let prevSecret = i > 0 && secretWords.contains(rawSegments[i - 1].lowercased())
+            if !seg.isEmpty && (looksSecret(seg) || prevSecret) {
+                maskedSegments.append(mask)
+            } else {
+                maskedSegments.append(seg.removingPercentEncoding ?? seg)
+            }
+        }
+        let path = maskedSegments.joined(separator: "/")
+        let query: String = {
+            guard let items = comps?.queryItems, !items.isEmpty else { return "" }
+            let keys = Array(Set(items.map { looksSecret($0.name) ? mask : $0.name })).sorted()
+            return "?" + keys.map { "\($0)=\(mask)" }.joined(separator: "&")
+        }()
+        let creds = (url.user != nil || url.password != nil) ? "\(mask)@" : ""
+        let frag = url.fragment != nil ? "#\(mask)" : ""
+        return "\(scheme)://\(creds)\(hostLabel(url))\(path)\(query)\(frag)"
+    }
+
+    public static func maskText(_ text: String) -> String {
+        var out = text
+        let urlMatches = urlRegex.matches(in: out, range: NSRange(out.startIndex..., in: out)).reversed()
+        for m in urlMatches {
+            if let r = Range(m.range, in: out) {
+                out.replaceSubrange(r, with: maskURL(String(out[r])))
+            }
+        }
+        out = homePathRegex.stringByReplacingMatches(
+            in: out,
+            range: NSRange(out.startIndex..., in: out),
+            withTemplate: "~"
+        )
+        return out
     }
 }

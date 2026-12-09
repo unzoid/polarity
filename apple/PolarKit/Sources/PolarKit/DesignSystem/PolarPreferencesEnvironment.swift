@@ -137,20 +137,43 @@ public struct PolarPreferencesModifier: ViewModifier {
     }
 
     public func body(content: Content) -> some View {
-        let _ = PolarFont.applyFontPreference(settings.uiFont)
         let reduced = settings.motionReduced(system: systemReduceMotion)
-        let accentHex = PolarColors.isValidHex(settings.accentColor)
-            ? settings.accentColor.uppercased()
-            : PolarColors.defaultAccentHex
+        let accentHex = PolarColors.resolveAccent(theme: settings.theme, accentColor: settings.accentColor)
+        let accentColor = Color(polarHex: accentHex)
         let fontFamily: PolarFontFamily = settings.uiFont.lowercased() == "system" ? .system : .polarity
+        let l10n = PolarL10n.shared
+        let resolvedCode = l10n.settingCode == settings.displayLanguage
+            ? l10n.activeCode
+            : PolarL10n.resolveCode(for: settings.displayLanguage)
+        let effectiveLocale = Locale(identifier: resolvedCode)
+        let effectiveDirection: LayoutDirection = PolarInterfaceLanguage.rtlCodes.contains(resolvedCode)
+            ? .rightToLeft
+            : .leftToRight
         content
-            .font(.polar(.body))
+            .font(.polar(.body, family: fontFamily))
             .environment(\.polarCardStyle, settings.cardStyle)
             .environment(\.polarSpoilers, settings.spoilerStyle)
             .environment(\.motionReduced, reduced)
-            .environment(\.polarAccent, settings.resolvedAccentColor)
+            .environment(\.polarAccent, accentColor)
             .environment(\.polarAccentHex, accentHex)
             .environment(\.polarFontFamily, fontFamily)
+            .environment(\.locale, effectiveLocale)
+            .environment(\.layoutDirection, effectiveDirection)
+            .environment(\.polarL10n, l10n)
+            .onAppear {
+                PolarColors.applyAccent(accentHex)
+                PolarFont.applyFontPreference(settings.uiFont)
+                PolarL10n.shared.apply(settingCode: settings.displayLanguage)
+            }
+            .onChange(of: accentHex) { _, next in
+                PolarColors.applyAccent(next)
+            }
+            .onChange(of: settings.uiFont) { _, next in
+                PolarFont.applyFontPreference(next)
+            }
+            .onChange(of: settings.displayLanguage) { _, next in
+                PolarL10n.shared.apply(settingCode: next)
+            }
             .transaction { if reduced && settings.reduceMotion == "on" { $0.animation = nil } }
     }
 }

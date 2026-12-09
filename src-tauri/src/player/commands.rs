@@ -146,12 +146,48 @@ async fn maybe_schedule_idle_on_abort(app: &AppHandle, mpv: &Mpv) {
     maybe_schedule_idle_locked(app, mpv);
 }
 
+/// If an earlier source is still loaded in mpv when a new `mpv_load` begins, stop it immediately
+/// (concurrently with `streamcheck::prepare`) so old audio never plays while the replacement
+/// stream is probing or resolving.
+async fn stop_previous_if_loaded(mpv: &Mpv, owner: Option<u64>, turn: Option<u64>) {
+    if !mpv.turns.has_loaded() {
+        return;
+    }
+    let _life = mpv.lifecycle_lock.lock().await;
+    if !mpv.turns.wanted_turn(owner, turn) || !mpv.turns.has_loaded() {
+        return;
+    }
+    mpv.turns.clear_loaded();
+    mpv.active_owner.store(0, Ordering::Release);
+    mpv.awaiting_start_load.store(0, Ordering::Release);
+    mpv.buffering.store(false, Ordering::Release);
+    crate::keep_awake::set_native_mpv(false);
+    mpv.thumbs.stop();
+    super::preroll::stop_ahead(mpv);
+    *mpv.source.locked() = None;
+    *mpv.ahead.locked() = None;
+    *mpv.opening.locked() = None;
+    mpv.held.store(false, Ordering::SeqCst);
+    mpv.playhead.store(f64::NAN.to_bits(), Ordering::SeqCst);
+    mpv.ahead_notify.notify_one();
+    if !mpv.is_connected() {
+        mpv.teardown_disconnected().await;
+        return;
+    }
+    mpv.set_visible(false).await;
+    if let Err(err) = mpv.request(json!(["stop"])).await {
+        tracing::warn!("mpv_load: pre-probe stop failed ({err}); tearing down mpv instance");
+        mpv.force_teardown().await;
+    }
+}
+
 /// Load `url` (optionally starting at `start` seconds) and play. With `probe_id`,
 /// the link check reports its steps as `player://probe` events. `headers` are
 /// the stream's `behaviorHints.proxyHeaders.request`; only those
 /// `polar_player::headers` passes reach the link check and mpv. `link`: a link the user chose
 /// (Watch a Link), checked without the placeholder rule for add-on streams (#474).
 /// `owner`: the page's player that asks, so a load it no longer wants is dropped (`polar_player::turns`).
+/// `turn`: optional monotonic per-owner sequence number so same-owner stops never race past reloads.
 /// `user_config`: mpv reads the user's own mpv folder (desktop; restarted with or without it when that changes).
 /// `initial_props`: optional allow-listed mpv properties pipelined into the `loadfile` IPC batch.
 /// `start_paused`: optional flag to start paused without an unpause-then-repause flash.
@@ -168,12 +204,13 @@ pub async fn mpv_load(
     headers: Option<HashMap<String, String>>,
     link: Option<bool>,
     owner: Option<u64>,
+    turn: Option<u64>,
     user_config: Option<bool>,
     initial_props: Option<HashMap<String, Value>>,
     start_paused: Option<bool>,
 ) -> Result<(), CmdError> {
     const ONLY_ALLOWED: &str = "only http(s) streams, downloads and files you opened can be played";
-    state.mpv.turns.ask(owner);
+    state.mpv.turns.ask_turn(owner, turn);
     // Validate any pipelined initial properties against the allowlist up front.
     let mut validated_props = Vec::new();
     let mut initial_pause_prop = None;
@@ -205,15 +242,20 @@ pub async fn mpv_load(
         if local { Vec::new() } else { polar_player::headers::playback_headers(&headers.unwrap_or_default()) };
     state.mpv.touch();
     let user_config = user_config.unwrap_or(false);
-    // Run the link check and mpv cold-start concurrently OUTSIDE `lifecycle_lock` so process/libmpv
-    // init hides behind the first RTT and never blocks a concurrent `mpv_stop`.
+    // Run the link check concurrently with stopping any earlier stream and ensuring mpv is ready
+    // OUTSIDE `lifecycle_lock` so process/libmpv init hides behind the first RTT and old audio
+    // stops immediately instead of playing through slow probes.
     let url = if local {
+        stop_previous_if_loaded(&state.mpv, owner, turn).await;
         state.mpv.ensure(&app, &window, user_config).await.map_err(CmdError::Player)?;
         url
     } else {
         let (prepared, ensured) = tokio::join!(
             crate::streamcheck::prepare(&app, &url, headers.clone(), probe_id, link.unwrap_or(false)),
-            state.mpv.ensure(&app, &window, user_config),
+            async {
+                stop_previous_if_loaded(&state.mpv, owner, turn).await;
+                state.mpv.ensure(&app, &window, user_config).await
+            },
         );
         let url = match prepared {
             Ok(url) => url,
@@ -234,7 +276,7 @@ pub async fn mpv_load(
         return Err(CmdError::Unsupported(ONLY_ALLOWED.into()));
     }
     // The link check and starting mpv took a while: a player picked since then is the one to load.
-    if !state.mpv.turns.wanted(owner) {
+    if !state.mpv.turns.wanted_turn(owner, turn) {
         maybe_schedule_idle_on_abort(&app, &state.mpv).await;
         return Ok(());
     }
@@ -252,7 +294,7 @@ pub async fn mpv_load(
     // Phase 1 commit (serialized with `mpv_stop` via `lifecycle_lock`, CRITICAL-1).
     let (load, probe) = {
         let _life = state.mpv.lifecycle_lock.lock().await;
-        if !state.mpv.turns.wanted(owner) {
+        if !state.mpv.turns.wanted_turn(owner, turn) {
             maybe_schedule_idle_locked(&app, &state.mpv);
             return Ok(());
         }
@@ -263,7 +305,7 @@ pub async fn mpv_load(
         if let Some(desired) = desired {
             let _ = apply_tune(&app, &state.mpv, desired).await;
         }
-        if !state.mpv.turns.wanted(owner) {
+        if !state.mpv.turns.wanted_turn(owner, turn) {
             maybe_schedule_idle_locked(&app, &state.mpv);
             return Ok(());
         }
@@ -291,8 +333,10 @@ pub async fn mpv_load(
             tauri::async_runtime::spawn(opening(url.clone(), fields.clone(), start.unwrap_or(0.0)))
         });
 
-        state.mpv.turns.opened(owner);
+        state.mpv.turns.opened_turn(owner, turn);
         state.mpv.set_active_owner(owner);
+        // Gate stale pre-`start-file` events from any prior stream until mpv starts `load`.
+        state.mpv.awaiting_start_load.store(load, Ordering::Release);
         // Cancel any idle shutdown timer AFTER setting `active_owner` (and after `apply_tune().await`).
         state.mpv.touch();
         let loaded = load_paused(
@@ -311,7 +355,7 @@ pub async fn mpv_load(
             if !local {
                 invalidate_probe(&orig_url, Some(&url), &headers);
             }
-            cleanup_failed_load_owner(&state.mpv, owner, load);
+            cleanup_failed_load_owner(&state.mpv, owner, turn, load);
             maybe_schedule_idle_locked(&app, &state.mpv);
             return Err(err);
         }
@@ -333,19 +377,22 @@ pub async fn mpv_load(
 
     // Phase 2 commit (re-acquire `lifecycle_lock` and re-check ownership).
     let _life = state.mpv.lifecycle_lock.lock().await;
-    if !state.mpv.turns.wanted(owner) {
+    if !state.mpv.turns.wanted_turn(owner, turn) {
         {
             let mut slot = state.mpv.opening.locked();
             if matches!(*slot, Some(Opening::Probing(l)) if l == load) {
                 *slot = None;
             }
         }
-        if state.mpv.turns.may_stop(owner) {
-            state.mpv.turns.stopped_by(owner);
+        if state.mpv.turns.may_stop_turn(owner, turn) {
+            state.mpv.turns.stopped_by_turn(owner, turn);
             state.mpv.clear_active_owner(owner);
+            let _ = state.mpv.awaiting_start_load.compare_exchange(load, 0, Ordering::AcqRel, Ordering::Relaxed);
             state.mpv.schedule_idle_shutdown(&app);
             state.mpv.set_visible(false).await;
-            let _ = state.mpv.request(json!(["stop"])).await;
+            if state.mpv.request(json!(["stop"])).await.is_err() {
+                state.mpv.force_teardown().await;
+            }
         }
         return Ok(());
     }
@@ -394,7 +441,7 @@ pub async fn mpv_load(
         if !local {
             invalidate_probe(&orig_url, Some(&url), &headers);
         }
-        cleanup_failed_load_owner(&state.mpv, owner, load);
+        cleanup_failed_load_owner(&state.mpv, owner, turn, load);
         maybe_schedule_idle_locked(&app, &state.mpv);
         return Err(err);
     }
@@ -402,17 +449,19 @@ pub async fn mpv_load(
     Ok(())
 }
 
-/// Clears `opening`, `turns`, and `active_owner` when either Phase 1 or Phase 2 of `mpv_load`
-/// fails after `opened(owner)` / `set_active_owner(owner)` ran, so idle shutdown is never blocked.
-fn cleanup_failed_load_owner(mpv: &Mpv, owner: Option<u64>, load: u64) {
+/// Clears `opening`, `turns`, `awaiting_start_load`, and `active_owner` when either Phase 1 or
+/// Phase 2 of `mpv_load` fails after `opened(owner)` / `set_active_owner(owner)` ran, so idle
+/// shutdown is never blocked.
+fn cleanup_failed_load_owner(mpv: &Mpv, owner: Option<u64>, turn: Option<u64>, load: u64) {
+    let _ = mpv.awaiting_start_load.compare_exchange(load, 0, Ordering::AcqRel, Ordering::Relaxed);
     {
         let mut slot = mpv.opening.locked();
         if matches!(*slot, Some(Opening::Probing(l) | Opening::Ready { load: l, .. }) if l == load) {
             *slot = None;
         }
     }
-    if mpv.turns.may_stop(owner) {
-        mpv.turns.stopped_by(owner);
+    if mpv.turns.may_stop_turn(owner, turn) {
+        mpv.turns.stopped_by_turn(owner, turn);
         mpv.clear_active_owner(owner);
     }
 }
@@ -783,14 +832,20 @@ fn clear_cadence_in_tuned(tuned: &mut Tune) -> bool {
 
 /// Stop playback but keep mpv alive (idle) for the next title.
 #[tauri::command]
-pub async fn mpv_stop(app: AppHandle, state: State<'_, AppState>, owner: Option<u64>) -> Result<(), String> {
+pub async fn mpv_stop(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    owner: Option<u64>,
+    turn: Option<u64>,
+) -> Result<(), String> {
     let _life = state.mpv.lifecycle_lock.lock().await;
     // A player that was left: mpv has its successor's file by now, which isn't its to stop.
-    if !state.mpv.turns.may_stop(owner) {
+    if !state.mpv.turns.may_stop_turn(owner, turn) {
         return Ok(());
     }
-    state.mpv.turns.stopped_by(owner);
+    state.mpv.turns.stopped_by_turn(owner, turn);
     state.mpv.clear_active_owner(owner);
+    state.mpv.awaiting_start_load.store(0, Ordering::Release);
     state.mpv.buffering.store(false, Ordering::Release);
     crate::keep_awake::set_native_mpv(false);
     state.mpv.thumbs.stop();
@@ -802,6 +857,7 @@ pub async fn mpv_stop(app: AppHandle, state: State<'_, AppState>, owner: Option<
     state.mpv.playhead.store(f64::NAN.to_bits(), Ordering::SeqCst);
     state.mpv.ahead_notify.notify_one();
     if !state.mpv.is_connected() {
+        state.mpv.teardown_disconnected().await;
         return Ok(());
     }
     #[cfg(target_os = "android")]
@@ -810,19 +866,25 @@ pub async fn mpv_stop(app: AppHandle, state: State<'_, AppState>, owner: Option<
     state.mpv.set_visible(false).await;
     let _tune_guard = state.mpv.tune_lock.lock().await;
     let reset_cadence = clear_cadence_in_tuned(&mut state.mpv.tuned.locked());
-    if reset_cadence {
-        let results = state
+    let stop_res = if reset_cadence {
+        state
             .mpv
             .request_batch(&[
                 json!(["set_property", "video-sync", "audio"]),
                 json!(["set_property", "interpolation", "no"]),
                 json!(["stop"]),
             ])
-            .await?;
-        results.into_iter().last().unwrap_or(Ok(Value::Null)).map(|_| ())
+            .await
+            .and_then(|results| results.into_iter().last().unwrap_or(Ok(Value::Null)).map(|_| ()))
     } else {
         state.mpv.request(json!(["stop"])).await.map(|_| ())
+    };
+    if let Err(err) = stop_res {
+        tracing::warn!("mpv_stop: stop command failed ({err}); tearing down mpv instance so audio cannot leak");
+        state.mpv.force_teardown().await;
+        return Err(err);
     }
+    Ok(())
 }
 
 /// Save the picture on screen (with its subtitles) as a JPEG in Pictures/Polarity, named after `title` and
@@ -1108,7 +1170,7 @@ mod tests {
         mpv.set_active_owner(Some(7));
         *mpv.opening.locked() = Some(Opening::Ready { load: 3, full: (1920, 1080), bars: (0, 140) });
 
-        cleanup_failed_load_owner(&mpv, Some(7), 3);
+        cleanup_failed_load_owner(&mpv, Some(7), None, 3);
 
         assert_eq!(mpv.active_owner.load(Ordering::Acquire), 0);
         assert!(!mpv.turns.wanted(Some(7)));
@@ -1121,8 +1183,82 @@ mod tests {
         mpv.turns.opened(Some(8));
         mpv.set_active_owner(Some(8));
         *mpv.opening.locked() = Some(Opening::Probing(4));
-        cleanup_failed_load_owner(&mpv, Some(7), 3);
+        cleanup_failed_load_owner(&mpv, Some(7), None, 3);
         assert_eq!(mpv.active_owner.load(Ordering::Acquire), 8);
         assert_eq!(*mpv.opening.locked(), Some(Opening::Probing(4)));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stop_previous_if_loaded_stops_prior_source_and_tears_down_broken_conn() {
+        use tokio::io::AsyncBufReadExt;
+
+        let mpv = Mpv::default();
+
+        // 1. Superseded load must NOT stop the active source.
+        mpv.turns.ask_turn(Some(1), Some(1));
+        mpv.turns.opened_turn(Some(1), Some(1));
+        mpv.set_active_owner(Some(1));
+        mpv.turns.ask_turn(Some(2), Some(1));
+        stop_previous_if_loaded(&mpv, Some(1), Some(1)).await;
+        assert!(mpv.turns.has_loaded());
+        assert_eq!(mpv.active_owner.load(Ordering::Acquire), 1);
+
+        // 2. Wanted replacement load immediately sends ["stop"] over IPC, clears prior state, and keeps healthy Conn.
+        {
+            let (conn, peer, pending) = super::super::make_test_conn(false);
+            *mpv.conn.lock().await = Some(conn);
+            mpv.conn_gen.store(1, Ordering::Release);
+            mpv.awaiting_start_load.store(1, Ordering::Release);
+            mpv.buffering.store(true, Ordering::Release);
+            *mpv.source.locked() = Some(SourceInfo {
+                load: 1,
+                url: "https://media.example.invalid/old.mkv".into(),
+                fields: vec![],
+                probe_url: None,
+                probe_headers: vec![],
+                torrent: false,
+            });
+
+            let responder = tokio::spawn(async move {
+                let mut reader = tokio::io::BufReader::new(peer);
+                let mut line = String::new();
+                reader.read_line(&mut line).await.unwrap();
+                let msg: Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(msg["command"], json!(["stop"]));
+                let id = msg["request_id"].as_u64().unwrap();
+                if let Some(tx) = pending.locked().remove(&id) {
+                    let _ = tx.send(Ok(Value::Null));
+                }
+            });
+
+            stop_previous_if_loaded(&mpv, Some(2), Some(1)).await;
+            responder.await.unwrap();
+
+            assert!(!mpv.turns.has_loaded());
+            assert_eq!(mpv.active_owner.load(Ordering::Acquire), 0);
+            assert_eq!(mpv.awaiting_start_load.load(Ordering::Acquire), 0);
+            assert!(!mpv.buffering.load(Ordering::Acquire));
+            assert!(mpv.source.locked().is_none());
+            assert!(mpv.is_connected(), "healthy Conn stays connected for the replacement load");
+            mpv.kill();
+        }
+
+        // 3. When IPC stop fails (broken/closed Conn), stop_previous_if_loaded tears down the Conn so old audio cannot leak.
+        {
+            let (conn, _peer, _) = super::super::make_test_conn(true);
+            *mpv.conn.lock().await = Some(conn);
+            mpv.conn_gen.store(2, Ordering::Release);
+            mpv.turns.ask_turn(Some(3), Some(1));
+            mpv.turns.opened_turn(Some(3), Some(1));
+            mpv.set_active_owner(Some(3));
+            mpv.turns.ask_turn(Some(4), Some(1));
+
+            stop_previous_if_loaded(&mpv, Some(4), Some(1)).await;
+
+            assert!(!mpv.turns.has_loaded());
+            assert!(!mpv.is_connected());
+            assert!(mpv.conn.lock().await.is_none(), "broken Conn must be torn down when stop fails");
+        }
     }
 }

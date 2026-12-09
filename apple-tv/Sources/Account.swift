@@ -192,7 +192,7 @@ final class Account: ObservableObject {
         if profile.hasPin {
             guard let pin, await client.accountVerifyProfilePinAsync(profileId: profile.id, pin: pin) else {
                 guard isCurrent(generation) else { return }
-                notice = "Incorrect PIN. Try again."
+                notice = PolarL10n.string("apple_player.tvIncorrectPinTryAgain", defaultValue: "Incorrect PIN. Try again.")
                 return
             }
             guard isCurrent(generation) else { return }
@@ -210,7 +210,9 @@ final class Account: ObservableObject {
     /// Unlocks a passphrase-sealed profile directly on Apple TV, then reloads Home.
     func unlockPassphrase(_ passphrase: String) async throws {
         guard let client else {
-            throw CoreError.Unsupported(message: "Core is unavailable.")
+            throw CoreError.Unsupported(
+                message: PolarL10n.string("apple_player.coreUnavailable", defaultValue: "Core is unavailable.")
+            )
         }
         guard !busy, !syncing else { return }
         let generation = operationGeneration
@@ -276,7 +278,9 @@ final class Account: ObservableObject {
             guard isCurrent(generation) else { return }
             // A little after the expiry: the server's clock decides, and it says "expired" itself.
             if Date() > expires.addingTimeInterval(6) {
-                state = .signedOut(problem: "The code expired. Get a new one to try again.")
+                state = .signedOut(
+                    problem: PolarL10n.string("apple_player.tvCodeExpired", defaultValue: "The code expired. Get a new one to try again.")
+                )
                 return
             }
             let claim: TvClaimStatus
@@ -308,10 +312,14 @@ final class Account: ObservableObject {
                 await loadProfiles(pickSaved: false, generation: generation)
                 return
             case .denied:
-                state = .signedOut(problem: "The sign-in was declined on the other device.")
+                state = .signedOut(
+                    problem: PolarL10n.string("apple_player.tvSignInDeclined", defaultValue: "The sign-in was declined on the other device.")
+                )
                 return
             case .expired:
-                state = .signedOut(problem: "The code expired. Get a new one to try again.")
+                state = .signedOut(
+                    problem: PolarL10n.string("apple_player.tvCodeExpired", defaultValue: "The code expired. Get a new one to try again.")
+                )
                 return
             }
         }
@@ -337,14 +345,20 @@ final class Account: ObservableObject {
             if !status.signedIn {
                 secretsLocked = false
                 setPreviousProfile(nil)
-                state = .signedOut(problem: "Your sign-in on this Apple TV has ended. Sign in again.")
+                state = .signedOut(
+                    problem: PolarL10n.string("apple_player.tvSessionEnded", defaultValue: "Your sign-in on this Apple TV has ended. Sign in again.")
+                )
             } else {
                 // Offline at launch or switch: Home works with cached data, synced again next time.
                 refreshSecretsLocked(from: status)
                 let cached = previousProfile ?? status.activeProfileId.flatMap { id in status.profiles.first { $0.id == id } }
                 setPreviousProfile(nil)
                 state = .watching(cached)
-                notice = "Your account couldn't be reached right now. \(Account.describe(error))"
+                notice = PolarL10n.format(
+                    "apple_player.tvAccountUnreachable",
+                    defaultValue: "Your account couldn't be reached right now. %1$@",
+                    Account.describe(error)
+                )
                 await library.reloadHome()
             }
             return
@@ -360,7 +374,10 @@ final class Account: ObservableObject {
             secretsLocked = false
             setPreviousProfile(nil)
             state = .watching(nil)
-            notice = "This account has no profiles yet. Make one on another device, then pick it here from Account."
+            notice = PolarL10n.string(
+                "apple_player.tvNoProfilesNotice",
+                defaultValue: "This account has no profiles yet. Make one on another device, then pick it here from Account."
+            )
         } else {
             secretsLocked = false
             notice = nil
@@ -375,7 +392,11 @@ final class Account: ObservableObject {
             selectedStatus = try await client.accountSelectProfile(profileId: profile.id, importLocal: false)
         } catch {
             guard isCurrent(generation) else { return }
-            notice = "This profile couldn't be selected right now. \(Account.describe(error))"
+            notice = PolarL10n.format(
+                "apple_player.tvProfileSelectFailed",
+                defaultValue: "This profile couldn't be selected right now. %1$@",
+                Account.describe(error)
+            )
             let status = client.accountStatus()
             refreshSecretsLocked(from: status)
             if case .choosing = state {
@@ -384,7 +405,9 @@ final class Account: ObservableObject {
             if !status.signedIn {
                 secretsLocked = false
                 setPreviousProfile(nil)
-                state = .signedOut(problem: "Your sign-in on this Apple TV has ended. Sign in again.")
+                state = .signedOut(
+                    problem: PolarL10n.string("apple_player.tvSessionEnded", defaultValue: "Your sign-in on this Apple TV has ended. Sign in again.")
+                )
             } else if let activeId = status.activeProfileId,
                       let actual = status.profiles.first(where: { $0.id == activeId }) {
                 setPreviousProfile(nil)
@@ -404,6 +427,7 @@ final class Account: ObservableObject {
         setPreviousProfile(nil)
         notice = nil
         state = .watching(profile)
+        library.refreshSettings()
         await syncAndApply(generation: generation)
     }
 
@@ -418,7 +442,11 @@ final class Account: ObservableObject {
         } catch {
             guard isCurrent(generation) else { return }
             refreshSecretsLocked(from: client.accountStatus())
-            notice = "This profile's settings couldn't be synced right now. \(Account.describe(error))"
+            notice = PolarL10n.format(
+                "apple_player.tvSyncFailed",
+                defaultValue: "This profile's settings couldn't be synced right now. %1$@",
+                Account.describe(error)
+            )
         }
         guard isCurrent(generation) else { return }
         await library.reloadHome()
@@ -428,11 +456,17 @@ final class Account: ObservableObject {
         let locked = status.signedIn && (status.secretsMode == .locked || status.hasUnopenedSecrets)
         secretsLocked = locked
         if locked {
-            notice = "This profile's add-ons and keys are sealed with a passphrase. Unlock it in Account to sync them here."
+            notice = PolarL10n.string(
+                "apple_player.tvSecretsLockedNotice",
+                defaultValue: "This profile's add-ons and keys are sealed with a passphrase. Unlock it in Account to sync them here."
+            )
         } else if let problem = status.settingsProblem, !problem.isEmpty {
             notice = problem
         } else if (client?.addons().isEmpty ?? true) {
-            notice = "This profile has no add-ons, so there are no sources to play. Add-ons are added on another device, in Settings → Add-ons."
+            notice = PolarL10n.string(
+                "apple_player.tvNoAddonsNotice",
+                defaultValue: "This profile has no add-ons, so there are no sources to play. Add-ons are added on another device, in Settings → Add-ons."
+            )
         } else {
             notice = nil
         }
@@ -443,12 +477,15 @@ final class Account: ObservableObject {
     /// What a failed call means for the user.
     static func describe(_ error: Error) -> String {
         if error is URLError {
-            return "Can't reach the server. Check the Apple TV's network connection."
+            return PolarL10n.string(
+                "apple_player.tvServerUnreachable",
+                defaultValue: "Can't reach the server. Check the Apple TV's network connection."
+            )
         }
         let raw = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
         if !raw.isEmpty {
             return raw
         }
-        return "Something went wrong. Try again."
+        return PolarL10n.string("apple_player.tvGenericTryAgain", defaultValue: "Something went wrong. Try again.")
     }
 }

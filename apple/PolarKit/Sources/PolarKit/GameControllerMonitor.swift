@@ -2,6 +2,62 @@ import Foundation
 import GameController
 import Observation
 
+/// Thread-safe teardown holder so `GameControllerMonitor.deinit` removes `NotificationCenter`
+/// observers, cancels key-repeat tasks, and detaches `GCController` handlers cleanly under Swift 6.
+private final class GameControllerCleanupState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var connectObserver: NSObjectProtocol?
+    private var disconnectObserver: NSObjectProtocol?
+    private var repeatTask: Task<Void, Never>?
+    private var hasAttachedHandlers = false
+
+    func setObservers(connect: NSObjectProtocol?, disconnect: NSObjectProtocol?) {
+        lock.lock()
+        connectObserver = connect
+        disconnectObserver = disconnect
+        lock.unlock()
+    }
+
+    func setRepeatTask(_ task: Task<Void, Never>?) {
+        lock.lock()
+        let previous = repeatTask
+        repeatTask = task
+        lock.unlock()
+        previous?.cancel()
+    }
+
+    func setAttachedHandlers(_ attached: Bool) {
+        lock.lock()
+        hasAttachedHandlers = attached
+        lock.unlock()
+    }
+
+    func teardown(clearControllers: @escaping @MainActor @Sendable () -> Void) {
+        lock.lock()
+        let cObs = connectObserver
+        let dObs = disconnectObserver
+        let task = repeatTask
+        let shouldClearControllers = hasAttachedHandlers
+        connectObserver = nil
+        disconnectObserver = nil
+        repeatTask = nil
+        hasAttachedHandlers = false
+        lock.unlock()
+
+        task?.cancel()
+        if let cObs { NotificationCenter.default.removeObserver(cObs) }
+        if let dObs { NotificationCenter.default.removeObserver(dObs) }
+        guard shouldClearControllers else { return }
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { clearControllers() }
+        } else {
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { clearControllers() }
+            }
+        }
+    }
+}
+
 /// Observes connected MFi / DualSense / Xbox / Switch Pro game controllers via Apple's
 /// `GameController.framework` and translates button presses into playback actions.
 @Observable
@@ -21,6 +77,12 @@ public final class GameControllerMonitor {
     public var onAction: ((Action) -> Void)?
     /// Fires with `(controllerName, connected)` on connect/disconnect when `controllerAlertsEnabled` is true.
     public var onConnectionChange: ((String, Bool) -> Void)?
+    /// Fires when X / Square is pressed (skip active intro/recap/credits segment).
+    public var onSkipIntro: (() -> Void)?
+    /// Fires when Y / Triangle is pressed (open audio & subtitle tracks picker).
+    public var onToggleTracks: (() -> Void)?
+    /// Fires when Right Trigger (R2 / RT) is pressed (advance to next episode).
+    public var onNextEpisode: (() -> Void)?
 
     private enum RepeatSource: Equatable {
         case button(Action)
@@ -28,9 +90,12 @@ public final class GameControllerMonitor {
     }
 
     private let defaults: UserDefaults
+    private let cleanup = GameControllerCleanupState()
     private var connectObserver: NSObjectProtocol?
     private var disconnectObserver: NSObjectProtocol?
-    private var repeatTask: Task<Void, Never>?
+    private var repeatTask: Task<Void, Never>? {
+        didSet { cleanup.setRepeatTask(repeatTask) }
+    }
     private var heldRepeatAction: Action?
     private var heldRepeatSource: RepeatSource?
 
@@ -78,6 +143,14 @@ public final class GameControllerMonitor {
         self.defaults = defaults
     }
 
+    deinit {
+        cleanup.teardown {
+            for controller in GCController.controllers() {
+                GameControllerMonitor.clearHandlers(on: controller)
+            }
+        }
+    }
+
     public func refresh() {
         refreshControllers()
     }
@@ -113,6 +186,7 @@ public final class GameControllerMonitor {
                 }
             }
         }
+        cleanup.setObservers(connect: connectObserver, disconnect: disconnectObserver)
     }
 
     public func stop() {
@@ -121,14 +195,17 @@ public final class GameControllerMonitor {
         if let disconnectObserver { NotificationCenter.default.removeObserver(disconnectObserver) }
         connectObserver = nil
         disconnectObserver = nil
+        cleanup.setObservers(connect: nil, disconnect: nil)
+        cleanup.setAttachedHandlers(false)
         for controller in GCController.controllers() {
-            clearHandlers(on: controller)
+            Self.clearHandlers(on: controller)
         }
     }
 
     private func refreshControllers() {
         let all = GCController.controllers()
         connectedNames = all.map { $0.vendorName ?? "Game Controller" }
+        cleanup.setAttachedHandlers(!all.isEmpty)
         for controller in all {
             attachHandlers(to: controller)
         }
@@ -203,6 +280,15 @@ public final class GameControllerMonitor {
                         }
                     }
                 }
+            },
+            onSkipIntro: { [weak self] in
+                Task { @MainActor in self?.onSkipIntro?() }
+            },
+            onToggleTracks: { [weak self] in
+                Task { @MainActor in self?.onToggleTracks?() }
+            },
+            onNextEpisode: { [weak self] in
+                Task { @MainActor in self?.onNextEpisode?() }
             }
         )
     }
@@ -213,7 +299,10 @@ public final class GameControllerMonitor {
         on controller: GCController,
         onDiscrete: @escaping @Sendable (Action) -> Void,
         onHold: @escaping @Sendable (Action, Bool) -> Void,
-        onStick: @escaping @Sendable (Float, Float) -> Void
+        onStick: @escaping @Sendable (Float, Float) -> Void,
+        onSkipIntro: @escaping @Sendable () -> Void,
+        onToggleTracks: @escaping @Sendable () -> Void,
+        onNextEpisode: @escaping @Sendable () -> Void
     ) {
         if let gp = controller.extendedGamepad {
             gp.buttonA.pressedChangedHandler = { _, _, pressed in
@@ -224,6 +313,15 @@ public final class GameControllerMonitor {
             }
             gp.buttonB.pressedChangedHandler = { _, _, pressed in
                 if pressed { onDiscrete(.close) }
+            }
+            gp.buttonX.pressedChangedHandler = { _, _, pressed in
+                if pressed { onSkipIntro() }
+            }
+            gp.buttonY.pressedChangedHandler = { _, _, pressed in
+                if pressed { onToggleTracks() }
+            }
+            gp.rightTrigger.pressedChangedHandler = { _, _, pressed in
+                if pressed { onNextEpisode() }
             }
             gp.leftShoulder.pressedChangedHandler = { _, _, pressed in
                 onHold(.seekBackward, pressed)
@@ -256,10 +354,13 @@ public final class GameControllerMonitor {
         }
     }
 
-    private func clearHandlers(on controller: GCController) {
+    private nonisolated static func clearHandlers(on controller: GCController) {
         controller.extendedGamepad?.buttonA.pressedChangedHandler = nil
         controller.extendedGamepad?.buttonMenu.pressedChangedHandler = nil
         controller.extendedGamepad?.buttonB.pressedChangedHandler = nil
+        controller.extendedGamepad?.buttonX.pressedChangedHandler = nil
+        controller.extendedGamepad?.buttonY.pressedChangedHandler = nil
+        controller.extendedGamepad?.rightTrigger.pressedChangedHandler = nil
         controller.extendedGamepad?.leftShoulder.pressedChangedHandler = nil
         controller.extendedGamepad?.rightShoulder.pressedChangedHandler = nil
         controller.extendedGamepad?.dpad.left.pressedChangedHandler = nil

@@ -5,19 +5,72 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
-/// Process-wide Tokio runtime backing synchronous FFI calls (such as `download_start` and
-/// `download_resume`) that spawn background Tokio tasks from non-Tokio host threads (e.g. Swift's
-/// main thread). Using a `OnceLock` ensures we never drop a Tokio runtime inside an async context.
+/// Stack size for `polar-ffi` Tokio worker and blocking threads (4 MiB).
+///
+/// Swift Concurrency's cooperative thread pool on iOS/tvOS uses 512 KiB stacks, which
+/// overflows when UniFFI polls deep `reqwest`/`hyper_rustls`/`polar_index` futures directly
+/// on the calling Swift thread (especially in unoptimized simulator/debug builds). Offloading
+/// async work onto this runtime keeps Swift's cooperative stack to a tiny `JoinHandle` poll.
+const FFI_WORKER_STACK_SIZE: usize = 4 * 1024 * 1024;
+
+/// Process-wide Tokio runtime backing both synchronous FFI calls that spawn background tasks
+/// (such as `download_start` and `download_resume`) and all async [`PolarClient`] methods.
+/// Using a `OnceLock` ensures we never drop a Tokio runtime inside an async context.
 fn ffi_runtime() -> &'static tokio::runtime::Runtime {
     static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
     RT.get_or_init(|| {
+        let workers = std::thread::available_parallelism().map(|n| n.get().clamp(2, 4)).unwrap_or(2);
         tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
+            .worker_threads(workers)
+            .thread_stack_size(FFI_WORKER_STACK_SIZE)
             .thread_name("polar-ffi-rt")
             .enable_all()
             .build()
             .expect("polar-ffi Tokio runtime")
     })
+}
+
+/// Boxes `f()` out-of-line on the worker thread so its state machine is neither embedded in
+/// the spawned wrapper future nor allocated on the caller's (Swift cooperative) stack frame.
+#[inline(never)]
+fn box_future<F, Fut>(f: F) -> std::pin::Pin<Box<Fut>>
+where
+    F: FnOnce() -> Fut,
+{
+    Box::pin(f())
+}
+
+/// Executes an async closure on [`ffi_runtime`] (4 MiB worker stack) instead of the caller's
+/// thread. Dropping the returned future aborts the spawned task to preserve cancellation
+/// semantics; panics are re-unwound on the awaiting side.
+async fn on_ffi_runtime<F, Fut, T>(f: F) -> T
+where
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = T> + Send + 'static,
+    T: Send + 'static,
+{
+    struct AbortOnDrop<T>(tokio::task::JoinHandle<T>);
+    impl<T> Drop for AbortOnDrop<T> {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+    impl<T> std::future::Future for AbortOnDrop<T> {
+        type Output = Result<T, tokio::task::JoinError>;
+        fn poll(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<Self::Output> {
+            std::pin::Pin::new(&mut self.0).poll(cx)
+        }
+    }
+
+    let handle = AbortOnDrop(ffi_runtime().spawn(async move {
+        let fut = box_future(f);
+        fut.await
+    }));
+    match handle.await {
+        Ok(value) => value,
+        Err(err) if err.is_panic() => std::panic::resume_unwind(err.into_panic()),
+        Err(err) => panic!("polar-ffi runtime task failed: {err}"),
+    }
 }
 
 use polar_account::{AvatarGroup, Profile, SecretsSyncState, AVATARS};
@@ -519,6 +572,7 @@ pub struct InstalledAddonInfo {
     pub name: String,
     pub version: String,
     pub description: Option<String>,
+    pub logo: Option<String>,
     pub disabled: bool,
     pub serves_streams: bool,
     pub serves_subtitles: bool,
@@ -942,92 +996,123 @@ impl PolarClient {
         skip: u32,
         genre: Option<String>,
     ) -> Result<Vec<Card>, CoreError> {
-        Ok(map_vec(self.core.catalog(&kind, &id, skip, genre.as_deref()).await?, Card::from))
+        self.on_runtime(move |core| async move {
+            Ok(map_vec(core.catalog(&kind, &id, skip, genre.as_deref()).await?, Card::from))
+        })
+        .await
     }
 
     pub async fn recommend(&self, kind: String, id: String) -> Result<Vec<Card>, CoreError> {
-        Ok(map_vec(self.core.recommend(&kind, &id).await?, Card::from))
+        self.on_runtime(move |core| async move { Ok(map_vec(core.recommend(&kind, &id).await?, Card::from)) }).await
     }
 
     pub async fn search(&self, query: String) -> Result<SearchResponse, CoreError> {
-        let res = self.core.search(&query).await?;
-        Ok(SearchResponse {
-            movies: map_vec(res.movies, Card::from),
-            series: map_vec(res.series, Card::from),
-            people: map_vec(res.people, |p| map_struct!(p => PersonResult { id, name, photo, known_for })),
+        self.on_runtime(move |core| async move {
+            let res = core.search(&query).await?;
+            Ok(SearchResponse {
+                movies: map_vec(res.movies, Card::from),
+                series: map_vec(res.series, Card::from),
+                people: map_vec(res.people, |p| map_struct!(p => PersonResult { id, name, photo, known_for })),
+            })
         })
+        .await
     }
 
     pub async fn meta(&self, kind: String, id: String) -> Result<Title, CoreError> {
-        Ok(self.core.meta(&kind, &id).await?.into())
+        self.on_runtime(move |core| async move { Ok(core.meta(&kind, &id).await?.into()) }).await
     }
 
     pub async fn meta_rich(&self, kind: String, id: String) -> Result<TitleRichInfo, CoreError> {
-        let mut meta = self.core.meta(&kind, &id).await?;
-        let map_person = |p: polar_addon::Person| map_struct!(p => TitlePersonInfo { name, character, photo, tmdb_id });
-        let people = map_vec(std::mem::take(&mut meta.people), map_person);
-        let crew = map_vec(std::mem::take(&mut meta.crew), map_person);
-        let extras =
-            map_vec(std::mem::take(&mut meta.extras), |e| map_struct!(e => TitleExtraVideo { name, kind, key }));
-        let (d, trailer_yt_id) = (std::mem::take(&mut meta.details), meta.trailer_yt_id.take());
-        Ok(map_struct!(d => TitleRichInfo {
-            tagline, status, released, original_language, original_title, studios, writers, tmdb_id;
-            title: meta.into(),
-            collection: d.collection.map(|c| map_struct!(c => TitleCollectionRef { id, name })),
-            people: people, crew: crew, trailer_yt_id: trailer_yt_id, extras: extras,
-        }))
+        self.on_runtime(move |core| async move {
+            let mut meta = core.meta(&kind, &id).await?;
+            let map_person =
+                |p: polar_addon::Person| map_struct!(p => TitlePersonInfo { name, character, photo, tmdb_id });
+            let people = map_vec(std::mem::take(&mut meta.people), map_person);
+            let crew = map_vec(std::mem::take(&mut meta.crew), map_person);
+            let extras =
+                map_vec(std::mem::take(&mut meta.extras), |e| map_struct!(e => TitleExtraVideo { name, kind, key }));
+            let (d, trailer_yt_id) = (std::mem::take(&mut meta.details), meta.trailer_yt_id.take());
+            Ok(map_struct!(d => TitleRichInfo {
+                tagline, status, released, original_language, original_title, studios, writers, tmdb_id;
+                title: meta.into(),
+                collection: d.collection.map(|c| map_struct!(c => TitleCollectionRef { id, name })),
+                people: people, crew: crew, trailer_yt_id: trailer_yt_id, extras: extras,
+            }))
+        })
+        .await
     }
 
     pub async fn person(&self, tmdb_id: u64) -> Result<PersonPageInfo, CoreError> {
-        let page = self.core.indexer().person(tmdb_id).await?;
-        Ok(map_struct!(page => PersonPageInfo {
-            id, name, photo, biography, born, died, birthplace, known_for;
-            acting: map_vec(page.acting, Card::from),
-            directing: map_vec(page.directing, Card::from),
-            writing: map_vec(page.writing, Card::from),
-            roles: map_vec(page.roles, |r| map_struct!(r => PersonRoleInfo { id, list, name, episodes })),
-        }))
+        self.on_runtime(move |core| async move {
+            let page = core.indexer().person(tmdb_id).await?;
+            Ok(map_struct!(page => PersonPageInfo {
+                id, name, photo, biography, born, died, birthplace, known_for;
+                acting: map_vec(page.acting, Card::from),
+                directing: map_vec(page.directing, Card::from),
+                writing: map_vec(page.writing, Card::from),
+                roles: map_vec(page.roles, |r| map_struct!(r => PersonRoleInfo { id, list, name, episodes })),
+            }))
+        })
+        .await
     }
 
     pub async fn collection(&self, collection_id: u64) -> Result<Vec<Card>, CoreError> {
-        Ok(map_vec(self.core.indexer().collection(collection_id).await?, Card::from))
+        self.on_runtime(
+            move |core| async move { Ok(map_vec(core.indexer().collection(collection_id).await?, Card::from)) },
+        )
+        .await
     }
 
     pub async fn smart_search(&self, query: String, limit: u32) -> Vec<Card> {
-        let trimmed = query.trim();
-        if trimmed.is_empty() {
+        if query.trim().is_empty() {
             return Vec::new();
         }
-        let k = (limit as usize).clamp(1, 50);
-        map_vec(self.core.smart_search.search(trimmed, k).await, |h| Card::from(h.to_meta_preview()))
+        self.on_runtime(move |core| async move {
+            let trimmed = query.trim();
+            let k = (limit as usize).clamp(1, 50);
+            map_vec(core.smart_search.search(trimmed, k).await, |h| Card::from(h.to_meta_preview()))
+        })
+        .await
     }
 
     pub async fn smart_search_v2(
         &self,
         req: crate::model::SmartSearchRequestFfi,
     ) -> crate::model::SmartSearchOutputFfi {
-        let core_req: polar_index::SmartSearchRequest = req.into();
-        self.core.smart_search_v2(&core_req).await.into()
+        self.on_runtime(move |core| async move {
+            let core_req: polar_index::SmartSearchRequest = req.into();
+            core.smart_search_v2(&core_req).await.into()
+        })
+        .await
     }
 
     pub async fn hydrate_smart_hits(&self, ids: Vec<crate::model::HydrateItemFfi>) -> Vec<Card> {
-        let pairs: Vec<(String, String)> = ids.into_iter().map(|it| (it.id, it.media_type)).collect();
-        self.core.hydrate_smart_hits(pairs).await.into_iter().map(Card::from).collect()
+        self.on_runtime(move |core| async move {
+            let pairs: Vec<(String, String)> = ids.into_iter().map(|it| (it.id, it.media_type)).collect();
+            core.hydrate_smart_hits(pairs).await.into_iter().map(Card::from).collect()
+        })
+        .await
     }
 
     pub async fn episode_orders(&self, imdb_id: String) -> Result<Vec<EpisodeOrderOption>, CoreError> {
-        Ok(map_vec(
-            self.core.indexer().episode_orders(&imdb_id).await?,
-            |o| map_struct!(o => EpisodeOrderOption { id, name, kind, description, episode_count, group_count }),
-        ))
+        self.on_runtime(move |core| async move {
+            Ok(map_vec(
+                core.indexer().episode_orders(&imdb_id).await?,
+                |o| map_struct!(o => EpisodeOrderOption { id, name, kind, description, episode_count, group_count }),
+            ))
+        })
+        .await
     }
 
     pub async fn episode_order(&self, imdb_id: String, group_id: String) -> Result<EpisodeOrderResult, CoreError> {
-        let ord = self.core.indexer().episode_order(&imdb_id, &group_id).await?;
-        Ok(map_struct!(ord => EpisodeOrderResult {
-            id, name, kind;
-            groups: map_vec(ord.groups, |g| map_struct!(g => EpisodeOrderGroupInfo { name, episodes })),
-        }))
+        self.on_runtime(move |core| async move {
+            let ord = core.indexer().episode_order(&imdb_id, &group_id).await?;
+            Ok(map_struct!(ord => EpisodeOrderResult {
+                id, name, kind;
+                groups: map_vec(ord.groups, |g| map_struct!(g => EpisodeOrderGroupInfo { name, episodes })),
+            }))
+        })
+        .await
     }
 
     pub fn addon_catalogs(&self) -> Vec<AddonCatalogInfo> {
@@ -1059,33 +1144,45 @@ impl PolarClient {
         skip: u32,
         genre: Option<String>,
     ) -> Result<Vec<Card>, CoreError> {
-        let base = polar_addon::AddonClient::base_url(&manifest_url);
-        let skip_str = skip.to_string();
-        let mut extra: Vec<(&str, &str)> =
-            genre.as_deref().map(str::trim).filter(|g| !g.is_empty()).map(|g| ("genre", g)).into_iter().collect();
-        if skip > 0 {
-            extra.push(("skip", &skip_str));
-        }
-        Ok(map_vec(self.core.addons.catalog(base, &kind, &catalog_id, &extra).await?, Card::from))
+        self.on_runtime(move |core| async move {
+            let base = polar_addon::AddonClient::base_url(&manifest_url);
+            let skip_str = skip.to_string();
+            let mut extra: Vec<(&str, &str)> =
+                genre.as_deref().map(str::trim).filter(|g| !g.is_empty()).map(|g| ("genre", g)).into_iter().collect();
+            if skip > 0 {
+                extra.push(("skip", &skip_str));
+            }
+            Ok(map_vec(core.addons.catalog(base, &kind, &catalog_id, &extra).await?, Card::from))
+        })
+        .await
     }
 
     pub async fn ratings(&self, imdb_id: String, kind: String) -> TitleRatings {
-        let r = self.core.ratings(&imdb_id, &kind).await;
-        map_struct!(r => TitleRatings {
-            rotten_tomatoes, audience, metacritic, letterboxd, trakt, imdb, imdb_votes, tmdb, mal, awards, rated
+        self.on_runtime(move |core| async move {
+            let r = core.ratings(&imdb_id, &kind).await;
+            map_struct!(r => TitleRatings {
+                rotten_tomatoes, audience, metacritic, letterboxd, trakt, imdb, imdb_votes, tmdb, mal, awards, rated
+            })
         })
+        .await
     }
 
     /// Every rated episode of the show `imdb_id` (IMDb's, specials left out); empty when none are known.
     pub async fn episode_ratings(&self, imdb_id: String) -> Vec<EpisodeRatingInfo> {
-        map_vec(
-            polar_app::episode_ratings::get(&imdb_id).await,
-            |r| map_struct!(r => EpisodeRatingInfo { season, episode, rating, votes }),
-        )
+        on_ffi_runtime(move || async move {
+            map_vec(
+                polar_app::episode_ratings::get(&imdb_id).await,
+                |r| map_struct!(r => EpisodeRatingInfo { season, episode, rating, votes }),
+            )
+        })
+        .await
     }
 
     pub async fn trailer(&self, imdb_id: String) -> Option<TrailerVideo> {
-        self.core.trailer(&imdb_id).await.map(|t| map_struct!(t => TrailerVideo { name, url, quality }))
+        self.on_runtime(move |core| async move {
+            core.trailer(&imdb_id).await.map(|t| map_struct!(t => TrailerVideo { name, url, quality }))
+        })
+        .await
     }
 
     // --- Streams, Subtitles, Skip Segments, Seek Previews & Playback ---
@@ -1124,79 +1221,88 @@ impl PolarClient {
         is_anime: bool,
         anime_no_4k: bool,
     ) -> ScoredSourcesResponse {
-        let settings = self.core.settings();
-        let title_id = video_id.split(':').next().unwrap_or(video_id.as_str());
-        let original_language = if title_id.starts_with("tt") {
-            self.core.indexer().cached_meta(&kind, title_id).and_then(|m| m.details.original_language.clone())
-        } else {
-            None
-        };
-        let effective_audio = resolve_audio_language(
-            &settings.audio_language,
-            &settings.anime_audio_language,
-            is_anime,
-            original_language.as_deref(),
-        );
-        let own_language = original_language.or_else(|| is_anime.then(|| "ja".to_owned()));
-        let ctx = MatchContext {
-            device: DeviceProfile {
-                screen: device.screen,
-                prefer_screen: device.prefer_screen && settings.prefer_screen_resolution,
-                hdr: device.hdr,
-                dolby_vision: device.dolby_vision,
-                hevc: device.hevc,
-                av1: device.av1,
-                hevc_4k: device.hevc,
-                av1_4k: device.av1,
-                form: map_enum!(device.form, DeviceFormFactor => DeviceForm { Phone, Tablet, Desktop, Tv }),
-            },
-            connection_mbps,
-            runtime_sec,
-            audio_language: effective_audio,
-            own_language,
-            preferred_tags: settings.source_auto_tags,
-            now_ms: polar_app::store::now(),
-            ..MatchContext::default()
-        };
-        let mut meta = self.core.streams(&kind, &video_id).await;
-        let mut streams = std::mem::take(&mut meta.streams);
-        if is_anime {
-            meta.hidden = meta.hidden.saturating_add(apply_anime_stream_rules(&mut streams, anime_no_4k));
-        }
-        let scored = playback::score_sources(streams, &ctx);
-        let sources = scored
-            .into_iter()
-            .filter_map(|item| {
-                let quality = SourceQualityInfo::from(&item.stream.quality);
-                let source = Source::from_ranked(item.stream)?;
-                Some(ScoredSourceItem {
-                    source,
-                    quality,
-                    score: item.score,
-                    rank_position: item.rank_position,
-                    reasons: item.reasons.into_iter().map(|r| r.reason).collect(),
+        self.on_runtime(move |core| async move {
+            let settings = core.settings();
+            let title_id = video_id.split(':').next().unwrap_or(video_id.as_str());
+            let original_language = if title_id.starts_with("tt") {
+                core.indexer().cached_meta(&kind, title_id).and_then(|m| m.details.original_language.clone())
+            } else {
+                None
+            };
+            let effective_audio = resolve_audio_language(
+                &settings.audio_language,
+                &settings.anime_audio_language,
+                is_anime,
+                original_language.as_deref(),
+            );
+            let own_language = original_language.or_else(|| is_anime.then(|| "ja".to_owned()));
+            let ctx = MatchContext {
+                device: DeviceProfile {
+                    screen: device.screen,
+                    prefer_screen: device.prefer_screen && settings.prefer_screen_resolution,
+                    hdr: device.hdr,
+                    dolby_vision: device.dolby_vision,
+                    hevc: device.hevc,
+                    av1: device.av1,
+                    hevc_4k: device.hevc,
+                    av1_4k: device.av1,
+                    form: map_enum!(device.form, DeviceFormFactor => DeviceForm { Phone, Tablet, Desktop, Tv }),
+                },
+                connection_mbps,
+                runtime_sec,
+                audio_language: effective_audio,
+                own_language,
+                preferred_tags: settings.source_auto_tags,
+                now_ms: polar_app::store::now(),
+                ..MatchContext::default()
+            };
+            let mut meta = core.streams(&kind, &video_id).await;
+            let mut streams = std::mem::take(&mut meta.streams);
+            if is_anime {
+                meta.hidden = meta.hidden.saturating_add(apply_anime_stream_rules(&mut streams, anime_no_4k));
+            }
+            let scored = playback::score_sources(streams, &ctx);
+            let sources = scored
+                .into_iter()
+                .filter_map(|item| {
+                    let quality = SourceQualityInfo::from(&item.stream.quality);
+                    let source = Source::from_ranked(item.stream)?;
+                    Some(ScoredSourceItem {
+                        source,
+                        quality,
+                        score: item.score,
+                        rank_position: item.rank_position,
+                        reasons: item.reasons.into_iter().map(|r| r.reason).collect(),
+                    })
                 })
-            })
-            .collect();
-        ScoredSourcesResponse { sources, asked: meta.asked, failed: meta.failed, hidden: meta.hidden }
+                .collect();
+            ScoredSourcesResponse { sources, asked: meta.asked, failed: meta.failed, hidden: meta.hidden }
+        })
+        .await
     }
 
     pub async fn subtitles(&self, kind: String, video_id: String) -> Vec<SubtitleTrack> {
-        map_vec(
-            self.core.subtitles(&kind, &video_id).await,
-            |s| map_struct!(s => SubtitleTrack { addon, id, lang, url }),
-        )
+        self.on_runtime(move |core| async move {
+            map_vec(
+                core.subtitles(&kind, &video_id).await,
+                |s| map_struct!(s => SubtitleTrack { addon, id, lang, url }),
+            )
+        })
+        .await
     }
 
     pub async fn skip_segments(&self, video_id: String) -> Result<SkipSegments, CoreError> {
-        let seg = self.core.skip_segments(&video_id).await?;
-        let map_span = |s: polar_app::introdb::Span| map_struct!(s => SkipSpan { start, end });
-        Ok(SkipSegments {
-            intro: seg.intro.map(map_span),
-            recap: seg.recap.map(map_span),
-            outro: seg.outro.map(map_span),
-            post_credits: seg.post_credits.map(map_span),
+        self.on_runtime(move |core| async move {
+            let seg = core.skip_segments(&video_id).await?;
+            let map_span = |s: polar_app::introdb::Span| map_struct!(s => SkipSpan { start, end });
+            Ok(SkipSegments {
+                intro: seg.intro.map(map_span),
+                recap: seg.recap.map(map_span),
+                outro: seg.outro.map(map_span),
+                post_credits: seg.post_credits.map(map_span),
+            })
         })
+        .await
     }
 
     pub async fn seek_previews(
@@ -1204,11 +1310,14 @@ impl PolarClient {
         video_id: String,
         duration_ms: u64,
     ) -> Result<Option<SeekPreviewTrack>, CoreError> {
-        let track = self.core.seek_previews(&video_id, duration_ms).await?;
-        Ok(track.map(|t| SeekPreviewTrack {
-            cues: map_vec(t.cues, |c| map_struct!(c => SeekCue { start_ms, end_ms, sheet, x, y, w, h })),
-            source_duration_ms: t.source_duration_ms,
-        }))
+        self.on_runtime(move |core| async move {
+            let track = core.seek_previews(&video_id, duration_ms).await?;
+            Ok(track.map(|t| SeekPreviewTrack {
+                cues: map_vec(t.cues, |c| map_struct!(c => SeekCue { start_ms, end_ms, sheet, x, y, w, h })),
+                source_duration_ms: t.source_duration_ms,
+            }))
+        })
+        .await
     }
 
     pub async fn probe_stream(
@@ -1218,18 +1327,24 @@ impl PolarClient {
         probe_id: Option<u32>,
         is_user_link: bool,
     ) -> Result<String, CoreError> {
-        let map: HashMap<String, String> = headers.into_iter().map(|h| (h.name, h.value)).collect();
-        Ok(self.core.probe_stream(&url, &map, probe_id, is_user_link).await?)
+        self.on_runtime(move |core| async move {
+            let map: HashMap<String, String> = headers.into_iter().map(|h| (h.name, h.value)).collect();
+            Ok(core.probe_stream(&url, &map, probe_id, is_user_link).await?)
+        })
+        .await
     }
 
     pub async fn stream_ready(&self, url: String, headers: Vec<Header>) -> StreamReadiness {
-        let map: HashMap<String, String> = headers.into_iter().map(|h| (h.name, h.value)).collect();
-        match self.core.stream_ready(&url, &map).await {
-            Readiness::Ready { .. } => StreamReadiness::Ready,
-            Readiness::Slow { .. } => StreamReadiness::Slow,
-            Readiness::NotReady { .. } => StreamReadiness::NotReady,
-            Readiness::Unchecked => StreamReadiness::Unchecked,
-        }
+        self.on_runtime(move |core| async move {
+            let map: HashMap<String, String> = headers.into_iter().map(|h| (h.name, h.value)).collect();
+            match core.stream_ready(&url, &map).await {
+                Readiness::Ready { .. } => StreamReadiness::Ready,
+                Readiness::Slow { .. } => StreamReadiness::Slow,
+                Readiness::NotReady { .. } => StreamReadiness::NotReady,
+                Readiness::Unchecked => StreamReadiness::Unchecked,
+            }
+        })
+        .await
     }
 
     pub fn play_target_for_movie(&self, meta_id: String) -> PlayTargetInfo {
@@ -1237,8 +1352,11 @@ impl PolarClient {
     }
 
     pub async fn play_target_for_series(&self, meta_id: String) -> Result<PlayTargetInfo, CoreError> {
-        let meta = self.core.meta("series", &meta_id).await?;
-        Ok(map_play_target(self.core.play_target("series", &meta_id, Some(&meta))))
+        self.on_runtime(move |core| async move {
+            let meta = core.meta("series", &meta_id).await?;
+            Ok(map_play_target(core.play_target("series", &meta_id, Some(&meta))))
+        })
+        .await
     }
 
     // --- Library & Progress ---
@@ -1289,12 +1407,15 @@ impl PolarClient {
     }
 
     pub async fn addon_preview(&self, url: String) -> Result<InstalledAddonInfo, CoreError> {
-        let manifest = self.core.addon_preview(&url).await?;
-        Ok(map_addon(polar_app::store::InstalledAddon { manifest_url: url, manifest, disabled: false }))
+        self.on_runtime(move |core| async move {
+            let manifest = core.addon_preview(&url).await?;
+            Ok(map_addon(polar_app::store::InstalledAddon { manifest_url: url, manifest, disabled: false }))
+        })
+        .await
     }
 
     pub async fn addon_install(&self, url: String) -> Result<InstalledAddonInfo, CoreError> {
-        Ok(map_addon(self.core.addon_install(&url).await?))
+        self.on_runtime(move |core| async move { Ok(map_addon(core.addon_install(&url).await?)) }).await
     }
 
     pub fn addon_remove(&self, manifest_url: String) -> Result<bool, CoreError> {
@@ -1324,19 +1445,21 @@ impl PolarClient {
     }
 
     pub async fn addon_refresh(&self, manifest_url: String) -> Result<InstalledAddonInfo, CoreError> {
-        let normalized = polar_addon::normalize_manifest_url(&manifest_url);
-        let was_disabled = self
-            .core
-            .addons()
-            .into_iter()
-            .find(|a| a.manifest_url == manifest_url || a.manifest_url == normalized)
-            .is_some_and(|a| a.disabled);
-        let mut refreshed = self.core.addon_install(&manifest_url).await?;
-        if was_disabled {
-            let _ = self.core.addon_set_disabled(&refreshed.manifest_url, true);
-            refreshed.disabled = true;
-        }
-        Ok(map_addon(refreshed))
+        self.on_runtime(move |core| async move {
+            let normalized = polar_addon::normalize_manifest_url(&manifest_url);
+            let was_disabled = core
+                .addons()
+                .into_iter()
+                .find(|a| a.manifest_url == manifest_url || a.manifest_url == normalized)
+                .is_some_and(|a| a.disabled);
+            let mut refreshed = core.addon_install(&manifest_url).await?;
+            if was_disabled {
+                let _ = core.addon_set_disabled(&refreshed.manifest_url, true);
+                refreshed.disabled = true;
+            }
+            Ok(map_addon(refreshed))
+        })
+        .await
     }
 
     // --- Settings ---
@@ -1390,42 +1513,55 @@ impl PolarClient {
     }
 
     pub async fn account_send_code(&self, email: String, captcha_token: Option<String>) -> Result<(), CoreError> {
-        Ok(self.core.account_send_code(&email, captcha_token.as_deref()).await?)
+        self.on_runtime(move |core| async move { Ok(core.account_send_code(&email, captcha_token.as_deref()).await?) })
+            .await
     }
 
     pub async fn account_verify_code(&self, email: String, code: String) -> Result<AccountStatusInfo, CoreError> {
-        Ok(map_account_status(self.core.account_verify_code(&email, &code).await?))
+        self.on_runtime(
+            move |core| async move { Ok(map_account_status(core.account_verify_code(&email, &code).await?)) },
+        )
+        .await
     }
 
     pub async fn account_tv_start(&self, device_label: String) -> Result<TvCodeRequest, CoreError> {
-        let req = self.core.account_tv_start(&device_label).await?;
-        Ok(TvCodeRequest {
-            formatted_code: polar_account::format_tv_code(&req.code),
-            code: req.code,
-            poll: req.poll,
-            expires_at_ms: req.expires_at_ms,
+        self.on_runtime(move |core| async move {
+            let req = core.account_tv_start(&device_label).await?;
+            Ok(TvCodeRequest {
+                formatted_code: polar_account::format_tv_code(&req.code),
+                code: req.code,
+                poll: req.poll,
+                expires_at_ms: req.expires_at_ms,
+            })
         })
+        .await
     }
 
     pub async fn account_tv_claim(&self, poll: String) -> Result<TvClaimStatus, CoreError> {
-        Ok(match self.core.account_tv_claim(&poll).await? {
-            TvClaimOutcome::Pending => TvClaimStatus::Pending,
-            TvClaimOutcome::Denied => TvClaimStatus::Denied,
-            TvClaimOutcome::Expired => TvClaimStatus::Expired,
-            TvClaimOutcome::Approved(st) => TvClaimStatus::Approved { status: map_account_status(st) },
+        self.on_runtime(move |core| async move {
+            Ok(match core.account_tv_claim(&poll).await? {
+                TvClaimOutcome::Pending => TvClaimStatus::Pending,
+                TvClaimOutcome::Denied => TvClaimStatus::Denied,
+                TvClaimOutcome::Expired => TvClaimStatus::Expired,
+                TvClaimOutcome::Approved(st) => TvClaimStatus::Approved { status: map_account_status(st) },
+            })
         })
+        .await
     }
 
     pub async fn account_tv_look(&self, code: String) -> Result<String, CoreError> {
-        Ok(self.core.account_tv_look(&code).await?)
+        self.on_runtime(move |core| async move { Ok(core.account_tv_look(&code).await?) }).await
     }
 
     pub async fn account_tv_answer(&self, code: String, approve: bool) -> Result<(), CoreError> {
-        Ok(self.core.account_tv_answer(&code, approve).await?)
+        self.on_runtime(move |core| async move { Ok(core.account_tv_answer(&code, approve).await?) }).await
     }
 
     pub async fn account_refresh_profiles(&self) -> Result<Vec<AccountProfile>, CoreError> {
-        Ok(self.core.account_refresh_profiles().await?.into_iter().map(map_profile).collect())
+        self.on_runtime(move |core| async move {
+            Ok(core.account_refresh_profiles().await?.into_iter().map(map_profile).collect())
+        })
+        .await
     }
 
     pub async fn account_create_profile(
@@ -1433,7 +1569,10 @@ impl PolarClient {
         name: String,
         avatar: Option<String>,
     ) -> Result<AccountProfile, CoreError> {
-        Ok(map_profile(self.core.account_create_profile(&name, avatar.as_deref()).await?))
+        self.on_runtime(move |core| async move {
+            Ok(map_profile(core.account_create_profile(&name, avatar.as_deref()).await?))
+        })
+        .await
     }
 
     pub async fn account_update_profile(
@@ -1442,11 +1581,17 @@ impl PolarClient {
         name: Option<String>,
         avatar: Option<String>,
     ) -> Result<AccountProfile, CoreError> {
-        Ok(map_profile(self.core.account_update_profile(&profile_id, name.as_deref(), avatar.as_deref()).await?))
+        self.on_runtime(move |core| async move {
+            Ok(map_profile(core.account_update_profile(&profile_id, name.as_deref(), avatar.as_deref()).await?))
+        })
+        .await
     }
 
     pub async fn account_delete_profile(&self, profile_id: String) -> Result<AccountStatusInfo, CoreError> {
-        Ok(map_account_status(self.core.account_delete_profile(&profile_id).await?))
+        self.on_runtime(
+            move |core| async move { Ok(map_account_status(core.account_delete_profile(&profile_id).await?)) },
+        )
+        .await
     }
 
     pub async fn account_select_profile(
@@ -1454,7 +1599,10 @@ impl PolarClient {
         profile_id: String,
         import_local: bool,
     ) -> Result<AccountStatusInfo, CoreError> {
-        Ok(map_account_status(self.core.account_select_profile(&profile_id, import_local).await?))
+        self.on_runtime(move |core| async move {
+            Ok(map_account_status(core.account_select_profile(&profile_id, import_local).await?))
+        })
+        .await
     }
 
     /// Verifies a 4-digit profile PIN against the cached PBKDF2-HMAC-SHA256 hash.
@@ -1465,7 +1613,7 @@ impl PolarClient {
 
     /// Async non-blocking profile PIN verification running PBKDF2 on Tokio's blocking pool.
     pub async fn account_verify_profile_pin_async(&self, profile_id: String, pin: String) -> bool {
-        self.core.account_verify_profile_pin_async(&profile_id, pin).await
+        self.on_runtime(move |core| async move { core.account_verify_profile_pin_async(&profile_id, pin).await }).await
     }
 
     /// Updates a profile's PIN lock (`Keep` / `Set(4-digit pin)` / `Clear`), viewing age limit
@@ -1478,22 +1626,26 @@ impl PolarClient {
         viewing_limit: Option<u8>,
         hide_unrated: bool,
     ) -> Result<AccountProfile, CoreError> {
-        let pin_change = match pin {
-            ProfilePinUpdate::Keep => None,
-            ProfilePinUpdate::Clear => Some(None),
-            ProfilePinUpdate::Set { pin } => Some(Some(pin)),
-        };
-        let updated =
-            self.core.account_update_profile_lock(&profile_id, pin_change, viewing_limit, hide_unrated).await?;
-        Ok(map_profile(updated))
+        self.on_runtime(move |core| async move {
+            let pin_change = match pin {
+                ProfilePinUpdate::Keep => None,
+                ProfilePinUpdate::Clear => Some(None),
+                ProfilePinUpdate::Set { pin } => Some(Some(pin)),
+            };
+            let updated =
+                core.account_update_profile_lock(&profile_id, pin_change, viewing_limit, hide_unrated).await?;
+            Ok(map_profile(updated))
+        })
+        .await
     }
 
     pub async fn account_sign_out(&self, flush_first: bool) -> Result<AccountStatusInfo, CoreError> {
-        Ok(map_account_status(self.core.account_sign_out(flush_first).await?))
+        self.on_runtime(move |core| async move { Ok(map_account_status(core.account_sign_out(flush_first).await?)) })
+            .await
     }
 
     pub async fn account_sync_now(&self) -> Result<AccountSyncResult, CoreError> {
-        Ok(map_sync_summary(self.core.account_sync_now().await?))
+        self.on_runtime(move |core| async move { Ok(map_sync_summary(core.account_sync_now().await?)) }).await
     }
 
     pub fn account_set_passphrase(&self, passphrase: String) -> Result<(), CoreError> {
@@ -1501,7 +1653,10 @@ impl PolarClient {
     }
 
     pub async fn account_unlock_passphrase(&self, passphrase: String) -> Result<AccountSyncResult, CoreError> {
-        Ok(map_sync_summary(self.core.account_unlock_passphrase(&passphrase).await?))
+        self.on_runtime(
+            move |core| async move { Ok(map_sync_summary(core.account_unlock_passphrase(&passphrase).await?)) },
+        )
+        .await
     }
 
     pub fn account_remove_passphrase(&self) -> Result<(), CoreError> {
@@ -1516,7 +1671,7 @@ impl PolarClient {
     }
 
     pub async fn account_copy_setup(&self, from_space_id: String) -> Result<Vec<String>, CoreError> {
-        Ok(self.core.account_copy_setup(&from_space_id).await?)
+        self.on_runtime(move |core| async move { Ok(core.account_copy_setup(&from_space_id).await?) }).await
     }
 
     // --- Watched State ---
@@ -1576,19 +1731,25 @@ impl PolarClient {
     // --- Anime Hub, Identity & Fillers ---
 
     pub async fn anime_home(&self, include_evergreen: bool) -> Result<AnimeHomeFeed, CoreError> {
-        let h = self.core.anime_home(include_evergreen).await?;
-        Ok(AnimeHomeFeed {
-            season: map_vec(h.season, map_anime_item),
-            trending: map_vec(h.trending, map_anime_item),
-            upcoming: map_vec(h.upcoming, map_anime_item),
-            top: map_vec(h.top, map_anime_item),
-            popular: map_vec(h.popular, map_anime_item),
-            movies: map_vec(h.movies, map_anime_item),
+        self.on_runtime(move |core| async move {
+            let h = core.anime_home(include_evergreen).await?;
+            Ok(AnimeHomeFeed {
+                season: map_vec(h.season, map_anime_item),
+                trending: map_vec(h.trending, map_anime_item),
+                upcoming: map_vec(h.upcoming, map_anime_item),
+                top: map_vec(h.top, map_anime_item),
+                popular: map_vec(h.popular, map_anime_item),
+                movies: map_vec(h.movies, map_anime_item),
+            })
         })
+        .await
     }
 
     pub async fn anime_schedule(&self, day: Option<String>) -> Result<Vec<AnimeCard>, CoreError> {
-        Ok(map_vec(self.core.anime_schedule(day.as_deref()).await?, map_anime_item))
+        self.on_runtime(
+            move |core| async move { Ok(map_vec(core.anime_schedule(day.as_deref()).await?, map_anime_item)) },
+        )
+        .await
     }
 
     pub async fn anime_browse(&self, filter: AnimeBrowseFilter) -> Result<AnimeBrowseResult, CoreError> {
@@ -1600,28 +1761,34 @@ impl PolarClient {
         filter: AnimeBrowseFilter,
         tag: String,
     ) -> Result<AnimeBrowseResult, CoreError> {
-        let page_num = filter.page.max(1);
-        let q = map_struct!(filter => AnimeBrowseQuery { search, genre, season, year, format, status, sort; tag: tag, page: page_num });
-        let page = self.core.anime_browse(&q).await?;
-        Ok(AnimeBrowseResult { items: map_vec(page.items, map_anime_item), has_next_page: page.has_next_page })
+        self.on_runtime(move |core| async move {
+            let page_num = filter.page.max(1);
+            let q = map_struct!(filter => AnimeBrowseQuery { search, genre, season, year, format, status, sort; tag: tag, page: page_num });
+            let page = core.anime_browse(&q).await?;
+            Ok(AnimeBrowseResult { items: map_vec(page.items, map_anime_item), has_next_page: page.has_next_page })
+        })
+        .await
     }
 
     pub async fn anime_show_info(&self, id: String) -> AnimeShowIdentity {
-        let info = self.core.anime_show_info(&id).await;
-        map_struct!(info => AnimeShowIdentity {
-            is_anime, mal_id, anilist_id, kitsu_id, imdb_id;
-            seasons: map_vec(info.seasons, |m| {
-                let (tmdb, tvdb) = (m.season.and_then(|s| s.tmdb), m.season.and_then(|s| s.tvdb));
-                map_struct!(m => AnimeSeasonMapping {
-                    anilist_id, mal_id, kitsu_id, imdb_id;
-                    season: tmdb.or(tvdb),
-                    title: m.ty,
-                    tmdb_season: tmdb,
-                    tvdb_season: tvdb,
-                    episode_offset: m.episode_offset.and_then(|o| o.tmdb.or(o.tvdb)),
-                })
-            }),
+        self.on_runtime(move |core| async move {
+            let info = core.anime_show_info(&id).await;
+            map_struct!(info => AnimeShowIdentity {
+                is_anime, mal_id, anilist_id, kitsu_id, imdb_id;
+                seasons: map_vec(info.seasons, |m| {
+                    let (tmdb, tvdb) = (m.season.and_then(|s| s.tmdb), m.season.and_then(|s| s.tvdb));
+                    map_struct!(m => AnimeSeasonMapping {
+                        anilist_id, mal_id, kitsu_id, imdb_id;
+                        season: tmdb.or(tvdb),
+                        title: m.ty,
+                        tmdb_season: tmdb,
+                        tvdb_season: tvdb,
+                        episode_offset: m.episode_offset.and_then(|o| o.tmdb.or(o.tvdb)),
+                    })
+                }),
+            })
         })
+        .await
     }
 
     pub async fn anime_details(
@@ -1629,19 +1796,23 @@ impl PolarClient {
         anilist_id: Option<u32>,
         mal_id: Option<u32>,
     ) -> Result<AnimeDetailsInfo, CoreError> {
-        Ok(map_anime_details(self.core.anime_details(anilist_id, mal_id).await?))
+        self.on_runtime(move |core| async move { Ok(map_anime_details(core.anime_details(anilist_id, mal_id).await?)) })
+            .await
     }
 
     pub async fn anime_episode_flags(&self, mal_id: u32, titles: Vec<String>) -> AnimeEpisodeFlagsInfo {
-        let flags = self.core.anime_episode_flags(mal_id, &titles).await;
-        AnimeEpisodeFlagsInfo {
-            filler: flags.filler,
-            recap: flags.recap,
-            source: flags.source.map(|s| match s {
-                polar_anime::Source::Jikan => "jikan".into(),
-                polar_anime::Source::AnimeFillerList => "animefillerlist".into(),
-            }),
-        }
+        self.on_runtime(move |core| async move {
+            let flags = core.anime_episode_flags(mal_id, &titles).await;
+            AnimeEpisodeFlagsInfo {
+                filler: flags.filler,
+                recap: flags.recap,
+                source: flags.source.map(|s| match s {
+                    polar_anime::Source::Jikan => "jikan".into(),
+                    polar_anime::Source::AnimeFillerList => "animefillerlist".into(),
+                }),
+            }
+        })
+        .await
     }
 
     // --- Playlists ---
@@ -1720,7 +1891,10 @@ impl PolarClient {
     // --- Calendar ---
 
     pub async fn calendar_episodes(&self, include_all: bool) -> Vec<CalendarEntryInfo> {
-        self.core.calendar_episodes(include_all).await.into_iter().map(map_calendar_entry).collect()
+        self.on_runtime(move |core| async move {
+            core.calendar_episodes(include_all).await.into_iter().map(map_calendar_entry).collect()
+        })
+        .await
     }
 
     // --- Watch Parties ---
@@ -1758,7 +1932,7 @@ impl PolarClient {
     }
 
     pub async fn party_socket_plan(&self) -> Result<PartySocketInfo, CoreError> {
-        Ok(social::map_socket_plan(self.core.party_socket_plan().await?))
+        self.on_runtime(move |core| async move { Ok(social::map_socket_plan(core.party_socket_plan().await?)) }).await
     }
 
     pub fn party_receive_frame(&self, raw_json: String) -> PartyOutboundFrames {
@@ -1898,47 +2072,58 @@ impl PolarClient {
     // --- Friends ---
 
     pub async fn friends_settings(&self) -> Result<Option<FriendSettingsInfo>, CoreError> {
-        Ok(self.core.friends_settings().await?.map(social::map_friend_settings))
+        self.on_runtime(move |core| async move { Ok(core.friends_settings().await?.map(social::map_friend_settings)) })
+            .await
     }
 
     pub async fn friends_set_enabled(&self, enabled: bool) -> Result<Option<FriendSettingsInfo>, CoreError> {
-        Ok(self.core.friends_set_enabled(enabled).await?.map(social::map_friend_settings))
+        self.on_runtime(move |core| async move {
+            Ok(core.friends_set_enabled(enabled).await?.map(social::map_friend_settings))
+        })
+        .await
     }
 
     pub async fn friends_set_privacy(&self, online: bool, watching: bool, joinable: bool) -> Result<(), CoreError> {
-        Ok(self.core.friends_set_privacy(online, watching, joinable).await?)
+        self.on_runtime(move |core| async move { Ok(core.friends_set_privacy(online, watching, joinable).await?) })
+            .await
     }
 
     pub async fn friends_reset_code(&self) -> Result<String, CoreError> {
-        Ok(self.core.friends_reset_code().await?)
+        self.on_runtime(move |core| async move { Ok(core.friends_reset_code().await?) }).await
     }
 
     pub async fn friends_list(&self) -> Result<Vec<FriendItem>, CoreError> {
-        Ok(self.core.friends_list().await?.into_iter().map(social::map_friend_entry).collect())
+        self.on_runtime(move |core| async move {
+            Ok(core.friends_list().await?.into_iter().map(social::map_friend_entry).collect())
+        })
+        .await
     }
 
     pub async fn friends_request(&self, code: String) -> Result<FriendRequestOutcome, CoreError> {
-        Ok(social::map_friend_request_result(self.core.friends_request(&code).await?))
+        self.on_runtime(
+            move |core| async move { Ok(social::map_friend_request_result(core.friends_request(&code).await?)) },
+        )
+        .await
     }
 
     pub async fn friends_respond(&self, other_id: String, accept: bool) -> Result<(), CoreError> {
-        Ok(self.core.friends_respond(&other_id, accept).await?)
+        self.on_runtime(move |core| async move { Ok(core.friends_respond(&other_id, accept).await?) }).await
     }
 
     pub async fn friends_remove(&self, other_id: String) -> Result<(), CoreError> {
-        Ok(self.core.friends_remove(&other_id).await?)
+        self.on_runtime(move |core| async move { Ok(core.friends_remove(&other_id).await?) }).await
     }
 
     pub async fn friends_block(&self, other_id: String) -> Result<(), CoreError> {
-        Ok(self.core.friends_block(&other_id).await?)
+        self.on_runtime(move |core| async move { Ok(core.friends_block(&other_id).await?) }).await
     }
 
     pub async fn friends_unblock(&self, other_id: String) -> Result<(), CoreError> {
-        Ok(self.core.friends_unblock(&other_id).await?)
+        self.on_runtime(move |core| async move { Ok(core.friends_unblock(&other_id).await?) }).await
     }
 
     pub async fn friends_invite(&self, other_id: String, party_code: String) -> Result<(), CoreError> {
-        Ok(self.core.friends_invite(&other_id, &party_code).await?)
+        self.on_runtime(move |core| async move { Ok(core.friends_invite(&other_id, &party_code).await?) }).await
     }
 
     // --- Trackers (Trakt, Simkl, AniList, MyAnimeList) ---
@@ -1957,11 +2142,15 @@ impl PolarClient {
     }
 
     pub async fn tracker_unlink(&self, service: TrackerKind) -> Result<(), CoreError> {
-        Ok(self.core.tracker_unlink(social::to_tracker_service(service)).await?)
+        self.on_runtime(move |core| async move { Ok(core.tracker_unlink(social::to_tracker_service(service)).await?) })
+            .await
     }
 
     pub async fn tracker_start_device_sign_in(&self, service: TrackerKind) -> Result<TrackerDeviceCodeInfo, CoreError> {
-        Ok(social::map_device_code(self.core.tracker_start_device_sign_in(social::to_tracker_service(service)).await?))
+        self.on_runtime(move |core| async move {
+            Ok(social::map_device_code(core.tracker_start_device_sign_in(social::to_tracker_service(service)).await?))
+        })
+        .await
     }
 
     pub async fn tracker_poll_device_sign_in(
@@ -1969,9 +2158,12 @@ impl PolarClient {
         service: TrackerKind,
         device_code: String,
     ) -> Result<TrackerDevicePollState, CoreError> {
-        Ok(social::map_device_poll(
-            self.core.tracker_poll_device_sign_in(social::to_tracker_service(service), &device_code).await?,
-        ))
+        self.on_runtime(move |core| async move {
+            Ok(social::map_device_poll(
+                core.tracker_poll_device_sign_in(social::to_tracker_service(service), &device_code).await?,
+            ))
+        })
+        .await
     }
 
     pub fn tracker_start_oauth(
@@ -1989,28 +2181,38 @@ impl PolarClient {
         service: TrackerKind,
         callback_or_token: String,
     ) -> Result<TrackerStatusInfo, CoreError> {
-        Ok(social::map_tracker_status(
-            self.core.tracker_finish_oauth(social::to_tracker_service(service), &callback_or_token).await?,
-        ))
+        self.on_runtime(move |core| async move {
+            Ok(social::map_tracker_status(
+                core.tracker_finish_oauth(social::to_tracker_service(service), &callback_or_token).await?,
+            ))
+        })
+        .await
     }
 
     pub async fn trackers_scrobble(&self, input: ScrobbleInput) -> u32 {
-        self.core.trackers_scrobble(social::to_scrobble_payload(input)).await
+        self.on_runtime(move |core| async move { core.trackers_scrobble(social::to_scrobble_payload(input)).await })
+            .await
     }
 
     pub async fn trackers_rate(&self, kind: String, meta_id: String, score_10: u8) -> u32 {
-        self.core.trackers_rate(&kind, &meta_id, score_10).await
+        self.on_runtime(move |core| async move { core.trackers_rate(&kind, &meta_id, score_10).await }).await
     }
 
     pub async fn tracker_import_library(&self, service: TrackerKind) -> Result<TrackerImportResult, CoreError> {
-        let summary = self.core.tracker_import_library(social::to_tracker_service(service)).await?;
-        Ok(social::map_import_summary(service, summary))
+        self.on_runtime(move |core| async move {
+            let summary = core.tracker_import_library(social::to_tracker_service(service)).await?;
+            Ok(social::map_import_summary(service, summary))
+        })
+        .await
     }
 
     // --- Notifications ---
 
     pub async fn plan_episode_notifications(&self, now_ms: i64) -> Vec<PlannedNotificationInfo> {
-        self.core.plan_episode_notifications(now_ms).await.into_iter().map(social::map_planned_note).collect()
+        self.on_runtime(move |core| async move {
+            core.plan_episode_notifications(now_ms).await.into_iter().map(social::map_planned_note).collect()
+        })
+        .await
     }
 
     pub fn download_notification(&self, video_id: String) -> Option<ImmediateNotificationInfo> {
@@ -2034,6 +2236,16 @@ impl PolarClient {
 }
 
 impl PolarClient {
+    fn on_runtime<F, Fut, T>(&self, f: F) -> impl std::future::Future<Output = T> + Send + 'static
+    where
+        F: FnOnce(Arc<AppCore>) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = T> + Send + 'static,
+        T: Send + 'static,
+    {
+        let core = Arc::clone(&self.core);
+        on_ffi_runtime(move || f(core))
+    }
+
     fn sanitize_text(&self, input: &str) -> String {
         let extra = [
             self.core.paths.data_dir.to_string_lossy().into_owned(),
@@ -2135,7 +2347,7 @@ fn map_addon(a: polar_app::store::InstalledAddon) -> InstalledAddonInfo {
         a.manifest.catalogs.len() as u32,
     );
     map_struct!(a.manifest => InstalledAddonInfo {
-        id, name, version, description;
+        id, name, version, description, logo;
         manifest_url: a.manifest_url, disabled: a.disabled,
         serves_streams: serves_streams, serves_subtitles: serves_subtitles, catalog_count: catalog_count,
     })
@@ -2224,5 +2436,186 @@ mod tests {
         assert_eq!(hidden2, 0);
         assert_eq!(streams_keep_4k.len(), 2);
         assert_eq!(streams_keep_4k[0].quality.languages, vec!["ja"]);
+    }
+
+    fn poll_block_on<F: std::future::Future>(fut: F) -> F::Output {
+        struct ThreadWaker(std::thread::Thread);
+        impl std::task::Wake for ThreadWaker {
+            fn wake(self: Arc<Self>) {
+                self.0.unpark();
+            }
+        }
+        let waker = std::task::Waker::from(Arc::new(ThreadWaker(std::thread::current())));
+        let mut cx = std::task::Context::from_waker(&waker);
+        let mut fut = std::pin::pin!(fut);
+        loop {
+            match fut.as_mut().poll(&mut cx) {
+                std::task::Poll::Ready(out) => return out,
+                std::task::Poll::Pending => std::thread::park(),
+            }
+        }
+    }
+
+    #[test]
+    fn on_ffi_runtime_runs_deep_stack_work_off_small_caller_thread() {
+        #[inline(never)]
+        fn touch_stack_frames(depth: usize) -> u8 {
+            let mut buf = [0u8; 16 * 1024];
+            buf[0] = (depth & 0xff) as u8;
+            buf[buf.len() - 1] = buf[0].wrapping_add(1);
+            let acc = std::hint::black_box(&buf)[buf.len() - 1];
+            if depth == 0 {
+                acc
+            } else {
+                acc.wrapping_add(touch_stack_frames(depth - 1))
+            }
+        }
+
+        // Simulate Swift's 512 KiB cooperative thread with an even tighter 256 KiB OS thread
+        // and no ambient Tokio runtime. Inside `on_ffi_runtime`, touch >1.5 MiB of stack
+        // (96 * 16 KiB), which would instantly overflow the caller thread if polled inline.
+        let handle = std::thread::Builder::new()
+            .name("tiny-host-thread".into())
+            .stack_size(256 * 1024)
+            .spawn(|| {
+                poll_block_on(on_ffi_runtime(|| async move {
+                    let worker_name = std::thread::current().name().unwrap_or("").to_owned();
+                    let sum = touch_stack_frames(96);
+                    (worker_name, sum)
+                }))
+            })
+            .expect("spawn tiny host thread");
+
+        let (worker_name, _sum) = handle.join().expect("on_ffi_runtime must run on 4 MiB worker stack");
+        assert_eq!(worker_name, "polar-ffi-rt");
+    }
+
+    #[test]
+    fn polar_client_async_futures_stay_tiny_on_caller_stack() {
+        let root = std::env::temp_dir().join(format!("polar-ffi-future-size-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let client = PolarClient::new(
+            ClientPaths {
+                data_dir: root.join("data").to_string_lossy().into_owned(),
+                cache_dir: root.join("cache").to_string_lossy().into_owned(),
+                downloads_dir: root.join("downloads").to_string_lossy().into_owned(),
+            },
+            None,
+            None,
+        )
+        .unwrap();
+
+        let dev = || DeviceCapabilities {
+            screen: 2160,
+            prefer_screen: true,
+            hdr: Some(true),
+            dolby_vision: Some(true),
+            hevc: Some(true),
+            av1: Some(true),
+            form: DeviceFormFactor::Phone,
+        };
+
+        let check = |name: &str, bytes: usize| {
+            assert!(
+                bytes <= 1024,
+                "PolarClient::{name} outer future is {bytes} bytes (> 1024 B); inner state machine leaked onto caller stack"
+            );
+        };
+
+        check("meta", std::mem::size_of_val(&client.meta("movie".into(), "tt0000001".into())));
+        check("meta_rich", std::mem::size_of_val(&client.meta_rich("series".into(), "tt0000001".into())));
+        check("catalog", std::mem::size_of_val(&client.catalog("movie".into(), "top".into(), 0, None)));
+        check("search", std::mem::size_of_val(&client.search("dune".into())));
+        check("sources", std::mem::size_of_val(&client.sources("movie".into(), "tt0000001".into(), dev(), None, None)));
+        check(
+            "sources_for_options",
+            std::mem::size_of_val(&client.sources_for_options(
+                "movie".into(),
+                "tt0000001".into(),
+                dev(),
+                None,
+                None,
+                true,
+                true,
+            )),
+        );
+        check("anime_home", std::mem::size_of_val(&client.anime_home(true)));
+        check("account_sync_now", std::mem::size_of_val(&client.account_sync_now()));
+        check("calendar_episodes", std::mem::size_of_val(&client.calendar_episodes(true)));
+        check("friends_list", std::mem::size_of_val(&client.friends_list()));
+        check("tracker_import_library", std::mem::size_of_val(&client.tracker_import_library(TrackerKind::Trakt)));
+        check("plan_episode_notifications", std::mem::size_of_val(&client.plan_episode_notifications(0)));
+
+        // Also execute a real `PolarClient::meta` call from a bare 256 KiB OS thread.
+        let client_for_thread = Arc::clone(&client);
+        let res = std::thread::Builder::new()
+            .name("tiny-meta-caller".into())
+            .stack_size(256 * 1024)
+            .spawn(move || poll_block_on(client_for_thread.meta("movie".into(), "other:1".into())))
+            .expect("spawn tiny meta caller")
+            .join()
+            .expect("PolarClient::meta must complete safely from 256 KiB thread");
+        assert!(matches!(res, Err(CoreError::Unsupported { .. })), "{res:?}");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn on_ffi_runtime_propagates_panics_and_aborts_on_drop() {
+        use std::future::Future;
+
+        let panicked = std::panic::catch_unwind(|| {
+            poll_block_on(on_ffi_runtime(|| async move {
+                panic!("boom-from-ffi-worker");
+            }));
+        });
+        assert!(panicked.is_err());
+
+        // Dropping an in-flight future must abort the spawned task on ffi_runtime().
+        let (started_tx, started_rx) = std::sync::mpsc::channel::<()>();
+        let (dropped_tx, dropped_rx) = std::sync::mpsc::channel::<()>();
+        struct NotifyOnDrop(std::sync::mpsc::Sender<()>);
+        impl Drop for NotifyOnDrop {
+            fn drop(&mut self) {
+                let _ = self.0.send(());
+            }
+        }
+
+        let mut fut = Box::pin(on_ffi_runtime(move || async move {
+            let _guard = NotifyOnDrop(dropped_tx);
+            let _ = started_tx.send(());
+            std::future::pending::<()>().await;
+        }));
+        let waker = futures::task::noop_waker();
+        let mut cx = std::task::Context::from_waker(&waker);
+        assert!(fut.as_mut().poll(&mut cx).is_pending());
+        started_rx.recv_timeout(std::time::Duration::from_secs(2)).expect("spawned task should start");
+        drop(fut);
+        dropped_rx.recv_timeout(std::time::Duration::from_secs(2)).expect("dropping outer future must abort task");
+    }
+
+    #[test]
+    fn map_addon_exposes_manifest_logo() {
+        let manifest = polar_addon::Manifest {
+            id: "org.example.catalog".into(),
+            version: "1.2.3".into(),
+            name: "Example Addon".into(),
+            description: Some("Example description".into()),
+            logo: Some("https://addon.example.test/logo.png".into()),
+            resources: vec![polar_addon::ManifestResource::Name("stream".into())],
+            types: vec!["movie".into()],
+            catalogs: vec![],
+            id_prefixes: None,
+            behavior_hints: None,
+        };
+        let info = map_addon(polar_app::store::InstalledAddon {
+            manifest_url: "https://addon.example.test/manifest.json".into(),
+            manifest,
+            disabled: false,
+        });
+        assert_eq!(info.logo.as_deref(), Some("https://addon.example.test/logo.png"));
+        assert!(info.serves_streams);
+        assert!(!info.serves_subtitles);
+        assert_eq!(info.catalog_count, 0);
     }
 }

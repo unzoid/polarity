@@ -1,4 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { useT } from "../lib/i18n";
 import { removeFromContinueWatching } from "../lib/library/titleActions";
 import type { Progress } from "../lib/types";
 import { TrashLid, useConfirmDelete } from "./ConfirmDeleteButton";
@@ -33,6 +34,7 @@ const ContinueEditItem = memo(function ContinueEditItem({
   onToggle: (id: string) => void;
   card: (p: Progress) => ReactNode;
 }) {
+  const t = useT();
   const handleToggle = useCallback(() => onToggle(p.videoId), [onToggle, p.videoId]);
   return (
     <div className="cw-select" data-selected={selected || undefined} style={SLOT_STYLES[Math.min(index, 8)]}>
@@ -43,7 +45,7 @@ const ContinueEditItem = memo(function ContinueEditItem({
         type="button"
         role="checkbox"
         aria-checked={selected}
-        aria-label={p.season != null ? `${p.name}, season ${p.season} episode ${p.episode}` : p.name}
+        aria-label={p.season != null ? t("browse.continue.episodeAria", { title: p.name, season: p.season, episode: p.episode ?? 0 }) : p.name}
         className="cw-select-toggle"
         inert={!editing}
         onClick={handleToggle}
@@ -76,6 +78,7 @@ export function ContinueEditRow({
   /** For tests; the card menu's removal otherwise. */
   remove?: (entries: Progress[]) => unknown;
 }) {
+  const t = useT();
   const [opened, setOpened] = useState(false);
   const shift = useShiftHeld();
   const touch = useCoarsePointer();
@@ -138,8 +141,9 @@ export function ContinueEditRow({
     [editing, done],
   );
 
-  const { armed, props: confirm } = useConfirmDelete(removeSelected, `Remove ${selected.length === 1 ? "1 Title" : `${selected.length} Titles`}`);
+  const { armed, props: confirm } = useConfirmDelete(removeSelected, t("browse.continue.removeTitleCount", { count: selected.length }));
   const n = selected.length;
+  const [shiftBefore, shiftAfter] = t("browse.continue.holdShiftToSelect", { key: "\0" }).split("\0");
 
   // Both states are always there, one faded out and inert, so pressing Shift eases the bar in rather than
   // swapping one header for another; its buttons come in one after another (--i).
@@ -147,52 +151,52 @@ export function ContinueEditRow({
     <div className="cw-edit-actions" data-editing={editing || undefined}>
       {touch && phone ? (
         // A phone: the pencil alone, no button around it.
-        <button ref={editButton} type="button" className="cw-edit-open cw-edit-icon" inert={editing} onClick={openEdit} aria-label="Edit Continue Watching">
+        <button ref={editButton} type="button" className="cw-edit-open cw-edit-icon" inert={editing} onClick={openEdit} aria-label={t("browse.continue.edit")}>
           <Edit size={20} />
         </button>
       ) : touch ? (
-        <Button ref={editButton} size="sm" variant="glass" className="cw-edit-open" inert={editing} onClick={openEdit} aria-label="Edit Continue Watching">
-          Edit
+        <Button ref={editButton} size="sm" variant="glass" className="cw-edit-open" inert={editing} onClick={openEdit} aria-label={t("browse.continue.edit")}>
+          {t("common.edit")}
         </Button>
       ) : (
         <span className="cw-edit-hint t-callout faint" aria-hidden={editing}>
-          Hold <kbd>Shift</kbd> to select
+          {shiftBefore}<kbd>Shift</kbd>{shiftAfter}
         </span>
       )}
-      <div className="cw-edit-bar" role="toolbar" aria-label="Edit Continue Watching" inert={!editing}>
+      <div className="cw-edit-bar" role="toolbar" aria-label={t("browse.continue.edit")} inert={!editing}>
         <span className="cw-edit-count t-callout faint tabular" role="status">
-          {n ? `${n} selected` : "Select titles to remove"}
+          {n ? t("browse.continue.selectedCount", { count: n }) : t("browse.continue.selectTitlesToRemove")}
         </span>
-        <Tip content={all ? "Deselect all" : "Select all"} side="top">
+        <Tip content={all ? t("browse.continue.deselectAllTip") : t("browse.continue.selectAllTip")} side="top">
           <button
             type="button"
             className={buttonClass("glass", true, "cw-edit-btn pressable")}
             style={BTN_STYLE_0}
-            aria-label={all ? "Deselect All" : "Select All"}
+            aria-label={all ? t("browse.continue.deselectAll") : t("browse.continue.selectAll")}
             aria-pressed={all}
             onClick={toggleAll}
           >
             <CheckAll size={18} />
           </button>
         </Tip>
-        <Tip content={armed ? "Click again to remove" : n ? `Remove ${n} from Continue Watching` : "Nothing selected"} closeOnPress={false} side="top" disabled={!n}>
+        <Tip content={armed ? t("browse.continue.clickAgainToRemove") : n ? t("browse.continue.removeCount", { count: n }) : t("browse.continue.nothingSelected")} closeOnPress={false} side="top" disabled={!n}>
           <button
             type="button"
             className={buttonClass("glass", true, "cw-edit-btn confirm-delete pressable")}
             style={BTN_STYLE_1}
             disabled={!n}
-            aria-label={armed ? "Click again to remove" : `Remove ${n} from Continue Watching`}
+            aria-label={armed ? t("browse.continue.clickAgainToRemove") : t("browse.continue.removeCount", { count: n })}
             {...confirm}
           >
             <TrashLid size={18} />
           </button>
         </Tip>
-        <Tip content="Done" shortcut="Esc" side="top">
+        <Tip content={t("common.done")} shortcut="Esc" side="top">
           <button
             type="button"
             className={buttonClass("glass", true, "cw-edit-btn pressable")}
             style={BTN_STYLE_2}
-            aria-label="Done"
+            aria-label={t("common.done")}
             onClick={done}
           >
             <Close size={18} />
@@ -204,7 +208,7 @@ export function ContinueEditRow({
 
   return (
     <div ref={box} className="cw-edit" data-editing={editing || undefined} onKeyDown={handleKeyDown}>
-      <Row title="Continue Watching" shape="landscape" order={order} action={action}>
+      <Row title={t("browse.continueWatching")} shape="landscape" order={order} action={action}>
         {/* Each card is wrapped the same way selecting or not, so nothing is remounted when Shift goes down. */}
         {items.map((p, i) => (
           <ContinueEditItem

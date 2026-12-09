@@ -1,6 +1,7 @@
 import { memo, useMemo, useRef, useState, type CSSProperties } from "react";
 import { AnimatedSwap } from "../../desk/EpisodeTools";
-import { formatDate } from "../../lib/format";
+import { useLocale, useT, type TranslateFn } from "../../lib/i18n";
+import { formatDate, formatNumber } from "../../lib/i18n/format";
 import { formatRating, timeline, trend, type RatingCell, type RatingGrid } from "../../lib/library";
 import type { Video } from "../../lib/types";
 import { Dropdown } from "../Dropdown";
@@ -12,7 +13,7 @@ import { RatingsLegend, RatingsTable } from "./EpisodeRatings";
 type View = "grid" | "wrapped" | "timeline" | "list";
 type Axis = "vertical" | "horizontal";
 
-const VIEWS: { id: View; label: string }[] = [{ id: "grid", label: "Grid" }, { id: "wrapped", label: "Wrapped" }, { id: "timeline", label: "Timeline" }, { id: "list", label: "Episode List" }];
+const VIEW_IDS: readonly View[] = ["grid", "wrapped", "timeline", "list"];
 const VIEW_KEY = "polar.episodeRatingsView", AXIS_KEY = "polar.episodeRatingsAxis";
 const readStored = <T extends string>(key: string, valid: (v: string | null) => v is T, fallback: T): T => {
   try { const v = localStorage.getItem(key); return valid(v) ? v : fallback; } catch { return fallback; }
@@ -21,27 +22,39 @@ const writeStored = (key: string, val: string) => { try { localStorage.setItem(k
 
 const stepStyle = (step?: number) => (step === undefined ? undefined : ({ "--step-fill": `var(--rating-${step})` } as CSSProperties));
 const shownRating = (c: RatingCell) => (c.rating === undefined ? "–" : formatRating(c.rating));
-const episodeName = (c: RatingCell) => `Season ${c.video.season}, episode ${c.video.episode}${c.video.title ? `, ${c.video.title}` : ""}`;
-const compact = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 });
+const episodeName = (c: RatingCell, t: TranslateFn) =>
+  c.video.title
+    ? t("detail.ratings.cellNameTitled", { season: c.video.season, episode: c.video.episode, title: c.video.title })
+    : t("detail.ratings.cellName", { season: c.video.season, episode: c.video.episode });
 
 /** Episode Ratings views: Grid, Wrapped, Timeline, and Episode List, sharing one legend. */
 export function EpisodeRatingsViews({ grid, onOpen, tv = false }: { grid: RatingGrid; onOpen: (v: Video) => void; tv?: boolean }) {
-  const [view, setView] = useState<View>(() => readStored(VIEW_KEY, (v): v is View => VIEWS.some((o) => o.id === v), "grid"));
+  const t = useT();
+  const views = useMemo<{ id: View; label: string }[]>(
+    () => [
+      { id: "grid", label: t("detail.ratings.viewGrid") },
+      { id: "wrapped", label: t("detail.ratings.viewWrapped") },
+      { id: "timeline", label: t("detail.ratings.viewTimeline") },
+      { id: "list", label: t("detail.ratings.viewEpisodeList") },
+    ],
+    [t],
+  );
+  const [view, setView] = useState<View>(() => readStored(VIEW_KEY, (v): v is View => VIEW_IDS.includes(v as View), "grid"));
   const [axis, setAxis] = useState<Axis>(() => readStored(AXIS_KEY, (v): v is Axis => v === "horizontal" || v === "vertical", "vertical"));
   const [dir, setDir] = useState(1);
   const byKey = useRef(false);
-  const pick = (v: View) => { setDir(VIEWS.findIndex((o) => o.id === v) >= VIEWS.findIndex((o) => o.id === view) ? 1 : -1); setView(v); writeStored(VIEW_KEY, v); };
+  const pick = (v: View) => { setDir(VIEW_IDS.indexOf(v) >= VIEW_IDS.indexOf(view) ? 1 : -1); setView(v); writeStored(VIEW_KEY, v); };
   const pickAxis = (next: Axis) => { if (next !== axis) { setDir(next === "horizontal" ? 1 : -1); setAxis(next); writeStored(AXIS_KEY, next); } };
 
   return (
     <div className="ratings-views" data-view={view}>
       <div className="ratings-views-bar" onKeyDownCapture={() => (byKey.current = true)} onPointerDownCapture={() => (byKey.current = false)}>
-        <Segmented label="Chart" value={view} onChange={pick} options={VIEWS} tv={tv} />
+        <Segmented label={t("detail.ratings.chart")} value={view} onChange={pick} options={views} tv={tv} />
         {view === "grid" && (
-          <div className="ratings-axis" role="radiogroup" aria-label="Grid orientation">
+          <div className="ratings-axis" role="radiogroup" aria-label={t("detail.ratings.gridOrientation")}>
             {([
-              ["vertical", "Seasons as columns", "Vertical (seasons as columns)", false],
-              ["horizontal", "Seasons as rows", "Horizontal (seasons as rows)", true],
+              ["vertical", t("detail.ratings.verticalTip"), t("detail.ratings.verticalLabel"), false],
+              ["horizontal", t("detail.ratings.horizontalTip"), t("detail.ratings.horizontalLabel"), true],
             ] as const).map(([id, tip, label, horiz]) => (
               <Tip key={id} content={tip} side="top">
                 <button type="button" role="radio" aria-checked={axis === id} aria-label={label} onClick={() => pickAxis(id)}>
@@ -68,18 +81,19 @@ export function EpisodeRatingsViews({ grid, onOpen, tv = false }: { grid: Rating
 }
 
 function Wrapped({ grid, onOpen, tv }: { grid: RatingGrid; onOpen: (v: Video) => void; tv: boolean }) {
+  const t = useT();
   return (
     <div className="ratings-wrapped ratings-scroll" data-nav-scroll={tv ? "center" : undefined}>
       {grid.rows.map((row) => (
-        <section key={row.season} aria-label={`Season ${row.season}`}>
+        <section key={row.season} aria-label={t("media.seasonNumber", { season: row.season })}>
           <h3 className="ratings-season-head">
-            Season {row.season}
+            {t("media.seasonNumber", { season: row.season })}
             {row.average !== undefined && <span className="ratings-season-avg" data-step={row.averageStep} style={stepStyle(row.averageStep)}>{formatRating(row.average)}</span>}
           </h3>
           <div className="ratings-wrapped-tiles">
             {row.cells.map((cell, i) => cell.released ? (
-              <button key={i} type="button" className="ratings-tile" data-step={cell.step} style={stepStyle(cell.step)} aria-label={`${episodeName(cell)}, ${cell.rating === undefined ? "no rating" : `rated ${shownRating(cell)}`}`} title={cell.video.title || undefined} onClick={() => onOpen(cell.video)}>
-                <span className="ratings-tile-head" aria-hidden><span className="ratings-tile-ep">E{i + 1}</span>{cell.video.title && <span className="ratings-tile-title">{cell.video.title}</span>}</span>
+              <button key={i} type="button" className="ratings-tile" data-step={cell.step} style={stepStyle(cell.step)} aria-label={cell.rating === undefined ? t("detail.ratings.cellNoRatingAria", { episode: episodeName(cell, t) }) : t("detail.ratings.cellRatedAria", { episode: episodeName(cell, t), rating: shownRating(cell) })} title={cell.video.title || undefined} onClick={() => onOpen(cell.video)}>
+                <span className="ratings-tile-head" aria-hidden><span className="ratings-tile-ep">{t("detail.ratings.epShort", { episode: i + 1 })}</span>{cell.video.title && <span className="ratings-tile-title">{cell.video.title}</span>}</span>
                 <span className="ratings-tile-num" aria-hidden>{shownRating(cell)}</span>
               </button>
             ) : null)}
@@ -91,13 +105,15 @@ function Wrapped({ grid, onOpen, tv }: { grid: RatingGrid; onOpen: (v: Video) =>
 }
 
 function EpisodeList({ grid, onOpen, tv }: { grid: RatingGrid; onOpen: (v: Video) => void; tv: boolean }) {
+  const t = useT();
+  const { locale } = useLocale();
   const [season, setSeason] = useState(grid.rows[0]?.season ?? 1);
   const row = grid.rows.find((r) => r.season === season) ?? grid.rows[0];
   return (
     <div className="ratings-list">
       <div className="ratings-list-head">
-        <Dropdown label="Season" size={tv ? "large" : "default"} value={String(row.season)} onChange={(v) => setSeason(Number(v))} options={grid.rows.map((r) => ({ value: String(r.season), label: `Season ${r.season}` }))} />
-        {row.average !== undefined && <span className="ratings-list-avg t-callout">Season average<span className="ratings-season-avg" data-step={row.averageStep} style={stepStyle(row.averageStep)}>{formatRating(row.average)}</span></span>}
+        <Dropdown label={t("detail.season")} size={tv ? "large" : "default"} value={String(row.season)} onChange={(v) => setSeason(Number(v))} options={grid.rows.map((r) => ({ value: String(r.season), label: t("media.seasonNumber", { season: r.season }) }))} />
+        {row.average !== undefined && <span className="ratings-list-avg t-callout">{t("detail.ratings.seasonAverage")}<span className="ratings-season-avg" data-step={row.averageStep} style={stepStyle(row.averageStep)}>{formatRating(row.average)}</span></span>}
       </div>
       <ol className="ratings-list-rows ratings-scroll" data-nav-scroll={tv ? "center" : undefined}>
         {row.cells.map((cell, i) => (
@@ -105,10 +121,16 @@ function EpisodeList({ grid, onOpen, tv }: { grid: RatingGrid; onOpen: (v: Video
             <button type="button" className="ratings-list-row" disabled={!cell.released} onClick={() => onOpen(cell.video)}>
               <span className="ratings-list-badge" data-step={cell.step} style={stepStyle(cell.step)}>{cell.released ? shownRating(cell) : "·"}</span>
               <span className="ratings-list-text">
-                <span className="ratings-list-title">{cell.video.title || `Episode ${cell.video.episode}`}</span>
-                <span className="ratings-list-sub tabular">Episode {i + 1}{cell.released ? ` · ${formatDate(cell.video.released)}` : " · Not out yet"}</span>
+                <span className="ratings-list-title">{cell.video.title || t("media.episodeNumber", { episode: cell.video.episode })}</span>
+                <span className="ratings-list-sub tabular">{t("media.episodeNumber", { episode: i + 1 })}{cell.released ? ` · ${formatDate(cell.video.released, undefined, locale)}` : ` · ${t("detail.ratings.notOutYet")}`}</span>
               </span>
-              {cell.votes ? <span className="ratings-list-votes tabular">{compact.format(cell.votes)} votes</span> : <span />}
+              {cell.votes ? (
+                <span className="ratings-list-votes tabular">
+                  {cell.votes >= 1000
+                    ? t("detail.ratings.votesCompact", { votes: formatNumber(cell.votes, { notation: "compact", maximumFractionDigits: 1 }, locale) })
+                    : t("detail.ratings.votes", { count: cell.votes })}
+                </span>
+              ) : <span />}
             </button>
           </li>
         ))}
@@ -151,6 +173,7 @@ const TimelineStaticBackdrop = memo(function TimelineStaticBackdrop({
   seasons: { season: number; from: number; to: number }[]; ticks: number[]; centres: number[]; shown: boolean[];
   step: number; plotH: number; sy: (r: number) => number; trendPath: string; trendAreaPath: string; linePath: string;
 }) {
+  const t = useT();
   return (
     <>
       <defs>
@@ -160,8 +183,8 @@ const TimelineStaticBackdrop = memo(function TimelineStaticBackdrop({
         </linearGradient>
       </defs>
       {seasons.map((s, i) => (i % 2 ? <rect key={s.season} className="ratings-timeline-band" x={PAD.left + s.from * step} y={PAD.top} width={(s.to - s.from + 1) * step} height={plotH} rx={6} /> : null))}
-      {ticks.map((t) => <g key={t}><line className="ratings-timeline-grid" x1={PAD.left} x2={W - PAD.right} y1={sy(t)} y2={sy(t)} /><text className="ratings-timeline-axis" x={PAD.left - 8} y={sy(t)} dy="0.32em" textAnchor="end">{t.toFixed(1)}</text></g>)}
-      {seasons.map((s, i) => (shown[i] ? <text key={s.season} className="ratings-timeline-axis" x={centres[i]} y={H - 10} textAnchor="middle">S{s.season}</text> : null))}
+      {ticks.map((tick) => <g key={tick}><line className="ratings-timeline-grid" x1={PAD.left} x2={W - PAD.right} y1={sy(tick)} y2={sy(tick)} /><text className="ratings-timeline-axis" x={PAD.left - 8} y={sy(tick)} dy="0.32em" textAnchor="end">{tick.toFixed(1)}</text></g>)}
+      {seasons.map((s, i) => (shown[i] ? <text key={s.season} className="ratings-timeline-axis" x={centres[i]} y={H - 10} textAnchor="middle">{t("detail.ratings.seasonShort", { season: s.season })}</text> : null))}
       {trendAreaPath && <path className="ratings-timeline-area" d={trendAreaPath} />}
       <path className="ratings-timeline-line" d={linePath} />
       {trendPath && <path className="ratings-timeline-trendline" d={trendPath} />}
@@ -169,13 +192,20 @@ const TimelineStaticBackdrop = memo(function TimelineStaticBackdrop({
   );
 });
 function Timeline({ grid, onOpen, tv }: { grid: RatingGrid; onOpen: (v: Video) => void; tv: boolean }) {
+  const t = useT();
   const [by, setBy] = useState<"episodes" | "seasons">("episodes"), [showTrend, setShowTrend] = useState(true), [hover, setHover] = useState<number | null>(null);
   const line = useMemo(() => timeline(grid), [grid]);
   const points: Point[] = useMemo(() => (
     by === "seasons"
-      ? grid.rows.flatMap((row) => (row.average === undefined || row.averageStep === undefined ? [] : [{ x: 0, rating: row.average, step: row.averageStep, label: `Season ${row.season} · average ${formatRating(row.average)}` }])).map((p, i) => ({ ...p, x: i }))
-      : line.points.map((p) => { const v = grid.rows[p.row].cells[p.col].video; return { x: p.x, rating: p.rating, step: p.step, video: v, label: `S${v.season} E${v.episode}${v.title ? ` · ${v.title}` : ""} · ★ ${formatRating(p.rating)}` }; })
-  ), [by, grid, line]);
+      ? grid.rows.flatMap((row) => (row.average === undefined || row.averageStep === undefined ? [] : [{ x: 0, rating: row.average, step: row.averageStep, label: t("detail.ratings.seasonAverageTip", { season: row.season, rating: formatRating(row.average) }) }])).map((p, i) => ({ ...p, x: i }))
+      : line.points.map((p) => {
+          const v = grid.rows[p.row].cells[p.col].video;
+          const code = v.title
+            ? t("detail.ratings.cellCodeTitled", { season: v.season, episode: v.episode, title: v.title })
+            : t("detail.ratings.cellCode", { season: v.season, episode: v.episode });
+          return { x: p.x, rating: p.rating, step: p.step, video: v, label: `${code} · ★ ${formatRating(p.rating)}` };
+        })
+  ), [by, grid, line, t]);
 
   const chart = useMemo(() => {
     if (!points.length) return null;
@@ -200,7 +230,7 @@ function Timeline({ grid, onOpen, tv }: { grid: RatingGrid; onOpen: (v: Video) =
     return { plotH, step, sy, xs, ys, ticks, seasons, centres, shown, radius, trendPath, trendAreaPath, linePath };
   }, [points, by, grid, line, showTrend]);
 
-  if (!chart) return <p className="ratings-empty t-callout faint">No rated episodes to chart yet.</p>;
+  if (!chart) return <p className="ratings-empty t-callout faint">{t("detail.ratings.emptyChart")}</p>;
 
   const { plotH, step, sy, xs, ys, ticks, seasons, centres, shown, radius, trendPath, trendAreaPath, linePath } = chart;
   const hovered = hover === null ? null : points[hover];
@@ -208,12 +238,12 @@ function Timeline({ grid, onOpen, tv }: { grid: RatingGrid; onOpen: (v: Video) =
   return (
     <div className="ratings-timeline">
       <div className="ratings-timeline-bar">
-        <Segmented label="Points" value={by} onChange={(v) => { setBy(v); setHover(null); }} options={[{ id: "episodes", label: "Episodes" }, { id: "seasons", label: "Seasons" }]} tv={tv} />
-        {by === "episodes" && <label className="ratings-timeline-trend t-callout">Trendline<Switch checked={showTrend} onChange={setShowTrend} /></label>}
+        <Segmented label={t("detail.ratings.points")} value={by} onChange={(v) => { setBy(v); setHover(null); }} options={[{ id: "episodes", label: t("detail.episodes") }, { id: "seasons", label: t("detail.seasons") }]} tv={tv} />
+        {by === "episodes" && <label className="ratings-timeline-trend t-callout">{t("detail.ratings.trendline")}<Switch checked={showTrend} onChange={setShowTrend} /></label>}
       </div>
       <div
         className="ratings-timeline-plot"
-        tabIndex={tv ? 0 : undefined} role={tv ? "slider" : undefined} aria-label={tv ? "Episode" : undefined}
+        tabIndex={tv ? 0 : undefined} role={tv ? "slider" : undefined} aria-label={tv ? t("detail.ratings.episode") : undefined}
         aria-valuemin={tv ? 1 : undefined} aria-valuemax={tv ? points.length : undefined}
         aria-valuenow={tv ? (hover ?? 0) + 1 : undefined} aria-valuetext={tv && hovered ? hovered.label : undefined}
         onFocus={tv ? () => setHover((h) => h ?? 0) : undefined} onBlur={tv ? () => setHover(null) : undefined}
@@ -223,7 +253,7 @@ function Timeline({ grid, onOpen, tv }: { grid: RatingGrid; onOpen: (v: Video) =
           else if ((e.key === "Enter" || e.key === " ") && hovered?.video) { e.preventDefault(); onOpen(hovered.video); }
         } : undefined}
       >
-        <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`Ratings ${by === "episodes" ? "of every episode" : "of each season"} along the show`} onPointerLeave={() => setHover(null)}>
+        <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={by === "episodes" ? t("detail.ratings.chartAriaEpisodes") : t("detail.ratings.chartAriaSeasons")} onPointerLeave={() => setHover(null)}>
           <TimelineStaticBackdrop seasons={seasons} ticks={ticks} centres={centres} shown={shown} step={step} plotH={plotH} sy={sy} trendPath={trendPath} trendAreaPath={trendAreaPath} linePath={linePath} />
           {points.map((p, i) => (
             <g key={i} className="ratings-timeline-dot" onPointerEnter={() => setHover(i)} onClick={() => p.video && onOpen(p.video)}>

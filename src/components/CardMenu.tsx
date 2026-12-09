@@ -18,6 +18,7 @@ import { memo, useEffect, useMemo, useRef, type ComponentType, type MouseEvent a
 import "../styles/ui/card-menu.css";
 import { api } from "../lib/api";
 import { launchSimilarSearch } from "../lib/catalog";
+import { useT } from "../lib/i18n";
 import { trailerFor } from "../lib/playback";
 import { useNavigation, useRouter } from "../lib/router";
 import { createStore } from "../lib/store";
@@ -154,11 +155,12 @@ const pointAnchor = (x: number, y: number) => ({ getBoundingClientRect: () => DO
 type Choices = { detail?: string; groups: CardMenuChoice[][]; settled: boolean };
 
 function UnlinkedMenu({ target }: { target: Target }) {
+  const t = useT();
   const { navigate } = useNavigation();
   const choices: Choices = {
     groups: [[{
       id: "open",
-      label: target.item.type === "series" ? "Go to Show" : "Go to Movie",
+      label: target.item.type === "series" ? t("browse.menu.goToShow") : t("browse.menu.goToMovie"),
       icon: "info",
       symbol: "info.circle",
       run: target.open ?? (() => navigate({ name: "detail", type: target.item.type, id: target.item.id, preview: target.item })),
@@ -169,6 +171,7 @@ function UnlinkedMenu({ target }: { target: Target }) {
 }
 
 function OpenMenu({ target }: { target: Target }) {
+  const t = useT();
   const { item } = target;
   const { tab } = useRouter();
   const imdb = imdbUrl(item.id);
@@ -183,7 +186,7 @@ function OpenMenu({ target }: { target: Target }) {
     extraPlay: (a) => [
       {
         id: "similar",
-        label: "Find Similar",
+        label: t("browse.menu.findSimilar"),
         icon: "similar",
         symbol: "sparkles",
         run: () => {
@@ -192,26 +195,27 @@ function OpenMenu({ target }: { target: Target }) {
         },
       },
       ...(a.trailerYtId || item.id.startsWith("tt")
-        ? [{ id: "trailer", label: "Play Trailer", icon: "trailer" as const, symbol: "film", run: () => openTrailer(trailerFor(item.name, item.id, a)) }]
+        ? [{ id: "trailer", label: t("browse.menu.playTrailer"), icon: "trailer" as const, symbol: "film", run: () => openTrailer(trailerFor(item.name, item.id, a)) }]
         : []),
     ],
     extraGroup: () => !imdb ? [] : [
-      { id: "imdb", label: "Open on IMDb", icon: "external", run: () => void api.openExternal(imdb) },
-      ...(item.type === "movie" ? [{ id: "letterboxd", label: "Open on Letterboxd", icon: "external" as const, run: () => void api.openExternal(letterboxdUrl(item.id)) }] : []),
+      { id: "imdb", label: t("browse.menu.openOnImdb"), icon: "external", run: () => void api.openExternal(imdb) },
+      ...(item.type === "movie" ? [{ id: "letterboxd", label: t("browse.menu.openOnLetterboxd"), icon: "external" as const, run: () => void api.openExternal(letterboxdUrl(item.id)) }] : []),
     ],
   });
   return <WebMenu target={target} choices={choices} />;
 }
 
 function WebMenu({ target, choices }: { target: Target; choices: Choices }) {
+  const t = useT();
   const { item, x, y } = target;
   const year = item.releaseInfo?.match(/\d{4}/)?.[0];
-  const kind = item.type === "series" ? "Show" : item.type === "movie" ? "Movie" : undefined;
+  const kind = item.type === "series" ? t("browse.show") : item.type === "movie" ? t("media.movie") : undefined;
   const detail = choices.detail ?? ([year, kind].filter(Boolean).join(" · ") || undefined);
   const poster = sizedArt(item.poster, "w185");
   return (
     <MenuRoot open modal={false} onOpenChange={(open) => !open && targetStore.set(null)}>
-      <MenuPopup anchor={pointAnchor(x, y)} side="bottom" align="start" sideOffset={4} collisionPadding={12} className="fam-menu" aria-label={`${item.name} options`}>
+      <MenuPopup anchor={pointAnchor(x, y)} side="bottom" align="start" sideOffset={4} collisionPadding={12} className="fam-menu" aria-label={t("browse.menu.optionsForTitle", { title: item.name })}>
         <div className="fam-menu-head">
           <span className="fam-menu-art" aria-hidden>{poster && <img src={poster} alt="" decoding="async" />}</span>
           <span className="fam-menu-name"><strong>{item.name}</strong>{detail && <span>{detail}</span>}</span>

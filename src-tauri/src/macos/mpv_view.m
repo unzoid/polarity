@@ -269,10 +269,11 @@ void polar_mpv_destroy(void *player) {
     });
     mpv_handle *h = p->mpv;
     free(p);
+    silence_and_stop(h);
     // Terminating waits for mpv's threads: keep it off the main thread
     // unless that's where we are (app exit, where blocking briefly is fine).
     if ([NSThread isMainThread]) mpv.terminate_destroy(h);
-    else dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ mpv.terminate_destroy(h); });
+    else dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ mpv.terminate_destroy(h); });
 }
 
 // --- Autocrop's frames (the reading itself is in apple/libmpv.h) -----------

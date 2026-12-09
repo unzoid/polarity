@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import PolarFFI
 import PolarKit
 import SwiftUI
@@ -7,7 +8,9 @@ import SwiftUI
 /// matching `src/lib/catalog/ageRating.ts`, `src/lib/catalog/viewingLimit.ts`,
 /// and `src/lib/catalog/smartSearch.ts::viewingLimitToCertMax`.
 struct ViewingLimit: Equatable, Sendable {
-    static let notice = "Not shown at this profile's limit"
+    static var notice: String {
+        PolarL10n.string("apple_settings.viewingLimitNotice", defaultValue: "Not shown at this profile's limit")
+    }
 
     /// Maximum allowed age rating (e.g. `10` for Kids, `13` for 13+); `nil` means unrestricted.
     let limit: Int?
@@ -63,16 +66,24 @@ struct ViewingLimit: Equatable, Sendable {
         "G": 0,
         "PG": 8,
         "PG-13": 13,
+        "PG13": 13,
         "R": 17,
         "NC-17": 18,
+        "NC17": 18,
         "X": 18,
         "TV-Y": 0,
+        "TVY": 0,
         "TV-Y7": 7,
+        "TVY7": 7,
         "TV-Y7-FV": 7,
         "TV-G": 0,
+        "TVG": 0,
         "TV-PG": 10,
+        "TVPG": 10,
         "TV-14": 14,
+        "TV14": 14,
         "TV-MA": 17,
+        "TVMA": 17,
         "U": 0,
         "UC": 0,
         "12A": 12,
@@ -144,7 +155,7 @@ struct ViewingLimit: Equatable, Sendable {
     }
 }
 
-/// Centralized Guardian PIN policy for Profile creation, editing, and deletion (`APPLE-2`).
+/// Centralized Guardian PIN policy for Profile management and sensitive Account/Add-on settings (`ManageGate`).
 enum ProfileGuardPolicy {
     /// Returns the profile whose PIN must be verified before adding a new profile.
     /// Whenever any PIN-locked profile exists, adding a profile requires Guardian PIN verification
@@ -174,41 +185,186 @@ enum ProfileGuardPolicy {
         }
         return nil
     }
+
+    /// Returns the guardian profile whose PIN must be verified before sensitive Account, Add-on,
+    /// or API Key mutations when the active profile has a viewing limit (`ManageGate`).
+    static func guardProfileForAccountManage(
+        profiles: [AccountProfile],
+        activeProfile: AccountProfile?
+    ) -> AccountProfile? {
+        guard activeProfile?.viewingLimit != nil else { return nil }
+        return guardProfileForCreation(profiles: profiles, activeProfile: activeProfile)
+    }
+
+    /// Convenience check for whether a Guardian PIN prompt is currently required to modify
+    /// Account, Add-on, or Services settings.
+    static func requiresAccountManageGate(
+        profiles: [AccountProfile],
+        activeProfile: AccountProfile?
+    ) -> Bool {
+        guardProfileForAccountManage(profiles: profiles, activeProfile: activeProfile) != nil
+    }
 }
 
-/// Resolves and caches age certifications for catalog cards and title details using the local PSRC v2
-/// smart-search index and optional `PolarClient.ratings` metadata without touching `PolarKit`.
+/// Resolves and caches age certifications for catalog cards, Library, Playlists, Calendar,
+/// Notifications, Watch Party, and title details using bounded-concurrency off-`@MainActor`
+/// PSRC v2 smart-search batches and optional `PolarClient.ratings` metadata.
+@Observable
 @MainActor
 final class ViewingLimitCertificationResolver {
     static let shared = ViewingLimitCertificationResolver()
 
-    /// Cached certification by title ID (`nil` inner value means checked and unrated/unknown).
+    /// Default concurrency limit for off-`@MainActor` batch certification lookups.
+    static let defaultBatchConcurrency = 6
+
+    /// Cached certification by title ID (`nil` inner value means checked locally and unrated/unknown).
     private var cache: [String: String?] = [:]
+    /// Title IDs whose `client.ratings` network metadata has already been checked.
+    @ObservationIgnored private var networkCheckedIDs: Set<String> = []
+    /// Monotonic counter bumped whenever cache entries change so views using sync helpers refresh once per batch.
+    private(set) var revision: UInt64 = 0
+
+    private struct LookupQuery: Sendable {
+        let id: String
+        let name: String
+        let kind: String
+        let skipLocalSearch: Bool
+        let allowNetworkRatings: Bool
+    }
+
+    private struct DiscoveredCert: Sendable {
+        let id: String
+        let certification: String
+    }
+
+    private struct LookupOutcome: Sendable {
+        let id: String
+        let certification: String?
+        let checkedNetwork: Bool
+        let discovered: [DiscoveredCert]
+    }
 
     private init() {}
 
+    // MARK: - Cache Inspection & Seeding
+
     func cachedCertification(for id: String) -> String?? {
-        cache[id]
+        _ = revision
+        return cache[id]
     }
 
     func seed(from hits: [SmartHitFfi]) {
+        var changed = false
         for hit in hits {
             guard let label = ViewingLimit.certificationLabel(forBucket: hit.certBucket) else { continue }
-            cache[hit.card.id] = label
+            if cache[hit.card.id] != .some(label) {
+                cache[hit.card.id] = label
+                changed = true
+            }
+        }
+        if changed {
+            revision &+= 1
         }
     }
 
     func seed(id: String, rated: String?) {
         guard !id.isEmpty else { return }
-        if let rated = rated?.trimmingCharacters(in: .whitespacesAndNewlines), !rated.isEmpty {
-            cache[id] = rated
+        if let cleaned = Self.cleanCertification(rated) {
+            if cache[id] != .some(cleaned) {
+                cache[id] = cleaned
+                revision &+= 1
+            }
         } else if cache[id] == nil {
             cache[id] = .some(nil)
+            revision &+= 1
         }
     }
 
-    /// Resolves a title's age certification. Uses local on-device `smartSearchV2` for fast browse filtering;
-    /// when `allowNetworkRatings` is true (detail/playback gates), also consults `client.ratings`.
+    /// Seeds the certification cache from fetched metadata (`meta.certification` / `ratings.rated`).
+    func seed(id: String, certification: String?) {
+        seed(id: id, rated: certification)
+    }
+
+    /// Seeds the certification cache from a fetched `TitleRatings` payload.
+    func seed(from ratings: TitleRatings, id: String) {
+        guard !id.isEmpty else { return }
+        networkCheckedIDs.insert(id)
+        seed(id: id, rated: ratings.rated)
+    }
+
+    /// Seeds the certification cache from a fetched `Title` and its optional certification string.
+    func seed(from title: Title, certification: String?) {
+        seed(id: title.card.id, rated: certification)
+    }
+
+    /// Batch-seeds certifications from fetched metadata without clobbering already-known ratings with `nil`.
+    func seed(certifications: [String: String?]) {
+        var changed = false
+        for (id, raw) in certifications where !id.isEmpty {
+            if let cleaned = Self.cleanCertification(raw) {
+                if cache[id] != .some(cleaned) {
+                    cache[id] = cleaned
+                    changed = true
+                }
+            } else if cache[id] == nil {
+                cache[id] = .some(nil)
+                changed = true
+            }
+        }
+        if changed {
+            revision &+= 1
+        }
+    }
+
+    // MARK: - Synchronous Cache Helpers (SwiftUI `body`-safe)
+
+    /// Synchronously checks whether a title ID is allowed using only cached certifications.
+    /// Safe to read inside SwiftUI `body`; pairs with `prefetchCertifications` / `filter*` in `.task`.
+    func isCachedTitleAllowed(id: String, limit: ViewingLimit) -> Bool {
+        _ = revision
+        guard limit.isRestricted else { return true }
+        if id.hasPrefix("local:") { return true }
+        if let entry = cache[id] {
+            return limit.isAllowed(certification: entry)
+        }
+        return !limit.hideUnrated
+    }
+
+    func filterCached<T>(_ items: [T], limit: ViewingLimit, id: (T) -> String) -> [T] {
+        _ = revision
+        guard limit.isRestricted, !items.isEmpty else { return items }
+        return items.filter { isCachedTitleAllowed(id: id($0), limit: limit) }
+    }
+
+    func filterCachedCards(_ cards: [Card], limit: ViewingLimit) -> [Card] {
+        filterCached(cards, limit: limit, id: \.id)
+    }
+
+    func filterCachedResumes(_ items: [Resume], limit: ViewingLimit) -> [Resume] {
+        filterCached(items, limit: limit, id: \.metaId)
+    }
+
+    func filterCachedSavedTitles(_ items: [SavedTitle], limit: ViewingLimit) -> [SavedTitle] {
+        filterCached(items, limit: limit, id: \.id)
+    }
+
+    func filterCachedDownloads(_ items: [OfflineDownload], limit: ViewingLimit) -> [OfflineDownload] {
+        filterCached(items, limit: limit, id: \.metaId)
+    }
+
+    func filterCachedCalendarEntries(_ items: [CalendarEntryInfo], limit: ViewingLimit) -> [CalendarEntryInfo] {
+        filterCached(items, limit: limit, id: \.showId)
+    }
+
+    func filterCachedPlaylistEntries(_ items: [PlaylistEntry], limit: ViewingLimit) -> [PlaylistEntry] {
+        filterCached(items, limit: limit, id: \.id)
+    }
+
+    // MARK: - Single & Batched Async Resolution (Off `@MainActor`)
+
+    /// Resolves a single title's age certification off `@MainActor`.
+    /// Uses local on-device `smartSearchV2` for fast browse filtering; when `allowNetworkRatings`
+    /// is true (detail/playback/Watch Party gates), also consults `client.ratings`.
     func resolveCertification(
         id: String,
         name: String,
@@ -216,52 +372,135 @@ final class ViewingLimitCertificationResolver {
         client: PolarClient?,
         allowNetworkRatings: Bool = false
     ) async -> String? {
+        if id.hasPrefix("local:") { return nil }
         if let existing = cache[id] {
             if let existing {
                 return existing
             }
-            if !allowNetworkRatings {
+            if !allowNetworkRatings || networkCheckedIDs.contains(id) || !id.hasPrefix("tt") {
                 return nil
             }
         }
 
         guard let client else { return nil }
 
-        // 1. Local on-device PSRC v2 lookup by title name, matched strictly on canonical ID.
-        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedName.isEmpty {
-            let req = SmartSearchRequestFfi(
-                query: trimmedName,
-                limit: 12,
-                excludeSignals: [],
-                allowAnime: true,
-                certMax: nil,
-                hideUnrated: false,
-                pivot: nil
+        let query = LookupQuery(
+            id: id,
+            name: name,
+            kind: kind,
+            skipLocalSearch: cache[id] != nil,
+            allowNetworkRatings: allowNetworkRatings
+        )
+        let outcome = await Self.resolveSingleOffMainActor(query, client: client)
+        guard !Task.isCancelled else { return cache[id] ?? nil }
+        applyOutcomes([outcome])
+        return cache[id] ?? nil
+    }
+
+    /// Resolves certifications for a batch of titles concurrently off `@MainActor` with bounded concurrency.
+    @discardableResult
+    func resolveCertifications(
+        for items: [(id: String, name: String, kind: String)],
+        client: PolarClient?,
+        allowNetworkRatings: Bool = false,
+        maxConcurrent: Int = ViewingLimitCertificationResolver.defaultBatchConcurrency
+    ) async -> [String: String?] {
+        guard !items.isEmpty else { return [:] }
+
+        var queries: [LookupQuery] = []
+        var seenIDs: Set<String> = []
+        queries.reserveCapacity(items.count)
+
+        for item in items {
+            let id = item.id
+            guard !id.isEmpty, !id.hasPrefix("local:"), seenIDs.insert(id).inserted else { continue }
+            if let existing = cache[id] {
+                if existing != nil { continue }
+                if !allowNetworkRatings || networkCheckedIDs.contains(id) || !id.hasPrefix("tt") {
+                    continue
+                }
+                queries.append(
+                    LookupQuery(
+                        id: id,
+                        name: item.name,
+                        kind: item.kind,
+                        skipLocalSearch: true,
+                        allowNetworkRatings: true
+                    )
+                )
+            } else {
+                queries.append(
+                    LookupQuery(
+                        id: id,
+                        name: item.name,
+                        kind: item.kind,
+                        skipLocalSearch: false,
+                        allowNetworkRatings: allowNetworkRatings
+                    )
+                )
+            }
+        }
+
+        if let client, !queries.isEmpty {
+            let outcomes = await Self.resolveBatchOffMainActor(
+                queries,
+                client: client,
+                maxConcurrent: max(1, maxConcurrent)
             )
-            let out = await client.smartSearchV2(req: req)
-            let allHits = out.hits + out.neighbors
-            seed(from: allHits)
-            if let match = allHits.first(where: { $0.card.id == id }),
-               let label = ViewingLimit.certificationLabel(forBucket: match.certBucket) {
-                cache[id] = label
-                return label
+            if !Task.isCancelled {
+                applyOutcomes(outcomes)
             }
         }
 
-        // 2. For single-title detail/playback checks, consult ratings metadata (`rated`) if available.
-        if allowNetworkRatings, id.hasPrefix("tt") {
-            let r = await client.ratings(imdbId: id, kind: kind)
-            guard !Task.isCancelled else { return nil }
-            if let rated = r.rated?.trimmingCharacters(in: .whitespacesAndNewlines), !rated.isEmpty {
-                cache[id] = rated
-                return rated
-            }
+        var resolved: [String: String?] = [:]
+        resolved.reserveCapacity(items.count)
+        for item in items {
+            resolved[item.id] = cache[item.id] ?? nil
+        }
+        return resolved
+    }
+
+    /// Pre-warms the certification cache for a list of cards off `@MainActor`.
+    func prefetchCertifications(
+        for cards: [Card],
+        client: PolarClient?,
+        allowNetworkRatings: Bool = false
+    ) async {
+        guard !cards.isEmpty else { return }
+        _ = await resolveCertifications(
+            for: cards.map { ($0.id, $0.name, $0.kind) },
+            client: client,
+            allowNetworkRatings: allowNetworkRatings
+        )
+    }
+
+    // MARK: - Title & Collection Filtering Helpers
+
+    func isTitleAllowed(
+        id: String,
+        name: String,
+        kind: String,
+        ratedHint: String? = nil,
+        limit: ViewingLimit,
+        client: PolarClient?,
+        allowNetworkRatings: Bool = true
+    ) async -> Bool {
+        guard limit.isRestricted else { return true }
+        if id.hasPrefix("local:") { return true }
+
+        if let cleaned = Self.cleanCertification(ratedHint) {
+            seed(id: id, rated: cleaned)
+            return limit.isAllowed(certification: cleaned)
         }
 
-        guard !Task.isCancelled else { return nil }
-        cache[id] = .some(nil)
-        return nil
+        let resolved = await resolveCertification(
+            id: id,
+            name: name,
+            kind: kind,
+            client: client,
+            allowNetworkRatings: allowNetworkRatings
+        )
+        return limit.isAllowed(certification: resolved)
     }
 
     func isCardAllowed(
@@ -276,17 +515,14 @@ final class ViewingLimitCertificationResolver {
         if card.id.hasPrefix("local:") { return true }
 
         if let anime {
-            if anime.mature, (limit.limit ?? Int.max) < 18 { return false }
-            for genre in anime.genres {
-                let lower = genre.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                if lower == "hentai", (limit.limit ?? Int.max) < 18 { return false }
-                if lower == "ecchi", (limit.limit ?? Int.max) < 16 { return false }
+            if Self.isAnimeBlockedByFlags(anime, limit: limit) {
+                return false
             }
         }
 
-        if let ratedHint = ratedHint?.trimmingCharacters(in: .whitespacesAndNewlines), !ratedHint.isEmpty {
-            cache[card.id] = ratedHint
-            return limit.isAllowed(certification: ratedHint)
+        if let cleaned = Self.cleanCertification(ratedHint) {
+            seed(id: card.id, rated: cleaned)
+            return limit.isAllowed(certification: cleaned)
         }
 
         let resolved = await resolveCertification(
@@ -299,65 +535,315 @@ final class ViewingLimitCertificationResolver {
         return limit.isAllowed(certification: resolved)
     }
 
+    /// Generic bounded-concurrency filter usable by Home, Library, Playlists, Calendar, Notifications, and Watch Party.
+    func filterItems<T>(
+        _ items: [T],
+        limit: ViewingLimit,
+        client: PolarClient?,
+        allowNetworkRatings: Bool = false,
+        id: (T) -> String,
+        name: (T) -> String,
+        kind: (T) -> String
+    ) async -> [T] {
+        guard limit.isRestricted, !items.isEmpty else { return items }
+        let descriptors = items.map { (id: id($0), name: name($0), kind: kind($0)) }
+        let certs = await resolveCertifications(
+            for: descriptors,
+            client: client,
+            allowNetworkRatings: allowNetworkRatings
+        )
+        guard !Task.isCancelled else { return [] }
+        return items.filter { item in
+            let itemId = id(item)
+            if itemId.hasPrefix("local:") { return true }
+            let cert = certs[itemId] ?? nil
+            return limit.isAllowed(certification: cert)
+        }
+    }
+
     func filterCards(
         _ cards: [Card],
         limit: ViewingLimit,
-        client: PolarClient?
+        client: PolarClient?,
+        allowNetworkRatings: Bool = false
     ) async -> [Card] {
-        guard limit.isRestricted, !cards.isEmpty else { return cards }
-        var out: [Card] = []
-        out.reserveCapacity(cards.count)
-        for card in cards {
-            if Task.isCancelled { return out }
-            let cert = await resolveCertification(
-                id: card.id,
-                name: card.name,
-                kind: card.kind,
-                client: client,
-                allowNetworkRatings: false
-            )
-            if limit.isAllowed(certification: cert) {
-                out.append(card)
-            }
-        }
-        return out
+        await filterItems(
+            cards,
+            limit: limit,
+            client: client,
+            allowNetworkRatings: allowNetworkRatings,
+            id: \.id,
+            name: \.name,
+            kind: \.kind
+        )
     }
 
     func filterAnime(
         _ items: [AnimeCard],
         limit: ViewingLimit,
-        client: PolarClient?
+        client: PolarClient?,
+        allowNetworkRatings: Bool = false
     ) async -> [AnimeCard] {
         guard limit.isRestricted, !items.isEmpty else { return items }
-        var out: [AnimeCard] = []
-        out.reserveCapacity(items.count)
-        for item in items {
-            if Task.isCancelled { return out }
-            if item.mature, (limit.limit ?? Int.max) < 18 { continue }
-            var genreBlocked = false
-            for genre in item.genres {
-                let lower = genre.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                if (lower == "hentai" && (limit.limit ?? Int.max) < 18)
-                    || (lower == "ecchi" && (limit.limit ?? Int.max) < 16) {
-                    genreBlocked = true
-                    break
+
+        // Synchronously drop entries already blocked by AniList mature flag or adult genres before lookup.
+        let candidates = items.filter { !Self.isAnimeBlockedByFlags($0, limit: limit) }
+        guard !candidates.isEmpty else { return [] }
+
+        let descriptors = candidates.map { item in
+            let lookupName = item.titleEnglish ?? item.titleRomaji ?? item.name
+            return (id: item.id, name: lookupName, kind: item.kind)
+        }
+        let certs = await resolveCertifications(
+            for: descriptors,
+            client: client,
+            allowNetworkRatings: allowNetworkRatings
+        )
+        guard !Task.isCancelled else { return [] }
+
+        return candidates.filter { item in
+            let cert = certs[item.id] ?? nil
+            return limit.isAllowed(anime: item, resolvedCertification: cert)
+        }
+    }
+
+    func filterResumes(
+        _ items: [Resume],
+        limit: ViewingLimit,
+        client: PolarClient?,
+        allowNetworkRatings: Bool = false
+    ) async -> [Resume] {
+        await filterItems(
+            items,
+            limit: limit,
+            client: client,
+            allowNetworkRatings: allowNetworkRatings,
+            id: \.metaId,
+            name: \.name,
+            kind: \.kind
+        )
+    }
+
+    func filterSavedTitles(
+        _ items: [SavedTitle],
+        limit: ViewingLimit,
+        client: PolarClient?,
+        allowNetworkRatings: Bool = false
+    ) async -> [SavedTitle] {
+        await filterItems(
+            items,
+            limit: limit,
+            client: client,
+            allowNetworkRatings: allowNetworkRatings,
+            id: \.id,
+            name: \.name,
+            kind: \.kind
+        )
+    }
+
+    func filterDownloads(
+        _ items: [OfflineDownload],
+        limit: ViewingLimit,
+        client: PolarClient?,
+        allowNetworkRatings: Bool = false
+    ) async -> [OfflineDownload] {
+        await filterItems(
+            items,
+            limit: limit,
+            client: client,
+            allowNetworkRatings: allowNetworkRatings,
+            id: \.metaId,
+            name: \.name,
+            kind: \.kind
+        )
+    }
+
+    func filterPlaylistEntries(
+        _ items: [PlaylistEntry],
+        resolvedNames: [String: String] = [:],
+        limit: ViewingLimit,
+        client: PolarClient?,
+        allowNetworkRatings: Bool = false
+    ) async -> [PlaylistEntry] {
+        await filterItems(
+            items,
+            limit: limit,
+            client: client,
+            allowNetworkRatings: allowNetworkRatings,
+            id: \.id,
+            name: { entry in
+                if let resolved = resolvedNames[entry.id], !resolved.isEmpty {
+                    return resolved
+                }
+                return entry.name ?? ""
+            },
+            kind: \.kind
+        )
+    }
+
+    func filterCalendarEntries(
+        _ items: [CalendarEntryInfo],
+        limit: ViewingLimit,
+        client: PolarClient?,
+        allowNetworkRatings: Bool = false
+    ) async -> [CalendarEntryInfo] {
+        await filterItems(
+            items,
+            limit: limit,
+            client: client,
+            allowNetworkRatings: allowNetworkRatings,
+            id: \.showId,
+            name: \.showName,
+            kind: { _ in "series" }
+        )
+    }
+
+    // MARK: - Private Off-MainActor Batch Worker
+
+    nonisolated private static func cleanCertification(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
+    }
+
+    nonisolated private static func isAnimeBlockedByFlags(_ item: AnimeCard, limit: ViewingLimit) -> Bool {
+        guard let maxAge = limit.limit else { return false }
+        if item.mature, maxAge < 18 { return true }
+        for genre in item.genres {
+            let lower = genre.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if lower == "hentai", maxAge < 18 { return true }
+            if lower == "ecchi", maxAge < 16 { return true }
+        }
+        return false
+    }
+
+    nonisolated private static func resolveBatchOffMainActor(
+        _ queries: [LookupQuery],
+        client: PolarClient,
+        maxConcurrent: Int
+    ) async -> [LookupOutcome] {
+        guard !queries.isEmpty else { return [] }
+        return await withTaskGroup(of: LookupOutcome.self, returning: [LookupOutcome].self) { group in
+            var nextIndex = 0
+            let initialCount = min(maxConcurrent, queries.count)
+            for _ in 0..<initialCount {
+                let query = queries[nextIndex]
+                nextIndex += 1
+                group.addTask {
+                    await resolveSingleOffMainActor(query, client: client)
                 }
             }
-            if genreBlocked { continue }
 
-            let lookupName = item.titleEnglish ?? item.titleRomaji ?? item.name
-            let cert = await resolveCertification(
-                id: item.id,
-                name: lookupName,
-                kind: item.kind,
-                client: client,
-                allowNetworkRatings: false
-            )
-            if limit.isAllowed(anime: item, resolvedCertification: cert) {
-                out.append(item)
+            var outcomes: [LookupOutcome] = []
+            outcomes.reserveCapacity(queries.count)
+
+            while let outcome = await group.next() {
+                outcomes.append(outcome)
+                if !Task.isCancelled, nextIndex < queries.count {
+                    let query = queries[nextIndex]
+                    nextIndex += 1
+                    group.addTask {
+                        await resolveSingleOffMainActor(query, client: client)
+                    }
+                }
+            }
+            return outcomes
+        }
+    }
+
+    nonisolated private static func resolveSingleOffMainActor(
+        _ query: LookupQuery,
+        client: PolarClient
+    ) async -> LookupOutcome {
+        var discovered: [DiscoveredCert] = []
+
+        // 1. Local on-device PSRC v2 lookup by title name, matched strictly on canonical ID.
+        if !query.skipLocalSearch {
+            let trimmedName = query.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedName.isEmpty {
+                let req = SmartSearchRequestFfi(
+                    query: trimmedName,
+                    limit: 12,
+                    excludeSignals: [],
+                    allowAnime: true,
+                    certMax: nil,
+                    hideUnrated: false,
+                    pivot: nil
+                )
+                let out = await client.smartSearchV2(req: req)
+                if Task.isCancelled {
+                    return LookupOutcome(id: query.id, certification: nil, checkedNetwork: false, discovered: [])
+                }
+                let allHits = out.hits + out.neighbors
+                discovered.reserveCapacity(allHits.count)
+                var directMatch: String?
+                for hit in allHits {
+                    guard let label = ViewingLimit.certificationLabel(forBucket: hit.certBucket) else { continue }
+                    discovered.append(DiscoveredCert(id: hit.card.id, certification: label))
+                    if directMatch == nil && hit.card.id == query.id {
+                        directMatch = label
+                    }
+                }
+                if let directMatch {
+                    return LookupOutcome(
+                        id: query.id,
+                        certification: directMatch,
+                        checkedNetwork: false,
+                        discovered: discovered
+                    )
+                }
             }
         }
-        return out
+
+        // 2. Consult ratings metadata (`rated`) when enabled for detail/playback/explicit lookups.
+        if query.allowNetworkRatings, query.id.hasPrefix("tt") {
+            let ratings = await client.ratings(imdbId: query.id, kind: query.kind)
+            if Task.isCancelled {
+                return LookupOutcome(id: query.id, certification: nil, checkedNetwork: false, discovered: discovered)
+            }
+            let cleaned = cleanCertification(ratings.rated)
+            return LookupOutcome(
+                id: query.id,
+                certification: cleaned,
+                checkedNetwork: true,
+                discovered: discovered
+            )
+        }
+
+        return LookupOutcome(
+            id: query.id,
+            certification: nil,
+            checkedNetwork: false,
+            discovered: discovered
+        )
+    }
+
+    private func applyOutcomes(_ outcomes: [LookupOutcome]) {
+        var changed = false
+        for outcome in outcomes {
+            for hit in outcome.discovered {
+                if cache[hit.id] != .some(hit.certification) {
+                    cache[hit.id] = hit.certification
+                    changed = true
+                }
+            }
+            if outcome.checkedNetwork {
+                networkCheckedIDs.insert(outcome.id)
+            }
+            if let cert = outcome.certification {
+                if cache[outcome.id] != .some(cert) {
+                    cache[outcome.id] = cert
+                    changed = true
+                }
+            } else if cache[outcome.id] == nil {
+                cache[outcome.id] = .some(nil)
+                changed = true
+            }
+        }
+        if changed {
+            revision &+= 1
+        }
     }
 }
 

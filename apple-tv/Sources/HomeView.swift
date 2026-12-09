@@ -10,7 +10,7 @@ struct HomeView: View {
             LazyVStack(alignment: .leading, spacing: 48) {
                 AccountBar()
                 if !library.continueWatching.isEmpty {
-                    TvShelf(title: "Continue Watching") {
+                    TvShelf(title: L10n.Browse.continueWatching) {
                         ForEach(library.continueWatching, id: \.videoId) { resume in
                             NavigationLink(value: resume.playing) {
                                 TvResumeCard(resume: resume)
@@ -20,7 +20,7 @@ struct HomeView: View {
                     }
                 }
                 if !library.savedLibrary.isEmpty {
-                    TvShelf(title: "My Library") {
+                    TvShelf(title: PolarL10n.string("apple_player.tvMyLibrary", defaultValue: "My Library")) {
                         ForEach(library.savedLibrary, id: \.id) { saved in
                             NavigationLink(value: saved.asCard) {
                                 TvPosterCard(card: saved.asCard)
@@ -45,10 +45,13 @@ struct HomeView: View {
                     } else {
                         VStack(spacing: 28) {
                             Notice(
-                                title: "Nothing to show yet",
-                                message: "Home's rows couldn't be loaded. Check the Apple TV's network connection."
+                                title: PolarL10n.string("apple_player.tvNothingToShow", defaultValue: "Nothing to show yet"),
+                                message: PolarL10n.string(
+                                    "apple_player.tvHomeLoadFailed",
+                                    defaultValue: "Home's rows couldn't be loaded. Check the Apple TV's network connection."
+                                )
                             )
-                            Button("Try Again") {
+                            Button(PolarL10n.string("apple_player.tryAgain", defaultValue: "Try Again")) {
                                 Task { await library.reloadHome() }
                             }
                         }
@@ -72,14 +75,20 @@ struct AccountBar: View {
     var body: some View {
         HStack(spacing: 40) {
             NavigationLink(value: SearchPage()) {
-                Label("Search", systemImage: "magnifyingglass")
+                Label(L10n.Nav.search, systemImage: "magnifyingglass")
             }
             NavigationLink(value: AccountPage()) {
                 Label(label, systemImage: "person.crop.circle")
             }
             VStack(alignment: .leading, spacing: 6) {
                 if let problem = library.storageProblem {
-                    Text("Watch progress couldn't be read (\(problem)), so it won't be saved to disk this run.")
+                    Text(
+                        PolarL10n.format(
+                            "apple_player.tvStorageProblemNotice",
+                            defaultValue: "Watch progress couldn't be read (%1$@), so it won't be saved to disk this run.",
+                            problem
+                        )
+                    )
                         .font(.caption)
                         .foregroundStyle(.orange)
                         .lineLimit(2)
@@ -98,8 +107,8 @@ struct AccountBar: View {
     private var label: String {
         switch account.state {
         case let .watching(profile?): return profile.name
-        case .unavailable: return "Account"
-        default: return account.signedIn ? "Account" : "Sign In"
+        case .unavailable: return L10n.Settings.Section.account
+        default: return account.signedIn ? L10n.Settings.Section.account : L10n.Account.signIn
         }
     }
 }
@@ -157,6 +166,7 @@ struct TvResumeCard: View {
                 }
                 .overlay(alignment: .bottom) {
                     ProgressView(value: resume.duration > 0 ? min(resume.position / resume.duration, 1) : 0)
+                        .environment(\.layoutDirection, .leftToRight)
                         .padding(16)
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -169,10 +179,10 @@ struct TvResumeCard: View {
 }
 
 extension Resume {
-    /// "Name" for a movie, "Name · S1 E5" for an episode.
+    /// "Name" for a movie, "Name · S1, E5" for an episode.
     var tvSubtitle: String {
         guard let season, let episode else { return name }
-        return "\(name) · S\(season) E\(episode)"
+        return "\(name) · \(L10n.Media.seasonEpisode(season: Int(season), episode: Int(episode)))"
     }
 }
 

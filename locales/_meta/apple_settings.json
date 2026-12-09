@@ -1,0 +1,4093 @@
+{
+  "apple_settings.aboutAndCreditsTitle": {
+    "desc": "Screen, sheet, or row title in Settings search catalog",
+    "platforms": ["apple"]
+  },
+  "apple_settings.aboutTagline": {
+    "desc": "Explanatory helper text in About & Credits settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.accentBlue": {
+    "desc": "Color swatch option label in Appearance settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.accentGraphite": {
+    "desc": "Color swatch option label in Appearance settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.accentIndigo": {
+    "desc": "Color swatch option label in Appearance settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.accentOrange": {
+    "desc": "Color swatch option label in Appearance settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.accentPurple": {
+    "desc": "Color swatch option label in Appearance settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.accentRed": {
+    "desc": "Color swatch option label in Appearance settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.accentTeal": {
+    "desc": "Color swatch option label in Appearance settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.accountAndSyncHeader": {
+    "desc": "Settings section header in Account & Sync settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.accountGuardianNoticeMessage": {
+    "desc": "Explanatory helper text in Account & Sync settings",
+    "params": {
+      "guardian": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.accountRestrictedNoGuardianMessage": {
+    "desc": "Explanatory helper text in Account & Sync settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.accountServerFooter": {
+    "desc": "Settings section footer description in Sign-in sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.accountServerHeader": {
+    "desc": "Settings section header in Sign-in sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.activeProfileAccessibility": {
+    "desc": "VoiceOver accessibility label in Profile switcher sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.addonCapabilityMeta": {
+    "desc": "UI label in Add-ons settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.addonCapabilityStreams": {
+    "desc": "UI label in Add-ons settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.addonCatalogCount": {
+    "desc": "Counted pluralized label in Add-ons settings",
+    "params": {
+      "count": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.addonCountLabel": {
+    "desc": "Counted pluralized label in Account & Sync settings",
+    "params": {
+      "count": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.addonDeepLinkInvalidManifest": {
+    "desc": "Validation or error message in Add-on deep-link validation",
+    "platforms": ["apple"]
+  },
+  "apple_settings.addonDeepLinkInvalidUrl": {
+    "desc": "Validation or error message in Add-on deep-link validation",
+    "platforms": ["apple"]
+  },
+  "apple_settings.addonDeepLinkLocalHost": {
+    "desc": "Validation or error message in Add-on deep-link validation",
+    "platforms": ["apple"]
+  },
+  "apple_settings.addonDeepLinkNoCredentials": {
+    "desc": "Validation or error message in Add-on deep-link validation",
+    "platforms": ["apple"]
+  },
+  "apple_settings.addonDeepLinkNoFragment": {
+    "desc": "Validation or error message in Add-on deep-link validation",
+    "platforms": ["apple"]
+  },
+  "apple_settings.addonDeepLinkRequiresHttps": {
+    "desc": "Validation or error message in Add-on deep-link validation",
+    "platforms": ["apple"]
+  },
+  "apple_settings.addonFallbackName": {
+    "desc": "Fallback display noun when a specific name is unavailable in Add-ons settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.addonKeyedLinkPlainWarning": {
+    "desc": "Explanatory helper text in Add-ons settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.addonKeyedLinkPrivateWarning": {
+    "desc": "UI label in Add-ons settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.addonPreviewKeyedLinkWarning": {
+    "desc": "Explanatory helper text in Add-ons settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.addonUrlPlaceholder": {
+    "desc": "Text field label or placeholder in Add-ons settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.addonsGuardianNoticeMessage": {
+    "desc": "Explanatory helper text in Add-ons settings",
+    "params": {
+      "guardian": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.addonsLockedMessage": {
+    "desc": "Explanatory helper text in Add-ons settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.addonsLockedTitle": {
+    "desc": "Screen, sheet, or row title in Add-ons settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.addonsPinDisableNamed": {
+    "desc": "Guardian PIN verification prompt in Add-ons parental lock",
+    "params": {
+      "addon": "string",
+      "guardian": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.addonsPinEnableNamed": {
+    "desc": "Guardian PIN verification prompt in Add-ons parental lock",
+    "params": {
+      "addon": "string",
+      "guardian": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.addonsPinInstallNamed": {
+    "desc": "Guardian PIN verification prompt in Add-ons parental lock",
+    "params": {
+      "addon": "string",
+      "guardian": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.addonsPinManage": {
+    "desc": "Guardian PIN verification prompt in Add-ons parental lock",
+    "params": {
+      "guardian": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.addonsPinPreviewInstall": {
+    "desc": "Guardian PIN verification prompt in Add-ons parental lock",
+    "params": {
+      "guardian": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.addonsPinRefreshAll": {
+    "desc": "Guardian PIN verification prompt in Add-ons parental lock",
+    "params": {
+      "guardian": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.addonsPinRefreshNamed": {
+    "desc": "Guardian PIN verification prompt in Add-ons parental lock",
+    "params": {
+      "addon": "string",
+      "guardian": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.addonsPinRemoveNamed": {
+    "desc": "Guardian PIN verification prompt in Add-ons parental lock",
+    "params": {
+      "addon": "string",
+      "guardian": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.addonsPinReorder": {
+    "desc": "Guardian PIN verification prompt in Add-ons parental lock",
+    "params": {
+      "guardian": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.addonsRestrictedNoGuardianMessage": {
+    "desc": "Explanatory helper text in Add-ons settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.addonsSwitchDisableNamed": {
+    "desc": "Restricted-profile guidance prompt in Add-ons parental lock",
+    "params": {
+      "addon": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.addonsSwitchEnableNamed": {
+    "desc": "Restricted-profile guidance prompt in Add-ons parental lock",
+    "params": {
+      "addon": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.addonsSwitchInstallNamed": {
+    "desc": "Restricted-profile guidance prompt in Add-ons parental lock",
+    "params": {
+      "addon": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.addonsSwitchManage": {
+    "desc": "Restricted-profile guidance prompt in Add-ons parental lock",
+    "platforms": ["apple"]
+  },
+  "apple_settings.addonsSwitchPreviewInstall": {
+    "desc": "Restricted-profile guidance prompt in Add-ons parental lock",
+    "platforms": ["apple"]
+  },
+  "apple_settings.addonsSwitchRefreshAll": {
+    "desc": "Restricted-profile guidance prompt in Add-ons parental lock",
+    "platforms": ["apple"]
+  },
+  "apple_settings.addonsSwitchRefreshNamed": {
+    "desc": "Restricted-profile guidance prompt in Add-ons parental lock",
+    "params": {
+      "addon": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.addonsSwitchRemoveNamed": {
+    "desc": "Restricted-profile guidance prompt in Add-ons parental lock",
+    "params": {
+      "addon": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.addonsSwitchReorder": {
+    "desc": "Restricted-profile guidance prompt in Add-ons parental lock",
+    "platforms": ["apple"]
+  },
+  "apple_settings.advancedAndDiagnosticsTitle": {
+    "desc": "Screen, sheet, or row title in Settings search catalog",
+    "platforms": ["apple"]
+  },
+  "apple_settings.agesAndUpAccessibility": {
+    "desc": "VoiceOver accessibility label in Profile switcher sheet",
+    "params": {
+      "age": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.agesLimitShort": {
+    "desc": "UI label in Profile switcher sheet",
+    "params": {
+      "age": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.allNotificationsReadMessage": {
+    "desc": "UI label in Notifications sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.allOption": {
+    "desc": "UI label in Notifications settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.allSettingsRestoredNotice": {
+    "desc": "Confirmation or status notice in Advanced settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.allowNotificationsAction": {
+    "desc": "Action button label in Notifications settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.anilistFooter": {
+    "desc": "Settings section footer description in Trackers settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.anilistManualSignInInstructions": {
+    "desc": "Explanatory helper text in Trackers settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.animeAudioLabel": {
+    "desc": "Picker label or option in Anime settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.animeAudioSubtitlesHeader": {
+    "desc": "Settings section header in Anime settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.animeCatalogsToggle": {
+    "desc": "Toggle switch label in Services & API Keys settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.animeScoreFormatLabel": {
+    "desc": "Picker label or option in Anime settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.animeScoreOutOfTen": {
+    "desc": "Picker label or option in Anime settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.animeScorePercentage": {
+    "desc": "UI label in Anime settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.animeSubtitlesLabel": {
+    "desc": "Picker label or option in Anime settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.animeTitlesEnglish": {
+    "desc": "Picker label or option in Anime settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.animeTitlesLabel": {
+    "desc": "Picker label or option in Anime settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.animeTitlesNative": {
+    "desc": "UI label in Anime settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.animeTitlesRomaji": {
+    "desc": "UI label in Anime settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.apiFallbackName": {
+    "desc": "Fallback display noun when a specific name is unavailable in Services & API Keys settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.apiKeyCountLabel": {
+    "desc": "Counted pluralized label in Account & Sync settings",
+    "params": {
+      "count": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.apiKeysKeychainFooter": {
+    "desc": "Settings section footer description in Services & API Keys settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.appFontLabel": {
+    "desc": "Picker label or option in Appearance settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.appSettingsRow": {
+    "desc": "UI label in Profile switcher sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.approveDeviceDisclaimer": {
+    "desc": "Explanatory helper text in Approve TV sign-in sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.approveSignInAction": {
+    "desc": "Action button label in Approve TV sign-in sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.artworkUrlCacheLabel": {
+    "desc": "Labeled setting row title or value in Advanced settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.askRatingAfterFinishing": {
+    "desc": "UI label in Trackers settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.audienceScoreToggle": {
+    "desc": "Toggle switch label in Services & API Keys settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.audioSubtitlesProfileFooter": {
+    "desc": "Settings section footer description in Profile editor sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.autoHideControlsSeconds": {
+    "desc": "UI label in Playback settings",
+    "params": {
+      "seconds": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.autoPickBestSource": {
+    "desc": "Toggle switch label in Sources settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.autoSkipIntros": {
+    "desc": "Toggle switch label in Playback settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.autoSkipRecaps": {
+    "desc": "Toggle switch label in Playback settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.autoSummary": {
+    "desc": "UI label in Settings home screen",
+    "platforms": ["apple"]
+  },
+  "apple_settings.automaticOption": {
+    "desc": "Picker label or option in Advanced settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.automaticTrailerSound": {
+    "desc": "Toggle switch label in Browsing settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.autoplayNextEpisode": {
+    "desc": "UI label in Profile editor sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.autoplayPreviews": {
+    "desc": "UI label in Profile editor sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.autoplaySummary": {
+    "desc": "UI label in Settings home screen",
+    "platforms": ["apple"]
+  },
+  "apple_settings.avatarAccessibility": {
+    "desc": "VoiceOver accessibility label in Profile avatar picker",
+    "params": {
+      "name": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.avatarGroupAbstract": {
+    "desc": "Avatar icon category header in Profile avatar picker",
+    "platforms": ["apple"]
+  },
+  "apple_settings.avatarGroupPeople": {
+    "desc": "Avatar icon category header in Profile avatar picker",
+    "platforms": ["apple"]
+  },
+  "apple_settings.avatarInUse": {
+    "desc": "UI label in Profile avatar picker",
+    "platforms": ["apple"]
+  },
+  "apple_settings.avatarInUseAccessibility": {
+    "desc": "VoiceOver accessibility label in Profile avatar picker",
+    "params": {
+      "name": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.backupShareMessage": {
+    "desc": "Explanatory helper text in Account & Sync settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.backupShareSubject": {
+    "desc": "UI label in Account & Sync settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.batteryPercent": {
+    "desc": "Connected gamepad battery percentage readout in Controller & Gamepad settings",
+    "params": {
+      "percent": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.bindingClosePlayer": {
+    "desc": "Gamepad controller action binding label in Controller & Gamepad settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.bindingDpadUpDown": {
+    "desc": "Gamepad controller action binding label in Controller & Gamepad settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.bindingPlayPause": {
+    "desc": "Gamepad controller action binding label in Controller & Gamepad settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.bindingSeekBackward": {
+    "desc": "Gamepad controller action binding label in Controller & Gamepad settings",
+    "params": {
+      "seconds": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.bindingSeekForward": {
+    "desc": "Gamepad controller action binding label in Controller & Gamepad settings",
+    "params": {
+      "seconds": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.bindingVolumeUpDown": {
+    "desc": "Gamepad controller action binding label in Controller & Gamepad settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.blurUnwatchedThumbs": {
+    "desc": "Toggle switch label in Browsing settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.boostDialogue": {
+    "desc": "Toggle switch label in Settings detail pages",
+    "platforms": ["apple"]
+  },
+  "apple_settings.bufferLarge": {
+    "desc": "UI label in Advanced settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.bufferNormal": {
+    "desc": "UI label in Advanced settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.bufferSmall": {
+    "desc": "Picker label or option in Advanced settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.bundledLicensesFallback": {
+    "desc": "UI label in About & Credits settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.buttonLabelsLabel": {
+    "desc": "Picker label or option in Controller & Gamepad settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.cardSizeCompact": {
+    "desc": "Picker label or option in Appearance settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.cardSizeLarge": {
+    "desc": "UI label in Appearance settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.cardSizeStandard": {
+    "desc": "UI label in Appearance settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.cardsLayoutHeader": {
+    "desc": "Settings section header in Appearance settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.change4DigitPin": {
+    "desc": "UI label in Profile editor sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.changePinTitle": {
+    "desc": "Screen, sheet, or row title in Profile PIN setup sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.changeSyncPassphraseAction": {
+    "desc": "Action button label in Account & Sync settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.chooseIconTitle": {
+    "desc": "Screen, sheet, or row title in Profile avatar picker",
+    "platforms": ["apple"]
+  },
+  "apple_settings.chooseNewPinTitle": {
+    "desc": "Screen, sheet, or row title in Profile PIN setup sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.choosePassphrasePlaceholder": {
+    "desc": "Text field label or placeholder in Sync passphrase sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.chooseProfileAction": {
+    "desc": "Action button label in Account & Sync settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.chooseProfileIconAccessibility": {
+    "desc": "VoiceOver accessibility label in Profile editor sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.chooseProfileMessage": {
+    "desc": "UI label in Profile switcher sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.chooseProfileTitle": {
+    "desc": "Screen, sheet, or row title in Profile switcher sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.clearAllCountAction": {
+    "desc": "Action button label in Notifications settings",
+    "params": {
+      "count": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.clearCacheAction": {
+    "desc": "Action button label in Advanced settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.clearCacheConfirmMessage": {
+    "desc": "Confirmation dialog body message in Advanced settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.clearCacheConfirmTitle": {
+    "desc": "Confirmation dialog title in Advanced settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.clearCacheFooter": {
+    "desc": "Settings section footer description in Advanced settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.clearEmailAccessibility": {
+    "desc": "VoiceOver accessibility label in Sign-in sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.clearExcludedKeywordsAccessibility": {
+    "desc": "VoiceOver accessibility label in Sources settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.clearKeyInputAccessibility": {
+    "desc": "VoiceOver accessibility label in Services & API Keys settings",
+    "params": {
+      "service": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.clearScheduledRemindersAction": {
+    "desc": "Action button label in Notifications settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.clearScheduledRemindersConfirmMessage": {
+    "desc": "Confirmation dialog body message in Notifications settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.clearScheduledRemindersConfirmTitle": {
+    "desc": "Confirmation dialog title in Notifications settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.clearUrlAccessibility": {
+    "desc": "VoiceOver accessibility label in Add-ons settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.clearedCacheReclaimedNotice": {
+    "desc": "Confirmation or status notice in Advanced settings",
+    "params": {
+      "size": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.clearedRecentSearchesNotice": {
+    "desc": "Confirmation or status notice in Browsing settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.clearedRemindersNotice": {
+    "desc": "Confirmation or status notice in Notifications settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.clientIdNotConfigured": {
+    "desc": "UI label in Trackers settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.codeExpiredError": {
+    "desc": "Validation or error message in Sign-in sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.colorBlack": {
+    "desc": "UI label in Settings detail pages",
+    "platforms": ["apple"]
+  },
+  "apple_settings.colorCodeRatingBadges": {
+    "desc": "Toggle switch label in Appearance settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.colorCyan": {
+    "desc": "UI label in Settings detail pages",
+    "platforms": ["apple"]
+  },
+  "apple_settings.colorGreen": {
+    "desc": "UI label in Settings detail pages",
+    "platforms": ["apple"]
+  },
+  "apple_settings.colorGrey": {
+    "desc": "UI label in Settings detail pages",
+    "platforms": ["apple"]
+  },
+  "apple_settings.colorPink": {
+    "desc": "UI label in Settings detail pages",
+    "platforms": ["apple"]
+  },
+  "apple_settings.colorWhite": {
+    "desc": "UI label in Settings detail pages",
+    "platforms": ["apple"]
+  },
+  "apple_settings.colorYellow": {
+    "desc": "UI label in Settings detail pages",
+    "platforms": ["apple"]
+  },
+  "apple_settings.configureAccountServerFirst": {
+    "desc": "Validation or error message in Sign-in sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.configureAction": {
+    "desc": "Action button label in Add-ons settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.confirmExternalAddonLinkMessage": {
+    "desc": "Explanatory helper text in Add-ons settings",
+    "params": {
+      "host": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.confirmExternalAddonLinkTitle": {
+    "desc": "Screen, sheet, or row title in Add-ons settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.confirmInstallationHeader": {
+    "desc": "Settings section header in Add-ons settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.confirmPassphrasePlaceholder": {
+    "desc": "Text field label or placeholder in Sync passphrase sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.confirmPinTitle": {
+    "desc": "Screen, sheet, or row title in Profile PIN setup sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.connectNamedService": {
+    "desc": "UI label in Trackers settings",
+    "params": {
+      "service": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.connectedControllersHeader": {
+    "desc": "Settings section header in Controller & Gamepad settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.connectingStatus": {
+    "desc": "UI label in Trackers settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.connectionNoticesToggle": {
+    "desc": "Toggle switch label in Controller & Gamepad settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.containsKeyAccessibility": {
+    "desc": "VoiceOver accessibility label in Add-ons settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.controllerAndGamepadTitle": {
+    "desc": "Screen, sheet, or row title in Settings search catalog",
+    "platforms": ["apple"]
+  },
+  "apple_settings.controllerSeekFooter": {
+    "desc": "Settings section footer description in Controller & Gamepad settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.convertToSdrOption": {
+    "desc": "UI label in Advanced settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.copiedSetupFromNotice": {
+    "desc": "Confirmation or status notice in Account & Sync settings",
+    "params": {
+      "source": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.copiedSetupMissingAddons": {
+    "desc": "Counted pluralized label in Account & Sync settings",
+    "params": {
+      "count": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.copyCodeAction": {
+    "desc": "Action button label in Sign-in sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.copyFromSourceAction": {
+    "desc": "Action button label in Account & Sync settings",
+    "params": {
+      "source": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.copyGuestLibraryToggle": {
+    "desc": "Toggle switch label in Profile switcher sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.copyLinkAction": {
+    "desc": "Action button label in Add-ons settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.copyRedactedSupportDetails": {
+    "desc": "UI label in Advanced settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.copySetupFooter": {
+    "desc": "Settings section footer description in Account & Sync settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.copySetupHeader": {
+    "desc": "Settings section header in Account & Sync settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.corePlayerDiagnostics": {
+    "desc": "UI label in Advanced settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.coreUnavailable": {
+    "desc": "UI label in Advanced settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.couldNotCheckNewEpisodesError": {
+    "desc": "Validation or error message in Notifications sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.couldNotConnectTitle": {
+    "desc": "Screen, sheet, or row title in Trackers settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.couldNotLoadNotificationsTitle": {
+    "desc": "Screen, sheet, or row title in Notifications sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.countdownSeconds": {
+    "desc": "UI label in Playback settings",
+    "params": {
+      "seconds": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.createAccountAutoNote": {
+    "desc": "UI label in Sign-in sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.createPinTitle": {
+    "desc": "Screen, sheet, or row title in Profile PIN setup sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.createProfileAccessibility": {
+    "desc": "VoiceOver accessibility label in Profile editor sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.creditAnilist": {
+    "desc": "Third-party service credit description in About & Credits settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.creditAnimeFillerList": {
+    "desc": "Third-party service credit description in About & Credits settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.creditAniskipIntrodb": {
+    "desc": "Third-party service credit description in About & Credits settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.creditCinemeta": {
+    "desc": "Third-party service credit description in About & Credits settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.creditFribb": {
+    "desc": "Third-party service credit description in About & Credits settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.creditImdb": {
+    "desc": "Third-party service credit description in About & Credits settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.creditMalJikan": {
+    "desc": "Third-party service credit description in About & Credits settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.creditMdblistOmdb": {
+    "desc": "Third-party service credit description in About & Credits settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.creditOpenSubtitles": {
+    "desc": "Third-party service credit description in About & Credits settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.creditSeekr": {
+    "desc": "Third-party service credit description in About & Credits settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.creditSimkl": {
+    "desc": "Third-party service credit description in About & Credits settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.creditTmdb": {
+    "desc": "Third-party service credit description in About & Credits settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.creditTrakt": {
+    "desc": "Third-party service credit description in About & Credits settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.creditTvdb": {
+    "desc": "Third-party service credit description in About & Credits settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.creditWikidata": {
+    "desc": "Third-party service credit description in About & Credits settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.criticAudienceScoresHeader": {
+    "desc": "Settings section header in Services & API Keys settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.criticScoresFooter": {
+    "desc": "Settings section footer description in Services & API Keys settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.customAccentLabel": {
+    "desc": "UI label in Appearance settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.dataBackupFooter": {
+    "desc": "Settings section footer description in Account & Sync settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.dataBackupHeader": {
+    "desc": "Settings section header in Account & Sync settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.dataSourcesCreditsHeader": {
+    "desc": "Settings section header in About & Credits settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.daysAgoShort": {
+    "desc": "Compact elapsed days label for older items in Notifications sheet",
+    "params": {
+      "count": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.declineAction": {
+    "desc": "Action button label in Approve TV sign-in sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.defaultAudioLabel": {
+    "desc": "Picker label or option in Settings detail pages",
+    "platforms": ["apple"]
+  },
+  "apple_settings.defaultSpeedLabel": {
+    "desc": "Picker label or option in Playback settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.defaultSubtitlesLabel": {
+    "desc": "Picker label or option in Settings detail pages",
+    "platforms": ["apple"]
+  },
+  "apple_settings.delaySecondsNegative": {
+    "desc": "Negative subtitle delay readout in Subtitles & Audio settings",
+    "params": {
+      "seconds": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.delaySecondsPositive": {
+    "desc": "Positive subtitle delay readout in Subtitles & Audio settings",
+    "params": {
+      "seconds": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.delaySecondsZero": {
+    "desc": "Zero subtitle delay readout in Subtitles & Audio settings",
+    "params": {
+      "seconds": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.deleteDigitAccessibility": {
+    "desc": "VoiceOver accessibility label in Profile PIN entry sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.deleteProfileAction": {
+    "desc": "Action button label in Profile switcher sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.deleteProfileConfirmMessage": {
+    "desc": "Confirmation dialog body message in Profile switcher sheet",
+    "params": {
+      "name": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.deleteProfileConfirmTitle": {
+    "desc": "Confirmation dialog title in Profile switcher sheet",
+    "params": {
+      "name": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.deviceCodeBadge": {
+    "desc": "Compact status badge in Trackers settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.deviceCodeExpiredError": {
+    "desc": "Validation or error message in Trackers settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.deviceCodeLabel": {
+    "desc": "UI label in Approve TV sign-in sheet",
+    "params": {
+      "code": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.deviceCodeRejectedError": {
+    "desc": "Validation or error message in Trackers settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.diagnosticsCopiedNotice": {
+    "desc": "Confirmation or status notice in Advanced settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.diagnosticsFooter": {
+    "desc": "Settings section footer description in Advanced settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.diagnosticsHeader": {
+    "desc": "Settings section header in Advanced settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.didNotReceiveCode": {
+    "desc": "UI label in Sign-in sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.disabledLabel": {
+    "desc": "UI label in Add-ons settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.disconnectAction": {
+    "desc": "Action button label in Trackers settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.disconnectNamedService": {
+    "desc": "UI label in Trackers settings",
+    "params": {
+      "service": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.disconnectTrackerConfirmMessage": {
+    "desc": "Confirmation dialog body message in Trackers settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.disconnectTrackerConfirmTitle": {
+    "desc": "Confirmation dialog title in Trackers settings",
+    "params": {
+      "service": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.disconnectedServiceNotice": {
+    "desc": "Confirmation or status notice in Trackers settings",
+    "params": {
+      "service": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.discoveryDisplayHeader": {
+    "desc": "Settings section header in Anime settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.dismissAction": {
+    "desc": "Action button label in Add-ons settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.dismissError": {
+    "desc": "VoiceOver accessibility label in Profile switcher sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.dismissNotice": {
+    "desc": "VoiceOver accessibility label in Trackers settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.doubleTapSeekLabel": {
+    "desc": "Picker label or option in Playback settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.downloadAlertsToggle": {
+    "desc": "UI label in Notifications settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.downloadFailedAccessibility": {
+    "desc": "VoiceOver accessibility label in Notifications sheet",
+    "params": {
+      "title": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.downloadFailedBadge": {
+    "desc": "Compact status badge in Notifications sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.downloadReadyAccessibility": {
+    "desc": "VoiceOver accessibility label in Notifications sheet",
+    "params": {
+      "title": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.downloadsStorageSummary": {
+    "desc": "Counted pluralized label in Advanced settings",
+    "params": {
+      "count": "int",
+      "size": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.dpadAnalogStickHeader": {
+    "desc": "Settings section header in Controller & Gamepad settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.drcLateNight": {
+    "desc": "UI label in Settings detail pages",
+    "platforms": ["apple"]
+  },
+  "apple_settings.drcLivingRoom": {
+    "desc": "UI label in Settings detail pages",
+    "platforms": ["apple"]
+  },
+  "apple_settings.drcPure": {
+    "desc": "Picker label or option in Settings detail pages",
+    "platforms": ["apple"]
+  },
+  "apple_settings.dynamicRangeLabel": {
+    "desc": "Picker label or option in Settings detail pages",
+    "platforms": ["apple"]
+  },
+  "apple_settings.earlierThisWeekLabel": {
+    "desc": "UI label in Notifications sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.editNamedProfileAccessibility": {
+    "desc": "VoiceOver accessibility label in Profile switcher sheet",
+    "params": {
+      "name": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.editProfileAction": {
+    "desc": "Action button label in Profile switcher sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.emailAddressPlaceholder": {
+    "desc": "Text field label or placeholder in Sign-in sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.enableNamedAddonAccessibility": {
+    "desc": "VoiceOver accessibility label in Add-ons settings",
+    "params": {
+      "addon": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.enableTmdbIndex": {
+    "desc": "Toggle switch label in Services & API Keys settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.enabledOfTotal": {
+    "desc": "UI label in Settings home screen",
+    "params": {
+      "enabled": "int",
+      "total": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.encryptionLockedFooter": {
+    "desc": "Settings section footer description in Account & Sync settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.encryptionPlainFooter": {
+    "desc": "Settings section footer description in Account & Sync settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.encryptionSealedFooter": {
+    "desc": "Settings section footer description in Account & Sync settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.encryptionStatusEncrypted": {
+    "desc": "UI label in Account & Sync settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.encryptionStatusLocked": {
+    "desc": "UI label in Account & Sync settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.endToEndPassphraseHeader": {
+    "desc": "Settings section header in Sync passphrase sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.enterCodeAtUrl": {
+    "desc": "UI label in Trackers settings",
+    "params": {
+      "url": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.enterCurrentPinChange": {
+    "desc": "UI label in Profile editor sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.enterCurrentPinRemove": {
+    "desc": "UI label in Profile editor sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.enterGuardianPinLoosenRestrictions": {
+    "desc": "Explanatory helper text in Profile editor sheet",
+    "params": {
+      "guardian": "string",
+      "profile": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.enterNamePlaceholder": {
+    "desc": "Text field label or placeholder in Profile editor sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.enterNewKeyToReplace": {
+    "desc": "UI label in Services & API Keys settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.enterPassphrasePlaceholder": {
+    "desc": "Text field label or placeholder in Sync passphrase sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.enterPassphraseToUnlock": {
+    "desc": "UI label in Account & Sync settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.enterSelfPinLoosenRestrictions": {
+    "desc": "UI label in Profile editor sheet",
+    "params": {
+      "profile": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.enterTvCodeHeader": {
+    "desc": "Settings section header in Approve TV sign-in sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.enterValidAddonUrl": {
+    "desc": "Validation or error message in Add-ons settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.enterValidEmailError": {
+    "desc": "Validation or error message in Sign-in sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.enterValidPin": {
+    "desc": "Validation or error message in Profile PIN entry sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.episodeAccessibility": {
+    "desc": "VoiceOver accessibility label in Notifications sheet",
+    "params": {
+      "airDate": "string",
+      "episode": "int",
+      "kind": "string",
+      "season": "int",
+      "show": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.episodeLayoutGrid": {
+    "desc": "UI label in Appearance settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.episodeLayoutLabel": {
+    "desc": "Picker label or option in Appearance settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.episodeLayoutList": {
+    "desc": "UI label in Appearance settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.episodeLayoutRow": {
+    "desc": "Picker label or option in Appearance settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.episodeUpdatesUnavailableTitle": {
+    "desc": "Screen, sheet, or row title in Notifications sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.episodeWithTitleAccessibility": {
+    "desc": "VoiceOver accessibility label in Notifications sheet",
+    "params": {
+      "airDate": "string",
+      "episode": "int",
+      "episodeTitle": "string",
+      "kind": "string",
+      "season": "int",
+      "show": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.episodesSourcesHeader": {
+    "desc": "Settings section header in Anime settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.evenOutVolume": {
+    "desc": "Toggle switch label in Settings detail pages",
+    "platforms": ["apple"]
+  },
+  "apple_settings.excludeKeywordsEmptyFooter": {
+    "desc": "Settings section footer description in Sources settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.excludeKeywordsPlaceholder": {
+    "desc": "Text field label or placeholder in Sources settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.exportLibraryJsonAction": {
+    "desc": "Action button label in Account & Sync settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.exportRedactedDiagnostics": {
+    "desc": "UI label in Advanced settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.exposedApiKeysNotice": {
+    "desc": "Confirmation or status notice in Sync encryption security notice",
+    "params": {
+      "count": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.exposedKeyedAddonsNotice": {
+    "desc": "Confirmation or status notice in Sync encryption security notice",
+    "params": {
+      "count": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.exposedSecretsBothNotice": {
+    "desc": "Confirmation or status notice in Sync encryption security notice",
+    "params": {
+      "count": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.filtersHideOtherSources": {
+    "desc": "Toggle switch label in Sources settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.filtersHideOtherSourcesFooter": {
+    "desc": "Settings section footer description in Sources settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.finishServiceSignInHeader": {
+    "desc": "Settings section header in Trackers settings",
+    "params": {
+      "service": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.gameControllerFallback": {
+    "desc": "UI label in Controller & Gamepad settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.getNewCodeAction": {
+    "desc": "Action button label in Sign-in sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.guardianFallbackName": {
+    "desc": "Fallback display noun when a specific name is unavailable in Add-ons settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.guardianPinTitle": {
+    "desc": "Screen, sheet, or row title in Add-ons settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.guestProfileTapAccessibility": {
+    "desc": "VoiceOver accessibility label in Profile switcher sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.guestSyncSubtitle": {
+    "desc": "Secondary descriptive subtitle or caption in Profile switcher sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.hardwareDecodingFooter": {
+    "desc": "Settings section footer description in Advanced settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.hardwareDecodingToggle": {
+    "desc": "Toggle switch label in Advanced settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.hdrOnScreenOption": {
+    "desc": "UI label in Advanced settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.hdrOutputLabel": {
+    "desc": "Picker label or option in Advanced settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.heroBannerAutoplay": {
+    "desc": "Toggle switch label in Browsing settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.hide4kUpscaleSources": {
+    "desc": "Toggle switch label in Anime settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.hideCamReleases": {
+    "desc": "Toggle switch label in Sources settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.hidePassphraseAccessibility": {
+    "desc": "VoiceOver accessibility label in Sync passphrase sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.hideRecapEpisodes": {
+    "desc": "Toggle switch label in Anime settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.hideSourcesContainingHeader": {
+    "desc": "Settings section header in Sources settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.hideUnratedCaption": {
+    "desc": "Secondary descriptive subtitle or caption in Profile editor sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.hideUnratedTitles": {
+    "desc": "UI label in Profile editor sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.hideUnwatchedDescriptions": {
+    "desc": "Toggle switch label in Browsing settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.hidingKeywordsFooter": {
+    "desc": "Settings section footer description in Sources settings",
+    "params": {
+      "count": "int",
+      "keywords": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.homeNavigationHeader": {
+    "desc": "Settings section header in Browsing settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.importBackupJsonAction": {
+    "desc": "Action button label in Account & Sync settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.importSimklPlanToWatch": {
+    "desc": "UI label in Trackers settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.importTrackerList": {
+    "desc": "UI label in Trackers settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.importTraktWatchlist": {
+    "desc": "UI label in Trackers settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.importedBackupSummary": {
+    "desc": "Explanatory helper text in Account & Sync settings",
+    "params": {
+      "historyCount": "int",
+      "libraryCount": "int",
+      "playlists": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.importedTitlesFromTracker": {
+    "desc": "Counted pluralized label in Trackers settings",
+    "params": {
+      "count": "int",
+      "service": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.incorrectPinTryAgain": {
+    "desc": "Validation or error message in Profile PIN entry sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.installFromUrlFooter": {
+    "desc": "Settings section footer description in Add-ons settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.installFromUrlHeader": {
+    "desc": "Settings section header in Add-ons settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.installNamedAddon": {
+    "desc": "UI label in Add-ons settings",
+    "params": {
+      "addon": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.installedAddonNotice": {
+    "desc": "Confirmation or status notice in Add-ons settings",
+    "params": {
+      "addon": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.installedAddonsMultiFooter": {
+    "desc": "Settings section footer description in Add-ons settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.installedAddonsSingleFooter": {
+    "desc": "Settings section footer description in Add-ons settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.installedCountHeader": {
+    "desc": "Settings section header in Add-ons settings",
+    "params": {
+      "count": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.invalidAuthorizeUrl": {
+    "desc": "UI label in Trackers settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.invalidDeviceCodeHint": {
+    "desc": "VoiceOver accessibility hint in Approve TV sign-in sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.invalidServerUrlKeyError": {
+    "desc": "Validation or error message in Sign-in sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.justNow": {
+    "desc": "UI label in Trackers settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.keepStyledSubtitlesFont": {
+    "desc": "Toggle switch label in Settings detail pages",
+    "platforms": ["apple"]
+  },
+  "apple_settings.keysAddonEncryptionHeader": {
+    "desc": "Settings section header in Account & Sync settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.keysSyncWithoutPassphraseServicesMessage": {
+    "desc": "Explanatory helper text in Services & API Keys settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.keysSyncWithoutPassphraseTitle": {
+    "desc": "Screen, sheet, or row title in Services & API Keys settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.kidsLimitBadge": {
+    "desc": "Compact status badge in Profile switcher sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.kidsProfileCaption": {
+    "desc": "Secondary descriptive subtitle or caption in Profile editor sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.kidsProfileDisabledNotice": {
+    "desc": "Confirmation or status notice in Profile editor sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.kidsProfileEnabledNotice": {
+    "desc": "Confirmation or status notice in Profile editor sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.kidsProfileToggle": {
+    "desc": "UI label in Profile editor sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.kidsUpTo10Subtitle": {
+    "desc": "Secondary descriptive subtitle or caption in Profile editor sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.languageSectionHeader": {
+    "desc": "Settings section header in Appearance settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.lastSyncedRelative": {
+    "desc": "UI label in Trackers settings",
+    "params": {
+      "time": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.legalPrivacyLink": {
+    "desc": "UI label in Sign-in sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.legalReleaseNotesHeader": {
+    "desc": "Settings section header in About & Credits settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.legalTermsLink": {
+    "desc": "UI label in Sign-in sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.licenseDocOpenDyslexicOfl": {
+    "desc": "Open-source license attribution text in About & Credits settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.licenseDocPolarityMit": {
+    "desc": "Open-source license attribution text in About & Credits settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.licenseDocPolaritySansFontlog": {
+    "desc": "Open-source license attribution text in About & Credits settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.licenseDocPolaritySansOfl": {
+    "desc": "Open-source license attribution text in About & Credits settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.licenseDocThirdPartyNotices": {
+    "desc": "Open-source license attribution text in About & Credits settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.licenseFontsOfl": {
+    "desc": "Open-source license attribution text in About & Credits settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.licenseMpvLgpl": {
+    "desc": "Open-source license attribution text in About & Credits settings",
+    "params": {
+      "version": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.licensePolarityMit": {
+    "desc": "Open-source license attribution text in About & Credits settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.licenseUniffiMpl": {
+    "desc": "Open-source license attribution text in About & Credits settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.linkedAsAccount": {
+    "desc": "UI label in Trackers settings",
+    "params": {
+      "account": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.linkedServiceAsNotice": {
+    "desc": "Confirmation or status notice in Trackers settings",
+    "params": {
+      "account": "string",
+      "service": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.lockAction": {
+    "desc": "Action button label in Add-ons settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.malFooter": {
+    "desc": "Settings section footer description in Trackers settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.malManualSignInInstructions": {
+    "desc": "Explanatory helper text in Trackers settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.malOpenFirstHint": {
+    "desc": "VoiceOver accessibility hint in Trackers settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.manualSummary": {
+    "desc": "UI label in Settings home screen",
+    "platforms": ["apple"]
+  },
+  "apple_settings.markAsReadAction": {
+    "desc": "Action button label in Notifications sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.markUnreadAction": {
+    "desc": "Action button label in Notifications sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.markWatchedAtPercent": {
+    "desc": "UI label in Playback settings",
+    "params": {
+      "percent": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.matchControllerOption": {
+    "desc": "Picker label or option in Controller & Gamepad settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.matchScreenResolution": {
+    "desc": "UI label in Sources settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.matchingSettingsHeader": {
+    "desc": "Settings section header in Settings home screen",
+    "platforms": ["apple"]
+  },
+  "apple_settings.maturityRatingLabel": {
+    "desc": "Picker label or option in Profile editor sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.max4kSummary": {
+    "desc": "UI label in Settings home screen",
+    "platforms": ["apple"]
+  },
+  "apple_settings.maxEpisodeSizeAny": {
+    "desc": "UI label in Sources settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.maxEpisodeSizeGb": {
+    "desc": "UI label in Sources settings",
+    "params": {
+      "size": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.maxMovieSizeAny": {
+    "desc": "UI label in Sources settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.maxMovieSizeGb": {
+    "desc": "UI label in Sources settings",
+    "params": {
+      "size": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.maxResolution1080": {
+    "desc": "UI label in Sources settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.maxResolution1440": {
+    "desc": "UI label in Sources settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.maxResolution480": {
+    "desc": "UI label in Sources settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.maxResolution4k": {
+    "desc": "UI label in Sources settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.maxResolution720": {
+    "desc": "UI label in Sources settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.maxResolutionAny": {
+    "desc": "Picker label or option in Sources settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.maxResolutionLabel": {
+    "desc": "Picker label or option in Sources settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.maxResolutionPSummary": {
+    "desc": "Compact maximum video resolution summary (for example, 1080p max) in Settings",
+    "params": {
+      "resolution": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.mdblistApiKeyTitle": {
+    "desc": "Screen, sheet, or row title in Services & API Keys settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.metadataCatalogCacheLabel": {
+    "desc": "Labeled setting row title or value in Advanced settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.middleDotPair": {
+    "desc": "Joins two compact summary counts separated by a middle dot in Account settings",
+    "params": {
+      "first": "string",
+      "second": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.moveDownAction": {
+    "desc": "Action button label in Add-ons settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.moveUpAction": {
+    "desc": "Action button label in Add-ons settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.moveWithLeftStickToggle": {
+    "desc": "Toggle switch label in Controller & Gamepad settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.newEpisodeBadge": {
+    "desc": "Compact status badge in Notifications sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.newEpisodesToggle": {
+    "desc": "UI label in Notifications settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.newProfileTitle": {
+    "desc": "Screen, sheet, or row title in Profile editor sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.newSeasonBadge": {
+    "desc": "Compact status badge in Notifications sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.newSeasonsToggle": {
+    "desc": "UI label in Notifications settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.nextUpAtTheEnd": {
+    "desc": "UI label in Playback settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.nextUpPromptLabel": {
+    "desc": "Picker label or option in Playback settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.nextUpWhenCreditsStart": {
+    "desc": "Picker label or option in Playback settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.noAddonsInstalledMessage": {
+    "desc": "UI label in Add-ons settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.noAddonsInstalledTitle": {
+    "desc": "Screen, sheet, or row title in Add-ons settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.noControllerConnectedMessage": {
+    "desc": "Explanatory helper text in Controller & Gamepad settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.noControllerConnectedTitle": {
+    "desc": "Screen, sheet, or row title in Controller & Gamepad settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.noProfileSelected": {
+    "desc": "UI label in Account & Sync settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.noRestrictions": {
+    "desc": "UI label in Profile editor sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.noRestrictionsLower": {
+    "desc": "UI label in Profile editor sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.notLinkedStatus": {
+    "desc": "UI label in Trackers settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.notSetBadge": {
+    "desc": "Compact status badge in Services & API Keys settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.nothingNewYetTitle": {
+    "desc": "Screen, sheet, or row title in Notifications sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.notificationDownloadEpisodeBody": {
+    "desc": "Local push notification copy in Local notifications (PolarKit)",
+    "params": {
+      "episodeCode": "string",
+      "title": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.notificationDownloadFailed": {
+    "desc": "Local push notification copy in Local notifications (PolarKit)",
+    "platforms": ["apple"]
+  },
+  "apple_settings.notificationDownloadFinished": {
+    "desc": "Local push notification copy in Local notifications (PolarKit)",
+    "platforms": ["apple"]
+  },
+  "apple_settings.notificationEpisodeCode": {
+    "desc": "Compact season and episode code used in local notifications (for example, S1 E2)",
+    "params": {
+      "episode": "int",
+      "season": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.notificationEpisodeOut": {
+    "desc": "Local push notification copy in Local notifications (PolarKit)",
+    "params": {
+      "episodeCode": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.notificationEpisodeOutWithTitle": {
+    "desc": "Screen, sheet, or row title in Local notifications (PolarKit)",
+    "params": {
+      "episodeCode": "string",
+      "episodeTitle": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.notificationPaceLabel": {
+    "desc": "Local push notification copy in Notifications settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.notificationRowEpisode": {
+    "desc": "Local push notification copy in Notifications sheet",
+    "params": {
+      "episodeCode": "string",
+      "show": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.notificationRowEpisodeWithTitle": {
+    "desc": "Screen, sheet, or row title in Notifications sheet",
+    "params": {
+      "episodeCode": "string",
+      "episodeTitle": "string",
+      "show": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.notificationSettingsAction": {
+    "desc": "Action button label in Notifications sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.notificationSpecialCode": {
+    "desc": "Special episode label used in local notifications when season is 0",
+    "params": {
+      "episode": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.notificationsAllOffMessage": {
+    "desc": "Local push notification copy in Notifications sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.notificationsDeniedMessage": {
+    "desc": "Local push notification copy in Notifications settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.notificationsEmptyLibraryMessage": {
+    "desc": "Local push notification copy in Notifications sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.notificationsEmptyStartedMessage": {
+    "desc": "Local push notification copy in Notifications sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.notificationsEnabledNotice": {
+    "desc": "Confirmation or status notice in Notifications settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.notificationsHiddenByLimitMessage": {
+    "desc": "Local push notification copy in Notifications sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.notificationsOffTitle": {
+    "desc": "Screen, sheet, or row title in Notifications settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.notificationsPermissionDenied": {
+    "desc": "Local push notification copy in Local notifications (PolarKit)",
+    "platforms": ["apple"]
+  },
+  "apple_settings.notificationsPermissionEnabled": {
+    "desc": "Local push notification copy in Local notifications (PolarKit)",
+    "platforms": ["apple"]
+  },
+  "apple_settings.notificationsPermissionNotAsked": {
+    "desc": "Local push notification copy in Local notifications (PolarKit)",
+    "platforms": ["apple"]
+  },
+  "apple_settings.oauthCannotStart": {
+    "desc": "UI label in OAuth sign-in flow (PolarKit)",
+    "platforms": ["apple"]
+  },
+  "apple_settings.oauthUnsupported": {
+    "desc": "UI label in OAuth sign-in flow (PolarKit)",
+    "platforms": ["apple"]
+  },
+  "apple_settings.offlineDownloadsLabel": {
+    "desc": "Labeled setting row title or value in Advanced settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.omdbApiKeyTitle": {
+    "desc": "Screen, sheet, or row title in Services & API Keys settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.onThisDeviceLabel": {
+    "desc": "UI label in Account & Sync settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.openDownloadsAction": {
+    "desc": "Action button label in Notifications sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.openEpisodeAction": {
+    "desc": "Action button label in Notifications sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.openIosSettingsAction": {
+    "desc": "Action button label in Notifications settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.openNamedService": {
+    "desc": "UI label in Trackers settings",
+    "params": {
+      "service": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.openNamedServiceAgain": {
+    "desc": "UI label in Trackers settings",
+    "params": {
+      "service": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.openServerSetupAction": {
+    "desc": "Action button label in Sign-in sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.openSourceLicensesHeader": {
+    "desc": "Settings section header in About & Credits settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.originalLanguage": {
+    "desc": "UI label in Profile editor sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.otherDevicesHeader": {
+    "desc": "Settings section header in Account & Sync settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.otpDigitsEnteredAccessibility": {
+    "desc": "VoiceOver accessibility label in Sign-in OTP code input",
+    "params": {
+      "count": "int",
+      "total": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.otpSentSubtitle": {
+    "desc": "Secondary descriptive subtitle or caption in Sign-in sheet",
+    "params": {
+      "email": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.otpSentTitle": {
+    "desc": "Screen, sheet, or row title in Sign-in sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.pacingBalanced": {
+    "desc": "UI label in Notifications settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.pacingQuiet": {
+    "desc": "UI label in Notifications settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.padBackPlaystation": {
+    "desc": "UI label in Controller & Gamepad settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.padPlayDefault": {
+    "desc": "UI label in Controller & Gamepad settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.padPlayNintendo": {
+    "desc": "UI label in Controller & Gamepad settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.padPlayPlaystation": {
+    "desc": "UI label in Controller & Gamepad settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.padSeekBackDefault": {
+    "desc": "UI label in Controller & Gamepad settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.padSeekBackNintendo": {
+    "desc": "UI label in Controller & Gamepad settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.padSeekBackPlaystation": {
+    "desc": "UI label in Controller & Gamepad settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.padSeekForwardDefault": {
+    "desc": "UI label in Controller & Gamepad settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.padSeekForwardNintendo": {
+    "desc": "UI label in Controller & Gamepad settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.padSeekForwardPlaystation": {
+    "desc": "UI label in Controller & Gamepad settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.passphraseNeededAccessibility": {
+    "desc": "VoiceOver accessibility label in Settings home screen",
+    "platforms": ["apple"]
+  },
+  "apple_settings.passphraseNeededSubtitle": {
+    "desc": "Secondary descriptive subtitle or caption in Settings home screen",
+    "platforms": ["apple"]
+  },
+  "apple_settings.passphrasesDoNotMatch": {
+    "desc": "UI label in Sync passphrase sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.paste": {
+    "desc": "Action button label in Add-ons settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.pasteMdblistKeyPlaceholder": {
+    "desc": "Text field label or placeholder in Services & API Keys settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.pasteOmdbKeyPlaceholder": {
+    "desc": "Text field label or placeholder in Services & API Keys settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.pasteSeekrKeyPlaceholder": {
+    "desc": "Text field label or placeholder in Services & API Keys settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.pasteServiceTokenCallback": {
+    "desc": "UI label in Trackers settings",
+    "params": {
+      "service": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.pasteTmdbKeyPlaceholder": {
+    "desc": "Text field label or placeholder in Services & API Keys settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.pendingRemindersLabel": {
+    "desc": "UI label in Notifications settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.pendingRemindersRatio": {
+    "desc": "Scheduled-to-maximum local reminder ratio (for example, 12 / 60) in Notifications settings",
+    "params": {
+      "limit": "int",
+      "scheduled": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.permissionHeader": {
+    "desc": "Settings section header in Notifications settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.pinAskedOnSwitchCaption": {
+    "desc": "Secondary descriptive subtitle or caption in Profile PIN setup sheet",
+    "params": {
+      "name": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.pinDigitsEnteredAccessibility": {
+    "desc": "VoiceOver accessibility label in Profile PIN entry sheet",
+    "params": {
+      "count": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.pinDisabledSubtitle": {
+    "desc": "Secondary descriptive subtitle or caption in Profile editor sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.pinEnabledNotice": {
+    "desc": "Confirmation or status notice in Profile editor sheet",
+    "params": {
+      "name": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.pinEnabledSubtitle": {
+    "desc": "Secondary descriptive subtitle or caption in Profile editor sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.pinProtectedAccessibility": {
+    "desc": "VoiceOver accessibility label in Profile switcher sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.pinTriesLeft": {
+    "desc": "Validation or error message in Profile PIN entry sheet",
+    "params": {
+      "count": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.pinTryAgainMinutes": {
+    "desc": "Counted pluralized label in Profile PIN entry sheet",
+    "params": {
+      "count": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.pinTryAgainSeconds": {
+    "desc": "Counted pluralized label in Profile PIN entry sheet",
+    "params": {
+      "count": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.pinUpdatedNotice": {
+    "desc": "Confirmation or status notice in Profile editor sheet",
+    "params": {
+      "name": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.pinsDidNotMatch": {
+    "desc": "Validation or error message in Profile PIN setup sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.playTrailersOnTitlePages": {
+    "desc": "Toggle switch label in Browsing settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.playerControlsHeader": {
+    "desc": "Settings section header in Controller & Gamepad settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.playerControlsSpeedHeader": {
+    "desc": "Settings section header in Playback settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.playlistCountLabel": {
+    "desc": "Counted pluralized label in Account & Sync settings",
+    "params": {
+      "count": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.polarityAccount": {
+    "desc": "UI label in Settings home screen",
+    "platforms": ["apple"]
+  },
+  "apple_settings.posterCardSizeLabel": {
+    "desc": "Picker label or option in Appearance settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.preferencesHeader": {
+    "desc": "Settings section header in Controller & Gamepad settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.preferredAudioLabel": {
+    "desc": "Picker label or option in Profile editor sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.preferredLanguagesHeader": {
+    "desc": "Settings section header in Settings detail pages",
+    "platforms": ["apple"]
+  },
+  "apple_settings.preferredSubtitlesLabel": {
+    "desc": "Picker label or option in Profile editor sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.previewAddonAction": {
+    "desc": "Action button label in Add-ons settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.previewRedactedReport": {
+    "desc": "UI label in Advanced settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.privacyPolicyLink": {
+    "desc": "UI label in About & Credits settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.profileFallbackName": {
+    "desc": "Fallback display noun when a specific name is unavailable in Profile switcher sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.profileLockFooter": {
+    "desc": "Settings section footer description in Profile editor sheet",
+    "params": {
+      "name": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.profileLockSubtitle": {
+    "desc": "Secondary descriptive subtitle or caption in Profile switcher sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.profileLockTitle": {
+    "desc": "Screen, sheet, or row title in Profile switcher sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.profileNameLabel": {
+    "desc": "UI label in Profile editor sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.profilePinRemovedNotice": {
+    "desc": "Confirmation or status notice in Profile editor sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.profilesCountHeader": {
+    "desc": "Settings section header in Account & Sync settings",
+    "params": {
+      "count": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.protectThisLimitMessage": {
+    "desc": "Explanatory helper text in Profile editor sheet",
+    "params": {
+      "guardian": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.protectThisLimitTitle": {
+    "desc": "Screen, sheet, or row title in Profile editor sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.protectWithPassphraseAction": {
+    "desc": "Action button label in Account & Sync settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.publishableKeyPlaceholder": {
+    "desc": "Text field label or placeholder in Sign-in sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.qrCodeAccessibility": {
+    "desc": "VoiceOver accessibility label in Sign-in sheet",
+    "params": {
+      "code": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.qualityGuardrailsHeader": {
+    "desc": "Settings section header in Sources settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.ratingPositionBelow": {
+    "desc": "UI label in Appearance settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.ratingPositionLabel": {
+    "desc": "Picker label or option in Appearance settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.ratingPositionPoster": {
+    "desc": "Picker label or option in Appearance settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.ratingsDisplayHeader": {
+    "desc": "Settings section header in Services & API Keys settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.readAheadBufferLabel": {
+    "desc": "Picker label or option in Advanced settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.readSwipeAction": {
+    "desc": "Action button label in Notifications sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.readyOfflineBadge": {
+    "desc": "Compact status badge in Notifications sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.reconnectLabel": {
+    "desc": "UI label in Settings home screen",
+    "platforms": ["apple"]
+  },
+  "apple_settings.reconnectNamedService": {
+    "desc": "UI label in Trackers settings",
+    "params": {
+      "service": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.redactedDiagnosticsShareTitle": {
+    "desc": "Screen, sheet, or row title in Advanced settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.redactedDiagnosticsTitle": {
+    "desc": "Screen, sheet, or row title in Advanced settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.reduceMotionLabel": {
+    "desc": "Picker label or option in Appearance settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.reduceMotionOff": {
+    "desc": "UI label in Appearance settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.reduceMotionOn": {
+    "desc": "UI label in Appearance settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.reduceMotionSystem": {
+    "desc": "Picker label or option in Appearance settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.reenterPinCaption": {
+    "desc": "Secondary descriptive subtitle or caption in Profile PIN setup sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.refreshAction": {
+    "desc": "Action button label in Add-ons settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.refreshEpisodeScheduleAction": {
+    "desc": "Action button label in Notifications settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.refreshManifestAction": {
+    "desc": "Action button label in Add-ons settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.refreshedAddonNotice": {
+    "desc": "Confirmation or status notice in Add-ons settings",
+    "params": {
+      "addon": "string",
+      "version": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.refreshedAddonsCount": {
+    "desc": "Counted pluralized label in Add-ons settings",
+    "params": {
+      "count": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.releaseNotesLink": {
+    "desc": "UI label in About & Credits settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.rememberPlaybackSpeed": {
+    "desc": "Toggle switch label in Playback settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.removeAddonAction": {
+    "desc": "Action button label in Add-ons settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.removeAddonConfirmMessage": {
+    "desc": "Confirmation dialog body message in Add-ons settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.removeAddonConfirmTitle": {
+    "desc": "Confirmation dialog title in Add-ons settings",
+    "params": {
+      "addon": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.removeKeyAction": {
+    "desc": "Action button label in Services & API Keys settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.removeKeyConfirmMessage": {
+    "desc": "Confirmation dialog body message in Services & API Keys settings",
+    "params": {
+      "service": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.removeKeyConfirmTitle": {
+    "desc": "Confirmation dialog title in Services & API Keys settings",
+    "params": {
+      "service": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.removePassphraseConfirmMessage": {
+    "desc": "Confirmation dialog body message in Account & Sync settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.removePassphraseConfirmTitle": {
+    "desc": "Confirmation dialog title in Account & Sync settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.removeProfilePinConfirmMessage": {
+    "desc": "Confirmation dialog body message in Profile editor sheet",
+    "params": {
+      "name": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.removeProfilePinConfirmTitle": {
+    "desc": "Confirmation dialog title in Profile editor sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.removeSyncPassphraseAction": {
+    "desc": "Action button label in Account & Sync settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.removedAddonNotice": {
+    "desc": "Confirmation or status notice in Add-ons settings",
+    "params": {
+      "addon": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.removedKeyNotice": {
+    "desc": "Confirmation or status notice in Services & API Keys settings",
+    "params": {
+      "indexSource": "string",
+      "service": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.repeatSpeedLabel": {
+    "desc": "Picker label or option in Controller & Gamepad settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.requestingDeviceCode": {
+    "desc": "UI label in Trackers settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.resendCodeAction": {
+    "desc": "Action button label in Sign-in sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.resendInSeconds": {
+    "desc": "UI label in Sign-in sheet",
+    "params": {
+      "seconds": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.resetAllSettingsConfirmMessage": {
+    "desc": "Confirmation dialog body message in Advanced settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.resetAllSettingsConfirmTitle": {
+    "desc": "Confirmation dialog title in Advanced settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.resetSettingsFooter": {
+    "desc": "Settings section footer description in Advanced settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.resetSettingsToDefaultsAction": {
+    "desc": "Action button label in Advanced settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.resetSubtitleStyle": {
+    "desc": "Action button label in Settings detail pages",
+    "platforms": ["apple"]
+  },
+  "apple_settings.resumeRewindOff": {
+    "desc": "UI label in Playback settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.resumeRewindSeconds": {
+    "desc": "UI label in Playback settings",
+    "params": {
+      "seconds": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.resumeWhereLeftOff": {
+    "desc": "Toggle switch label in Playback settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.sameAsOtherTitles": {
+    "desc": "UI label in Anime settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.saveAllPendingKeys": {
+    "desc": "UI label in Services & API Keys settings",
+    "params": {
+      "count": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.savePassphraseEncryptAction": {
+    "desc": "Action button label in Sync passphrase sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.saveProfileAccessibility": {
+    "desc": "VoiceOver accessibility label in Profile editor sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.saveServerAction": {
+    "desc": "Action button label in Sign-in sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.savedBadge": {
+    "desc": "Compact status badge in Services & API Keys settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.savedDataLabel": {
+    "desc": "UI label in Account & Sync settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.savedDataSummary": {
+    "desc": "Explanatory helper text in Account & Sync settings",
+    "params": {
+      "historyCount": "int",
+      "libraryCount": "int",
+      "playlistCount": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.savedMultipleKeysNotice": {
+    "desc": "Confirmation or status notice in Services & API Keys settings",
+    "params": {
+      "indexSource": "string",
+      "services": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.savedSingleKeyNotice": {
+    "desc": "Confirmation or status notice in Services & API Keys settings",
+    "params": {
+      "indexSource": "string",
+      "service": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.savingPin": {
+    "desc": "UI label in Profile PIN setup sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.scheduleRemindersFooter": {
+    "desc": "Settings section footer description in Notifications settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.scheduledRemindersCountNotice": {
+    "desc": "Confirmation or status notice in Notifications settings",
+    "params": {
+      "count": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.scopeEverythingMyList": {
+    "desc": "UI label in Notifications settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.scopeStartedShows": {
+    "desc": "UI label in Notifications settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.scrobblePlaybackAutomatically": {
+    "desc": "UI label in Trackers settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.scrobblingRatingsFooter": {
+    "desc": "Settings section footer description in Trackers settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.scrobblingRatingsHeader": {
+    "desc": "Settings section header in Trackers settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.searchBreadcrumbAbout": {
+    "desc": "Settings search entry title in Settings search catalog",
+    "platforms": ["apple"]
+  },
+  "apple_settings.searchBreadcrumbAccount": {
+    "desc": "Settings search entry title in Settings search catalog",
+    "platforms": ["apple"]
+  },
+  "apple_settings.searchBreadcrumbAccountBackup": {
+    "desc": "Settings search entry title in Settings search catalog",
+    "platforms": ["apple"]
+  },
+  "apple_settings.searchBreadcrumbAccountProfiles": {
+    "desc": "Settings search entry title in Settings search catalog",
+    "platforms": ["apple"]
+  },
+  "apple_settings.searchBreadcrumbAccountSecurity": {
+    "desc": "Settings search entry title in Settings search catalog",
+    "platforms": ["apple"]
+  },
+  "apple_settings.searchBreadcrumbAddons": {
+    "desc": "Settings search entry title in Settings search catalog",
+    "platforms": ["apple"]
+  },
+  "apple_settings.searchBreadcrumbAddonsInstalled": {
+    "desc": "Settings search entry title in Settings search catalog",
+    "platforms": ["apple"]
+  },
+  "apple_settings.searchBreadcrumbAdvanced": {
+    "desc": "Settings search entry title in Settings search catalog",
+    "platforms": ["apple"]
+  },
+  "apple_settings.searchBreadcrumbAdvancedStorage": {
+    "desc": "Settings search entry title in Settings search catalog",
+    "platforms": ["apple"]
+  },
+  "apple_settings.searchBreadcrumbAdvancedVideo": {
+    "desc": "Settings search entry title in Settings search catalog",
+    "platforms": ["apple"]
+  },
+  "apple_settings.searchBreadcrumbAnime": {
+    "desc": "Settings search entry title in Settings search catalog",
+    "platforms": ["apple"]
+  },
+  "apple_settings.searchBreadcrumbAppearance": {
+    "desc": "Settings search entry title in Settings search catalog",
+    "platforms": ["apple"]
+  },
+  "apple_settings.searchBreadcrumbAppearanceCards": {
+    "desc": "Settings search entry title in Settings search catalog",
+    "platforms": ["apple"]
+  },
+  "apple_settings.searchBreadcrumbAppearanceLanguage": {
+    "desc": "Settings search entry title in Settings search catalog",
+    "platforms": ["apple"]
+  },
+  "apple_settings.searchBreadcrumbAppearanceTheme": {
+    "desc": "Settings search entry title in Settings search catalog",
+    "platforms": ["apple"]
+  },
+  "apple_settings.searchBreadcrumbBrowsing": {
+    "desc": "Settings search entry title in Settings search catalog",
+    "platforms": ["apple"]
+  },
+  "apple_settings.searchBreadcrumbController": {
+    "desc": "Settings search entry title in Settings search catalog",
+    "platforms": ["apple"]
+  },
+  "apple_settings.searchBreadcrumbFriends": {
+    "desc": "Settings search entry title in Settings search catalog",
+    "platforms": ["apple"]
+  },
+  "apple_settings.searchBreadcrumbNotifications": {
+    "desc": "Settings search entry title in Settings search catalog",
+    "platforms": ["apple"]
+  },
+  "apple_settings.searchBreadcrumbPlayback": {
+    "desc": "Settings search entry title in Settings search catalog",
+    "platforms": ["apple"]
+  },
+  "apple_settings.searchBreadcrumbPlaybackSkip": {
+    "desc": "Settings search entry title in Settings search catalog",
+    "platforms": ["apple"]
+  },
+  "apple_settings.searchBreadcrumbServices": {
+    "desc": "Settings search entry title in Settings search catalog",
+    "platforms": ["apple"]
+  },
+  "apple_settings.searchBreadcrumbServicesRatings": {
+    "desc": "Settings search entry title in Settings search catalog",
+    "platforms": ["apple"]
+  },
+  "apple_settings.searchBreadcrumbSources": {
+    "desc": "Settings search entry title in Settings search catalog",
+    "platforms": ["apple"]
+  },
+  "apple_settings.searchBreadcrumbSourcesHdr": {
+    "desc": "Settings search entry title in Settings search catalog",
+    "platforms": ["apple"]
+  },
+  "apple_settings.searchBreadcrumbSubtitles": {
+    "desc": "Settings search entry title in Settings search catalog",
+    "platforms": ["apple"]
+  },
+  "apple_settings.searchBreadcrumbSubtitlesSound": {
+    "desc": "Settings search entry title in Settings search catalog",
+    "platforms": ["apple"]
+  },
+  "apple_settings.searchBreadcrumbSubtitlesStyle": {
+    "desc": "Settings search entry title in Settings search catalog",
+    "platforms": ["apple"]
+  },
+  "apple_settings.searchBreadcrumbTrackers": {
+    "desc": "Settings search entry title in Settings search catalog",
+    "platforms": ["apple"]
+  },
+  "apple_settings.searchBreadcrumbWatchParty": {
+    "desc": "Settings search entry title in Settings search catalog",
+    "platforms": ["apple"]
+  },
+  "apple_settings.searchHistoryHeader": {
+    "desc": "Settings search entry title in Browsing settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.searchTitleAccountAvatar": {
+    "desc": "Settings search entry title in Settings search catalog",
+    "platforms": ["apple"]
+  },
+  "apple_settings.searchTitleAccountBackup": {
+    "desc": "Settings search entry title in Settings search catalog",
+    "platforms": ["apple"]
+  },
+  "apple_settings.searchTitleAccountPassphrase": {
+    "desc": "Settings search entry title in Settings search catalog",
+    "platforms": ["apple"]
+  },
+  "apple_settings.searchTitleAccountPin": {
+    "desc": "Settings search entry title in Settings search catalog",
+    "platforms": ["apple"]
+  },
+  "apple_settings.searchTitleAddonsReorder": {
+    "desc": "Settings search entry title in Settings search catalog",
+    "platforms": ["apple"]
+  },
+  "apple_settings.searchTitleAdvancedStorage": {
+    "desc": "Settings search entry title in Settings search catalog",
+    "platforms": ["apple"]
+  },
+  "apple_settings.searchTitleAdvancedVideo": {
+    "desc": "Settings search entry title in Settings search catalog",
+    "platforms": ["apple"]
+  },
+  "apple_settings.searchTitleAppearanceAccent": {
+    "desc": "Settings search entry title in Settings search catalog",
+    "platforms": ["apple"]
+  },
+  "apple_settings.searchTitleAppearanceCards": {
+    "desc": "Settings search entry title in Settings search catalog",
+    "platforms": ["apple"]
+  },
+  "apple_settings.searchTitlePlaybackSkip": {
+    "desc": "Settings search entry title in Settings search catalog",
+    "platforms": ["apple"]
+  },
+  "apple_settings.searchTitleServicesRatings": {
+    "desc": "Settings search entry title in Settings search catalog",
+    "platforms": ["apple"]
+  },
+  "apple_settings.searchTitleSourcesHdr": {
+    "desc": "Settings search entry title in Settings search catalog",
+    "platforms": ["apple"]
+  },
+  "apple_settings.searchTitleSubtitlesSound": {
+    "desc": "Settings search entry title in Settings search catalog",
+    "platforms": ["apple"]
+  },
+  "apple_settings.searchTitleSubtitlesStyle": {
+    "desc": "Settings search entry title in Settings search catalog",
+    "platforms": ["apple"]
+  },
+  "apple_settings.searchTitleTrackersImport": {
+    "desc": "Settings search entry title in Settings search catalog",
+    "platforms": ["apple"]
+  },
+  "apple_settings.secondsCount": {
+    "desc": "Counted pluralized label in Playback settings",
+    "params": {
+      "count": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.sectionInterfaceControls": {
+    "desc": "Settings section header in Settings home screen",
+    "platforms": ["apple"]
+  },
+  "apple_settings.sectionPlayerContent": {
+    "desc": "Settings section header in Settings home screen",
+    "platforms": ["apple"]
+  },
+  "apple_settings.sectionSocialServices": {
+    "desc": "Settings section header in Settings home screen",
+    "platforms": ["apple"]
+  },
+  "apple_settings.seekrApiKeyTitle": {
+    "desc": "Screen, sheet, or row title in Services & API Keys settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.selectionRankingHeader": {
+    "desc": "Settings section header in Sources settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.sensitivityHigh": {
+    "desc": "UI label in Controller & Gamepad settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.sensitivityLow": {
+    "desc": "Picker label or option in Controller & Gamepad settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.serverSetupTitle": {
+    "desc": "Screen, sheet, or row title in Sign-in sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.serviceFallbackName": {
+    "desc": "Fallback display noun when a specific name is unavailable in Services & API Keys settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.serviceSignInDeniedError": {
+    "desc": "Validation or error message in Trackers settings",
+    "params": {
+      "service": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.servicesAndKeysTitle": {
+    "desc": "Screen, sheet, or row title in Settings search catalog",
+    "platforms": ["apple"]
+  },
+  "apple_settings.servicesGuardianNoticeMessage": {
+    "desc": "UI label in Services & API Keys settings",
+    "params": {
+      "guardian": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.servicesPinManage": {
+    "desc": "Guardian PIN verification prompt in Services & API Keys parental lock",
+    "params": {
+      "guardian": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.servicesPinMetadataLanguage": {
+    "desc": "Guardian PIN verification prompt in Services & API Keys parental lock",
+    "params": {
+      "guardian": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.servicesPinPreviewSettings": {
+    "desc": "Guardian PIN verification prompt in Services & API Keys parental lock",
+    "params": {
+      "guardian": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.servicesPinRatingsDisplay": {
+    "desc": "Guardian PIN verification prompt in Services & API Keys parental lock",
+    "params": {
+      "guardian": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.servicesPinRemoveServiceKey": {
+    "desc": "Guardian PIN verification prompt in Services & API Keys parental lock",
+    "params": {
+      "guardian": "string",
+      "service": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.servicesPinSaveKeys": {
+    "desc": "Guardian PIN verification prompt in Services & API Keys parental lock",
+    "params": {
+      "guardian": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.servicesPinSaveServiceKey": {
+    "desc": "Guardian PIN verification prompt in Services & API Keys parental lock",
+    "params": {
+      "guardian": "string",
+      "service": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.servicesPinTmdbModules": {
+    "desc": "Guardian PIN verification prompt in Services & API Keys parental lock",
+    "params": {
+      "guardian": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.servicesPinTmdbSettings": {
+    "desc": "Guardian PIN verification prompt in Services & API Keys parental lock",
+    "params": {
+      "guardian": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.servicesRestrictedNoGuardianMessage": {
+    "desc": "Explanatory helper text in Services & API Keys settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.servicesSwitchManage": {
+    "desc": "Restricted-profile guidance prompt in Services & API Keys parental lock",
+    "platforms": ["apple"]
+  },
+  "apple_settings.servicesSwitchMetadataLanguage": {
+    "desc": "Restricted-profile guidance prompt in Services & API Keys parental lock",
+    "platforms": ["apple"]
+  },
+  "apple_settings.servicesSwitchPreviewSettings": {
+    "desc": "Restricted-profile guidance prompt in Services & API Keys parental lock",
+    "platforms": ["apple"]
+  },
+  "apple_settings.servicesSwitchRatingsDisplay": {
+    "desc": "Restricted-profile guidance prompt in Services & API Keys parental lock",
+    "platforms": ["apple"]
+  },
+  "apple_settings.servicesSwitchRemoveServiceKey": {
+    "desc": "Restricted-profile guidance prompt in Services & API Keys parental lock",
+    "params": {
+      "service": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.servicesSwitchSaveKeys": {
+    "desc": "Restricted-profile guidance prompt in Services & API Keys parental lock",
+    "platforms": ["apple"]
+  },
+  "apple_settings.servicesSwitchSaveServiceKey": {
+    "desc": "Restricted-profile guidance prompt in Services & API Keys parental lock",
+    "params": {
+      "service": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.servicesSwitchTmdbModules": {
+    "desc": "Restricted-profile guidance prompt in Services & API Keys parental lock",
+    "platforms": ["apple"]
+  },
+  "apple_settings.servicesSwitchTmdbSettings": {
+    "desc": "Restricted-profile guidance prompt in Services & API Keys parental lock",
+    "platforms": ["apple"]
+  },
+  "apple_settings.sessionReadyPasteCallback": {
+    "desc": "UI label in Trackers settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.sessionReadyPasteTokenOrCallback": {
+    "desc": "UI label in Trackers settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.set4DigitPin": {
+    "desc": "UI label in Profile editor sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.setPassphraseAction": {
+    "desc": "Action button label in Account & Sync settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.setPassphraseFooter": {
+    "desc": "Settings section footer description in Sync passphrase sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.setPinForNameAction": {
+    "desc": "Action button label in Profile editor sheet",
+    "params": {
+      "guardian": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.setSyncPassphraseAction": {
+    "desc": "Action button label in Services & API Keys settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.settingsDocTooLargeMessage": {
+    "desc": "Explanatory helper text in Account & Sync settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.settingsSyncServerDisabledMessage": {
+    "desc": "UI label in Account & Sync settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.shortVersionBadge": {
+    "desc": "Compact app version badge shown next to About & Credits in Settings",
+    "params": {
+      "version": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.showAiringCountdowns": {
+    "desc": "Toggle switch label in Anime settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.showAllAction": {
+    "desc": "Action button label in Notifications sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.showButtonHintsToggle": {
+    "desc": "Toggle switch label in Controller & Gamepad settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.showCardRatings": {
+    "desc": "Toggle switch label in Appearance settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.showCardTitles": {
+    "desc": "Toggle switch label in Appearance settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.showCardYearsDetails": {
+    "desc": "Toggle switch label in Appearance settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.showContinueWatching": {
+    "desc": "Toggle switch label in Browsing settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.showPassphraseAccessibility": {
+    "desc": "VoiceOver accessibility label in Sync passphrase sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.showRatingsOnHero": {
+    "desc": "Toggle switch label in Services & API Keys settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.showReleaseCalendar": {
+    "desc": "Toggle switch label in Browsing settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.showSpoilerTags": {
+    "desc": "Toggle switch label in Anime settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.showSubtitlesAlways": {
+    "desc": "Picker label or option in Settings detail pages",
+    "platforms": ["apple"]
+  },
+  "apple_settings.showSubtitlesForeign": {
+    "desc": "UI label in Settings detail pages",
+    "platforms": ["apple"]
+  },
+  "apple_settings.showSubtitlesLabel": {
+    "desc": "Picker label or option in Settings detail pages",
+    "platforms": ["apple"]
+  },
+  "apple_settings.showTimelinePreviews": {
+    "desc": "Toggle switch label in Services & API Keys settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.showTitleRatings": {
+    "desc": "Toggle switch label in Services & API Keys settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.showsNotificationsFooter": {
+    "desc": "Settings section footer description in Notifications settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.showsSectionHeader": {
+    "desc": "Settings section header in Notifications settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.showsToFollowLabel": {
+    "desc": "UI label in Notifications settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.signInAnotherDeviceAction": {
+    "desc": "Action button label in Sign-in sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.signInAnotherDeviceSubtitle": {
+    "desc": "Secondary descriptive subtitle or caption in Sign-in sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.signInAnotherDeviceTitle": {
+    "desc": "Screen, sheet, or row title in Sign-in sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.signInDeniedOtherDeviceError": {
+    "desc": "Validation or error message in Sign-in sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.signInExpiredReconnect": {
+    "desc": "UI label in Trackers settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.signInOnDevicePrompt": {
+    "desc": "UI label in Approve TV sign-in sheet",
+    "params": {
+      "device": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.signInOrCreateAccount": {
+    "desc": "UI label in Account & Sync settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.signInSubtitle": {
+    "desc": "Secondary descriptive subtitle or caption in Sign-in sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.signInToPolarity": {
+    "desc": "UI label in Settings home screen",
+    "platforms": ["apple"]
+  },
+  "apple_settings.signInTvOrDevice": {
+    "desc": "UI label in Account & Sync settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.signInTvTitle": {
+    "desc": "Screen, sheet, or row title in Approve TV sign-in sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.signInWithService": {
+    "desc": "UI label in Trackers settings",
+    "params": {
+      "service": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.signOutAccountConfirmMessage": {
+    "desc": "Confirmation dialog body message in Account & Sync settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.signOutConfirmTitle": {
+    "desc": "Confirmation dialog title in Profile switcher sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.signOutSwitcherMessage": {
+    "desc": "Explanatory helper text in Profile switcher sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.signOutWithoutSyncingAction": {
+    "desc": "Action button label in Account & Sync settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.signedInFallback": {
+    "desc": "UI label in Settings home screen",
+    "platforms": ["apple"]
+  },
+  "apple_settings.signedOutPrivacyFooter": {
+    "desc": "Settings section footer description in Account & Sync settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.simklFooter": {
+    "desc": "Settings section footer description in Trackers settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.siteLinkLabel": {
+    "desc": "UI label in About & Credits settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.skipFillerEpisodes": {
+    "desc": "Toggle switch label in Anime settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.skipResumeHeader": {
+    "desc": "Settings section header in Playback settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.smoothColorBandingLabel": {
+    "desc": "Picker label or option in Advanced settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.sortSourcesBestMatch": {
+    "desc": "Picker label or option in Sources settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.sortSourcesByLabel": {
+    "desc": "Picker label or option in Sources settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.sortSourcesHighestQuality": {
+    "desc": "UI label in Sources settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.sortSourcesLargestFile": {
+    "desc": "UI label in Sources settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.sortSourcesSmallestFile": {
+    "desc": "UI label in Sources settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.soundDefaultsFooter": {
+    "desc": "Settings section footer description in Settings detail pages",
+    "platforms": ["apple"]
+  },
+  "apple_settings.soundDefaultsHeader": {
+    "desc": "Settings section header in Settings detail pages",
+    "platforms": ["apple"]
+  },
+  "apple_settings.speedFast": {
+    "desc": "UI label in Controller & Gamepad settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.speedMultiplier": {
+    "desc": "Formatted playback speed multiplier label (for example, 1.5×) in Playback settings",
+    "params": {
+      "speed": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.speedNormal": {
+    "desc": "UI label in Playback settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.speedNormalOption": {
+    "desc": "UI label in Controller & Gamepad settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.speedSlow": {
+    "desc": "Picker label or option in Controller & Gamepad settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.spoilerProtectionFooter": {
+    "desc": "Settings section footer description in Browsing settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.spoilerProtectionHeader": {
+    "desc": "Settings section header in Browsing settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.startOverAction": {
+    "desc": "Action button label in Profile PIN setup sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.startPageLabel": {
+    "desc": "Picker label or option in Browsing settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.step1AuthorizeBrowser": {
+    "desc": "UI label in Trackers settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.step2PasteCallbackUrl": {
+    "desc": "UI label in Trackers settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.step2PasteTokenOrCallbackUrl": {
+    "desc": "UI label in Trackers settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.stickSensitivityLabel": {
+    "desc": "Picker label or option in Controller & Gamepad settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.stillWatchingAfterEpisodes": {
+    "desc": "Counted pluralized label in Playback settings",
+    "params": {
+      "count": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.stillWatchingNever": {
+    "desc": "UI label in Playback settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.storageCacheHeader": {
+    "desc": "Settings section header in Advanced settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.subtitleBackgroundOff": {
+    "desc": "UI label in Settings detail pages",
+    "platforms": ["apple"]
+  },
+  "apple_settings.subtitleBackgroundPercent": {
+    "desc": "UI label in Settings detail pages",
+    "params": {
+      "percent": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.subtitleColorLabel": {
+    "desc": "Color swatch option label in Settings detail pages",
+    "platforms": ["apple"]
+  },
+  "apple_settings.subtitleDefaultDelayLabel": {
+    "desc": "UI label in Settings detail pages",
+    "platforms": ["apple"]
+  },
+  "apple_settings.subtitleFontFooter": {
+    "desc": "Settings section footer description in Settings detail pages",
+    "platforms": ["apple"]
+  },
+  "apple_settings.subtitleFontLabel": {
+    "desc": "Picker label or option in Settings detail pages",
+    "platforms": ["apple"]
+  },
+  "apple_settings.subtitleOutlineColorLabel": {
+    "desc": "UI label in Settings detail pages",
+    "platforms": ["apple"]
+  },
+  "apple_settings.subtitleOutlineLabel": {
+    "desc": "Picker label or option in Settings detail pages",
+    "platforms": ["apple"]
+  },
+  "apple_settings.subtitleOutlineMedium": {
+    "desc": "UI label in Settings detail pages",
+    "platforms": ["apple"]
+  },
+  "apple_settings.subtitleOutlineThick": {
+    "desc": "UI label in Settings detail pages",
+    "platforms": ["apple"]
+  },
+  "apple_settings.subtitleOutlineThin": {
+    "desc": "UI label in Settings detail pages",
+    "platforms": ["apple"]
+  },
+  "apple_settings.subtitlePositionBottom": {
+    "desc": "UI label in Settings detail pages",
+    "platforms": ["apple"]
+  },
+  "apple_settings.subtitlePreviewAccessibility": {
+    "desc": "VoiceOver accessibility label in Settings detail pages",
+    "platforms": ["apple"]
+  },
+  "apple_settings.subtitlePreviewSample": {
+    "desc": "UI label in Settings detail pages",
+    "platforms": ["apple"]
+  },
+  "apple_settings.subtitleSizePercent": {
+    "desc": "UI label in Settings detail pages",
+    "params": {
+      "percent": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.subtitleStyleHeader": {
+    "desc": "Settings section header in Settings detail pages",
+    "platforms": ["apple"]
+  },
+  "apple_settings.subtitleTextOpacityPercent": {
+    "desc": "UI label in Settings detail pages",
+    "params": {
+      "percent": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.subtitleVerticalLiftPercent": {
+    "desc": "UI label in Settings detail pages",
+    "params": {
+      "percent": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.switchAction": {
+    "desc": "Action button label in Add-ons settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.switchOrManageProfiles": {
+    "desc": "UI label in Account & Sync settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.syncAcrossDevicesMessage": {
+    "desc": "Explanatory helper text in Account & Sync settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.syncAcrossDevicesTitle": {
+    "desc": "Screen, sheet, or row title in Account & Sync settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.syncAndSignOutAction": {
+    "desc": "Action button label in Account & Sync settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.syncEncryptionLabel": {
+    "desc": "UI label in Account & Sync settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.syncKeysWithoutPassphraseAction": {
+    "desc": "Action button label in Account & Sync settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.syncMyListProgressProfiles": {
+    "desc": "UI label in Settings home screen",
+    "platforms": ["apple"]
+  },
+  "apple_settings.syncPassphraseTitle": {
+    "desc": "Screen, sheet, or row title in Sync passphrase sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.syncedJustNow": {
+    "desc": "UI label in Account & Sync settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.syncedKeysLockedMessage": {
+    "desc": "Explanatory helper text in Services & API Keys settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.syncedKeysLockedTitle": {
+    "desc": "Screen, sheet, or row title in Services & API Keys settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.syncedRelative": {
+    "desc": "UI label in Account & Sync settings",
+    "params": {
+      "time": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.syncedWithAccountNotice": {
+    "desc": "Confirmation or status notice in Account & Sync settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.syncingStatus": {
+    "desc": "UI label in Account & Sync settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.systemPermissionLabel": {
+    "desc": "UI label in Notifications settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.termsOfUseLink": {
+    "desc": "UI label in About & Credits settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.themeAccentHeader": {
+    "desc": "Settings section header in Appearance settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.themeDark": {
+    "desc": "UI label in Settings home screen",
+    "platforms": ["apple"]
+  },
+  "apple_settings.themeLight": {
+    "desc": "UI label in Settings home screen",
+    "platforms": ["apple"]
+  },
+  "apple_settings.thisProfile": {
+    "desc": "UI label in Profile switcher sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.thisScreenResolutionCaption": {
+    "desc": "Secondary descriptive subtitle or caption in Sources settings",
+    "params": {
+      "resolution": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.timeDisplayElapsed": {
+    "desc": "UI label in Playback settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.timeDisplayEndsAt": {
+    "desc": "UI label in Playback settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.timeDisplayLabel": {
+    "desc": "Picker label or option in Playback settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.timeDisplayRemaining": {
+    "desc": "Picker label or option in Playback settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.timelinePreviewsFooter": {
+    "desc": "Settings section footer description in Services & API Keys settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.timelinePreviewsHeader": {
+    "desc": "Settings section header in Services & API Keys settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.timelineScrubPreviews": {
+    "desc": "Toggle switch label in Playback settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.titlePagesTrailersHeader": {
+    "desc": "Settings section header in Browsing settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.tmdbActiveIndexHeader": {
+    "desc": "Settings section header in Services & API Keys settings",
+    "params": {
+      "indexSource": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.tmdbAnimeCatalogs": {
+    "desc": "Toggle switch label in Anime settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.tmdbAnimeCatalogsFooter": {
+    "desc": "Settings section footer description in Anime settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.tmdbApiKeyTitle": {
+    "desc": "Screen, sheet, or row title in Services & API Keys settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.tmdbDisclaimerFooter": {
+    "desc": "Settings section footer description in About & Credits settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.tmdbMetadataModules": {
+    "desc": "Toggle switch label in Services & API Keys settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.tmdbModArtwork": {
+    "desc": "UI label in Services & API Keys settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.tmdbModArtworkCaption": {
+    "desc": "Secondary descriptive subtitle or caption in Services & API Keys settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.tmdbModBasicInfo": {
+    "desc": "UI label in Services & API Keys settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.tmdbModBasicInfoCaption": {
+    "desc": "Secondary descriptive subtitle or caption in Services & API Keys settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.tmdbModCollections": {
+    "desc": "UI label in Services & API Keys settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.tmdbModCollectionsCaption": {
+    "desc": "Secondary descriptive subtitle or caption in Services & API Keys settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.tmdbModCredits": {
+    "desc": "UI label in Services & API Keys settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.tmdbModCreditsCaption": {
+    "desc": "Secondary descriptive subtitle or caption in Services & API Keys settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.tmdbModDetailsCaption": {
+    "desc": "Secondary descriptive subtitle or caption in Services & API Keys settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.tmdbModEpisodesCaption": {
+    "desc": "Secondary descriptive subtitle or caption in Services & API Keys settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.tmdbModMoreLikeThisCaption": {
+    "desc": "Secondary descriptive subtitle or caption in Services & API Keys settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.tmdbModNetworks": {
+    "desc": "UI label in Services & API Keys settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.tmdbModNetworksCaption": {
+    "desc": "Secondary descriptive subtitle or caption in Services & API Keys settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.tmdbModProductions": {
+    "desc": "UI label in Services & API Keys settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.tmdbModProductionsCaption": {
+    "desc": "Secondary descriptive subtitle or caption in Services & API Keys settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.tmdbModTrailers": {
+    "desc": "UI label in Services & API Keys settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.tmdbModTrailersCaption": {
+    "desc": "Secondary descriptive subtitle or caption in Services & API Keys settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.todayLabel": {
+    "desc": "UI label in Notifications sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.tokenOrCallbackUrlPlaceholder": {
+    "desc": "Text field label or placeholder in Trackers settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.tooManyAttemptsAccessibility": {
+    "desc": "VoiceOver accessibility label in Profile PIN entry sheet",
+    "params": {
+      "message": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.tooManyAttemptsTitle": {
+    "desc": "Screen, sheet, or row title in Profile PIN entry sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.totalAppStorageLabel": {
+    "desc": "Labeled setting row title or value in Advanced settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.trackerErrorTitle": {
+    "desc": "Validation or error message in Trackers settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.trackerFallbackName": {
+    "desc": "Fallback display noun when a specific name is unavailable in Trackers settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.trackersAndListsTitle": {
+    "desc": "Screen, sheet, or row title in Settings search catalog",
+    "platforms": ["apple"]
+  },
+  "apple_settings.trackersLinkedCount": {
+    "desc": "Counted pluralized label in Settings home screen",
+    "params": {
+      "count": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.traktFooter": {
+    "desc": "Settings section footer description in Trackers settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.turnOnWhenAvailableFooter": {
+    "desc": "Settings section footer description in Sources settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.turnOnWhenAvailableHeader": {
+    "desc": "Settings section header in Sources settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.tvSignInApprovedNotice": {
+    "desc": "Confirmation or status notice in Approve TV sign-in sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.tvSignInDeclinedNotice": {
+    "desc": "Confirmation or status notice in Approve TV sign-in sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.typographyAccessibilityHeader": {
+    "desc": "Settings section header in Appearance settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.unlockAction": {
+    "desc": "Action button label in Add-ons settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.unlockAndSyncAction": {
+    "desc": "Action button label in Sync passphrase sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.unlockEncryptedKeysHeader": {
+    "desc": "Settings section header in Sync passphrase sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.unlockInAccountSettings": {
+    "desc": "UI label in Add-ons settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.unlockKeysTitle": {
+    "desc": "Screen, sheet, or row title in Sync passphrase sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.unlockPassphraseFooter": {
+    "desc": "Settings section footer description in Sync passphrase sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.unlockedForManagementMessage": {
+    "desc": "UI label in Add-ons settings",
+    "params": {
+      "guardian": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.unlockedForManagementTitle": {
+    "desc": "Screen, sheet, or row title in Add-ons settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.unreadDownloadFailedAccessibility": {
+    "desc": "VoiceOver accessibility label in Notifications sheet",
+    "params": {
+      "title": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.unreadDownloadReadyAccessibility": {
+    "desc": "VoiceOver accessibility label in Notifications sheet",
+    "params": {
+      "title": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.unreadEpisodeAccessibility": {
+    "desc": "VoiceOver accessibility label in Notifications sheet",
+    "params": {
+      "airDate": "string",
+      "episode": "int",
+      "kind": "string",
+      "season": "int",
+      "show": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.unreadEpisodeWithTitleAccessibility": {
+    "desc": "VoiceOver accessibility label in Notifications sheet",
+    "params": {
+      "airDate": "string",
+      "episode": "int",
+      "episodeTitle": "string",
+      "kind": "string",
+      "season": "int",
+      "show": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.unreadFilterLabel": {
+    "desc": "UI label in Notifications sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.upNextAutoplayHeader": {
+    "desc": "Settings section header in Playback settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.upTo10Kids": {
+    "desc": "UI label in Profile editor sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.upToAgeHideUnrated": {
+    "desc": "UI label in Profile editor sheet",
+    "params": {
+      "age": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.upToAgeLimit": {
+    "desc": "UI label in Profile editor sheet",
+    "params": {
+      "age": "int"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.userFallbackName": {
+    "desc": "Fallback display noun when a specific name is unavailable in Trackers settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.validateKeyEmpty": {
+    "desc": "Validation or error message in Services & API Keys settings",
+    "params": {
+      "service": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.validateKeyTooShort": {
+    "desc": "Validation or error message in Services & API Keys settings",
+    "params": {
+      "service": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.validateKeyUrl": {
+    "desc": "Validation or error message in Services & API Keys settings",
+    "params": {
+      "service": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.validateKeyWhitespace": {
+    "desc": "Validation or error message in Services & API Keys settings",
+    "params": {
+      "service": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.vaultAppStorage": {
+    "desc": "UI label in Account & Sync settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.vaultIosKeychain": {
+    "desc": "UI label in Account & Sync settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.vaultUnavailable": {
+    "desc": "UI label in Account & Sync settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.verificationCodeAccessibility": {
+    "desc": "VoiceOver accessibility label in Sign-in OTP code input",
+    "platforms": ["apple"]
+  },
+  "apple_settings.verifyPinApproveDeviceSubtitle": {
+    "desc": "Secondary descriptive subtitle or caption in Account & Sync settings",
+    "params": {
+      "guardian": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.verifyPinApproveDeviceTitle": {
+    "desc": "Screen, sheet, or row title in Account & Sync settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.verifyPinCopySetupSubtitle": {
+    "desc": "Secondary descriptive subtitle or caption in Account & Sync settings",
+    "params": {
+      "guardian": "string",
+      "source": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.verifyPinCopySetupTitle": {
+    "desc": "Screen, sheet, or row title in Account & Sync settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.verifyPinCreateSubtitle": {
+    "desc": "Secondary descriptive subtitle or caption in Profile switcher sheet",
+    "params": {
+      "guardian": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.verifyPinCreateTitle": {
+    "desc": "Screen, sheet, or row title in Profile switcher sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.verifyPinDeleteGuardian": {
+    "desc": "Guardian PIN verification prompt in Profile switcher sheet",
+    "params": {
+      "guardian": "string",
+      "profile": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.verifyPinDeleteSelf": {
+    "desc": "Guardian PIN verification prompt in Profile switcher sheet",
+    "params": {
+      "profile": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.verifyPinDeleteTitle": {
+    "desc": "Screen, sheet, or row title in Profile switcher sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.verifyPinEditGuardian": {
+    "desc": "Guardian PIN verification prompt in Profile switcher sheet",
+    "params": {
+      "guardian": "string",
+      "profile": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.verifyPinEditSelf": {
+    "desc": "Guardian PIN verification prompt in Profile switcher sheet",
+    "params": {
+      "profile": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.verifyPinEditTitle": {
+    "desc": "Screen, sheet, or row title in Profile switcher sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.verifyPinImportBackupSubtitle": {
+    "desc": "Secondary descriptive subtitle or caption in Account & Sync settings",
+    "params": {
+      "guardian": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.verifyPinImportBackupTitle": {
+    "desc": "Screen, sheet, or row title in Account & Sync settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.verifyPinRemovePassphraseSubtitle": {
+    "desc": "Secondary descriptive subtitle or caption in Account & Sync settings",
+    "params": {
+      "guardian": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.verifyPinRemovePassphraseTitle": {
+    "desc": "Screen, sheet, or row title in Account & Sync settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.verifyPinSetPassphraseSubtitle": {
+    "desc": "Secondary descriptive subtitle or caption in Account & Sync settings",
+    "params": {
+      "guardian": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.verifyPinSetPassphraseTitle": {
+    "desc": "Screen, sheet, or row title in Account & Sync settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.verifyPinSignOutSubtitle": {
+    "desc": "Secondary descriptive subtitle or caption in Account & Sync settings",
+    "params": {
+      "guardian": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.verifyPinSignOutTitle": {
+    "desc": "Screen, sheet, or row title in Account & Sync settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.verifyPinTitle": {
+    "desc": "Screen, sheet, or row title in Profile editor sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.verifyPinUnlockKeysSubtitle": {
+    "desc": "Secondary descriptive subtitle or caption in Account & Sync settings",
+    "params": {
+      "guardian": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.verifyPinUnlockKeysTitle": {
+    "desc": "Screen, sheet, or row title in Account & Sync settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.verifyingCodeStatus": {
+    "desc": "UI label in Sign-in sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.verifyingPin": {
+    "desc": "UI label in Profile PIN entry sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.versionColonWithBuild": {
+    "desc": "UI label in Profile switcher sheet",
+    "params": {
+      "build": "string",
+      "version": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.versionWithBuild": {
+    "desc": "UI label in About & Credits settings",
+    "params": {
+      "build": "string",
+      "version": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.videoEngineHeader": {
+    "desc": "Settings section header in Advanced settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.videoEngineLabel": {
+    "desc": "Toggle switch label in Advanced settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.viewingLimitActive": {
+    "desc": "VoiceOver accessibility label in Settings home screen",
+    "platforms": ["apple"]
+  },
+  "apple_settings.viewingLimitNotice": {
+    "desc": "Inline notice shown on restricted profiles when a title exceeds the profile's age limit",
+    "platforms": ["apple"]
+  },
+  "apple_settings.viewingRestrictionsFooter": {
+    "desc": "Settings section footer description in Profile editor sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.viewingRestrictionsTitle": {
+    "desc": "Screen, sheet, or row title in Profile editor sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.waitingForApproval": {
+    "desc": "UI label in Sign-in sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.waitingForApprovalExpires": {
+    "desc": "UI label in Sign-in sheet",
+    "params": {
+      "time": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.waitingForAuthorization": {
+    "desc": "UI label in Trackers settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.waitingForAuthorizationExpires": {
+    "desc": "UI label in Trackers settings",
+    "params": {
+      "time": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.waitingForBrowserAuth": {
+    "desc": "UI label in Trackers settings",
+    "platforms": ["apple"]
+  },
+  "apple_settings.watchPartyLiveCode": {
+    "desc": "UI label in Settings home screen",
+    "params": {
+      "code": "string"
+    },
+    "platforms": ["apple"]
+  },
+  "apple_settings.welcomeToPolarityTitle": {
+    "desc": "Screen, sheet, or row title in Sign-in sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.wrongOtpCodePill": {
+    "desc": "UI label in Sign-in sheet",
+    "platforms": ["apple"]
+  },
+  "apple_settings.yesterdayLabel": {
+    "desc": "UI label in Notifications sheet",
+    "platforms": ["apple"]
+  }
+}

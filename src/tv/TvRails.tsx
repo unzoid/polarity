@@ -20,6 +20,7 @@ import { Skeleton } from "../components/ui/Skeleton";
 import { isAnimePreview, useEntryShown } from "../lib/anime";
 import { useBrowseShelf, useListable, type Shape, type Shelf } from "../lib/catalog";
 import { episodeCode, formatRemaining } from "../lib/format";
+import { useT } from "../lib/i18n";
 import { useUpNextContinueWatching, type ContinueEntry } from "../lib/library";
 import { prefetchMeta, preloadImage, useCatalog, useMeta, useRecommend } from "../lib/net";
 import { useNavigation } from "../lib/router";
@@ -370,6 +371,7 @@ function TvShelfInfo({ entry }: { entry: StageEntry | null }) {
 }
 
 export function TvSkeletonRail({ title, shape, count = 8, note, idle = false }: { title?: string; shape: Shape; count?: number; note?: string; idle?: boolean }) {
+  const t = useT();
   const first = useRef<HTMLSpanElement>(null);
   const hasStage = useHasStage();
   const shelves = useContext(ShelvesLayout);
@@ -377,7 +379,7 @@ export function TvSkeletonRail({ title, shape, count = 8, note, idle = false }: 
   if (idle) {
     return (
       <TvRail title={title} note={note}>
-        <span ref={first} className="tv-card tv-card-skeleton" data-shape={shape} data-idle tabIndex={0} role="img" aria-label="Loading" data-nav-loading>
+        <span ref={first} className="tv-card tv-card-skeleton" data-shape={shape} data-idle tabIndex={0} role="img" aria-label={t("browse.loading")} data-nav-loading>
           <span className="tv-card-frame" />
           {!hasStage && !shelves && shape === "poster" && <span className="tv-card-caption" aria-hidden />}
         </span>
@@ -394,7 +396,7 @@ export function TvSkeletonRail({ title, shape, count = 8, note, idle = false }: 
           data-shape={shape}
           tabIndex={i === 0 ? 0 : undefined}
           role={i === 0 ? "img" : undefined}
-          aria-label={i === 0 ? "Loading" : undefined}
+          aria-label={i === 0 ? t("browse.loading") : undefined}
           aria-hidden={i > 0 || undefined}
           data-nav-loading={i === 0 || undefined}
         >
@@ -438,18 +440,20 @@ export const TvShelfRail = memo(function TvShelfRail({ shelf, enabled, exclude }
 });
 
 export function TvContinueRail() {
+  const t = useT();
   const entries = useUpNextContinueWatching();
   if (!entries.length) return null;
-  return <TvRail title="Continue Watching">{entries.map((cw) => <TvContinueCard key={cw.progress.videoId} cw={cw} />)}</TvRail>;
+  return <TvRail title={t("browse.continueWatching")}>{entries.map((cw) => <TvContinueCard key={cw.progress.videoId} cw={cw} />)}</TvRail>;
 }
 
 const TvContinueCard = memo(function TvContinueCard({ cw: { progress: p, upNext } }: { cw: ContinueEntry }) {
+  const t = useT();
   const { navigate } = useNavigation();
   const plain = useMemo((): MetaPreview => ({ id: p.metaId, type: p.type, name: p.name, background: p.background, poster: p.poster }), [p]);
   const { entry } = useEntryShown(plain, p.videoId);
   const meta = useMeta(p.type, p.metaId, !entry);
   const stored = useMemo(() => (entry || !meta.data ? plain : { ...plain, logo: meta.data.logo ?? undefined, logos: meta.data.logos }), [plain, entry, meta.data]);
-  const ep = entry ? `Episode ${entry.number}` : p.season != null ? episodeCode(p.season, p.episode) : null;
+  const ep = entry ? t("media.episodeNumber", { episode: entry.number }) : p.season != null ? episodeCode(p.season, p.episode) : null;
   const where = ep ? `${ep}${p.episodeTitle ? ` · ${p.episodeTitle}` : ""}` : null;
   const onOpen = useCallback(
     () => navigate({ name: "player", type: p.type, metaId: p.metaId, videoId: p.videoId }),
@@ -461,8 +465,8 @@ const TvContinueCard = memo(function TvContinueCard({ cw: { progress: p, upNext 
       logoPending={!entry && meta.isLoading}
       shape="landscape"
       progress={!upNext && p.duration ? p.position / p.duration : undefined}
-      kicker={[upNext ? "Up Next" : null, where, upNext ? null : formatRemaining(p.position, p.duration)].filter(Boolean).join(" · ")}
-      chip={[ep, upNext ? "Up Next" : formatRemaining(p.position, p.duration)].filter(Boolean).join(" · ")}
+      kicker={[upNext ? t("browse.continue.upNext") : null, where, upNext ? null : formatRemaining(p.position, p.duration)].filter(Boolean).join(" · ")}
+      chip={[ep, upNext ? t("browse.continue.upNext") : formatRemaining(p.position, p.duration)].filter(Boolean).join(" · ")}
       entry={p}
       onOpen={onOpen}
     />

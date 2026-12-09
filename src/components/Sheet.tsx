@@ -1,6 +1,7 @@
 import { animate, AnimatePresence, motion, useDragControls, useMotionValue, type PanInfo } from "motion/react";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { useT } from "../lib/i18n";
 import { os } from "../lib/platform";
 import { type Detent, ease, mediumOffset, missMargin, prefersReducedMotion, project, restingDetent, springs, useFormFactor, useLayer } from "../lib/ui";
 
@@ -46,6 +47,7 @@ export function Sheet(props: SheetProps) {
 function SheetInner({
   open, onClose, title, subtitle, children, modal = true, forgiveMisses = false, full = false, closeButton = false, onExitComplete,
 }: SheetProps & { onExitComplete: () => void }) {
+  const t = useT();
   const panel = useRef<HTMLDivElement>(null);
   const drag = useDragControls();
   const bottom = useFormFactor().form === "phone";
@@ -144,11 +146,11 @@ function SheetInner({
           >
             <header className="sheet-header" onPointerDown={bottom ? (e) => drag.start(e) : undefined}>
               {detents ? (
-                <button className="sheet-grabber" aria-label={detent === "medium" ? "Expand" : "Collapse"} onPointerDown={(e) => e.stopPropagation()} onClick={() => rest(detent === "medium" ? "large" : "medium")} />
+                <button className="sheet-grabber" aria-label={detent === "medium" ? t("common.expand") : t("common.collapse")} onPointerDown={(e) => e.stopPropagation()} onClick={() => rest(detent === "medium" ? "large" : "medium")} />
               ) : bottom && <div className="sheet-grabber" aria-hidden />}
               <div><h2 className="t-title2">{title}</h2>{subtitle && <p className="t-caption muted">{subtitle}</p>}</div>
               {(closeButton || (bottom && document.documentElement.dataset.phoneUi !== undefined)) && (
-                <button type="button" className="sheet-close" aria-label="Close" onPointerDown={(e) => e.stopPropagation()} onClick={onClose}>
+                <button type="button" className="sheet-close" aria-label={t("common.close")} onPointerDown={(e) => e.stopPropagation()} onClick={onClose}>
                   <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden><path d="M6 6l12 12M18 6 6 18" /></svg>
                 </button>
               )}

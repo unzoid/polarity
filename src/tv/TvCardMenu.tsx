@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Check, Close, Hidden, Info, Minus, PlaylistIcon, Plus, Reset, Watched } from "../components/icons";
 import { useBesideAnchor, useCardMenuActions, type CardActionIcon } from "../components/shared/cardMenu";
 import { episodeCode } from "../lib/format";
+import { useT } from "../lib/i18n";
 import { createStore } from "../lib/store";
 import type { MetaPreview, Progress } from "../lib/types";
 import { usePresence } from "../lib/ui";
@@ -103,6 +104,7 @@ const TV_ICONS: Partial<Record<CardActionIcon, ReactNode>> = {
 };
 
 function CardMenu({ target, onLayer }: { target: Target; onLayer: (l: Layer) => void }) {
+  const t = useT();
   const { item, entry, anchor } = target;
   const { groups } = useCardMenuActions({
     item,
@@ -125,7 +127,7 @@ function CardMenu({ target, onLayer }: { target: Target; onLayer: (l: Layer) => 
       data-nav-scope
       data-side={place?.side}
       role="menu"
-      aria-label={`${item.name} options`}
+      aria-label={t("browse.menu.optionsForTitle", { title: item.name })}
       style={place ? { left: place.left, top: place.top } : { visibility: "hidden" }}
       onKeyDown={(e) => {
         if (!isMenuKey(e)) return;

@@ -422,4 +422,351 @@ struct BughuntFixesTests {
         #expect(narrowRegular.rest.width >= 0)
         #expect(narrowRegular.rest.height >= 0)
     }
+
+    // MARK: - Wave 3 Polish & Security Regression Coverage
+
+    private static func makeClient() throws -> (PolarClient, URL) {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("polar-bughunt-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let paths = ClientPaths(
+            dataDir: dir.path,
+            cacheDir: dir.appendingPathComponent("cache").path,
+            downloadsDir: dir.appendingPathComponent("downloads").path
+        )
+        let client = try PolarClient(paths: paths, secrets: InMemoryKeychainStore(), events: nil)
+        return (client, dir)
+    }
+
+    private static func makeScoredSource(
+        addon: String = "AddonA",
+        url: String = "https://media.example.org/stream.mkv",
+        resolution: UInt16 = 1080,
+        dolbyVision: Bool = false,
+        codec: String? = "hevc",
+        lowQuality: Bool = false,
+        languages: [String] = ["en"],
+        tags: [String] = [],
+        source: String? = "WEB-DL"
+    ) -> ScoredSourceItem {
+        ScoredSourceItem(
+            source: Source(
+                addon: addon,
+                label: "\(resolution)p",
+                text: "Open Film",
+                url: url,
+                headers: [],
+                otherEpisode: false,
+                streamJson: #"{"url":"\#(url)"}"#
+            ),
+            quality: SourceQualityInfo(
+                resolution: resolution,
+                hdr: false,
+                hdr10Plus: false,
+                dolbyVision: dolbyVision,
+                codec: codec,
+                sizeBytes: 4_000_000_000,
+                lowQualitySource: lowQuality,
+                languages: languages,
+                tags: tags,
+                source: source
+            ),
+            score: 80,
+            rankPosition: 1,
+            reasons: []
+        )
+    }
+
+    @Test("PinAttemptLimiter enforces 3 free attempts, exponential backoff ladder, persistence, and clear")
+    @MainActor
+    func pinAttemptLimiterBackoffAndReset() {
+        let suiteName = "polarity.bughunt.pin.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let key = "polarity.pinTries.test"
+        let limiter = PinAttemptLimiter(defaults: defaults, storageKey: key)
+        let profileId = "profile-guardian"
+        let otherProfileId = "profile-teen"
+        let t0 = Date(timeIntervalSince1970: 1_750_000_000)
+
+        // Wait ladder: 0, 0 before 3rd fail, then 30s -> 60s -> 300s -> 900s -> 3600s (clamped).
+        #expect(PinAttemptLimiter.waitDuration(afterFails: 0) == 0)
+        #expect(PinAttemptLimiter.waitDuration(afterFails: 1) == 0)
+        #expect(PinAttemptLimiter.waitDuration(afterFails: 2) == 0)
+        #expect(PinAttemptLimiter.waitDuration(afterFails: 3) == 30)
+        #expect(PinAttemptLimiter.waitDuration(afterFails: 4) == 60)
+        #expect(PinAttemptLimiter.waitDuration(afterFails: 5) == 300)
+        #expect(PinAttemptLimiter.waitDuration(afterFails: 6) == 900)
+        #expect(PinAttemptLimiter.waitDuration(afterFails: 7) == 3600)
+        #expect(PinAttemptLimiter.waitDuration(afterFails: 9) == 3600)
+
+        // Attempts 1 & 2 have no lockout; 3rd failure initiates 30s lockout.
+        _ = limiter.recordFailure(for: profileId, now: t0)
+        #expect(!limiter.isLockedOut(for: profileId, now: t0))
+        _ = limiter.recordFailure(for: profileId, now: t0)
+        #expect(!limiter.isLockedOut(for: profileId, now: t0))
+
+        let expectedLadder: [TimeInterval] = [30, 60, 300, 900, 3600, 3600]
+        for (offset, expectedSeconds) in expectedLadder.enumerated() {
+            let stepNow = t0.addingTimeInterval(Double(offset) * 5000)
+            _ = limiter.recordFailure(for: profileId, now: stepNow)
+            #expect(limiter.isLockedOut(for: profileId, now: stepNow))
+            #expect(abs(limiter.remainingLockoutSeconds(for: profileId, now: stepNow) - expectedSeconds) < 0.01)
+            #expect(limiter.lockoutMessage(for: profileId, now: stepNow) != nil)
+            // After wait expires, lockout clears naturally while fail count stays tracked.
+            let afterExpiry = stepNow.addingTimeInterval(expectedSeconds + 1)
+            #expect(!limiter.isLockedOut(for: profileId, now: afterExpiry))
+            #expect(limiter.remainingLockoutSeconds(for: profileId, now: afterExpiry) == 0)
+        }
+
+        // Another profile maintains independent state and persists across instances.
+        for _ in 0..<3 {
+            _ = limiter.recordFailure(for: otherProfileId, now: t0)
+        }
+        let reloaded = PinAttemptLimiter(defaults: defaults, storageKey: key)
+        #expect(reloaded.isLockedOut(for: otherProfileId, now: t0))
+        #expect(reloaded.record(for: profileId).fails == 8)
+
+        // clear(for:) resets target profile's lockout without touching other profiles.
+        reloaded.clear(for: profileId)
+        #expect(reloaded.record(for: profileId) == .none)
+        #expect(!reloaded.isLockedOut(for: profileId, now: t0))
+        #expect(reloaded.isLockedOut(for: otherProfileId, now: t0))
+    }
+
+    @Test("SourceFilterState badges emit TrueHD+Atmos and extended tags, SourceFacets keeps multi, and defaultFilter honors audioLanguage")
+    func sourceFilteringBadgesFacetsAndDefaultLanguage() {
+        // 1. TrueHD Atmos emits both Atmos and TrueHD badges without mutual exclusion.
+        let truehdAtmos = SourceQualityInfo(
+            resolution: 2160,
+            hdr: false,
+            hdr10Plus: false,
+            dolbyVision: true,
+            codec: "hevc",
+            sizeBytes: 55_000_000_000,
+            lowQualitySource: false,
+            languages: ["en"],
+            tags: ["TrueHD Atmos", "Remux"],
+            source: "BluRay"
+        )
+        let atmosBadges = SourceFilterState.badges(for: truehdAtmos, isSaved: false, maxCount: 6).map(\.label)
+        #expect(atmosBadges.contains("DV"))
+        #expect(atmosBadges.contains("Atmos"))
+        #expect(atmosBadges.contains("TrueHD"))
+        #expect(atmosBadges.contains("Remux"))
+
+        // 2. Extended badges emit AV2, 10-bit, 3D, CAM, and Last Played (while honoring maxCount).
+        let extended = SourceQualityInfo(
+            resolution: 1080,
+            hdr: false,
+            hdr10Plus: false,
+            dolbyVision: false,
+            codec: "av2",
+            sizeBytes: 3_000_000_000,
+            lowQualitySource: true,
+            languages: ["en"],
+            tags: ["10-bit", "3D"],
+            source: "WEB-DL"
+        )
+        let allExtended = SourceFilterState.badges(for: extended, isSaved: true, maxCount: 6)
+        let extendedLabels = allExtended.map(\.label)
+        #expect(extendedLabels.contains("AV2"))
+        #expect(extendedLabels.contains("10-bit"))
+        #expect(extendedLabels.contains("3D"))
+        #expect(extendedLabels.contains("CAM"))
+        #expect(extendedLabels.contains("Last Played"))
+
+        let capped = SourceFilterState.badges(for: extended, isSaved: true, maxCount: 3)
+        #expect(capped.count == 3)
+        #expect(capped.last?.label == "Last Played")
+        #expect(capped.last?.kind == .saved)
+
+        // 3. SourceFacets retains "multi" ("Multi-audio") alongside explicit languages.
+        let enRemux = Self.makeScoredSource(
+            url: "https://media.example.org/en.mkv",
+            languages: ["en"],
+            tags: ["Remux"]
+        )
+        let jaWeb = Self.makeScoredSource(
+            url: "https://media.example.org/ja.mkv",
+            languages: ["ja"],
+            tags: []
+        )
+        let multiWeb = Self.makeScoredSource(
+            url: "https://media.example.org/multi.mkv",
+            languages: ["multi"],
+            tags: []
+        )
+        let ptWeb = Self.makeScoredSource(
+            url: "https://media.example.org/pt.mkv",
+            languages: ["pt"],
+            tags: []
+        )
+        let facets = SourceFacets(items: [enRemux, jaWeb, multiWeb], filter: SourceFilterState())
+        let multiFacet = facets.languages.first(where: { $0.key == "multi" })
+        #expect(multiFacet != nil)
+        #expect(multiFacet?.label == "Multi-audio")
+        #expect(multiFacet?.count == 1)
+        #expect(facets.languages.first(where: { $0.key == "en" })?.count == 2)
+        #expect(facets.languages.first(where: { $0.key == "ja" })?.count == 2)
+
+        // 4. defaultFilter honors non-English audioLanguage, ignores English, and keeps playable items.
+        var jaSettings = PolarSettingsDocument()
+        jaSettings.audioLanguage = "ja"
+        jaSettings.sourceAutoTags = ["remux"]
+        let jaFilter = SourceFilterState.defaultFilter(for: [enRemux, jaWeb], settings: jaSettings)
+        #expect(jaFilter.language == "ja")
+        #expect(jaFilter.tags.isEmpty) // "remux" dropped because it would eliminate the Japanese source
+
+        var ptSettings = PolarSettingsDocument()
+        ptSettings.audioLanguage = "pt-BR"
+        let ptFilter = SourceFilterState.defaultFilter(for: [enRemux, ptWeb], settings: ptSettings)
+        #expect(ptFilter.language == "pt")
+
+        var enSettings = PolarSettingsDocument()
+        enSettings.audioLanguage = "en"
+        #expect(SourceFilterState.defaultFilter(for: [enRemux, jaWeb], settings: enSettings).language == nil)
+
+        var frSettings = PolarSettingsDocument()
+        frSettings.audioLanguage = "fr"
+        #expect(SourceFilterState.defaultFilter(for: [enRemux, jaWeb], settings: frSettings).language == nil)
+    }
+
+    @Test("PlayerStatsSnapshot.formatSampleRate and SleepTimerChoice.endOfEpisode.label format accurately")
+    func playerStatsSampleRateAndSleepTimerLabels() {
+        #expect(PlayerStatsSnapshot.formatSampleRate(44100) == "44.1 kHz")
+        #expect(PlayerStatsSnapshot.formatSampleRate(48000) == "48 kHz")
+        #expect(PlayerStatsSnapshot.formatSampleRate(96000) == "96 kHz")
+        #expect(PlayerStatsSnapshot.formatSampleRate(44150) == "44.15 kHz")
+        #expect(PlayerStatsSnapshot.formatSampleRate(800) == "800 Hz")
+        #expect(PlayerStatsSnapshot.formatSampleRate(0) == "0 Hz")
+
+        let statsWithAudio = PlayerStatsSnapshot(engine: .libmpv, audioSampleRateHz: 44100)
+        #expect(statsWithAudio.formattedAudioSampleRate == "44.1 kHz")
+        let statsWithoutAudio = PlayerStatsSnapshot(engine: .avPlayer, audioSampleRateHz: nil)
+        #expect(statsWithoutAudio.formattedAudioSampleRate == nil)
+
+        #expect(SleepTimerChoice.endOfEpisode.label(isSeries: false) == "End of Video")
+        #expect(SleepTimerChoice.endOfEpisode.label(isSeries: true) == "End of Episode")
+        #expect(SleepTimerChoice.minutes30.label(isSeries: false) == "30 min")
+        #expect(SleepTimerChoice.minutes30.label(isSeries: true) == "30 min")
+    }
+
+    @Test("FriendsView.extractFriendCode parses codes and deep links without mangling prose")
+    @MainActor
+    func friendsExtractCodeAndShareItem() {
+        #expect(FriendsView.extractFriendCode(from: "ABCD-2345") == "ABCD2345")
+        #expect(FriendsView.extractFriendCode(from: "abcd-2345") == "ABCD2345")
+        #expect(FriendsView.extractFriendCode(from: "polarity://friend/ABCD-2345") == "ABCD2345")
+        #expect(FriendsView.extractFriendCode(from: "https://getpolar.app/friend?code=ABCD-2345") == "ABCD2345")
+
+        // Legacy share prose with an embedded code extracts the actual code (never "ADDMEONP").
+        #expect(
+            FriendsView.extractFriendCode(from: "Add me on Polarity with friend code ABCD-2345") == "ABCD2345"
+        )
+        // Multi-word prose without a valid code pattern is rejected instead of mangled into an 8-char code.
+        #expect(FriendsView.extractFriendCode(from: "Add me on Polarity today").isEmpty)
+        #expect(FriendsView.extractFriendCode(from: "Hello from Polarity").isEmpty)
+
+        // Share sheet emits a clean deep-link URL rather than prose.
+        #expect(FriendsView.friendShareItem(for: "ABCD2345").absoluteString == "polarity://friend/ABCD-2345")
+    }
+
+    @Test("AppModel.removeFromContinueWatching preserves completed episodes and restoreResumes restores snapshot")
+    @MainActor
+    func continueWatchingRemovalPreservesCompletedAndRestoresSnapshot() throws {
+        let (client, dir) = try Self.makeClient()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let suiteName = "polarity.bughunt.cw.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let model = AppModel(client: client, defaults: defaults)
+        let metaId = "tt0000900"
+
+        // Episode 1: completed (position/duration >= PolarWatched.threshold).
+        let completedEp = Resume(
+            metaId: metaId,
+            videoId: "\(metaId):1:1",
+            kind: "series",
+            name: "Open Series",
+            poster: nil,
+            background: nil,
+            season: 1,
+            episode: 1,
+            episodeTitle: "Pilot",
+            position: 2300,
+            duration: 2400,
+            streamJson: "",
+            updatedAt: 100
+        )
+        #expect(completedEp.progressFraction >= PolarWatched.threshold)
+
+        // Episode 2: in-progress (position/duration < PolarWatched.threshold).
+        let inProgressEp = Resume(
+            metaId: metaId,
+            videoId: "\(metaId):1:2",
+            kind: "series",
+            name: "Open Series",
+            poster: nil,
+            background: nil,
+            season: 1,
+            episode: 2,
+            episodeTitle: "Second Act",
+            position: 600,
+            duration: 2400,
+            streamJson: "",
+            updatedAt: 200
+        )
+        #expect(inProgressEp.progressFraction < PolarWatched.threshold)
+
+        try client.saveProgress(resume: completedEp)
+        try client.saveProgress(resume: inProgressEp)
+        model.reloadLocalState()
+
+        #expect(model.continueWatching.contains(where: { $0.videoId == inProgressEp.videoId }))
+
+        // Removing from Continue Watching resets ONLY the unfinished episode and returns its snapshot.
+        let removedSnapshot = model.removeFromContinueWatching(metaId: metaId)
+        #expect(removedSnapshot.map(\.videoId) == [inProgressEp.videoId])
+        #expect(abs((removedSnapshot.first?.position ?? 0) - 600) < 0.01)
+
+        // Completed episode 1 remains watched; unfinished episode 2 leaves Continue Watching.
+        let afterRemoval = client.progressFor(metaId: metaId)
+        let ep1After = afterRemoval.first(where: { $0.videoId == completedEp.videoId })
+        #expect((ep1After?.progressFraction ?? 0) >= PolarWatched.threshold)
+        #expect(model.watchHistory.contains(where: { $0.videoId == completedEp.videoId }))
+        #expect(!model.continueWatching.contains(where: { $0.videoId == inProgressEp.videoId }))
+        #expect((afterRemoval.first(where: { $0.videoId == inProgressEp.videoId })?.position ?? 0) == 0)
+
+        // restoreResumes brings back the removed in-progress snapshot without harming episode 1.
+        model.restoreResumes(removedSnapshot)
+        let afterRestore = client.progressFor(metaId: metaId)
+        let ep2Restored = afterRestore.first(where: { $0.videoId == inProgressEp.videoId })
+        #expect(abs((ep2Restored?.position ?? 0) - 600) < 0.01)
+        #expect(model.continueWatching.contains(where: { $0.videoId == inProgressEp.videoId }))
+        #expect((afterRestore.first(where: { $0.videoId == completedEp.videoId })?.progressFraction ?? 0) >= PolarWatched.threshold)
+
+        // Zero-position sentinel passed to restoreResumes marks that video unwatched cleanly.
+        let unwatchedSentinel = Resume(
+            metaId: metaId,
+            videoId: inProgressEp.videoId,
+            kind: "series",
+            name: "Open Series",
+            poster: nil,
+            background: nil,
+            season: 1,
+            episode: 2,
+            episodeTitle: "Second Act",
+            position: 0,
+            duration: 2400,
+            streamJson: "",
+            updatedAt: 300
+        )
+        model.restoreResumes([unwatchedSentinel])
+        #expect(!model.continueWatching.contains(where: { $0.videoId == inProgressEp.videoId }))
+        #expect((client.progressFor(metaId: metaId).first(where: { $0.videoId == completedEp.videoId })?.progressFraction ?? 0) >= PolarWatched.threshold)
+    }
 }

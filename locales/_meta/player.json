@@ -1,0 +1,1193 @@
+{
+  "player.audio.boostDialogue": {
+    "desc": "Toggle label enabling dialogue frequency boost in player audio settings"
+  },
+  "player.audio.delay": {
+    "desc": "Setting label for audio or subtitle timing offset in seconds"
+  },
+  "player.audio.delayAria": {
+    "desc": "Accessible label for the audio delay stepper control"
+  },
+  "player.audio.drcNight": {
+    "desc": "Compact chip label for the late-night dynamic range compression profile"
+  },
+  "player.audio.drcNightFull": {
+    "desc": "Full radio-list label for the late-night dynamic range compression profile"
+  },
+  "player.audio.drcPure": {
+    "desc": "Compact chip label for the uncompressed cinema dynamic range profile"
+  },
+  "player.audio.drcPureFull": {
+    "desc": "Full radio-list label for the uncompressed cinema dynamic range profile"
+  },
+  "player.audio.drcRoom": {
+    "desc": "Compact chip label for the living-room dynamic range compression profile"
+  },
+  "player.audio.drcRoomFull": {
+    "desc": "Full radio-list label for the living-room dynamic range compression profile"
+  },
+  "player.audio.dynamicRange": {
+    "desc": "Setting and section heading for dynamic range compression profiles"
+  },
+  "player.audio.evenVolume": {
+    "desc": "Toggle label enabling automatic volume leveling in player audio settings"
+  },
+  "player.audio.resetDelay": {
+    "desc": "Button label in desktop sound settings resetting audio delay to 0s"
+  },
+  "player.audio.resetDelayAria": {
+    "desc": "Accessible label on the 0s audio delay reset button"
+  },
+  "player.audio.soundEarlier": {
+    "desc": "Detail caption in desktop sound settings when audio delay is negative"
+  },
+  "player.audio.soundLater": {
+    "desc": "Detail caption in desktop sound settings when audio delay is positive"
+  },
+  "player.bookmarks.abLoop": {
+    "desc": "Section heading and accessible label for A-B loop controls in bookmarks popover"
+  },
+  "player.bookmarks.addCurrentMoment": {
+    "desc": "Button label adding a timestamp bookmark at the current playback time"
+  },
+  "player.bookmarks.aria": {
+    "desc": "Accessible dialog/region label for the bookmarks popover"
+  },
+  "player.bookmarks.cancelRenameAria": {
+    "desc": "Accessible label on the cancel button while renaming a bookmark"
+  },
+  "player.bookmarks.closeAria": {
+    "desc": "Accessible label on the close button of the bookmarks popover"
+  },
+  "player.bookmarks.defaultLabel": {
+    "desc": "Fallback label for a saved bookmark that has no custom name"
+  },
+  "player.bookmarks.deleteAria": {
+    "desc": "Accessible label on the delete button for a saved bookmark",
+    "params": {
+      "time": "string"
+    }
+  },
+  "player.bookmarks.empty": {
+    "desc": "Empty-state text in the bookmarks popover when no bookmarks exist"
+  },
+  "player.bookmarks.jumpToAria": {
+    "desc": "Accessible label on a bookmark row seeking to that moment",
+    "params": {
+      "label": "string",
+      "time": "string"
+    }
+  },
+  "player.bookmarks.labelInputAria": {
+    "desc": "Accessible label on the inline bookmark rename input",
+    "params": {
+      "time": "string"
+    }
+  },
+  "player.bookmarks.labelPlaceholder": {
+    "desc": "Placeholder text inside the bookmark rename input"
+  },
+  "player.bookmarks.loopCleared": {
+    "desc": "OSD hint shown when the active A-B loop is cleared"
+  },
+  "player.bookmarks.loopMinSpan": {
+    "desc": "OSD hint shown when A and B loop points are too close together"
+  },
+  "player.bookmarks.loopStartSet": {
+    "desc": "OSD hint shown after setting A-B loop point A",
+    "params": {
+      "time": "string"
+    }
+  },
+  "player.bookmarks.loopingRange": {
+    "desc": "OSD hint shown after setting A-B loop point B and activating the loop",
+    "params": {
+      "end": "string",
+      "start": "string"
+    }
+  },
+  "player.bookmarks.pointAValue": {
+    "desc": "Button label showing the set A-B loop start timestamp",
+    "params": {
+      "time": "string"
+    }
+  },
+  "player.bookmarks.pointBValue": {
+    "desc": "Button label showing the set A-B loop end timestamp",
+    "params": {
+      "time": "string"
+    }
+  },
+  "player.bookmarks.renameAria": {
+    "desc": "Accessible label on the edit button for a saved bookmark",
+    "params": {
+      "time": "string"
+    }
+  },
+  "player.bookmarks.saveLabelAria": {
+    "desc": "Accessible label on the confirm button while renaming a bookmark",
+    "params": {
+      "time": "string"
+    }
+  },
+  "player.bookmarks.savedListAria": {
+    "desc": "Accessible label for the saved bookmarks list"
+  },
+  "player.bookmarks.sceneBookmarksAria": {
+    "desc": "Accessible section label for scene bookmarks in the bookmarks popover"
+  },
+  "player.bookmarks.setA": {
+    "desc": "Button label to set A-B loop start point A"
+  },
+  "player.bookmarks.setB": {
+    "desc": "Button label to set A-B loop end point B"
+  },
+  "player.bookmarks.sheetTitle": {
+    "desc": "Accessible sheet label for the desktop Loop & Bookmarks drawer"
+  },
+  "player.bookmarks.shortTitle": {
+    "desc": "Row label for the bookmarks shortcut in Keyboard Shortcuts HUD"
+  },
+  "player.bookmarks.title": {
+    "desc": "Heading inside the bookmarks popover"
+  },
+  "player.cast.stopCasting": {
+    "desc": "Menu item stopping active Chromecast playback"
+  },
+  "player.chapters.afterCredits": {
+    "desc": "Synthetic chapter title for video content following credits"
+  },
+  "player.chapters.credits": {
+    "desc": "Chapter and scrubber label for an outro/credits segment"
+  },
+  "player.chapters.empty": {
+    "desc": "Empty-state text in the Chapters panel when the video has no chapters"
+  },
+  "player.chapters.intro": {
+    "desc": "Chapter and scrubber label for an opening/intro segment"
+  },
+  "player.chapters.main": {
+    "desc": "Synthetic chapter title for the main body of an episode or movie"
+  },
+  "player.chapters.numbered": {
+    "desc": "Fallback chapter title when an embedded chapter has no name",
+    "params": {
+      "number": "int"
+    }
+  },
+  "player.chapters.opening": {
+    "desc": "Synthetic chapter title for content before the intro"
+  },
+  "player.chapters.postCredits": {
+    "desc": "Chapter and scrubber label for a post-credits scene segment"
+  },
+  "player.chapters.recap": {
+    "desc": "Chapter and scrubber label for a recap segment"
+  },
+  "player.chapters.start": {
+    "desc": "Synthetic chapter title for the beginning of a video before a recap"
+  },
+  "player.chapters.title": {
+    "desc": "Button, menu, and drawer heading for video chapters"
+  },
+  "player.chrome.audioAndSubtitles": {
+    "desc": "Action button and sheet label opening the Audio & Subtitles tracks sheet"
+  },
+  "player.chrome.brightness": {
+    "desc": "Accessible label on the desktop player brightness rail slider"
+  },
+  "player.chrome.buffering": {
+    "desc": "Accessible spinner label on the center play/pause button while buffering"
+  },
+  "player.chrome.castToTv": {
+    "desc": "Tooltip and accessible label on the Chromecast menu button"
+  },
+  "player.chrome.clearLoopAria": {
+    "desc": "Accessible label on the Clear button inside the active A-B loop timeline pill"
+  },
+  "player.chrome.crop": {
+    "desc": "Action label for the Crop mode button when fit mode is active"
+  },
+  "player.chrome.cropBars": {
+    "desc": "Action label for the Crop mode button when black-bar crop is active"
+  },
+  "player.chrome.cropFill": {
+    "desc": "Action label for the Crop mode button when fill crop is active"
+  },
+  "player.chrome.lockScreen": {
+    "desc": "Tooltip and accessible label on the touch-lock button in the player top bar"
+  },
+  "player.chrome.loopOpenAria": {
+    "desc": "Accessible label on the timeline A-B loop pill button",
+    "params": {
+      "range": "string"
+    }
+  },
+  "player.chrome.loopRange": {
+    "desc": "Timeline pill text showing the active A-B loop range",
+    "params": {
+      "range": "string"
+    }
+  },
+  "player.chrome.nextVideo": {
+    "desc": "Action button label advancing to the next local video file in a folder"
+  },
+  "player.chrome.playNext": {
+    "desc": "Action button label advancing to the next queued title in Up Next"
+  },
+  "player.chrome.seekBackAria": {
+    "desc": "Accessible label on the skip-backward transport button",
+    "params": {
+      "count": "int"
+    }
+  },
+  "player.chrome.seekBackShort": {
+    "desc": "Compact tooltip on the skip-backward transport button",
+    "params": {
+      "seconds": "int"
+    }
+  },
+  "player.chrome.seekForwardAria": {
+    "desc": "Accessible label on the skip-forward transport button",
+    "params": {
+      "count": "int"
+    }
+  },
+  "player.chrome.seekForwardShort": {
+    "desc": "Compact tooltip on the skip-forward transport button",
+    "params": {
+      "seconds": "int"
+    }
+  },
+  "player.chrome.sleepTimerActive": {
+    "desc": "Tooltip on the Sleep Timer button when a timer is active",
+    "params": {
+      "time": "string"
+    }
+  },
+  "player.chrome.sleepTimerLeftAria": {
+    "desc": "Accessible label on the active sleep timer pill in the timeline",
+    "params": {
+      "time": "string"
+    }
+  },
+  "player.chrome.speedChoicesAria": {
+    "desc": "Accessible label on the radio group of playback speed stops"
+  },
+  "player.chrome.speedNormal": {
+    "desc": "Sub-label under the 1x speed stop in the desktop speed sheet"
+  },
+  "player.chrome.speedRate": {
+    "desc": "Bottom-bar action label showing the current playback speed rate",
+    "params": {
+      "rate": "number"
+    }
+  },
+  "player.chrome.upNextTitle": {
+    "desc": "Tooltip on Play Next showing the queued title name",
+    "params": {
+      "title": "string"
+    }
+  },
+  "player.chrome.volume": {
+    "desc": "Accessible label on the desktop player volume slider"
+  },
+  "player.chrome.watchPartyActive": {
+    "desc": "Tooltip on the Watch Party icon button while in an active party",
+    "params": {
+      "count": "int"
+    }
+  },
+  "player.clock.cycleAria": {
+    "desc": "Accessible label on the player clock button that cycles remaining/elapsed/ends-at display",
+    "params": {
+      "text": "string"
+    }
+  },
+  "player.clock.cycleTip": {
+    "desc": "Tooltip on the clickable player clock readout"
+  },
+  "player.clock.frameLabel": {
+    "desc": "Overlay badge showing the current video frame number during frame stepping",
+    "params": {
+      "frame": "int"
+    }
+  },
+  "player.clock.timeWithFrame": {
+    "desc": "Clock readout showing timestamp and frame number while frame stepping",
+    "params": {
+      "frame": "int",
+      "time": "string"
+    }
+  },
+  "player.episodes.backToSeason": {
+    "desc": "Accessible label returning from the seasons picker to the selected season",
+    "params": {
+      "label": "string"
+    }
+  },
+  "player.episodes.inThisFolder": {
+    "desc": "Button and drawer title when browsing sibling local video files in a folder"
+  },
+  "player.episodes.itemAria": {
+    "desc": "Accessible label for an episode row in the player episodes drawer/rail",
+    "params": {
+      "number": "int",
+      "title": "string"
+    }
+  },
+  "player.episodes.itemAriaPlaying": {
+    "desc": "Accessible label for the currently playing episode in the player episodes drawer/rail",
+    "params": {
+      "number": "int",
+      "title": "string"
+    }
+  },
+  "player.episodes.itemAriaWatched": {
+    "desc": "Accessible label for a watched episode in the player episodes menu",
+    "params": {
+      "number": "int",
+      "title": "string"
+    }
+  },
+  "player.episodes.noneInSeason": {
+    "desc": "Empty-state text in the player episodes list when a season has no episodes"
+  },
+  "player.episodes.seasons": {
+    "desc": "Heading and accessible label for the seasons picker inside the player episodes menu"
+  },
+  "player.episodes.shuffle": {
+    "desc": "Accessible label on the episode shuffle toggle button in the desktop episodes drawer"
+  },
+  "player.episodes.shuffleEpisodes": {
+    "desc": "Tooltip on the episode shuffle toggle button when shuffle is off"
+  },
+  "player.episodes.shuffleOn": {
+    "desc": "Tooltip on the episode shuffle toggle button when shuffle is active"
+  },
+  "player.episodes.title": {
+    "desc": "Button, shortcut, and drawer title for the player Episodes list"
+  },
+  "player.episodes.watched": {
+    "desc": "Accessible label on the watched checkmark badge in the player episode rail"
+  },
+  "player.hud.brightnessPercent": {
+    "desc": "Accessible status label on the vertical brightness HUD pill",
+    "params": {
+      "percent": "int"
+    }
+  },
+  "player.hud.muted": {
+    "desc": "Accessible status label on the vertical volume HUD pill when muted"
+  },
+  "player.hud.volumePercent": {
+    "desc": "Accessible status label on the vertical volume HUD pill",
+    "params": {
+      "percent": "int"
+    }
+  },
+  "player.live": {
+    "desc": "Clock label shown in place of Ends At time for live or unbounded streams"
+  },
+  "player.menu.adjusted": {
+    "desc": "Metadata tag on Picture Adjustments menu item when picture sliders are non-default"
+  },
+  "player.menu.bookmarksAbLoop": {
+    "desc": "Menu item label in player More menu opening Bookmarks & A-B Loop"
+  },
+  "player.menu.cropValue": {
+    "desc": "Menu item and tooltip showing the active video crop mode",
+    "params": {
+      "mode": "string"
+    }
+  },
+  "player.menu.pictureAdjustments": {
+    "desc": "Menu item and sheet heading for video picture adjustments"
+  },
+  "player.menu.playInExternal": {
+    "desc": "Menu item handing off playback to an external player application",
+    "params": {
+      "name": "string"
+    }
+  },
+  "player.menu.playbackInfo": {
+    "desc": "Title-case menu item toggling the Playback Stats diagnostics overlay"
+  },
+  "player.menu.saveScreenshot": {
+    "desc": "Title-case menu item capturing a video frame screenshot"
+  },
+  "player.menu.showLastScreenshot": {
+    "desc": "Menu item revealing the last saved screenshot in the file manager"
+  },
+  "player.menu.sleepTimer": {
+    "desc": "Menu item, button tooltip, and sheet title for the playback sleep timer"
+  },
+  "player.options.panelSectionAria": {
+    "desc": "Accessible label for the segmented tabs switching columns in the compact options overlay"
+  },
+  "player.pause.castAria": {
+    "desc": "Accessible label on the cast list inside the player pause screen"
+  },
+  "player.pause.viewPersonAria": {
+    "desc": "Accessible label on a cast member button in the player pause screen",
+    "params": {
+      "name": "string"
+    }
+  },
+  "player.rating.likeThis": {
+    "desc": "Tooltip and accessible label on the thumbs-up rating pill in the player top bar"
+  },
+  "player.rating.loveThis": {
+    "desc": "Tooltip and accessible label on the love/heart rating pill in the player top bar"
+  },
+  "player.rating.notForMe": {
+    "desc": "Tooltip and accessible label on the thumbs-down rating pill in the player top bar"
+  },
+  "player.rating.onService": {
+    "desc": "Kicker on the end-of-playback rating prompt naming the linked tracker service(s)",
+    "params": {
+      "service": "string"
+    }
+  },
+  "player.rating.rateThisTitle": {
+    "desc": "Accessible group label for the three quick rating pills in the desktop player top bar"
+  },
+  "player.rating.rateTitle": {
+    "desc": "Headline and accessible label on the end-of-playback rating prompt",
+    "params": {
+      "title": "string"
+    }
+  },
+  "player.rating.ratedResult": {
+    "desc": "Confirmation status shown after submitting a 1–10 rating in the player",
+    "params": {
+      "rating": "int",
+      "service": "string"
+    }
+  },
+  "player.rating.scaleAria": {
+    "desc": "Accessible group label for the 1–10 score buttons in the rating prompt"
+  },
+  "player.rating.scoreAria": {
+    "desc": "Accessible label on each numeric rating score button",
+    "params": {
+      "score": "int"
+    }
+  },
+  "player.scrubber.seekAria": {
+    "desc": "Accessible slider label for the player timeline scrubber"
+  },
+  "player.shortcuts.abLoop": {
+    "desc": "Shortcut label for cycling A-B loop points in Keyboard Shortcuts HUD"
+  },
+  "player.shortcuts.closeAria": {
+    "desc": "Accessible label on the close button of the Keyboard Shortcuts HUD"
+  },
+  "player.shortcuts.closeHint": {
+    "desc": "Footer hint in Keyboard Shortcuts HUD containing inline keycap placeholders",
+    "params": {
+      "esc": "string",
+      "help": "string"
+    }
+  },
+  "player.shortcuts.commandPalette": {
+    "desc": "Shortcut label for opening the command palette in Keyboard Shortcuts HUD"
+  },
+  "player.shortcuts.cropMode": {
+    "desc": "Shortcut label for cycling crop mode in Keyboard Shortcuts HUD"
+  },
+  "player.shortcuts.customize": {
+    "desc": "Footer button in Keyboard Shortcuts HUD opening Controls settings"
+  },
+  "player.shortcuts.frameStep": {
+    "desc": "Shortcut label for stepping backward/forward one video frame"
+  },
+  "player.shortcuts.groupEpisodesNav": {
+    "desc": "Section heading in Keyboard Shortcuts HUD"
+  },
+  "player.shortcuts.groupPlayback": {
+    "desc": "Section heading in Keyboard Shortcuts HUD"
+  },
+  "player.shortcuts.groupWindowApp": {
+    "desc": "Section heading in Keyboard Shortcuts HUD"
+  },
+  "player.shortcuts.jumpPercent": {
+    "desc": "Shortcut label for numeric percentage seeking keys 0–9"
+  },
+  "player.shortcuts.nextEpisode": {
+    "desc": "Sentence-case shortcut label for advancing to the next episode"
+  },
+  "player.shortcuts.notSet": {
+    "desc": "Placeholder text in Keyboard Shortcuts HUD when an action has no bound key"
+  },
+  "player.shortcuts.pictureInPicture": {
+    "desc": "Shortcut, menu item, and button tooltip for Picture in Picture mode"
+  },
+  "player.shortcuts.pinWindow": {
+    "desc": "Shortcut and menu item toggling always-on-top window pinning"
+  },
+  "player.shortcuts.playPause": {
+    "desc": "Shortcut label for toggling play and pause"
+  },
+  "player.shortcuts.prevNextEpisode": {
+    "desc": "Shortcut label for switching to the previous or next episode"
+  },
+  "player.shortcuts.saveScreenshot": {
+    "desc": "Sentence-case shortcut label in Keyboard Shortcuts HUD for taking a screenshot"
+  },
+  "player.shortcuts.skipBack": {
+    "desc": "Shortcut label for seeking backward"
+  },
+  "player.shortcuts.skipForward": {
+    "desc": "Shortcut label for seeking forward"
+  },
+  "player.shortcuts.skipIntroRecap": {
+    "desc": "Shortcut label for skipping an active intro or recap segment"
+  },
+  "player.shortcuts.speedStepReset": {
+    "desc": "Shortcut label for stepping playback speed up/down or resetting to 1x"
+  },
+  "player.shortcuts.subtitleSync": {
+    "desc": "Shortcut label for shifting subtitle timing by 50 milliseconds"
+  },
+  "player.shortcuts.subtitlesAndAudio": {
+    "desc": "Shortcut label for opening the Subtitles & audio tracks sheet"
+  },
+  "player.shortcuts.title": {
+    "desc": "Dialog title and menu item for the Keyboard Shortcuts HUD"
+  },
+  "player.shortcuts.volume": {
+    "desc": "Shortcut label for raising and lowering playback volume"
+  },
+  "player.skip.cancelAutoSkipAria": {
+    "desc": "Accessible label on the cancel button next to an active auto-skip countdown"
+  },
+  "player.skip.introSkipped": {
+    "desc": "Toast/OSD notice shown after automatically skipping an intro"
+  },
+  "player.skip.postCredits": {
+    "desc": "Skip button label during credits when a post-credits scene is known"
+  },
+  "player.skip.recapSkipped": {
+    "desc": "Toast/OSD notice shown after automatically skipping a recap"
+  },
+  "player.skip.watchWithoutSkipping": {
+    "desc": "Tooltip on the cancel auto-skip button"
+  },
+  "player.sleep.endOfEpisode": {
+    "desc": "Sleep timer choice stopping playback when the current episode finishes"
+  },
+  "player.sleep.endOfVideo": {
+    "desc": "Sleep timer choice stopping playback when the current movie or video finishes"
+  },
+  "player.sleep.minutes": {
+    "desc": "Sleep timer duration choice in minutes",
+    "params": {
+      "count": "int"
+    }
+  },
+  "player.sleep.oneHour": {
+    "desc": "Sleep timer choice for 60 minutes"
+  },
+  "player.sleep.oneHourThirty": {
+    "desc": "Sleep timer choice for 90 minutes"
+  },
+  "player.sources.addonsTimedOut": {
+    "desc": "Empty-state message when all stream add-ons timed out or failed"
+  },
+  "player.sources.all": {
+    "desc": "Filter pill selecting all resolutions or all add-ons"
+  },
+  "player.sources.allAddons": {
+    "desc": "Dropdown option showing streams from all installed add-ons"
+  },
+  "player.sources.allHidden": {
+    "desc": "Empty-state message when every returned source was filtered out by user settings",
+    "params": {
+      "count": "int"
+    }
+  },
+  "player.sources.any": {
+    "desc": "Filter chip clearing a resolution, audio language, or source type facet"
+  },
+  "player.sources.askingAddons": {
+    "desc": "Footer progress status listing add-ons still responding with sources",
+    "params": {
+      "addons": "string"
+    }
+  },
+  "player.sources.backToSourcesAria": {
+    "desc": "Accessible label on the close/back button inside the phone Add-on picker subview"
+  },
+  "player.sources.cantPlayHere": {
+    "desc": "Short detail badge on a torrent stream when this platform has no torrent playback engine"
+  },
+  "player.sources.clearAll": {
+    "desc": "Button clearing all active source filters in the desktop filter bar"
+  },
+  "player.sources.clearFilters": {
+    "desc": "Action button resetting source filters when no streams match"
+  },
+  "player.sources.filters": {
+    "desc": "Button and view heading for source filters"
+  },
+  "player.sources.filtersActiveAria": {
+    "desc": "Accessible label on the Filters button when one or more source filters are active",
+    "params": {
+      "count": "int"
+    }
+  },
+  "player.sources.filtersOnAria": {
+    "desc": "Accessible group label for the active source filter chips row"
+  },
+  "player.sources.filtersTitle": {
+    "desc": "Action button opening Settings → Sources when all sources are hidden by settings"
+  },
+  "player.sources.info": {
+    "desc": "TV source context-menu item opening detailed source info"
+  },
+  "player.sources.infoAria": {
+    "desc": "Tooltip and accessible label on the info button beside each source row"
+  },
+  "player.sources.infoTitle": {
+    "desc": "Dialog title for the detailed Source Info sheet/panel"
+  },
+  "player.sources.loadFailed": {
+    "desc": "Error message shown when fetching stream sources fails",
+    "params": {
+      "error": "string"
+    }
+  },
+  "player.sources.loadingAria": {
+    "desc": "Accessible busy label on the sources skeleton loading state"
+  },
+  "player.sources.manageAddons": {
+    "desc": "Action button opening Add-ons settings when no sources are found"
+  },
+  "player.sources.matchingCount": {
+    "desc": "Subtitle in the phone source filters sheet counting matching streams",
+    "params": {
+      "count": "int"
+    }
+  },
+  "player.sources.moreCount": {
+    "desc": "TV chip-row expand button showing how many additional filter chips are collapsed",
+    "params": {
+      "count": "int"
+    }
+  },
+  "player.sources.moreHiddenBySettings": {
+    "desc": "Note showing how many additional sources were hidden by user source filter preferences",
+    "params": {
+      "count": "int"
+    }
+  },
+  "player.sources.moreSources": {
+    "desc": "Section kicker below the featured Best Match source"
+  },
+  "player.sources.multiAudio": {
+    "desc": "Language filter chip and match summary label for multi-audio releases"
+  },
+  "player.sources.noFilterMatches": {
+    "desc": "Empty-state text when user-applied source filters match zero streams"
+  },
+  "player.sources.noMatching": {
+    "desc": "Subtitle in the phone source filters sheet when zero streams match"
+  },
+  "player.sources.noResponseFrom": {
+    "desc": "Footer note listing stream add-ons that failed to respond",
+    "params": {
+      "addons": "string"
+    }
+  },
+  "player.sources.noneFound": {
+    "desc": "Empty-state message when stream add-ons return zero sources"
+  },
+  "player.sources.noneFoundTv": {
+    "desc": "TV empty-state message when stream add-ons return zero sources"
+  },
+  "player.sources.nothingMatches": {
+    "desc": "Empty-state message inside a filter chip search box when no chips match",
+    "params": {
+      "query": "string"
+    }
+  },
+  "player.sources.optionsAria": {
+    "desc": "Accessible label on the TV source context menu"
+  },
+  "player.sources.otherEpisodes": {
+    "desc": "Section kicker for returned streams whose parsed episode number differs"
+  },
+  "player.sources.otherEpisodesAndTitles": {
+    "desc": "Section kicker for returned streams matching neither the requested episode nor title"
+  },
+  "player.sources.otherSources": {
+    "desc": "Section kicker below the preferred/recommended sources group"
+  },
+  "player.sources.otherTitles": {
+    "desc": "Section kicker for returned streams whose parsed title differs"
+  },
+  "player.sources.pictureQualityAria": {
+    "desc": "Accessible label for the resolution quality segmented filter"
+  },
+  "player.sources.playThisSource": {
+    "desc": "TV source context-menu action starting playback with the selected source"
+  },
+  "player.sources.playing": {
+    "desc": "Status badge marking the currently playing source or episode"
+  },
+  "player.sources.readyLong": {
+    "desc": "Detailed tooltip on a pre-checked ready stream showing response latency in seconds",
+    "params": {
+      "seconds": "string"
+    }
+  },
+  "player.sources.readyShort": {
+    "desc": "Compact readiness detail on a stream row combining Ready with startsIn duration",
+    "params": {
+      "startsIn": "string"
+    }
+  },
+  "player.sources.removeFilterAria": {
+    "desc": "Accessible label on an active filter tag button that removes that filter",
+    "params": {
+      "label": "string"
+    }
+  },
+  "player.sources.sdUnknown": {
+    "desc": "Resolution label for standard-definition or unknown-resolution streams"
+  },
+  "player.sources.searchSectionAria": {
+    "desc": "Accessible label on the search input inside a collapsible source filter section",
+    "params": {
+      "section": "string"
+    }
+  },
+  "player.sources.sectionAddon": {
+    "desc": "Filter section, dropdown, and picker heading for filtering streams by add-on"
+  },
+  "player.sources.sectionFeatures": {
+    "desc": "Filter section heading for video/audio feature tags such as HDR or Atmos"
+  },
+  "player.sources.sectionSize": {
+    "desc": "Filter section heading for file size range presets"
+  },
+  "player.sources.sectionSort": {
+    "desc": "Filter section heading for source sort order"
+  },
+  "player.sources.sectionSource": {
+    "desc": "Filter section heading for release source type and row label in Playback Stats"
+  },
+  "player.sources.showAllCount": {
+    "desc": "Button expanding a collapsed filter chip list to show all options",
+    "params": {
+      "count": "int"
+    }
+  },
+  "player.sources.showLessTitle": {
+    "desc": "Title-case collapse button in TV source filter chip rows"
+  },
+  "player.sources.showMoreLeft": {
+    "desc": "Pagination button showing how many more streams can be revealed",
+    "params": {
+      "count": "int"
+    }
+  },
+  "player.sources.size2To8": {
+    "desc": "Source file size filter preset for 2 to 8 gigabytes"
+  },
+  "player.sources.size8To20": {
+    "desc": "Source file size filter preset for 8 to 20 gigabytes"
+  },
+  "player.sources.sizeAny": {
+    "desc": "Source file size filter preset matching all file sizes"
+  },
+  "player.sources.sizeOver20": {
+    "desc": "Source file size filter preset for files larger than 20 gigabytes"
+  },
+  "player.sources.sizeRangeGb": {
+    "desc": "Formatted custom gigabyte size range chip label",
+    "params": {
+      "max": "int",
+      "min": "int"
+    }
+  },
+  "player.sources.sizeUnder2": {
+    "desc": "Source file size filter preset for files smaller than 2 gigabytes"
+  },
+  "player.sources.slowLong": {
+    "desc": "Detailed tooltip on a stream that did not respond within the readiness check timeout",
+    "params": {
+      "seconds": "int"
+    }
+  },
+  "player.sources.slowShort": {
+    "desc": "Compact readiness detail when a stream's preflight probe timed out"
+  },
+  "player.sources.sortBest": {
+    "desc": "Source sort option and featured section kicker for the highest-ranked match"
+  },
+  "player.sources.sortLargest": {
+    "desc": "Source sort option ordering streams from largest to smallest file size"
+  },
+  "player.sources.sortQuality": {
+    "desc": "Source sort option ordering streams by highest picture quality first"
+  },
+  "player.sources.sortSmallest": {
+    "desc": "Source sort option ordering streams from smallest to largest file size"
+  },
+  "player.sources.startsIn": {
+    "desc": "Formatted preflight latency suffix for ready streams",
+    "params": {
+      "seconds": "string"
+    }
+  },
+  "player.sources.summaryDirectStream": {
+    "desc": "Concise Best Match reason pill for a direct HTTP stream"
+  },
+  "player.sources.summaryFitsDisplay": {
+    "desc": "Concise Best Match reason pill when stream resolution fits the current screen"
+  },
+  "player.sources.summaryHardwareDecode": {
+    "desc": "Concise Best Match reason pill when the device hardware decodes the codec",
+    "params": {
+      "codec": "string"
+    }
+  },
+  "player.sources.summaryHdrDisplay": {
+    "desc": "Concise Best Match reason pill for HDR content on an HDR screen"
+  },
+  "player.sources.summaryHighBitrate": {
+    "desc": "Concise Best Match reason pill for a higher-bitrate stream"
+  },
+  "player.sources.summaryLanguageAudio": {
+    "desc": "Concise Best Match reason pill for preferred-language audio",
+    "params": {
+      "language": "string"
+    }
+  },
+  "player.sources.summaryOriginalAudio": {
+    "desc": "Concise Best Match reason pill when audio matches the title's original language"
+  },
+  "player.sources.summaryPreferred": {
+    "desc": "Concise Best Match reason pill for a preferred codec, source, or release group",
+    "params": {
+      "label": "string"
+    }
+  },
+  "player.sources.summaryReliable": {
+    "desc": "Concise Best Match reason pill for an add-on or release group with strong playback history"
+  },
+  "player.sources.torrentBadge": {
+    "desc": "Badge label marking a torrent stream returned by the user's add-on"
+  },
+  "player.sources.unknownQuality": {
+    "desc": "Fallback source row title when stream quality cannot be parsed"
+  },
+  "player.stats.aria": {
+    "desc": "Accessible region label on the Playback Stats overlay panel"
+  },
+  "player.stats.bitrate": {
+    "desc": "Row label for current stream bitrate in Playback Stats"
+  },
+  "player.stats.buffer": {
+    "desc": "Row label for buffered duration ahead in Playback Stats"
+  },
+  "player.stats.bufferAhead": {
+    "desc": "Sparkline chart title in Playback Stats when showing buffered seconds ahead"
+  },
+  "player.stats.closeAria": {
+    "desc": "Accessible label on the close button of the Playback Stats overlay"
+  },
+  "player.stats.copyAria": {
+    "desc": "Accessible label on the copy button of the Playback Stats overlay"
+  },
+  "player.stats.copyFailed": {
+    "desc": "Brief button label in Playback Stats when copying diagnostics fails"
+  },
+  "player.stats.decoder": {
+    "desc": "Row label for active hardware/software video decoder in Playback Stats"
+  },
+  "player.stats.dropped": {
+    "desc": "Row label for dropped frame counts in Playback Stats"
+  },
+  "player.stats.enginePlayer": {
+    "desc": "Fallback playback engine badge label in Playback Stats"
+  },
+  "player.stats.heading": {
+    "desc": "Panel heading for the Playback Stats diagnostics overlay"
+  },
+  "player.stats.peakValue": {
+    "desc": "Peak readout label above the Playback Stats sparkline",
+    "params": {
+      "value": "string"
+    }
+  },
+  "player.stats.playback": {
+    "desc": "Row label for playback speed and state in Playback Stats"
+  },
+  "player.stats.stream": {
+    "desc": "Row label for video codec and frame rate in Playback Stats"
+  },
+  "player.stats.syncCrop": {
+    "desc": "Row label for A/V sync offset and crop mode in Playback Stats"
+  },
+  "player.stats.throughput": {
+    "desc": "Row and sparkline title for network throughput in Playback Stats"
+  },
+  "player.stats.title": {
+    "desc": "Sentence-case shortcut label in Keyboard Shortcuts HUD for Playback Stats"
+  },
+  "player.stats.video": {
+    "desc": "Row label for video resolution in Playback Stats"
+  },
+  "player.stepper.lessAria": {
+    "desc": "Accessible label on the decrement button of a subtitle/audio stepper",
+    "params": {
+      "label": "string"
+    }
+  },
+  "player.stepper.moreAria": {
+    "desc": "Accessible label on the increment button of a subtitle/audio stepper",
+    "params": {
+      "label": "string"
+    }
+  },
+  "player.subtitles.background": {
+    "desc": "Setting and section label for subtitle background box opacity"
+  },
+  "player.subtitles.backgroundDark": {
+    "desc": "Option label for dark subtitle background box"
+  },
+  "player.subtitles.backgroundLight": {
+    "desc": "Option label for light subtitle background box"
+  },
+  "player.subtitles.color": {
+    "desc": "Setting label for subtitle text/outline color and color space row in Playback Stats"
+  },
+  "player.subtitles.colorBlack": {
+    "desc": "Color swatch label for black subtitle outline"
+  },
+  "player.subtitles.colorCyan": {
+    "desc": "Color swatch label for cyan subtitle text"
+  },
+  "player.subtitles.colorGreen": {
+    "desc": "Color swatch label for green subtitle text"
+  },
+  "player.subtitles.colorGrey": {
+    "desc": "Color swatch label for grey subtitle outline"
+  },
+  "player.subtitles.colorPink": {
+    "desc": "Color swatch label for pink subtitle text"
+  },
+  "player.subtitles.colorWhite": {
+    "desc": "Color swatch label for white subtitle text or outline"
+  },
+  "player.subtitles.colorYellow": {
+    "desc": "Color swatch label for yellow subtitle text"
+  },
+  "player.subtitles.customColor": {
+    "desc": "Tooltip and accessible label on the custom color picker swatch"
+  },
+  "player.subtitles.earlier": {
+    "desc": "Detail caption in desktop subtitle style when subtitle delay is negative"
+  },
+  "player.subtitles.edge": {
+    "desc": "Accessible section label grouping outline and background options in Subtitle Studio"
+  },
+  "player.subtitles.font": {
+    "desc": "Setting label for the subtitle font family picker"
+  },
+  "player.subtitles.fontAria": {
+    "desc": "Accessible label on the subtitle font dropdown"
+  },
+  "player.subtitles.fromSubtitles": {
+    "desc": "Font picker option preserving the embedded ASS/SSA release font"
+  },
+  "player.subtitles.later": {
+    "desc": "Detail caption in desktop subtitle style when subtitle delay is positive"
+  },
+  "player.subtitles.lift": {
+    "desc": "Compact dial label in Subtitle Studio for vertical subtitle raise"
+  },
+  "player.subtitles.matchLine": {
+    "desc": "Setting label for syncing subtitles by stepping to the previous or next dialogue line"
+  },
+  "player.subtitles.matchLineTitle": {
+    "desc": "Tooltip explaining the Match a line subtitle sync buttons"
+  },
+  "player.subtitles.nextLine": {
+    "desc": "Sentence-case button and tooltip label syncing to the next subtitle line"
+  },
+  "player.subtitles.nextLineTitle": {
+    "desc": "Title-case chip label syncing to the next subtitle line"
+  },
+  "player.subtitles.opacity": {
+    "desc": "Setting label for subtitle text opacity percentage"
+  },
+  "player.subtitles.outline": {
+    "desc": "Setting and section label for subtitle stroke/outline thickness"
+  },
+  "player.subtitles.outlineColor": {
+    "desc": "Setting and accessible label for the subtitle outline color swatches"
+  },
+  "player.subtitles.outlineMedium": {
+    "desc": "Option label for medium subtitle outline thickness"
+  },
+  "player.subtitles.outlineThick": {
+    "desc": "Option label for thick subtitle outline thickness"
+  },
+  "player.subtitles.outlineThin": {
+    "desc": "Option label for thin subtitle outline thickness"
+  },
+  "player.subtitles.position": {
+    "desc": "Setting label for vertical subtitle placement"
+  },
+  "player.subtitles.previousLine": {
+    "desc": "Sentence-case button and tooltip label syncing to the previous subtitle line"
+  },
+  "player.subtitles.previousLineTitle": {
+    "desc": "Title-case chip label syncing to the previous subtitle line"
+  },
+  "player.subtitles.resetDefault": {
+    "desc": "Button label restoring default subtitle styling and delay"
+  },
+  "player.subtitles.resetDelayAria": {
+    "desc": "Accessible label on the 0s subtitle delay reset button"
+  },
+  "player.subtitles.sampleText": {
+    "desc": "Sample preview line shown when styling subtitles without an active cue"
+  },
+  "player.subtitles.secondSubtitle": {
+    "desc": "Toggle label enabling dual/secondary subtitles"
+  },
+  "player.subtitles.size": {
+    "desc": "Setting label for subtitle text size scale"
+  },
+  "player.subtitles.text": {
+    "desc": "Section heading grouping font, size, position, opacity, and color controls"
+  },
+  "player.subtitles.textColorAria": {
+    "desc": "Accessible label on the subtitle text color swatch radio group"
+  },
+  "player.subtitles.timing": {
+    "desc": "Section heading grouping subtitle delay and line-matching controls"
+  },
+  "player.timing.earlier": {
+    "desc": "Compact caption indicating negative audio or subtitle delay"
+  },
+  "player.timing.inSync": {
+    "desc": "Caption indicating zero audio or subtitle delay"
+  },
+  "player.timing.later": {
+    "desc": "Compact caption indicating positive audio or subtitle delay"
+  },
+  "player.torrent.body": {
+    "desc": "Disclosure explaining how torrent stream playback works before starting playback"
+  },
+  "player.torrent.responsibility": {
+    "desc": "Responsibility line in the torrent playback notice"
+  },
+  "player.torrent.settingsPath": {
+    "desc": "Link button opening Torrent Sources settings from the torrent playback notice"
+  },
+  "player.torrent.title": {
+    "desc": "Dialog headline for the first-time torrent playback notice"
+  },
+  "player.torrent.uploadLimit": {
+    "desc": "Slider label for setting the torrent playback upload speed cap"
+  },
+  "player.touchLock.screenLockedAria": {
+    "desc": "Accessible region label on the player touch-lock overlay"
+  },
+  "player.tracks.audioSettings": {
+    "desc": "Tooltip and accessible label opening audio settings in the desktop tracks sheet"
+  },
+  "player.tracks.backToAudio": {
+    "desc": "Tooltip returning from audio settings to the audio track list"
+  },
+  "player.tracks.backToSubtitles": {
+    "desc": "Tooltip returning from subtitle style settings to the subtitle track list"
+  },
+  "player.tracks.secondSubtitles": {
+    "desc": "Column heading for the secondary subtitle track list in the desktop tracks sheet"
+  },
+  "player.tracks.sound": {
+    "desc": "Button and section label for player sound settings in the desktop tracks sheet"
+  },
+  "player.tracks.style": {
+    "desc": "Button label switching to subtitle style settings in the desktop tracks sheet"
+  },
+  "player.tracks.subtitleSettings": {
+    "desc": "Accessible label on the subtitle style toggle button in the desktop tracks sheet"
+  },
+  "player.tracks.subtitleStyle": {
+    "desc": "Column heading when viewing subtitle styling controls in the desktop tracks sheet"
+  },
+  "player.tracks.subtitleStyleDelay": {
+    "desc": "Tooltip on the Style button in the desktop tracks sheet"
+  },
+  "player.tracks.tracks": {
+    "desc": "Button label switching back from sound/style settings to the track list"
+  },
+  "player.videoAdjust.adjustments": {
+    "desc": "Section heading above brightness, contrast, saturation, and gamma sliders"
+  },
+  "player.videoAdjust.adjustmentsAria": {
+    "desc": "Accessible label on the picture adjustment sliders section"
+  },
+  "player.videoAdjust.brightness": {
+    "desc": "Slider label for picture brightness adjustment"
+  },
+  "player.videoAdjust.contrast": {
+    "desc": "Slider label for picture contrast adjustment"
+  },
+  "player.videoAdjust.custom": {
+    "desc": "Tag shown beside Presets when picture adjustment sliders differ from all presets"
+  },
+  "player.videoAdjust.doubleClickReset": {
+    "desc": "Tooltip on each picture adjustment numeric readout"
+  },
+  "player.videoAdjust.gamma": {
+    "desc": "Slider label for picture gamma adjustment"
+  },
+  "player.videoAdjust.presetCinema": {
+    "desc": "Picture adjustment preset button for cinema look"
+  },
+  "player.videoAdjust.presetNeutral": {
+    "desc": "Picture adjustment preset button restoring neutral picture"
+  },
+  "player.videoAdjust.presetNight": {
+    "desc": "Picture adjustment preset button for low-light viewing"
+  },
+  "player.videoAdjust.presetVivid": {
+    "desc": "Picture adjustment preset button for higher contrast and saturation"
+  },
+  "player.videoAdjust.presets": {
+    "desc": "Section heading above picture adjustment preset buttons"
+  },
+  "player.videoAdjust.presetsAria": {
+    "desc": "Accessible label for the picture presets section and radio group"
+  },
+  "player.videoAdjust.rememberAll": {
+    "desc": "Toggle label persisting picture adjustments across videos"
+  },
+  "player.videoAdjust.resetAll": {
+    "desc": "Button label resetting all picture adjustment sliders to neutral"
+  },
+  "player.videoAdjust.resetChannelAria": {
+    "desc": "Tooltip and accessible label resetting a single picture adjustment slider",
+    "params": {
+      "channel": "string"
+    }
+  },
+  "player.videoAdjust.saturation": {
+    "desc": "Slider label for picture color saturation adjustment"
+  },
+  "player.videoAdjust.savedAcrossVideos": {
+    "desc": "Subtitle under Remember for all videos when enabled"
+  },
+  "player.videoAdjust.thisVideoOnly": {
+    "desc": "Subtitle under Remember for all videos when disabled"
+  }
+}

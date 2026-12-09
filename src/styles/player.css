@@ -275,7 +275,7 @@
   & .skip-controls {
     right: max(1.25rem, var(--safe-right)); bottom: calc(6.25rem + max(0.25rem, calc(var(--safe-bottom) - 0.75rem)));
   }
-  & .skip-button { height: 2.5rem; padding: 0 1rem 0 1.125rem; font-size: var(--fs-md); }
+  & .skip-button { height: 2.5rem; padding: 0 1.125rem; font-size: var(--fs-md); }
   & .skip-cancel { width: 2.5rem; height: 2.5rem; }
 }
 .player-volume {
@@ -710,6 +710,46 @@ html[data-os="android"] .options-columns {
 .player-status-actions {
   display: flex; flex-wrap: wrap; justify-content: center; gap: 0.625rem;
 }
+/* --- Failed: one headline, one row of real choices, quiet extras underneath. */
+.player-status[data-failed="true"] {
+  & .player-status-bg { filter: blur(28px) brightness(0.3) saturate(1.15); }
+  & .player-status-content { max-width: 600px; }
+  & .load-mark { margin-bottom: 0.25rem; }
+  & .load-mark > * { max-height: 88px; }
+  & .load-mark-text { font-size: clamp(1.75rem, 3.6vw, 2.75rem); }
+  & .player-status-message {
+    max-width: 32rem;
+    margin-top: 0.375rem;
+    font-size: 1.25rem; font-weight: 600; line-height: 1.3; letter-spacing: -0.012em;
+    text-wrap: balance;
+    color: var(--text);
+  }
+}
+.player-status-content > .player-status-actions {
+  flex-direction: column; flex-wrap: nowrap; align-items: center; gap: 0.75rem;
+  margin-top: 0.75rem;
+}
+.player-status-main {
+  display: flex; flex-wrap: wrap; justify-content: center; gap: 0.625rem;
+  & .btn { --r: 0.75rem; --pill-h: 2.875rem; font-size: var(--fs-base); }
+  & .btn-glass { background: rgb(255 255 255 / 0.12); box-shadow: none; color: var(--text); }
+}
+.player-status-fix-detail {
+  padding-left: 0.625rem;
+  font-weight: 500; opacity: 0.55;
+  box-shadow: inset 1px 0 0 rgb(0 0 0 / 0.2);
+}
+.player-status-more {
+  display: flex; flex-wrap: wrap; justify-content: center; gap: 0.25rem;
+}
+.player-status-link {
+  height: 2rem; padding: 0 0.75rem;
+  border-radius: 0.5rem;
+  font-size: var(--fs-sm); font-weight: 500;
+  color: var(--text-3);
+  transition: color var(--dur-fast) var(--ease-std), background-color var(--dur-fast) var(--ease-std), transform var(--dur-press) var(--ease-out);
+  &:active { transform: scale(0.97); }
+}
 .player-casting {
   position: absolute; inset: 0; z-index: 1;
   overflow: hidden;
@@ -756,22 +796,55 @@ html[data-os="android"] .options-columns {
   animation: fade-in var(--dur-base) var(--ease-out);
 }
 .stall-prompt {
-  --pill-py: 0.375rem;
-  --pill-px: 0.875rem;
-  --pill: calc(var(--pill-py) + 1rem);
   position: absolute; top: calc(4.5rem + var(--safe-top)); left: 50%;
   translate: -50% 0;
   z-index: 4;
-  display: inline-flex; align-items: center; gap: 0.5rem;
+  display: inline-flex; align-items: center; gap: 0.625rem;
   max-width: calc(100% - 2rem);
-  padding: var(--pill-py) 0.5rem var(--pill-py) calc(var(--pill-px) + var(--pill) * var(--pill-curve));
-  border-radius: var(--pill);
-  background: var(--surface-float);
-  box-shadow: 0 1.25rem 2.5rem -0.75rem rgb(0 0 0 / 0.65);
-  animation: fade-in var(--dur-base) var(--ease-out);
+  padding: 0.3125rem 0.3125rem 0.3125rem 0.75rem;
+  border-radius: 0.625rem;
+  color: #fff;
+  background: rgb(22 22 24 / 0.72);
+  -webkit-backdrop-filter: blur(24px) saturate(1.4); backdrop-filter: blur(24px) saturate(1.4);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.1), 0 1rem 2.5rem -0.75rem rgb(0 0 0 / 0.6);
+  animation: stall-prompt-in 260ms var(--ease-out);
 }
-.stall-prompt-text { white-space: nowrap; color: var(--text); }
-.stall-prompt-dismiss.btn-icon { width: 2rem; height: 2rem; }
+@keyframes stall-prompt-in {
+  from { opacity: 0; transform: translateY(-6px) scale(0.98); }
+}
+.stall-prompt-spinner { flex: none; color: rgb(255 255 255 / 0.6); }
+.stall-prompt-text {
+  white-space: nowrap;
+  font-size: var(--fs-md); font-weight: 500; letter-spacing: -0.005em;
+  color: rgb(255 255 255 / 0.88);
+}
+.stall-prompt-actions {
+  display: inline-flex; align-items: center; gap: 0.25rem;
+  margin-left: 0.25rem; padding-left: 0.5rem;
+  border-left: 1px solid rgb(255 255 255 / 0.12);
+}
+.stall-prompt-btn, .stall-prompt-dismiss {
+  height: 2rem;
+  border-radius: 0.375rem;
+  font-size: var(--fs-sm); font-weight: 600; white-space: nowrap;
+  transition: background-color var(--dur-fast) var(--ease-std), color var(--dur-fast) var(--ease-std), transform var(--dur-press) var(--ease-out);
+  &:active { transform: scale(0.96); }
+  &:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+}
+.stall-prompt-btn {
+  padding: 0 0.75rem;
+  color: #fff; background: rgb(255 255 255 / 0.1);
+  &[data-primary] { color: #0b0b0b; background: #fff; }
+}
+.stall-prompt-dismiss {
+  display: grid; place-items: center;
+  width: 2rem;
+  color: rgb(255 255 255 / 0.55);
+}
+:root[data-form="phone"] .stall-prompt {
+  & .stall-prompt-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  & .stall-prompt-actions { margin-left: 0; }
+}
 .player-ended-card {
   position: absolute; left: max(3rem, var(--safe-left)); bottom: calc(10rem + var(--safe-bottom)); z-index: 3;
   display: flex; flex-direction: column; gap: 0.375rem;
@@ -1063,16 +1136,16 @@ html[data-player="mpv"], html[data-player="mpv"] body, .player[data-engine="mpv"
 img.load-mark-base[data-logo-look="silhouette"] { filter: brightness(0) invert(1) brightness(0.55); }
 img.load-mark-base[data-logo-look^="halo"] { filter: grayscale(1) brightness(0.55); }
 .player-status-meta {
-  display: flex; align-items: baseline; justify-content: center; gap: 0.75rem;
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 0.25rem 0.875rem;
   margin: -0.5rem 0 0;
 }
 .player-status-log {
+  display: inline-flex; align-items: center; gap: 0.25rem;
   padding: 0;
   color: var(--text-2);
-  text-decoration: underline;
-  text-decoration-color: var(--hairline-strong);
-  text-underline-offset: 3px;
   transition: color var(--dur-fast) var(--ease-std);
+  & svg { transition: rotate var(--dur-base) var(--ease-out); }
+  &[aria-expanded="true"] svg { rotate: 180deg; }
 }
 .player-steps {
   list-style: none;
@@ -1082,9 +1155,13 @@ img.load-mark-base[data-logo-look^="halo"] { filter: grayscale(1) brightness(0.5
   text-align: left; font-size: 0.78rem; line-height: 1.35;
   color: var(--text-3);
   &[data-all="true"] {
+    width: min(560px, 86vw);
     max-height: 11.5rem;
+    padding: 0.625rem 0.875rem 0.625rem 0.5rem;
     overflow-y: auto; overscroll-behavior: contain;
-    mask-image: linear-gradient(to bottom, transparent 0, black 1.5rem);
+    border-radius: 0.75rem;
+    background: rgb(255 255 255 / 0.05);
+    box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.06);
   }
   & li {
     display: flex; gap: 0.6rem;
@@ -1112,27 +1189,25 @@ img.load-mark-base[data-logo-look^="halo"] { filter: grayscale(1) brightness(0.5
 }
 .skip-cancel {
   display: grid; place-items: center;
-  width: 3rem; height: 3rem;
-  border-radius: var(--r-pill);
-  background: var(--surface-float); color: var(--text-2);
-  box-shadow: 0 1rem 2rem -0.75rem rgb(0 0 0 / 0.6);
+  width: 2.875rem; height: 2.875rem;
+  border-radius: 0.75rem;
+  background: rgb(24 24 26 / 0.62); color: rgb(255 255 255 / 0.75);
+  -webkit-backdrop-filter: blur(24px) saturate(1.6); backdrop-filter: blur(24px) saturate(1.6);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.1), 0 10px 30px -10px rgb(0 0 0 / 0.6);
   transition: background-color var(--dur-fast) var(--ease-std), color var(--dur-fast) var(--ease-std), transform var(--dur-press) var(--ease-out);
 }
 .skip-cancel:active, .sub-stepper button:active:not(:disabled) { transform: scale(0.95); }
 .skip-button {
-  --pill-h: 3rem;
-  --pill-px: 1.125rem;
-  --pill-icon: 18px;
-  --pill: calc(var(--pill-h) / 2);
   position: relative;
   display: inline-flex; align-items: center; gap: 0.625rem;
-  height: var(--pill-h);
-  padding: 0 calc((var(--pill-h) - var(--pill-icon)) / 2) 0 calc(var(--pill-px) + var(--pill) * var(--pill-curve));
-  border-radius: var(--pill);
-  font-size: var(--fs-lg); font-weight: 650; letter-spacing: -0.005em;
-  color: var(--text); background: var(--dock-surface);
-  box-shadow: 0 0 0 1px rgb(255 255 255 / 0.12), 0 14px 32px -6px rgb(0 0 0 / 0.55);
-  transition: opacity 200ms var(--ease-out), transform 200ms var(--ease-out), background-color var(--dur-fast) var(--ease-std), color var(--dur-fast) var(--ease-std);
+  height: 2.875rem;
+  padding: 0 1.375rem;
+  border-radius: 0.75rem;
+  font-size: var(--fs-lg); font-weight: 600; letter-spacing: -0.005em;
+  color: #fff; background: rgb(24 24 26 / 0.62);
+  -webkit-backdrop-filter: blur(24px) saturate(1.6); backdrop-filter: blur(24px) saturate(1.6);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.1), 0 10px 30px -10px rgb(0 0 0 / 0.6);
+  transition: opacity 200ms var(--ease-out), transform 200ms var(--ease-out), background-color var(--dur-fast) var(--ease-std), color var(--dur-fast) var(--ease-std), box-shadow var(--dur-fast) var(--ease-std);
   overflow: hidden;
   isolation: isolate;
   &[data-visible="false"] { opacity: 0; transform: translateY(8px); pointer-events: none; }
@@ -2513,11 +2588,16 @@ html[data-player="mpv"] .menu, body:has(.player[data-started="true"]) .menu {
   }
   .player-volume input[type="range"]:hover::-webkit-slider-thumb { transform: scale(1.18); }
   .player-status-log:hover { color: var(--text); }
+  .player-status-link:hover { color: var(--text); background: rgb(255 255 255 / 0.08); }
+  .player-status-main .btn-glass:hover { background: rgb(255 255 255 / 0.18); }
   .skip-cancel:hover, .sub-delay-zero:hover { background: var(--fill-4); color: var(--text); }
   .skip-button:hover {
-    background: var(--pill-light); color: var(--text-on-light);
-    box-shadow: 0 1rem 2.5rem -0.75rem rgb(0 0 0 / 0.6);
+    background: #fff; color: #0b0b0b;
+    box-shadow: inset 0 1px 0 #fff, 0 10px 30px -10px rgb(0 0 0 / 0.6);
   }
+  .stall-prompt-btn:hover { background: rgb(255 255 255 / 0.18); }
+  .stall-prompt-btn[data-primary]:hover { background: rgb(255 255 255 / 0.86); }
+  .stall-prompt-dismiss:hover { color: #fff; background: rgb(255 255 255 / 0.1); }
   .options-head-btn:not([aria-pressed="true"]):hover { background: rgb(255 255 255 / 0.12); color: var(--text); }
   .pause-screen-person-btn:hover { background: rgb(255 255 255 / 0.14); }
   .speed-line-labels button:hover { color: #fff; background: rgb(255 255 255 / 0.1); }
@@ -2553,5 +2633,6 @@ html[data-player="mpv"] .menu, body:has(.player[data-started="true"]) .menu {
   }
   :root:not([data-reduce-motion="off"]) .skip-countdown { animation-name: countdown-fade; }
   .pause-screen { animation: none; transition: none; }
+  .stall-prompt { animation-name: fade-in; }
   .options-overlay[data-place="dock"] .options-column[data-turn] > .options-list { animation-name: dock-page-fade; }
 }

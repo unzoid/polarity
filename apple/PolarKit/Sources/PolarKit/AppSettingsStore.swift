@@ -53,6 +53,7 @@ public struct PolarSettingsDocument: Equatable, Sendable {
     public var animeAudioLanguage: String = "same"
     public var animeSubtitleLanguage: String = "same"
     public var tmdbAnimeCatalogs: Bool = true
+    public var animeNo4k: Bool = false
 
     // Services & Ratings
     public var language: String = "en-US"
@@ -69,7 +70,10 @@ public struct PolarSettingsDocument: Equatable, Sendable {
     public var ratingsMal: Bool = true
 
     // Appearance & Browsing
-    public var accentColor: String = "#7C6BFF"
+    /// Interface display language (`""` = follow system language, or one of the 25 supported BCP 47 codes).
+    /// Completely separate from `language`, which controls TMDB metadata and regional certifications.
+    public var displayLanguage: String = ""
+    public var accentColor: String = PolarColors.defaultAccentHex
     public var theme: String = "polar"
     public var colorScheme: String = "dark"
     public var cardSize: String = "medium"
@@ -100,8 +104,66 @@ public struct PolarSettingsDocument: Equatable, Sendable {
         }
     }
 
+    /// Normalized accent hex routed through `PolarColors.resolveAccent(theme:accentColor:)` so
+    /// legacy synced themes and old defaults migrate cleanly to Polarity Indigo (`#5E5CE6`).
+    public var resolvedAccentHex: String {
+        PolarColors.resolveAccent(theme: theme, accentColor: accentColor)
+    }
+
     public var resolvedAccentColor: Color {
-        Color(polarHex: accentColor)
+        Color(polarHex: resolvedAccentHex)
+    }
+
+    /// Synchronizes local `polarity.prefs.*` video tuning preferences (including `polarity.prefs.buffer`)
+    /// with `PlayerTuneState` so Settings and the in-player tune sheet stay aligned.
+    public static func syncVideoPreferencesFromTune(defaults: UserDefaults = .standard) -> (
+        hwdec: Bool,
+        deband: String,
+        bufferSize: String,
+        hdrOutput: String
+    ) {
+        let tune = PlayerTuneState.loadSaved(from: defaults)
+        let deband: String = switch tune.deband {
+        case .auto: "auto"
+        case .on: "on"
+        case .off: "off"
+        }
+        let hdrOutput: String = switch tune.hdrMode {
+        case .hdr: "screen"
+        case .sdr: "sdr"
+        case .auto: "auto"
+        }
+        return (tune.hwdec, deband, tune.bufferPreset.rawValue, hdrOutput)
+    }
+
+    /// Persists video tuning fields (including `bufferSize` / `polarity.prefs.buffer`) into `PlayerTuneState`.
+    public static func syncVideoPreferencesToTune(
+        hwdec: Bool,
+        deband: String,
+        bufferSize: String,
+        hdrOutput: String,
+        defaults: UserDefaults = .standard
+    ) {
+        var tune = PlayerTuneState.loadSaved(from: defaults)
+        tune.hwdec = hwdec
+        tune.deband = switch deband {
+        case "auto": .auto
+        case "on": .on
+        default: .off
+        }
+        tune.bufferPreset = PlayerBufferPreset(rawValue: bufferSize) ?? .normal
+        tune.hdrMode = switch hdrOutput {
+        case "screen", "hdr": .hdr
+        case "sdr": .sdr
+        default: .auto
+        }
+        tune.save(to: defaults)
+    }
+
+    /// Synchronizes the `animeNo4k` preference with the legacy `@AppStorage("polarity.prefs.animeNo4k")` key
+    /// so screens reading either source remain consistent.
+    public static func syncAnimeNo4kPreference(_ value: Bool, defaults: UserDefaults = .standard) {
+        defaults.set(value, forKey: "polarity.prefs.animeNo4k")
     }
 
     /// The player's preferences for one title: Settings → Anime's languages stand in for an anime's.
@@ -226,6 +288,7 @@ public struct PolarSettingsDocument: Equatable, Sendable {
             doc[keyPath: keyPath] = PlayerPreferences.migrated(v)
         }
         doc.tmdbAnimeCatalogs = jsonBool(raw, "tmdbAnimeCatalogs") ?? doc.tmdbAnimeCatalogs
+        doc.animeNo4k = jsonBool(raw, "animeNo4k") ?? doc.animeNo4k
 
         doc.language = raw["language"] as? String ?? doc.language
         doc.tmdbEnabled = jsonBool(raw, "tmdbEnabled") ?? doc.tmdbEnabled
@@ -242,6 +305,7 @@ public struct PolarSettingsDocument: Equatable, Sendable {
             doc.ratingsMal = jsonBool(rp, "mal") ?? doc.ratingsMal
         }
 
+        doc.displayLanguage = raw["displayLanguage"] as? String ?? doc.displayLanguage
         doc.accentColor = raw["accentColor"] as? String ?? doc.accentColor
         doc.theme = raw["theme"] as? String ?? doc.theme
         doc.colorScheme = raw["colorScheme"] as? String ?? doc.colorScheme
@@ -322,6 +386,7 @@ public struct PolarSettingsDocument: Equatable, Sendable {
         raw["animeAudioLanguage"] = animeAudioLanguage
         raw["animeSubtitleLanguage"] = animeSubtitleLanguage
         raw["tmdbAnimeCatalogs"] = tmdbAnimeCatalogs
+        raw["animeNo4k"] = animeNo4k
 
         raw["language"] = language
         raw["tmdbEnabled"] = tmdbEnabled
@@ -338,6 +403,7 @@ public struct PolarSettingsDocument: Equatable, Sendable {
         rp["mal"] = ratingsMal
         raw["ratingsProviders"] = rp
 
+        raw["displayLanguage"] = displayLanguage
         raw["accentColor"] = accentColor
         raw["theme"] = theme
         raw["colorScheme"] = colorScheme
@@ -369,5 +435,227 @@ public struct PolarSettingsDocument: Equatable, Sendable {
 
         let data = try JSONSerialization.data(withJSONObject: raw, options: [])
         return String(decoding: data, as: UTF8.self)
+    }
+}
+
+extension PolarSettingsDocument: Codable {
+    private enum CodingKeys: String, CodingKey {
+        case autoplayNext, autoplayCountdown, stillWatchingAfter, nextUpTiming
+        case autoSkip, autoSkipRecaps, resumePlayback, resumeRewind, watchedThreshold
+        case seekStep, controlsHideSecs, timeDisplay, rememberSpeed, playbackSpeed, seekPreviews
+        case audioLanguage, subtitleLanguage, subtitleMode, subtitleStyle
+        case autoPickSource, sourceSort, sourceAutoTags, maxResolution
+        case maxMovieSizeGb, maxEpisodeSizeGb, hideCam, preferScreenResolution
+        case sourceFiltersHide, excludeKeywords
+        case animeAudioLanguage, animeSubtitleLanguage, tmdbAnimeCatalogs, animeNo4k
+        case language, tmdbEnabled, ratingsEnabled, ratingsOnHero, ratingsProviders
+        case displayLanguage, accentColor, theme, colorScheme, cardSize
+        case showCardTitles, showCardDetails, showCardRatings, cardRatingPosition
+        case ratingColors, episodeLayout, uiFont, reduceMotion, heroAutoplay
+        case showContinueWatching, hideEpisodeThumbs, hideEpisodeDescriptions
+        case startPage, trailerAutoplay, trailerSound, showCalendar
+    }
+
+    private enum SubtitleStyleKeys: String, CodingKey {
+        case size, raise, color, opacity, outline, outlineColor, background, font, fontFromSubtitles
+    }
+
+    private enum RatingsProviderKeys: String, CodingKey {
+        case imdb, tmdb, rottenTomatoes, metacritic, trakt, letterboxd, audience, mal
+    }
+
+    public init(from decoder: Decoder) throws {
+        let defaults = PolarSettingsDocument()
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+
+        autoplayNext = try c.decodeIfPresent(Bool.self, forKey: .autoplayNext) ?? defaults.autoplayNext
+        autoplayCountdown = try c.decodeIfPresent(Int.self, forKey: .autoplayCountdown) ?? defaults.autoplayCountdown
+        stillWatchingAfter = try c.decodeIfPresent(Int.self, forKey: .stillWatchingAfter) ?? defaults.stillWatchingAfter
+        nextUpTiming = try c.decodeIfPresent(String.self, forKey: .nextUpTiming) ?? defaults.nextUpTiming
+        autoSkip = try c.decodeIfPresent(Bool.self, forKey: .autoSkip) ?? defaults.autoSkip
+        autoSkipRecaps = try c.decodeIfPresent(Bool.self, forKey: .autoSkipRecaps) ?? autoSkip
+        resumePlayback = try c.decodeIfPresent(Bool.self, forKey: .resumePlayback) ?? defaults.resumePlayback
+        resumeRewind = try c.decodeIfPresent(Int.self, forKey: .resumeRewind) ?? defaults.resumeRewind
+        watchedThreshold = try c.decodeIfPresent(Int.self, forKey: .watchedThreshold) ?? defaults.watchedThreshold
+        seekStep = try c.decodeIfPresent(Int.self, forKey: .seekStep) ?? defaults.seekStep
+        controlsHideSecs = try c.decodeIfPresent(Int.self, forKey: .controlsHideSecs) ?? defaults.controlsHideSecs
+        let decodedTimeDisplay = try c.decodeIfPresent(String.self, forKey: .timeDisplay) ?? defaults.timeDisplay
+        timeDisplay = decodedTimeDisplay == "total" ? "elapsed" : decodedTimeDisplay
+        rememberSpeed = try c.decodeIfPresent(Bool.self, forKey: .rememberSpeed) ?? defaults.rememberSpeed
+        playbackSpeed = try c.decodeIfPresent(Double.self, forKey: .playbackSpeed) ?? defaults.playbackSpeed
+        seekPreviews = try c.decodeIfPresent(Bool.self, forKey: .seekPreviews) ?? defaults.seekPreviews
+
+        audioLanguage = PlayerPreferences.migrated(
+            try c.decodeIfPresent(String.self, forKey: .audioLanguage) ?? defaults.audioLanguage
+        )
+        var decodedSubLang = PlayerPreferences.migrated(
+            try c.decodeIfPresent(String.self, forKey: .subtitleLanguage) ?? defaults.subtitleLanguage
+        )
+        var decodedSubMode = try c.decodeIfPresent(String.self, forKey: .subtitleMode) ?? defaults.subtitleMode
+        if decodedSubMode == "off" {
+            decodedSubMode = "always"
+            decodedSubLang = ""
+        }
+        subtitleLanguage = decodedSubLang
+        subtitleMode = decodedSubMode
+
+        if c.contains(.subtitleStyle),
+           let sub = try? c.nestedContainer(keyedBy: SubtitleStyleKeys.self, forKey: .subtitleStyle) {
+            subtitleSize = try sub.decodeIfPresent(Int.self, forKey: .size) ?? defaults.subtitleSize
+            subtitleRaise = try sub.decodeIfPresent(Int.self, forKey: .raise) ?? defaults.subtitleRaise
+            subtitleColor = try sub.decodeIfPresent(String.self, forKey: .color) ?? defaults.subtitleColor
+            subtitleOpacity = try sub.decodeIfPresent(Int.self, forKey: .opacity) ?? defaults.subtitleOpacity
+            let rawOutline = try sub.decodeIfPresent(String.self, forKey: .outline) ?? defaults.subtitleOutline
+            subtitleOutline = rawOutline == "shadow" ? "medium" : rawOutline
+            subtitleOutlineColor = try sub.decodeIfPresent(String.self, forKey: .outlineColor) ?? defaults.subtitleOutlineColor
+            subtitleBackground = try sub.decodeIfPresent(Int.self, forKey: .background) ?? defaults.subtitleBackground
+            let rawFont = try sub.decodeIfPresent(String.self, forKey: .font) ?? defaults.subtitleFont
+            subtitleFont = (rawFont == "System" || rawFont.isEmpty) ? "Helvetica Neue" : rawFont
+            subtitleFontFromSubtitles = try sub.decodeIfPresent(Bool.self, forKey: .fontFromSubtitles) ?? defaults.subtitleFontFromSubtitles
+        }
+
+        autoPickSource = try c.decodeIfPresent(Bool.self, forKey: .autoPickSource) ?? defaults.autoPickSource
+        let rawSort = try c.decodeIfPresent(String.self, forKey: .sourceSort) ?? defaults.sourceSort
+        sourceSort = ["resolution": "quality", "size_asc": "sizeAsc", "size_desc": "sizeDesc"][rawSort] ?? rawSort
+        sourceAutoTags = try c.decodeIfPresent([String].self, forKey: .sourceAutoTags) ?? defaults.sourceAutoTags
+        maxResolution = try c.decodeIfPresent(Int.self, forKey: .maxResolution) ?? defaults.maxResolution
+        maxMovieSizeGb = try c.decodeIfPresent(Double.self, forKey: .maxMovieSizeGb) ?? defaults.maxMovieSizeGb
+        maxEpisodeSizeGb = try c.decodeIfPresent(Double.self, forKey: .maxEpisodeSizeGb) ?? defaults.maxEpisodeSizeGb
+        hideCam = try c.decodeIfPresent(Bool.self, forKey: .hideCam) ?? defaults.hideCam
+        preferScreenResolution = try c.decodeIfPresent(Bool.self, forKey: .preferScreenResolution) ?? defaults.preferScreenResolution
+        sourceFiltersHide = try c.decodeIfPresent(Bool.self, forKey: .sourceFiltersHide) ?? defaults.sourceFiltersHide
+        excludeKeywords = try c.decodeIfPresent(String.self, forKey: .excludeKeywords) ?? defaults.excludeKeywords
+
+        animeAudioLanguage = PlayerPreferences.migrated(
+            try c.decodeIfPresent(String.self, forKey: .animeAudioLanguage) ?? defaults.animeAudioLanguage
+        )
+        animeSubtitleLanguage = PlayerPreferences.migrated(
+            try c.decodeIfPresent(String.self, forKey: .animeSubtitleLanguage) ?? defaults.animeSubtitleLanguage
+        )
+        tmdbAnimeCatalogs = try c.decodeIfPresent(Bool.self, forKey: .tmdbAnimeCatalogs) ?? defaults.tmdbAnimeCatalogs
+        animeNo4k = try c.decodeIfPresent(Bool.self, forKey: .animeNo4k) ?? defaults.animeNo4k
+
+        language = try c.decodeIfPresent(String.self, forKey: .language) ?? defaults.language
+        tmdbEnabled = try c.decodeIfPresent(Bool.self, forKey: .tmdbEnabled) ?? defaults.tmdbEnabled
+        ratingsEnabled = try c.decodeIfPresent(Bool.self, forKey: .ratingsEnabled) ?? defaults.ratingsEnabled
+        ratingsOnHero = try c.decodeIfPresent(Bool.self, forKey: .ratingsOnHero) ?? defaults.ratingsOnHero
+        if c.contains(.ratingsProviders),
+           let rp = try? c.nestedContainer(keyedBy: RatingsProviderKeys.self, forKey: .ratingsProviders) {
+            ratingsImdb = try rp.decodeIfPresent(Bool.self, forKey: .imdb) ?? defaults.ratingsImdb
+            ratingsTmdb = try rp.decodeIfPresent(Bool.self, forKey: .tmdb) ?? defaults.ratingsTmdb
+            ratingsRottenTomatoes = try rp.decodeIfPresent(Bool.self, forKey: .rottenTomatoes) ?? defaults.ratingsRottenTomatoes
+            ratingsMetacritic = try rp.decodeIfPresent(Bool.self, forKey: .metacritic) ?? defaults.ratingsMetacritic
+            ratingsTrakt = try rp.decodeIfPresent(Bool.self, forKey: .trakt) ?? defaults.ratingsTrakt
+            ratingsLetterboxd = try rp.decodeIfPresent(Bool.self, forKey: .letterboxd) ?? defaults.ratingsLetterboxd
+            ratingsAudience = try rp.decodeIfPresent(Bool.self, forKey: .audience) ?? defaults.ratingsAudience
+            ratingsMal = try rp.decodeIfPresent(Bool.self, forKey: .mal) ?? defaults.ratingsMal
+        }
+
+        displayLanguage = try c.decodeIfPresent(String.self, forKey: .displayLanguage) ?? ""
+        accentColor = try c.decodeIfPresent(String.self, forKey: .accentColor) ?? defaults.accentColor
+        theme = try c.decodeIfPresent(String.self, forKey: .theme) ?? defaults.theme
+        colorScheme = try c.decodeIfPresent(String.self, forKey: .colorScheme) ?? defaults.colorScheme
+        cardSize = try c.decodeIfPresent(String.self, forKey: .cardSize) ?? defaults.cardSize
+        showCardTitles = try c.decodeIfPresent(Bool.self, forKey: .showCardTitles) ?? defaults.showCardTitles
+        showCardDetails = try c.decodeIfPresent(Bool.self, forKey: .showCardDetails) ?? defaults.showCardDetails
+        showCardRatings = try c.decodeIfPresent(Bool.self, forKey: .showCardRatings) ?? defaults.showCardRatings
+        cardRatingPosition = try c.decodeIfPresent(String.self, forKey: .cardRatingPosition) ?? defaults.cardRatingPosition
+        ratingColors = try c.decodeIfPresent(Bool.self, forKey: .ratingColors) ?? defaults.ratingColors
+        episodeLayout = try c.decodeIfPresent(String.self, forKey: .episodeLayout) ?? defaults.episodeLayout
+        uiFont = try c.decodeIfPresent(String.self, forKey: .uiFont) ?? defaults.uiFont
+        reduceMotion = try c.decodeIfPresent(String.self, forKey: .reduceMotion) ?? defaults.reduceMotion
+        heroAutoplay = try c.decodeIfPresent(Bool.self, forKey: .heroAutoplay) ?? defaults.heroAutoplay
+        showContinueWatching = try c.decodeIfPresent(Bool.self, forKey: .showContinueWatching) ?? defaults.showContinueWatching
+        hideEpisodeThumbs = try c.decodeIfPresent(Bool.self, forKey: .hideEpisodeThumbs) ?? defaults.hideEpisodeThumbs
+        hideEpisodeDescriptions = try c.decodeIfPresent(Bool.self, forKey: .hideEpisodeDescriptions) ?? defaults.hideEpisodeDescriptions
+        startPage = try c.decodeIfPresent(String.self, forKey: .startPage) ?? defaults.startPage
+        trailerAutoplay = try c.decodeIfPresent(Bool.self, forKey: .trailerAutoplay) ?? defaults.trailerAutoplay
+        trailerSound = try c.decodeIfPresent(Bool.self, forKey: .trailerSound) ?? defaults.trailerSound
+        showCalendar = try c.decodeIfPresent(Bool.self, forKey: .showCalendar) ?? defaults.showCalendar
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(autoplayNext, forKey: .autoplayNext)
+        try c.encode(autoplayCountdown, forKey: .autoplayCountdown)
+        try c.encode(stillWatchingAfter, forKey: .stillWatchingAfter)
+        try c.encode(nextUpTiming, forKey: .nextUpTiming)
+        try c.encode(autoSkip, forKey: .autoSkip)
+        try c.encode(autoSkipRecaps, forKey: .autoSkipRecaps)
+        try c.encode(resumePlayback, forKey: .resumePlayback)
+        try c.encode(resumeRewind, forKey: .resumeRewind)
+        try c.encode(watchedThreshold, forKey: .watchedThreshold)
+        try c.encode(seekStep, forKey: .seekStep)
+        try c.encode(controlsHideSecs, forKey: .controlsHideSecs)
+        try c.encode(timeDisplay, forKey: .timeDisplay)
+        try c.encode(rememberSpeed, forKey: .rememberSpeed)
+        try c.encode(playbackSpeed, forKey: .playbackSpeed)
+        try c.encode(seekPreviews, forKey: .seekPreviews)
+
+        try c.encode(audioLanguage, forKey: .audioLanguage)
+        try c.encode(subtitleLanguage, forKey: .subtitleLanguage)
+        try c.encode(subtitleMode, forKey: .subtitleMode)
+        var sub = c.nestedContainer(keyedBy: SubtitleStyleKeys.self, forKey: .subtitleStyle)
+        try sub.encode(subtitleSize, forKey: .size)
+        try sub.encode(subtitleRaise, forKey: .raise)
+        try sub.encode(subtitleColor, forKey: .color)
+        try sub.encode(subtitleOpacity, forKey: .opacity)
+        try sub.encode(subtitleOutline, forKey: .outline)
+        try sub.encode(subtitleOutlineColor, forKey: .outlineColor)
+        try sub.encode(subtitleBackground, forKey: .background)
+        try sub.encode(subtitleFont, forKey: .font)
+        try sub.encode(subtitleFontFromSubtitles, forKey: .fontFromSubtitles)
+
+        try c.encode(autoPickSource, forKey: .autoPickSource)
+        try c.encode(sourceSort, forKey: .sourceSort)
+        try c.encode(sourceAutoTags, forKey: .sourceAutoTags)
+        try c.encode(maxResolution, forKey: .maxResolution)
+        try c.encode(maxMovieSizeGb, forKey: .maxMovieSizeGb)
+        try c.encode(maxEpisodeSizeGb, forKey: .maxEpisodeSizeGb)
+        try c.encode(hideCam, forKey: .hideCam)
+        try c.encode(preferScreenResolution, forKey: .preferScreenResolution)
+        try c.encode(sourceFiltersHide, forKey: .sourceFiltersHide)
+        try c.encode(excludeKeywords, forKey: .excludeKeywords)
+
+        try c.encode(animeAudioLanguage, forKey: .animeAudioLanguage)
+        try c.encode(animeSubtitleLanguage, forKey: .animeSubtitleLanguage)
+        try c.encode(tmdbAnimeCatalogs, forKey: .tmdbAnimeCatalogs)
+        try c.encode(animeNo4k, forKey: .animeNo4k)
+
+        try c.encode(language, forKey: .language)
+        try c.encode(tmdbEnabled, forKey: .tmdbEnabled)
+        try c.encode(ratingsEnabled, forKey: .ratingsEnabled)
+        try c.encode(ratingsOnHero, forKey: .ratingsOnHero)
+        var rp = c.nestedContainer(keyedBy: RatingsProviderKeys.self, forKey: .ratingsProviders)
+        try rp.encode(ratingsImdb, forKey: .imdb)
+        try rp.encode(ratingsTmdb, forKey: .tmdb)
+        try rp.encode(ratingsRottenTomatoes, forKey: .rottenTomatoes)
+        try rp.encode(ratingsMetacritic, forKey: .metacritic)
+        try rp.encode(ratingsTrakt, forKey: .trakt)
+        try rp.encode(ratingsLetterboxd, forKey: .letterboxd)
+        try rp.encode(ratingsAudience, forKey: .audience)
+        try rp.encode(ratingsMal, forKey: .mal)
+
+        try c.encode(displayLanguage, forKey: .displayLanguage)
+        try c.encode(accentColor, forKey: .accentColor)
+        try c.encode(theme, forKey: .theme)
+        try c.encode(colorScheme, forKey: .colorScheme)
+        try c.encode(cardSize, forKey: .cardSize)
+        try c.encode(showCardTitles, forKey: .showCardTitles)
+        try c.encode(showCardDetails, forKey: .showCardDetails)
+        try c.encode(showCardRatings, forKey: .showCardRatings)
+        try c.encode(cardRatingPosition, forKey: .cardRatingPosition)
+        try c.encode(ratingColors, forKey: .ratingColors)
+        try c.encode(episodeLayout, forKey: .episodeLayout)
+        try c.encode(uiFont, forKey: .uiFont)
+        try c.encode(reduceMotion, forKey: .reduceMotion)
+        try c.encode(heroAutoplay, forKey: .heroAutoplay)
+        try c.encode(showContinueWatching, forKey: .showContinueWatching)
+        try c.encode(hideEpisodeThumbs, forKey: .hideEpisodeThumbs)
+        try c.encode(hideEpisodeDescriptions, forKey: .hideEpisodeDescriptions)
+        try c.encode(startPage, forKey: .startPage)
+        try c.encode(trailerAutoplay, forKey: .trailerAutoplay)
+        try c.encode(trailerSound, forKey: .trailerSound)
+        try c.encode(showCalendar, forKey: .showCalendar)
     }
 }

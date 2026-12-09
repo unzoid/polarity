@@ -1,5 +1,6 @@
 import "./statsOverlay.css";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useT } from "../../lib/i18n";
 import {
   buildSparkline,
   computeBufferedAhead,
@@ -126,6 +127,7 @@ interface RollingDrops {
 }
 
 function StatsOverlayPanel({ media, onClose, sourceInfo, pollMs = DEFAULT_POLL_MS }: StatsOverlayProps) {
+  const t = useT();
   useDismiss(true, onClose);
   const gradId = useId();
   const [snapshot, setSnapshot] = useState<PlaybackStatsSnapshot | null>(null);
@@ -279,7 +281,7 @@ function StatsOverlayPanel({ media, onClose, sourceInfo, pollMs = DEFAULT_POLL_M
     [activeSeries, sparkMode],
   );
 
-  const engineLabel = snapshot?.engine === "mpv" ? "mpv" : snapshot?.engine === "html5" ? "HTML5" : "Player";
+  const engineLabel = snapshot?.engine === "mpv" ? "mpv" : snapshot?.engine === "html5" ? "HTML5" : t("player.stats.enginePlayer");
   const resolution = formatResolution(snapshot?.width, snapshot?.height);
   const codec = formatVideoCodec(snapshot?.videoCodec);
   const fps = formatFps(snapshot?.fps, snapshot?.containerFps);
@@ -323,10 +325,10 @@ function StatsOverlayPanel({ media, onClose, sourceInfo, pollMs = DEFAULT_POLL_M
       ? `${snapshot.playbackRate.toFixed(2)}×`
       : undefined;
     const ready = snapshot?.engine === "html5" ? formatReadyState(snapshot.readyState) : undefined;
-    const state = snapshot?.paused === true ? "Paused" : snapshot?.paused === false ? "Playing" : undefined;
+    const state = snapshot?.paused === true ? t("social.party.statusPaused") : snapshot?.paused === false ? t("player.sources.playing") : undefined;
     const parts = [speed, ready ?? state].filter(Boolean);
     return parts.length ? parts.join(" · ") : "—";
-  }, [snapshot?.playbackRate, snapshot?.engine, snapshot?.readyState, snapshot?.paused]);
+  }, [snapshot?.playbackRate, snapshot?.engine, snapshot?.readyState, snapshot?.paused, t]);
 
   const syncCropText = useMemo(() => {
     const aDelay = formatDelay(sourceInfo?.audioDelay);
@@ -352,14 +354,14 @@ function StatsOverlayPanel({ media, onClose, sourceInfo, pollMs = DEFAULT_POLL_M
     <aside
       className="stats-overlay"
       role="region"
-      aria-label="Playback diagnostics"
+      aria-label={t("player.stats.aria")}
       data-engine={snapshot?.engine ?? "unknown"}
       onClick={(e) => e.stopPropagation()}
       onPointerDown={(e) => e.stopPropagation()}
     >
       <div className="stats-overlay-head">
         <div className="stats-overlay-title-wrap">
-          <h2 className="stats-overlay-title">Playback Stats</h2>
+          <h2 className="stats-overlay-title">{t("player.stats.heading")}</h2>
           <span className="stats-overlay-badge">{engineLabel}</span>
         </div>
         <div className="stats-overlay-actions">
@@ -367,16 +369,16 @@ function StatsOverlayPanel({ media, onClose, sourceInfo, pollMs = DEFAULT_POLL_M
             type="button"
             className="stats-overlay-btn stats-overlay-copy"
             data-state={copyState}
-            aria-label="Copy diagnostics"
+            aria-label={t("player.stats.copyAria")}
             onClick={handleCopy}
           >
             {copyState === "copied" ? <Check size={12} /> : <Copy size={12} />}
-            <span>{copyState === "copied" ? "Copied" : copyState === "failed" ? "Failed" : "Copy"}</span>
+            <span>{copyState === "copied" ? t("common.copied") : copyState === "failed" ? t("player.stats.copyFailed") : t("common.copy")}</span>
           </button>
           <button
             type="button"
             className="stats-overlay-btn stats-overlay-close"
-            aria-label="Close playback stats"
+            aria-label={t("player.stats.closeAria")}
             onClick={onClose}
           >
             <Close size={14} />
@@ -387,11 +389,11 @@ function StatsOverlayPanel({ media, onClose, sourceInfo, pollMs = DEFAULT_POLL_M
       <div className="stats-overlay-spark" data-mode={sparkMode}>
         <div className="stats-overlay-spark-head">
           <span className="stats-overlay-spark-label">
-            {sparkMode === "throughput" ? "Throughput" : "Buffer Ahead"}
+            {sparkMode === "throughput" ? t("player.stats.throughput") : t("player.stats.bufferAhead")}
           </span>
           <span className="stats-overlay-spark-nums tabular">
             <span className="stats-overlay-spark-value">{sparkValueText}</span>
-            {sparkPeakText && <span className="stats-overlay-spark-peak">Peak {sparkPeakText}</span>}
+            {sparkPeakText && <span className="stats-overlay-spark-peak">{t("player.stats.peakValue", { value: sparkPeakText })}</span>}
           </span>
         </div>
         <svg
@@ -418,23 +420,23 @@ function StatsOverlayPanel({ media, onClose, sourceInfo, pollMs = DEFAULT_POLL_M
       </div>
 
       <dl className="stats-overlay-grid">
-        {sourceText && <StatRow label="Source" value={sourceText} />}
-        <StatRow label="Video" value={resolution} muted={resolution === "—"} />
-        <StatRow label="Stream" value={codecFps} muted={codecFps === "—"} />
-        {hwdec && <StatRow label="Decoder" value={hwdec} />}
-        {color && <StatRow label="Color" value={color} />}
+        {sourceText && <StatRow label={t("player.sources.sectionSource")} value={sourceText} />}
+        <StatRow label={t("player.stats.video")} value={resolution} muted={resolution === "—"} />
+        <StatRow label={t("player.stats.stream")} value={codecFps} muted={codecFps === "—"} />
+        {hwdec && <StatRow label={t("player.stats.decoder")} value={hwdec} />}
+        {color && <StatRow label={t("player.subtitles.color")} value={color} />}
         <StatRow
-          label="Dropped"
+          label={t("player.stats.dropped")}
           value={dropsSummary.text}
           warn={dropsSummary.warn}
           muted={dropsSummary.text === "—"}
         />
-        {audio && <StatRow label="Audio" value={audio} />}
-        {bitrateText && <StatRow label="Bitrate" value={bitrateText} />}
-        <StatRow label="Buffer" value={bufferAhead} muted={bufferAhead === "—"} />
-        {throughputText && <StatRow label="Throughput" value={throughputText} />}
-        <StatRow label="Playback" value={speedStateText} muted={speedStateText === "—"} />
-        {syncCropText && <StatRow label="Sync / Crop" value={syncCropText} />}
+        {audio && <StatRow label={t("player.audio")} value={audio} />}
+        {bitrateText && <StatRow label={t("player.stats.bitrate")} value={bitrateText} />}
+        <StatRow label={t("player.stats.buffer")} value={bufferAhead} muted={bufferAhead === "—"} />
+        {throughputText && <StatRow label={t("player.stats.throughput")} value={throughputText} />}
+        <StatRow label={t("player.stats.playback")} value={speedStateText} muted={speedStateText === "—"} />
+        {syncCropText && <StatRow label={t("player.stats.syncCrop")} value={syncCropText} />}
       </dl>
     </aside>
   );

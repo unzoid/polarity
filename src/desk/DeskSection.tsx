@@ -1,6 +1,7 @@
 import { memo, startTransition, Suspense, useCallback, useEffect, useMemo, useState, type CSSProperties } from "react";
 import { ChipCaret, DeskSubPage, tintToStyle, useInfiniteSentinel } from "../components/shared/browseSection";
-import { catalogKey, catalogTitle } from "../lib/catalog";
+import { catalogKey, catalogLabelFor, catalogTitle, genreLabel } from "../lib/catalog";
+import { useT } from "../lib/i18n";
 import type { ContentType, MetaPreview } from "../lib/types";
 import { lazyNamed, sizedArt } from "../lib/ui";
 import { useArtTint } from "../phone/tint";
@@ -19,6 +20,7 @@ const INITIAL_GRID = 24;
  * the list and genre as chips, its first titles in the wide card, then all of it as a grid, more as you near the end.
  */
 export const DeskSection = memo(function DeskSection({ type, catalog, genre, addon, onBack, chrome }: { type: ContentType; catalog?: string; genre?: string; addon?: string; onBack: () => void; chrome: Chrome }) {
+  const t = useT();
   const d = useDiscover({ type, catalog, genre, addon });
   const [choosing, setChoosing] = useState<"list" | "genre" | null>(null);
   const [everChose, setEverChose] = useState(false);
@@ -33,18 +35,29 @@ export const DeskSection = memo(function DeskSection({ type, catalog, genre, add
   const tintStyle = useMemo<CSSProperties | undefined>(() => tintToStyle(tint), [tint]);
 
   const listName = d.own ? catalogTitle(d.own) : d.catalogLabel;
-  const kind = type === "movie" ? "Movies" : "Shows";
-  const title = d.genre ? `${d.genre} ${kind}` : listName !== kind && !listName.includes(kind) ? `${listName} ${kind}` : listName;
+  const kind = type === "movie" ? t("nav.movies") : t("browse.shows");
+  const shownGenre = d.genre ? genreLabel(d.genre, t) : undefined;
+  const title = shownGenre
+    ? t("browse.discover.genreOfKind", { genre: shownGenre, kind })
+    : listName !== kind && !listName.includes(kind)
+      ? t("browse.discover.listOfKind", { list: listName, kind })
+      : listName;
   const listOptions = useMemo(
-    () => [...CATALOGS.map((c) => ({ id: `polarity:${c.id}`, label: c.label })), ...d.lists.map((c) => ({ id: `addon:${catalogKey(c)}`, label: catalogTitle(c) }))],
-    [d.lists],
+    () => [
+      ...CATALOGS.map((c) => ({ id: `polarity:${c.id}`, label: catalogLabelFor(c.id, t) })),
+      ...d.lists.map((c) => ({ id: `addon:${catalogKey(c)}`, label: catalogTitle(c) })),
+    ],
+    [d.lists, t],
   );
   const genreOptions = useMemo(
-    () => [...(d.own?.genreRequired ? [] : [{ id: "", label: "All Genres" }]), ...d.genres.map((g) => ({ id: g, label: g }))],
-    [d.own?.genreRequired, d.genres],
+    () => [
+      ...(d.own?.genreRequired ? [] : [{ id: "", label: t("browse.allGenres") }]),
+      ...d.genres.map((g) => ({ id: g, label: genreLabel(g, t) })),
+    ],
+    [d.own?.genreRequired, d.genres, t],
   );
-  const genreLabel = d.genre ?? listName;
-  const kicker = useCallback((i: number) => `#${i + 1} in ${genreLabel}`, [genreLabel]);
+  const rankCategory = shownGenre ?? listName;
+  const kicker = useCallback((i: number) => t("browse.discover.rankIn", { rank: i + 1, category: rankCategory }), [rankCategory, t]);
   const end = useInfiniteSentinel(d.query.hasNextPage, d.query.isFetchingNextPage, d.query.fetchNextPage, "900px 0px");
 
   const chips = (
@@ -54,7 +67,7 @@ export const DeskSection = memo(function DeskSection({ type, catalog, genre, add
       </button>
       {d.genres.length > 0 && (
         <button type="button" className="dk-chip" aria-pressed={!!d.genre || undefined} onClick={() => setChoosing("genre")}>
-          {d.genre ?? "All Genres"}<ChipCaret />
+          {shownGenre ?? t("browse.allGenres")}<ChipCaret />
         </button>
       )}
     </>
@@ -64,7 +77,7 @@ export const DeskSection = memo(function DeskSection({ type, catalog, genre, add
     <Suspense fallback={null}>
       <ListDialog
         open={choosing === "list"}
-        label="List"
+        label={t("browse.discover.list")}
         options={listOptions}
         value={d.own ? `addon:${catalogKey(d.own)}` : `polarity:${d.catalog}`}
         onPick={(raw) => {
@@ -80,7 +93,7 @@ export const DeskSection = memo(function DeskSection({ type, catalog, genre, add
       />
       <ListDialog
         open={choosing === "genre"}
-        label="Genre"
+        label={t("browse.genreLabel")}
         options={genreOptions}
         value={d.genre ?? ""}
         onPick={(raw) => {
@@ -94,7 +107,7 @@ export const DeskSection = memo(function DeskSection({ type, catalog, genre, add
   );
 
   return (
-    <DeskSubPage chrome={chrome} title={title} tintStyle={tintStyle} onBack={onBack} barActions={<BarActions />} controls={chips} controlsAriaLabel="Filter" overlays={overlays}>
+    <DeskSubPage chrome={chrome} title={title} tintStyle={tintStyle} onBack={onBack} barActions={<BarActions />} controls={chips} controlsAriaLabel={t("browse.filter")} overlays={overlays}>
       {featured.length > 0 ? (
         <Billboard key={`${d.own ? catalogKey(d.own) : d.catalog}:${d.genre ?? ""}`} items={featured} onShown={setShown} kicker={kicker} />
       ) : (
@@ -102,8 +115,8 @@ export const DeskSection = memo(function DeskSection({ type, catalog, genre, add
       )}
       <SectionGrid items={grid} stale={d.query.isPlaceholderData} loading={d.query.isPending || d.query.isFetchingNextPage} />
       <div ref={end} aria-hidden />
-      {d.empty && <p className="dk-note">Nothing here right now.</p>}
-      {d.query.isError && <p className="dk-note">This list didn't load. Check your connection.</p>}
+      {d.empty && <p className="dk-note">{t("browse.discover.nothingHere")}</p>}
+      {d.query.isError && <p className="dk-note">{t("browse.discover.listLoadFailed")}</p>}
     </DeskSubPage>
   );
 });

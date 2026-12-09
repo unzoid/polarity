@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
+import { t } from "../i18n";
 import { ExclusivePriorityQueue, loadCoordinator, TIER, type ShedTier } from "../net/limiter";
 import type { RankedStream, Readiness } from "../types";
 import { requestHeaders } from "./headers";
@@ -153,11 +154,22 @@ export function useReadiness(streams: RankedStream[], enabled = true): ReadonlyM
   return found;
 }
 
-export const startsIn = (ms: number) => `starts in ${(Math.max(ms, 100) / 1000).toFixed(1)} s`;
+export const startsIn = (ms: number) => t("player.sources.startsIn", { seconds: (Math.max(ms, 100) / 1000).toFixed(1) });
 
 export function readinessNote(r: Readiness): { short: string; long: string } | undefined {
-  if (r.state === "ready") return { short: `Ready · ${startsIn(r.ms)}`, long: `Ready to play: this link answered with the video in ${(Math.max(r.ms, 100) / 1000).toFixed(1)} s` };
+  if (r.state === "ready") {
+    const seconds = (Math.max(r.ms, 100) / 1000).toFixed(1);
+    return {
+      short: t("player.sources.readyShort", { startsIn: startsIn(r.ms) }),
+      long: t("player.sources.readyLong", { seconds }),
+    };
+  }
   if (r.state === "notReady") return { short: r.reason, long: r.reason };
-  if (r.state === "slow") return { short: "Slow to answer", long: `No answer within ${Math.round(r.ms / 1000)} s. Some servers take a while to open a file: this one may still play.` };
+  if (r.state === "slow") {
+    return {
+      short: t("player.sources.slowShort"),
+      long: t("player.sources.slowLong", { seconds: Math.round(r.ms / 1000) }),
+    };
+  }
   return undefined;
 }

@@ -1,4 +1,5 @@
 import type { FriendPresence, FriendPrivacy } from "../account/backend";
+import { t } from "../i18n";
 import { contentType, isRecord } from "../parse";
 
 export const FRIEND_CODE_LENGTH = 8;
@@ -58,11 +59,13 @@ export function samePresence(a: FriendPresence | null, b: FriendPresence | null)
 }
 
 export function friendStatus(p: FriendPresence | null | undefined): string {
-  if (!p) return "Offline";
+  if (!p) return t("social.offline");
   const what = p.watching ? [p.watching.title, p.watching.label].filter(Boolean).join(" · ") : "";
-  return p.party ? (what ? `In a watch party · ${what}` : "In a watch party") : what ? `Watching ${what}` : "Online";
+  return p.party
+    ? what ? t("social.inWatchPartyWatching", { title: what }) : t("social.inWatchParty")
+    : what ? t("social.watchingNow", { title: what }) : t("social.online");
 }
 
 export const friendRank = (p: FriendPresence | null | undefined) => (!p ? 3 : p.party ? 0 : p.watching ? 1 : 2);
 export const joiningText = (party: { knocking: boolean; rules: { approve?: boolean } } | null) =>
-  !party?.knocking ? null : party.rules.approve ? "Waiting for the host to let you in…" : "Joining the watch party…";
+  !party?.knocking ? null : party.rules.approve ? t("social.party.waitingHost") : t("social.party.joining");

@@ -1,6 +1,7 @@
 import "../../styles/signin.css";
 import { AnimatePresence, motion, useReducedMotion, type Variants } from "motion/react";
 import type { ReactNode } from "react";
+import { useT } from "../../lib/i18n";
 import { ease, springs } from "../../lib/ui";
 import { SignInMark } from "./SignInMark";
 
@@ -84,6 +85,7 @@ export const errorCode = (e: unknown): string | undefined =>
   e instanceof Error && "code" in e && typeof e.code === "string" ? e.code : undefined;
 
 export function WrongCode({ show }: { show: boolean }) {
+  const t = useT();
   const reduce = useReducedMotion();
   return (
     <div className="si-wrong-slot" aria-live="assertive">
@@ -96,7 +98,7 @@ export function WrongCode({ show }: { show: boolean }) {
             animate={{ opacity: 1, scale: 1, y: 0, transition: reduce ? { duration: 0.15 } : { type: "spring", bounce: 0.4, duration: 0.4 } }}
             exit={{ opacity: 0, scale: 0.94, transition: { duration: 0.12 } }}
           >
-            Oops! That’s incorrect.
+            {t("account.auth.wrongCode")}
           </motion.p>
         )}
       </AnimatePresence>

@@ -1,6 +1,7 @@
 import "./abLoop.css";
 import { useEffect, useRef, useState } from "react";
 import { formatTime } from "../../lib/format";
+import { useT } from "../../lib/i18n";
 import {
   abLoopStatusLabel,
   addBookmark,
@@ -42,6 +43,7 @@ export function BookmarksPopover({
   onBookmarkAdded,
   className,
 }: BookmarksPopoverProps) {
+  const t = useT();
   const bookmarks = useVideoBookmarks(videoId);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
@@ -51,7 +53,7 @@ export function BookmarksPopover({
   const readNow = () => (getCurrentTime ? getCurrentTime() : currentTime);
   const loopActive = isAbLoopActive(abLoop);
   const hasLoopPoint = abLoop.a != null || abLoop.b != null;
-  const loopSummary = abLoopStatusLabel(abLoop) || "Off";
+  const loopSummary = abLoopStatusLabel(abLoop) || t("common.off");
 
   useEffect(() => {
     if (editingId && inputRef.current) {
@@ -95,7 +97,7 @@ export function BookmarksPopover({
     <div
       className={className ? `bm-popover ${className}` : "bm-popover"}
       role={onClose ? "dialog" : "region"}
-      aria-label="Loop and bookmarks"
+      aria-label={t("player.bookmarks.aria")}
       onKeyDown={(e) => {
         if (e.key === "Escape" && !editingId && onClose) {
           e.stopPropagation();
@@ -105,19 +107,19 @@ export function BookmarksPopover({
     >
       <div className="bm-head">
         <div className="bm-head-title-wrap">
-          <h3 className="bm-title">Loop &amp; Bookmarks</h3>
+          <h3 className="bm-title">{t("player.bookmarks.title")}</h3>
           {bookmarks.length > 0 && <span className="bm-count tabular">{bookmarks.length}</span>}
         </div>
         {onClose && (
-          <button type="button" className="bm-close" onClick={onClose} aria-label="Close bookmarks panel">
+          <button type="button" className="bm-close" onClick={onClose} aria-label={t("player.bookmarks.closeAria")}>
             <Close size={15} />
           </button>
         )}
       </div>
 
-      <section className="bm-section" aria-label="A-B Loop">
+      <section className="bm-section" aria-label={t("player.bookmarks.abLoop")}>
         <div className="bm-section-head">
-          <span className="bm-section-label">A-B Loop</span>
+          <span className="bm-section-label">{t("player.bookmarks.abLoop")}</span>
           <span className="bm-loop-status tabular" data-active={loopActive || undefined}>
             {loopSummary}
           </span>
@@ -129,7 +131,7 @@ export function BookmarksPopover({
             aria-pressed={abLoop.a != null}
             onClick={() => onSetA(readNow())}
           >
-            {abLoop.a != null ? `A · ${formatTime(abLoop.a)}` : "Set A"}
+            {abLoop.a != null ? t("player.bookmarks.pointAValue", { time: formatTime(abLoop.a) }) : t("player.bookmarks.setA")}
           </button>
           <button
             type="button"
@@ -137,7 +139,7 @@ export function BookmarksPopover({
             aria-pressed={abLoop.b != null}
             onClick={() => onSetB(readNow())}
           >
-            {abLoop.b != null ? `B · ${formatTime(abLoop.b)}` : "Set B"}
+            {abLoop.b != null ? t("player.bookmarks.pointBValue", { time: formatTime(abLoop.b) }) : t("player.bookmarks.setB")}
           </button>
           <button
             type="button"
@@ -145,29 +147,30 @@ export function BookmarksPopover({
             disabled={!hasLoopPoint}
             onClick={onClearLoop}
           >
-            Clear
+            {t("common.clear")}
           </button>
         </div>
       </section>
 
       <div className="bm-divider" role="separator" />
 
-      <section className="bm-section" aria-label="Scene Bookmarks">
+      <section className="bm-section" aria-label={t("player.bookmarks.sceneBookmarksAria")}>
         <button type="button" className="bm-add-btn" onClick={handleAddBookmark}>
           <span className="bm-add-btn-lead">
             <Plus size={15} />
-            <span>Bookmark current moment</span>
+            <span>{t("player.bookmarks.addCurrentMoment")}</span>
           </span>
           <span className="bm-add-btn-time tabular">{formatTime(currentTime)}</span>
         </button>
 
         {bookmarks.length === 0 ? (
-          <p className="bm-empty">No bookmarks saved for this video.</p>
+          <p className="bm-empty">{t("player.bookmarks.empty")}</p>
         ) : (
-          <ul className="bm-list" aria-label="Saved bookmarks">
+          <ul className="bm-list" aria-label={t("player.bookmarks.savedListAria")}>
             {bookmarks.map((bm) => {
               const isEditing = editingId === bm.id;
               const ts = formatTime(bm.time);
+              const fallbackLabel = t("player.bookmarks.defaultLabel");
               return (
                 <li key={bm.id} className="bm-row" data-editing={isEditing || undefined}>
                   {isEditing ? (
@@ -194,8 +197,8 @@ export function BookmarksPopover({
                         type="text"
                         value={draft}
                         maxLength={120}
-                        placeholder="Bookmark label"
-                        aria-label={`Label for bookmark at ${ts}`}
+                        placeholder={t("player.bookmarks.labelPlaceholder")}
+                        aria-label={t("player.bookmarks.labelInputAria", { time: ts })}
                         onChange={(e) => setDraft(e.target.value)}
                         onKeyDown={(e) => {
                           e.stopPropagation();
@@ -208,7 +211,7 @@ export function BookmarksPopover({
                       <button
                         type="submit"
                         className="bm-icon-btn"
-                        aria-label={`Save bookmark label at ${ts}`}
+                        aria-label={t("player.bookmarks.saveLabelAria", { time: ts })}
                         onMouseDown={(e) => e.preventDefault()}
                       >
                         <Check size={14} />
@@ -216,7 +219,7 @@ export function BookmarksPopover({
                       <button
                         type="button"
                         className="bm-icon-btn"
-                        aria-label="Cancel rename"
+                        aria-label={t("player.bookmarks.cancelRenameAria")}
                         onMouseDown={(e) => {
                           e.preventDefault();
                           cancelNextBlurRef.current = true;
@@ -233,12 +236,12 @@ export function BookmarksPopover({
                         className="bm-row-jump"
                         onClick={() => onSeek(bm.time)}
                         onDoubleClick={() => startRename(bm)}
-                        aria-label={`Jump to ${bm.label || "Bookmark"} at ${ts}`}
+                        aria-label={t("player.bookmarks.jumpToAria", { label: bm.label || fallbackLabel, time: ts })}
                       >
                         <span className="bm-row-pin" aria-hidden="true" />
                         <span className="bm-row-time tabular">{ts}</span>
                         <span className="bm-row-label" data-placeholder={!bm.label || undefined}>
-                          {bm.label || "Bookmark"}
+                          {bm.label || fallbackLabel}
                         </span>
                       </button>
                       <div className="bm-row-actions">
@@ -246,7 +249,7 @@ export function BookmarksPopover({
                           type="button"
                           className="bm-icon-btn"
                           onClick={() => startRename(bm)}
-                          aria-label={`Rename bookmark at ${ts}`}
+                          aria-label={t("player.bookmarks.renameAria", { time: ts })}
                         >
                           <Edit size={14} />
                         </button>
@@ -255,7 +258,7 @@ export function BookmarksPopover({
                           className="bm-icon-btn"
                           data-danger="true"
                           onClick={() => removeBookmark(videoId, bm.id)}
-                          aria-label={`Delete bookmark at ${ts}`}
+                          aria-label={t("player.bookmarks.deleteAria", { time: ts })}
                         >
                           <Trash size={14} />
                         </button>

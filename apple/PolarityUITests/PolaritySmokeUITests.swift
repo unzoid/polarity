@@ -32,8 +32,35 @@ final class PolaritySmokeUITests: XCTestCase {
     private func settingsRow(identifier: String, prefix: String, in app: XCUIApplication) -> XCUIElement {
         let byId = app.buttons[identifier].firstMatch
         if byId.exists { return byId }
+        let byCell = app.cells[identifier].firstMatch
+        if byCell.exists { return byCell }
         let pred = NSPredicate(format: "label BEGINSWITH %@", prefix)
         return app.buttons.matching(pred).firstMatch
+    }
+
+    @MainActor
+    private func scrollToSettingsRow(identifier: String, prefix: String, in app: XCUIApplication) -> XCUIElement {
+        var row = settingsRow(identifier: identifier, prefix: prefix, in: app)
+        for _ in 0..<3 {
+            if row.exists && row.isHittable {
+                return row
+            }
+            app.swipeUp()
+            row = settingsRow(identifier: identifier, prefix: prefix, in: app)
+        }
+        return row
+    }
+
+    @MainActor
+    private func assertDiscoverVisible(in app: XCUIApplication) {
+        // Compact phone Discover uses DiscoverCollapsingHeader (hidden nav bar, matching AnimeHubView);
+        // regular-width iPad keeps the navigation bar visible.
+        XCTAssertTrue(
+            app.staticTexts["Discover"].firstMatch.waitForExistence(timeout: 6)
+                || app.navigationBars["Discover"].waitForExistence(timeout: 4)
+        )
+        XCTAssertTrue(app.buttons["Movies"].firstMatch.waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["Shows"].firstMatch.waitForExistence(timeout: 6))
     }
 
     @MainActor
@@ -51,10 +78,10 @@ final class PolaritySmokeUITests: XCTestCase {
         XCTAssertTrue(app.buttons["nav.settings"].waitForExistence(timeout: 10))
 
         XCTAssertTrue(tapTab("Discover", in: app))
-        XCTAssertTrue(app.navigationBars["Discover"].waitForExistence(timeout: 6))
+        assertDiscoverVisible(in: app)
 
         XCTAssertTrue(tapTab("Anime", in: app))
-        // AnimeHubView uses PolarCollapsingBrowseHeader (hidden nav bar, wordmark only) with quick pills.
+        // AnimeHubView uses PolarCollapsingBrowseHeader (hidden nav bar) with quick pills.
         XCTAssertTrue(
             app.buttons["Weekly Schedule"].firstMatch.waitForExistence(timeout: 6)
                 || app.buttons["Browse & Filter"].firstMatch.waitForExistence(timeout: 6)
@@ -76,12 +103,10 @@ final class PolaritySmokeUITests: XCTestCase {
         XCTAssertTrue(app.buttons["nav.settings"].waitForExistence(timeout: 10))
 
         XCTAssertTrue(tapTab("Discover", in: app))
-        XCTAssertTrue(app.navigationBars["Discover"].waitForExistence(timeout: 6))
+        assertDiscoverVisible(in: app)
 
         let moviesChip = app.buttons["Movies"].firstMatch
         let showsChip = app.buttons["Shows"].firstMatch
-        XCTAssertTrue(moviesChip.waitForExistence(timeout: 6))
-        XCTAssertTrue(showsChip.waitForExistence(timeout: 6))
         showsChip.tap()
         XCTAssertTrue(app.buttons["Shows"].firstMatch.waitForExistence(timeout: 5))
         moviesChip.tap()
@@ -113,14 +138,17 @@ final class PolaritySmokeUITests: XCTestCase {
         XCTAssertTrue(tapTab("Library", in: app))
         XCTAssertTrue(app.navigationBars["Library"].waitForExistence(timeout: 6))
 
-        for section in ["Saved", "Watching", "History", "Playlists", "Downloads", "Local Files"] {
+        XCTAssertTrue(app.buttons["My List"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Watched"].firstMatch.waitForExistence(timeout: 5))
+
+        for section in ["My List", "Watching", "Watched", "Playlists", "Downloads", "Local Files"] {
             let pill = app.buttons[section].firstMatch
             if pill.waitForExistence(timeout: 4), pill.isHittable {
                 pill.tap()
             }
         }
 
-        // Scroll the horizontal pill bar back to the leading edge before tapping "Saved"
+        // Scroll the horizontal pill bar back to the leading edge before tapping "My List"
         // (ScrollViewReader auto-scrolls the strip right when "Local Files" is selected).
         let localPill = app.buttons["Local Files"].firstMatch
         if localPill.exists {
@@ -129,9 +157,9 @@ final class PolaritySmokeUITests: XCTestCase {
             start.press(forDuration: 0.05, thenDragTo: end)
         }
 
-        let savedPill = app.buttons["Saved"].firstMatch
-        if savedPill.waitForExistence(timeout: 4), savedPill.isHittable {
-            savedPill.tap()
+        let myListPill = app.buttons["My List"].firstMatch
+        if myListPill.waitForExistence(timeout: 4), myListPill.isHittable {
+            myListPill.tap()
         }
         XCTAssertTrue(app.navigationBars["Library"].exists)
     }
@@ -160,23 +188,31 @@ final class PolaritySmokeUITests: XCTestCase {
         XCTAssertTrue(settingsButton.waitForExistence(timeout: 10))
         settingsButton.tap()
 
+        let appSettingsRow = app.buttons["profiles.appSettings"].firstMatch
+        if appSettingsRow.waitForExistence(timeout: 5) {
+            appSettingsRow.tap()
+        }
+
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 6))
 
-        // Add-ons page: verify no bundled stream add-ons & safe example.com placeholder text.
+        // Add-ons page: verify no bundled stream add-ons & neutral "Add-on URL" field.
         let addonsRow = settingsRow(identifier: "settings.addons", prefix: "Add-ons", in: app)
         if addonsRow.waitForExistence(timeout: 5) {
             addonsRow.tap()
             XCTAssertTrue(app.navigationBars["Add-ons"].waitForExistence(timeout: 5))
-            XCTAssertTrue(app.textFields["https://addon.example.com/manifest.json"].waitForExistence(timeout: 5))
+            let urlField = app.textFields["addons.urlField"].firstMatch
+            XCTAssertTrue(
+                urlField.waitForExistence(timeout: 5)
+                    || app.textFields["Add-on URL"].firstMatch.waitForExistence(timeout: 3)
+            )
+            if urlField.exists, let placeholder = urlField.placeholderValue, !placeholder.isEmpty {
+                XCTAssertEqual(placeholder, "Add-on URL")
+            }
             app.navigationBars.buttons.element(boundBy: 0).tap()
         }
 
         // Appearance page: exercise Dark -> Light -> Dark theme switching.
-        var appearanceRow = settingsRow(identifier: "settings.appearance", prefix: "Appearance", in: app)
-        if !appearanceRow.exists || !appearanceRow.isHittable {
-            app.swipeUp()
-            appearanceRow = settingsRow(identifier: "settings.appearance", prefix: "Appearance", in: app)
-        }
+        let appearanceRow = scrollToSettingsRow(identifier: "settings.appearance", prefix: "Appearance", in: app)
         if appearanceRow.waitForExistence(timeout: 5) {
             appearanceRow.tap()
             XCTAssertTrue(app.navigationBars["Appearance"].waitForExistence(timeout: 5))
@@ -191,13 +227,10 @@ final class PolaritySmokeUITests: XCTestCase {
         }
 
         // About & Credits page: verify open-source notices page opens.
-        var aboutRow = settingsRow(identifier: "settings.about", prefix: "About & Credits", in: app)
-        if !aboutRow.exists || !aboutRow.isHittable {
-            app.swipeUp()
-            aboutRow = settingsRow(identifier: "settings.about", prefix: "About & Credits", in: app)
-        }
+        let aboutRow = scrollToSettingsRow(identifier: "settings.about", prefix: "About & Credits", in: app)
         if aboutRow.waitForExistence(timeout: 5) {
             aboutRow.tap()
+            XCTAssertTrue(app.navigationBars["About & Credits"].waitForExistence(timeout: 5))
             XCTAssertTrue(app.navigationBars.buttons.element(boundBy: 0).waitForExistence(timeout: 5))
             app.navigationBars.buttons.element(boundBy: 0).tap()
         }
@@ -215,16 +248,20 @@ final class PolaritySmokeUITests: XCTestCase {
         XCTAssertTrue(settingsButton.waitForExistence(timeout: 10))
         settingsButton.tap()
 
-        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 6))
-        var partyRow = settingsRow(identifier: "settings.watchParty", prefix: "Watch Party", in: app)
-        if !partyRow.exists || !partyRow.isHittable {
-            app.swipeUp()
-            partyRow = settingsRow(identifier: "settings.watchParty", prefix: "Watch Party", in: app)
+        let appSettingsRow = app.buttons["profiles.appSettings"].firstMatch
+        if appSettingsRow.waitForExistence(timeout: 5) {
+            appSettingsRow.tap()
         }
+
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 6))
+        let partyRow = scrollToSettingsRow(identifier: "settings.watchParty", prefix: "Watch Party", in: app)
         XCTAssertTrue(partyRow.waitForExistence(timeout: 5))
         partyRow.tap()
 
-        XCTAssertTrue(app.navigationBars["Watch Party"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.navigationBars["Watch Party"].waitForExistence(timeout: 8))
+        if app.staticTexts["Sign In to Use Watch Party"].waitForExistence(timeout: 3) {
+            XCTAssertTrue(app.buttons["Sign In"].firstMatch.waitForExistence(timeout: 3))
+        }
         let closeBtn = app.buttons["Done"].firstMatch
         if closeBtn.exists {
             closeBtn.tap()

@@ -129,7 +129,7 @@
   padding: calc(10 * var(--u)) calc(2 * var(--u));
   border: 0;
   background: none; color: var(--text) !important;
-  text-align: left;
+  text-align: start;
   transition: opacity 140ms var(--ease-out), scale 140ms var(--ease-out);
   &:active { opacity: 0.52; scale: 0.985; }
   &:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: calc(8 * var(--u)); }
@@ -178,7 +178,7 @@
   & .pp-chips-bar { flex-direction: column; align-items: stretch; }
   & .pp-chip { flex: 1 1 0; padding: 0 8px; }
   & .pp-line { grid-template-columns: 36px minmax(0, 1fr) auto; gap: 12px; }
-  & .pp-lines > li + li::before { left: 48px; }
+  & .pp-lines > li + li::before { inset-inline-start: 48px; }
   & .pp-line-part-year { display: inline; }
 }
 @media (hover: hover) and (pointer: fine) {
@@ -189,3 +189,4 @@
     text-underline-offset: 0.18em;
   }
 }
+:root[dir="rtl"] :is(.pp-name, .pp-kicker, .pp-chip, .pp-line-name) { letter-spacing: 0; }

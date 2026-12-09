@@ -1,3 +1,4 @@
+import { useT } from "../lib/i18n";
 import {
   batchFraction,
   batchKey,
@@ -42,10 +43,12 @@ export type BatchDownloadState = ReturnType<typeof useBatchDownload>;
 
 /** A season's (or show's) batch: whether it's under way, and the words and action to start it. */
 export function useBatchDownload({ item, videos, season, part }: BatchProps) {
+  const t = useT();
   const key = batchKey(item.id, part === undefined ? season : `anilist-${part}`);
   const batch = useBatch(key);
   const { data: downloads } = useDownloads();
-  const what = season === undefined && part === undefined ? "Show" : "Season";
+  const isShow = season === undefined && part === undefined;
+  const what = isShow ? "Show" : "Season";
   const byId = new Map((downloads ?? []).map((d) => [d.id, d]));
   const have = videos.filter((v) => byId.get(v.id)?.state === "done").length;
   const activeIds = videos.filter((v) => ["downloading", "paused"].includes(byId.get(v.id)?.state ?? "")).map((v) => v.id);
@@ -59,16 +62,25 @@ export function useBatchDownload({ item, videos, season, part }: BatchProps) {
   const activeSum = activeIds.reduce((sum, id) => sum + (downloadFraction(byId.get(id)!) ?? 0), 0);
   const fraction = running && batch ? batchFraction(batch) : videos.length > 0 ? Math.min(1, (have + activeSum) / videos.length) : 0;
   const percent = Math.round(fraction * 100);
-  const noun = what.toLowerCase();
 
-  const label = active ? `Stop (${have}/${videos.length})` : all ? `${what} Downloaded` : failed ? `Retry ${what} (${failed} failed)` : `Download ${what}`;
+  const label = active
+    ? t("library.dl.batch.stopCount", { have, total: videos.length })
+    : all
+      ? (isShow ? t("library.dl.batch.showDownloaded") : t("library.dl.batch.seasonDownloaded"))
+      : failed
+        ? (isShow ? t("library.dl.batch.retryShow", { count: failed }) : t("library.dl.batch.retrySeason", { count: failed }))
+        : (isShow ? t("library.dl.batch.downloadShow") : t("library.dl.batch.downloadSeason"));
   const title = active
-    ? `Stop all active downloads in this ${noun} (finished episodes stay)`
+    ? (isShow ? t("library.dl.batch.stopShowTip") : t("library.dl.batch.stopSeasonTip"))
     : failed
-      ? `${failed} ${failed === 1 ? "episode" : "episodes"} failed${lastError ? `: ${lastError}` : ""}. Click to try again.`
+      ? (lastError
+        ? t("library.dl.batch.failedReasonTip", { count: failed, error: lastError })
+        : t("library.dl.batch.failedTip", { count: failed }))
       : all
-        ? `Every episode of this ${noun} is downloaded`
-        : `Download every episode of this ${noun}${have ? ` (${have} already here)` : ""}`;
+        ? (isShow ? t("library.dl.batch.allShowTip") : t("library.dl.batch.allSeasonTip"))
+        : have
+          ? (isShow ? t("library.dl.batch.startShowHaveTip", { have }) : t("library.dl.batch.startSeasonHaveTip", { have }))
+          : (isShow ? t("library.dl.batch.startShowTip") : t("library.dl.batch.startSeasonTip"));
 
   const stop = () => {
     cancelBatch(key);
@@ -81,27 +93,37 @@ export function useBatchDownload({ item, videos, season, part }: BatchProps) {
 
 /** A batch under way: its progress, with Pause / Resume and Cancel. Nothing when none is. */
 export function BatchProgress({ download: { batch, key, what, running } }: { download: BatchDownloadState }) {
+  const t = useT();
   if (!running || !batch) return null;
+  const isShow = what === "Show";
   const percent = Math.round(batchFraction(batch) * 100);
   const paused = batch.state === "paused";
   const status = paused
-    ? `Paused · ${batch.done} of ${batch.total}`
-    : `Downloading ${Math.min(batch.done + batch.failed + 1, batch.total)} of ${batch.total} · ${percent}%`;
+    ? t("library.dl.batch.pausedStatus", { done: batch.done, total: batch.total })
+    : t("library.dl.batch.downloadingStatus", { current: Math.min(batch.done + batch.failed + 1, batch.total), total: batch.total, percent });
   return (
-    <div className="batch-download" data-state={batch.state} role="group" aria-label={`${what} download`}>
+    <div className="batch-download" data-state={batch.state} role="group" aria-label={isShow ? t("library.dl.batch.showAria") : t("library.dl.batch.seasonAria")}>
       <span className="batch-download-status t-caption" aria-live="polite">
         {status}
       </span>
       <span className="batch-download-bar" aria-hidden>
         <span style={{ transform: `scaleX(${percent / 100})` }} />
       </span>
-      <Tip content={paused ? "Resume" : "Pause"} side="top">
-        <IconButton variant="glass" label={`${paused ? "Resume" : "Pause"} ${what} Download`} onClick={() => (paused ? resumeBatch(key) : pauseBatch(key))}>
+      <Tip content={paused ? t("detail.resume") : t("player.pause")} side="top">
+        <IconButton
+          variant="glass"
+          label={
+            paused
+              ? (isShow ? t("library.dl.batch.resumeShowAria") : t("library.dl.batch.resumeSeasonAria"))
+              : (isShow ? t("library.dl.batch.pauseShowAria") : t("library.dl.batch.pauseSeasonAria"))
+          }
+          onClick={() => (paused ? resumeBatch(key) : pauseBatch(key))}
+        >
           {paused ? <Play size={16} fill="currentColor" /> : <Pause size={16} />}
         </IconButton>
       </Tip>
-      <Tip content="Cancel: the episode coming down is removed, finished ones stay" multiline side="top">
-        <IconButton variant="glass" label={`Cancel ${what} Download`} onClick={() => cancelBatch(key)}>
+      <Tip content={t("library.dl.batch.cancelTip")} multiline side="top">
+        <IconButton variant="glass" label={isShow ? t("library.dl.batch.cancelShowAria") : t("library.dl.batch.cancelSeasonAria")} onClick={() => cancelBatch(key)}>
           <Close size={16} />
         </IconButton>
       </Tip>

@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import { useT } from "../../lib/i18n";
 import { usePartySurface } from "../../lib/party";
 import { usePresence, useVisibleTimeout } from "../../lib/ui";
 import { Close } from "../icons";
@@ -46,6 +47,7 @@ export function NoticeToast<T>({
   itemKey?: (shown: T) => string | number;
   children: (shown: T) => ReactNode;
 }) {
+  const t = useT();
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
   if (!value && (hovered || focused)) {
@@ -69,7 +71,7 @@ export function NoticeToast<T>({
           {act.label}
         </Button>
       )}
-      <IconButton label="Dismiss" onClick={onDismiss}>
+      <IconButton label={t("common.dismiss")} onClick={onDismiss}>
         <Close size={18} />
       </IconButton>
     </>

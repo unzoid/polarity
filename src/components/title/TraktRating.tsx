@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useT } from "../../lib/i18n";
 import type { MetaPreview } from "../../lib/types";
 import { useTraktNotSent, useTraktRating } from "../../lib/trakt";
 import { Check, Star, Trash } from "../icons";
@@ -14,10 +15,11 @@ const SCALE = [10, 9, 8, 7, 6, 5, 4, 3, 2, 1];
  * then the star and the rating; a menu of 10 to 1 and, once rated, taking the rating off.
  */
 export function TraktRating({ item }: { item: MetaPreview }) {
+  const t = useT();
   const r = useTraktRating(item);
   const [open, setOpen] = useState(false);
   if (!r) return null;
-  const label = r.rating ? `Your Trakt rating: ${r.rating} of 10` : "Rate on Trakt";
+  const label = r.rating ? t("detail.trakt.yourRating", { rating: r.rating }) : t("detail.trakt.rateTitle");
   return (
     <MenuRoot modal={false} open={open} onOpenChange={setOpen}>
       <Tip content={label} side="top" disabled={open}>
@@ -26,8 +28,8 @@ export function TraktRating({ item }: { item: MetaPreview }) {
           {r.rating ? <span className="tabular">{r.rating}</span> : null}
         </MenuTrigger>
       </Tip>
-      <MenuPopup side="bottom" align="center" sideOffset={8} collisionPadding={12} aria-label="Rate on Trakt">
-        <MenuHeader title="Rate on Trakt" detail="1 to 10" />
+      <MenuPopup side="bottom" align="center" sideOffset={8} collisionPadding={12} aria-label={t("detail.trakt.rateTitle")}>
+        <MenuHeader title={t("detail.trakt.rateTitle")} detail={t("detail.simkl.rateScale")} />
         {SCALE.map((n) => (
           <MenuItem key={n} icon={<span className="menu-check">{r.rating === n && <Check />}</span>} onClick={() => r.rate(n)}>
             {String(n)}
@@ -37,7 +39,7 @@ export function TraktRating({ item }: { item: MetaPreview }) {
           <>
             <MenuSeparator />
             <MenuItem icon={<Trash />} onClick={() => r.rate(null)}>
-              Remove Rating
+              {t("detail.simkl.removeRating")}
             </MenuItem>
           </>
         ) : null}
@@ -48,6 +50,7 @@ export function TraktRating({ item }: { item: MetaPreview }) {
 
 /** Under an anime's actions when Trakt is linked and the anime plays as `kitsu:N`: says Trakt isn't told what is watched of it (#85). */
 export function TraktNotSent({ id }: { id: string | undefined }) {
+  const t = useT();
   if (!useTraktNotSent(id)) return null;
-  return <p className="anime-unavailable t-caption">Not sent to Trakt: Trakt finds titles by their IMDb page, and this one has none.</p>;
+  return <p className="anime-unavailable t-caption">{t("detail.trakt.notSent")}</p>;
 }

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { errorMessage } from "../../lib/errors";
 import { formatTime } from "../../lib/format";
 import { friends, useFriends } from "../../lib/friends";
+import { useT } from "../../lib/i18n";
 import { useMeta } from "../../lib/net";
 import { expectedPosition, leaveParty, setQuiet, syncEveryone, syncNow, type PartyState } from "../../lib/party";
 import { Avatar } from "../Avatar";
@@ -32,6 +33,7 @@ export function PartyMenu({ party, onClose }: { party: PartyState; onClose?: () 
 }
 
 function PartyMenuRoom({ party, onClose, settings }: { party: PartyState; onClose?: () => void; settings: () => void }) {
+  const t = useT();
   const host = party.hostId === party.me;
   const on = ruleRows(party.rules).filter((r) => r.checked).length;
   return (
@@ -42,27 +44,27 @@ function PartyMenuRoom({ party, onClose, settings }: { party: PartyState; onClos
           <PartyStreamButtons party={party} onGo={onClose} />
         </div>
       )}
-      <section className="party-menu-section" aria-label="Members">
-        <h3 className="party-kicker">Watching · {party.members.length}</h3>
+      <section className="party-menu-section" aria-label={t("social.party.membersAria")}>
+        <h3 className="party-kicker">{t("social.party.watchingCount", { count: party.members.length })}</h3>
         <PartyMembers party={party} />
       </section>
-      <section className="party-menu-section" aria-label="Invite">
+      <section className="party-menu-section" aria-label={t("social.friends.invite")}>
         <PartyCodeChip party={party} />
         <PartyInviteFriends party={party} />
       </section>
-      <section className="party-menu-section" aria-label="Reactions and chat">
+      <section className="party-menu-section" aria-label={t("social.party.reactionsAndChatAria")}>
         <PartyChatPanel party={party} variant="menu" />
       </section>
       <section className="party-menu-section party-menu-rows">
         <button className="party-menu-row party-menu-settings" onClick={settings}>
           <Settings size={18} />
-          <span>Party Settings</span>
-          {host && <span className="party-menu-row-detail">{on} on</span>}
+          <span>{t("social.party.settingsTitle")}</span>
+          {host && <span className="party-menu-row-detail">{t("social.party.rulesOnCount", { count: on })}</span>}
           <ChevronRight size={16} aria-hidden />
         </button>
         <button className="party-menu-row party-menu-leave" onClick={leaveParty}>
           <SignOut size={18} />
-          <span>Leave Party</span>
+          <span>{t("social.party.leaveParty")}</span>
         </button>
       </section>
     </>
@@ -70,19 +72,20 @@ function PartyMenuRoom({ party, onClose, settings }: { party: PartyState; onClos
 }
 
 function PartyMenuSettings({ party, back }: { party: PartyState; back: () => void }) {
+  const t = useT();
   const host = party.hostId === party.me;
   return (
     <>
       <button className="party-menu-back pressable" onClick={back}>
-        <ChevronLeft size={18} strokeWidth={2.25} /> Watch Party
+        <ChevronLeft size={18} strokeWidth={2.25} /> {t("social.watchParty")}
       </button>
       <section className="party-menu-group">
-        <h3 className="party-kicker">Sound</h3>
-        <PartySwitchRow label="Mute party sounds" caption="No chimes or join and leave notices" checked={party.quiet} onChange={setQuiet} />
+        <h3 className="party-kicker">{t("social.party.soundHeading")}</h3>
+        <PartySwitchRow label={t("social.party.muteSounds")} caption={t("social.party.muteSoundsCaption")} checked={party.quiet} onChange={setQuiet} />
       </section>
       {host && (
         <section className="party-menu-group">
-          <h3 className="party-kicker">Host controls</h3>
+          <h3 className="party-kicker">{t("social.party.hostControls")}</h3>
           <PartyRuleSwitches party={party} />
         </section>
       )}
@@ -94,6 +97,7 @@ function PartyMenuSettings({ party, back }: { party: PartyState; back: () => voi
 }
 
 export function PartyRoomPane({ party, onGo, now, autoFocus }: { party: PartyState; onGo?: () => void; now?: boolean; autoFocus?: boolean }) {
+  const t = useT();
   const host = party.hostId === party.me;
   return (
     <div className="party-column">
@@ -102,18 +106,18 @@ export function PartyRoomPane({ party, onGo, now, autoFocus }: { party: PartySta
         <PartyInvite party={party} leave={false} autoFocus={autoFocus} />
         <PartyInviteFriends party={party} />
       </section>
-      <section aria-label="Members">
-        <h3 className="party-kicker">Watching · {party.members.length}</h3>
+      <section aria-label={t("social.party.membersAria")}>
+        <h3 className="party-kicker">{t("social.party.watchingCount", { count: party.members.length })}</h3>
         <PartyMembers party={party} />
       </section>
-      <section aria-label="Reactions and chat">
+      <section aria-label={t("social.party.reactionsAndChatAria")}>
         <PartyChatPanel party={party} variant="menu" />
       </section>
       <section>
         <div className="party-buttons">
           <PartyStreamButtons party={party} onGo={onGo} />
-          {host && party.playback && <Button variant="glass" onClick={() => syncEveryone()}>Sync everyone</Button>}
-          <Button variant="glass" onClick={leaveParty}>Leave Party</Button>
+          {host && party.playback && <Button variant="glass" onClick={() => syncEveryone()}>{t("social.party.syncEveryone")}</Button>}
+          <Button variant="glass" onClick={leaveParty}>{t("social.party.leaveParty")}</Button>
         </div>
       </section>
     </div>
@@ -121,6 +125,7 @@ export function PartyRoomPane({ party, onGo, now, autoFocus }: { party: PartySta
 }
 
 export function PartyInviteFriends({ party }: { party: PartyState }) {
+  const t = useT();
   const { entries, presence } = useFriends();
   const [sent, setSent] = useState<Record<string, "busy" | "sent">>({});
   const sentRef = useRef<Record<string, "busy" | "sent">>({});
@@ -153,7 +158,7 @@ export function PartyInviteFriends({ party }: { party: PartyState }) {
 
   return (
     <div className="party-invite-friends">
-      <h4 className="party-kicker">Invite online friends</h4>
+      <h4 className="party-kicker">{t("social.party.inviteOnlineFriends")}</h4>
       <ul className="party-invite-list">
         {invitees.map((f) => {
           const st = sent[f.id];
@@ -162,7 +167,7 @@ export function PartyInviteFriends({ party }: { party: PartyState }) {
               <Avatar id={f.avatar} className="party-invite-avatar" />
               <span className="party-invite-name">{f.name}</span>
               <Button variant="glass" size="sm" busy={st === "busy"} disabled={st === "busy" || st === "sent"} onClick={() => inviteOne(f.id)}>
-                {st === "sent" ? "Invited" : "Invite"}
+                {st === "sent" ? t("social.friends.invited") : t("social.friends.invite")}
               </Button>
             </li>
           );
@@ -174,16 +179,17 @@ export function PartyInviteFriends({ party }: { party: PartyState }) {
 }
 
 export function PartySettingsPane({ party, link }: { party: PartyState; link?: ReactNode }) {
+  const t = useT();
   const host = party.hostId === party.me;
   return (
     <div className="party-column">
       <section>
-        <PartySwitchRow label="Mute party sounds" caption="No chimes or join and leave notices" checked={party.quiet} onChange={setQuiet} />
+        <PartySwitchRow label={t("social.party.muteSounds")} caption={t("social.party.muteSoundsCaption")} checked={party.quiet} onChange={setQuiet} />
         {host && <PartyRuleSwitches party={party} />}
       </section>
       {link && (
         <section>
-          <h3 className="party-kicker">Watch a link</h3>
+          <h3 className="party-kicker">{t("social.party.watchALink")}</h3>
           {link}
         </section>
       )}
@@ -195,6 +201,7 @@ export function PartySettingsPane({ party, link }: { party: PartyState; link?: R
 }
 
 function PartyNowPlaying({ party, backdrop }: { party: PartyState; backdrop?: boolean }) {
+  const t = useT();
   const media = party.playback?.media;
   const { data: meta } = useMeta(media?.type ?? "movie", media?.metaId ?? "", !!media);
   const pb = party.playback;
@@ -202,8 +209,8 @@ function PartyNowPlaying({ party, backdrop }: { party: PartyState; backdrop?: bo
   const running = !!pb && !pb.paused && !pb.held;
   useEffect(() => {
     if (!running) return;
-    const t = window.setInterval(() => tick((n) => n + 1), 1000);
-    return () => window.clearInterval(t);
+    const timer = window.setInterval(() => tick((n) => n + 1), 1000);
+    return () => window.clearInterval(timer);
   }, [running]);
   if (!media || !pb) return null;
   const paused = pb.paused || pb.held;
@@ -213,12 +220,12 @@ function PartyNowPlaying({ party, backdrop }: { party: PartyState; backdrop?: bo
       {backdrop && meta?.poster && <img className="party-now-backdrop" src={meta.poster} alt="" aria-hidden draggable={false} />}
       <div className="party-now-poster" aria-hidden>{meta?.poster && <img src={meta.poster} alt="" draggable={false} />}</div>
       <div className="party-now-text">
-        <span className="party-kicker">Now playing</span>
-        <span className="party-now-title">{meta?.name ?? label ?? "Something"}</span>
+        <span className="party-kicker">{t("social.party.nowPlaying")}</span>
+        <span className="party-now-title">{meta?.name ?? label ?? t("social.party.something")}</span>
         {label && meta?.name && media.type === "series" && <span className="party-now-detail">{label}</span>}
         <span className="party-now-detail tabular">
           {paused ? <Pause size={12} /> : <Play size={12} fill="currentColor" />}
-          {paused ? "Paused" : "Playing"} · {formatTime(expectedPosition(pb))}
+          {paused ? t("social.party.statusPaused") : t("social.party.statusPlaying")} · {formatTime(expectedPosition(pb))}
         </span>
       </div>
     </div>
@@ -226,15 +233,16 @@ function PartyNowPlaying({ party, backdrop }: { party: PartyState; backdrop?: bo
 }
 
 function PartyStreamButtons({ party, onGo }: { party: PartyState; onGo?: () => void }) {
+  const t = useT();
   const { media, onRoomVideo, go, confirm } = usePartyStreamNav(party, onGo);
   if (!media) return null;
   return (
     <>
       <div className="party-buttons party-stream">
         {onRoomVideo ? (
-          <Button variant="glass" onClick={syncNow}>Sync Now</Button>
+          <Button variant="glass" onClick={syncNow}>{t("social.party.syncNow")}</Button>
         ) : (
-          <Button variant="primary" onClick={go}><Play size={16} fill="currentColor" /> Go to the Current Stream</Button>
+          <Button variant="primary" onClick={go}><Play size={16} fill="currentColor" /> {t("social.party.goToCurrentStreamTitle")}</Button>
         )}
       </div>
       {confirm}
@@ -242,27 +250,31 @@ function PartyStreamButtons({ party, onGo }: { party: PartyState; onGo?: () => v
   );
 }
 
-const PartyRuleSwitches = ({ party }: { party: PartyState }) => (
-  <>
-    {ruleRows(party.rules).map((r) => (
-      <PartySwitchRow key={r.label} label={r.label} caption={r.caption} checked={r.checked} onChange={r.set} icon={r.label === "Lock party" && r.checked ? <Lock size={14} /> : undefined} />
-    ))}
-  </>
-);
+function PartyRuleSwitches({ party }: { party: PartyState }) {
+  useT();
+  return (
+    <>
+      {ruleRows(party.rules).map((r) => (
+        <PartySwitchRow key={r.id} label={r.label} caption={r.caption} checked={r.checked} onChange={r.set} icon={r.id === "locked" && r.checked ? <Lock size={14} /> : undefined} />
+      ))}
+    </>
+  );
+}
 
 function PartyFooterButtons({ host }: { host: boolean }) {
+  const t = useT();
   const { copied, copy } = useCopyPartyLog();
   const end = useConfirmEndParty();
   return (
     <>
       <Button variant="glass" onClick={() => void copy()}>
         <LogIcon size={16} />
-        {copied === "yes" ? "Copied" : copied === "no" ? "Couldn't copy" : "Copy Party Log"}
+        {copied === "yes" ? t("common.copied") : copied === "no" ? t("common.couldntCopy") : t("social.party.copyLog")}
       </Button>
       {host && (
         <Button variant="glass" className="party-end" onClick={end.press} aria-live="polite">
           <Power size={16} />
-          {end.confirm ? "End for Everyone?" : "End Party"}
+          {end.confirm ? t("social.party.endForEveryoneConfirm") : t("social.party.endParty")}
         </Button>
       )}
     </>

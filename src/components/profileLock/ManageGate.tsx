@@ -3,6 +3,7 @@ import { useAccount, type Account } from "../../lib/account";
 import { guardManage } from "../../lib/account/profileGuard";
 import { unlockToManage } from "../../lib/account/profileRules";
 import { MANAGE_UNLOCK_MS, manageGranted } from "../../lib/account/unlock";
+import { useT } from "../../lib/i18n";
 import { ActionRow, Card } from "../settings/rows";
 
 /** Re-verifies parent/account authorization before destructive or security-sensitive account actions. */
@@ -33,6 +34,7 @@ function findManageExpiry(actorId: string | null, now: number): number | null {
  * behind it.
  */
 export function ManageGate({ children }: { children: ReactNode }) {
+  const t = useT();
   const account = useAccount();
   const [rev, setRev] = useState(0);
   const actor = account.profile ?? null;
@@ -65,11 +67,11 @@ export function ManageGate({ children }: { children: ReactNode }) {
 
   if (granted) return children;
   return (
-    <Card footer="Profiles, the email, sign-ins and the account itself are managed from a profile without a viewing limit.">
+    <Card footer={t("profile.lock.manageGateFooter")}>
       <ActionRow
-        title="This profile has a viewing limit"
-        caption={unlock.by === "pin" ? "Enter a parent's PIN to manage the account." : "Confirm it's your account with a code sent to its email."}
-        label="Unlock"
+        title={t("profile.lock.manageGateTitle")}
+        caption={unlock.by === "pin" ? t("profile.lock.manageGatePinCaption") : t("profile.lock.manageGateEmailCaption")}
+        label={t("profile.lock.unlock")}
         variant="primary"
         onClick={() => void guardAccountManage(account).then((ok) => ok && setRev((n) => n + 1))}
       />

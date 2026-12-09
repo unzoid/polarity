@@ -1,5 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Check } from "../components/icons";
+import { useT } from "../lib/i18n";
 import { orderLabel, type EpisodeOrders } from "../lib/library";
 import { useBack, useFocusTrap } from "./shell";
 
@@ -11,11 +12,12 @@ type Choice = { id: string | null; name: string; kind?: string };
  * to sit in the panel). Nothing when TMDB lists none.
  */
 export function TvEpisodeOrders({ orders }: { orders: EpisodeOrders }) {
+  const t = useT();
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
   const choices = useMemo<Choice[]>(
     () => [
-      { id: null, name: "As Aired" },
+      { id: null, name: t("detail.episode.asAired") },
       ...orders.orders.map((o) => {
         // "Name · Kind" (orderLabel): the kind goes quietly to the right, so the names line up.
         const label = orderLabel(o);
@@ -23,14 +25,14 @@ export function TvEpisodeOrders({ orders }: { orders: EpisodeOrders }) {
         return at < 0 ? { id: o.id, name: label } : { id: o.id, name: label.slice(0, at), kind: label.slice(at + 3) };
       }),
     ],
-    [orders.orders],
+    [orders.orders, t],
   );
   if (!orders.orders.length) return null;
   const current = choices.find((c) => c.id === orders.chosen) ?? choices[0];
   return (
     <>
       <button ref={button} className="tv-season tv-order-button" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(true)}>
-        <span className="tv-order-kicker">Episode Order</span>
+        <span className="tv-order-kicker">{t("detail.episode.orderTitle")}</span>
         <span className="tv-order-value">{current.name}</span>
         <svg className="tv-order-caret" width="16" height="16" viewBox="0 0 16 16" aria-hidden>
           <path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
@@ -66,6 +68,7 @@ function OrderMenu({
   onPick: (id: string | null) => void;
   onClose: () => void;
 }) {
+  const t = useT();
   const ref = useRef<HTMLDivElement>(null);
   useFocusTrap(ref);
   useBack(true, onClose);
@@ -91,11 +94,11 @@ function OrderMenu({
         className="tv-card-menu tv-order-menu"
         data-nav-scope
         role="menu"
-        aria-label="Episode order"
+        aria-label={t("detail.episode.order")}
         style={place ? { left: place.left, top: place.top } : { visibility: "hidden" }}
       >
         <div className="tv-card-menu-head">
-          <strong>Episode Order</strong>
+          <strong>{t("detail.episode.orderTitle")}</strong>
         </div>
         <div className="tv-card-menu-group tv-order-list" data-nav-scroll="center">
           {choices.map((c) => (

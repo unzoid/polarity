@@ -4,8 +4,9 @@ import { Avatar } from "../../components/Avatar";
 import { Check } from "../../components/icons";
 import { Button } from "../../components/ui/Button";
 import { TextField } from "../../components/ui/TextField";
-import { AVATAR_GROUPS, type AvatarId, AVATARS, useAccount } from "../../lib/account";
+import { AVATAR_GROUPS, type AvatarGroup, type AvatarId, AVATARS, useAccount } from "../../lib/account";
 import { errorMessage } from "../../lib/errors";
+import { useT, type TranslateFn } from "../../lib/i18n";
 import { AccountShell } from "./AccountShell";
 
 const AVATARS_BY_GROUP = AVATAR_GROUPS.map((g, gi) => ({
@@ -13,6 +14,14 @@ const AVATARS_BY_GROUP = AVATAR_GROUPS.map((g, gi) => ({
   gi,
   items: AVATARS.filter((a) => a.group === g.id),
 }));
+
+function avatarGroupLabel(id: AvatarGroup, t: TranslateFn): string {
+  switch (id) {
+    case "abstract": return t("profile.avatarGroupAbstract");
+    case "people": return t("profile.avatarGroupPeople");
+    case "friends": return t("profile.avatarGroupFriends");
+  }
+}
 
 /** Arrow keys move through the icon grid, like a TV remote. */
 function moveFocus(e: KeyboardEvent<HTMLElement>) {
@@ -38,12 +47,14 @@ const OnboardingIconGroup = memo(function OnboardingIconGroup({
   avatar: AvatarId;
   onSelect: (id: AvatarId) => void;
 }) {
+  const t = useT();
   const [stop, setStop] = useState<AvatarId | undefined>(undefined);
   const activeStop = stop ?? (group.items.some((a) => a.id === avatar) ? avatar : group.items[0]?.id);
+  const groupTitle = avatarGroupLabel(group.id, t);
   return (
     <section className="onboard-group" style={{ "--i": group.gi } as CSSProperties}>
-      <h2>{group.name}</h2>
-      <div className="onboard-row" role="radiogroup" aria-label={group.name} onKeyDown={moveFocus}>
+      <h2>{groupTitle}</h2>
+      <div className="onboard-row" role="radiogroup" aria-label={groupTitle} onKeyDown={moveFocus}>
         {group.items.map((a) => (
           <button
             type="button"
@@ -82,6 +93,7 @@ const OnboardingIconGrid = memo(function OnboardingIconGrid({
   );
 });
 export function OnboardingScreen() {
+  const t = useT();
   const account = useAccount();
   const nameId = useId();
   const [name, setName] = useState("");
@@ -92,7 +104,7 @@ export function OnboardingScreen() {
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!trimmed) return setError("Choose a name for your profile.");
+    if (!trimmed) return setError(t("profile.onboardingNameRequired"));
     setBusy(true);
     setError(null);
     try {
@@ -107,7 +119,7 @@ export function OnboardingScreen() {
     <AccountShell
       header={
         <button className="account-bar-link" onClick={() => void account.signOut()} disabled={busy}>
-          Use a different email
+          {t("account.auth.useDifferentEmail")}
         </button>
       }
     >
@@ -115,17 +127,17 @@ export function OnboardingScreen() {
         <div className="onboard-head">
           <span className="onboard-preview" key={avatar}><Avatar id={avatar} /></span>
           <div className="onboard-intro">
-            <h1 className="auth-title">Set up your profile</h1>
-            <p className="auth-sub">Pick a name and an icon. You can change both later, and add profiles for others.</p>
+            <h1 className="auth-title">{t("profile.onboardingTitle")}</h1>
+            <p className="auth-sub">{t("profile.onboardingSub")}</p>
           </div>
         </div>
         <div className="auth-field">
-          <label htmlFor={nameId}>Name</label>
+          <label htmlFor={nameId}>{t("common.name")}</label>
           <TextField look="block" id={nameId} value={name} onChange={setName} maxLength={40} autoComplete="nickname" spellCheck={false} autoFocus />
         </div>
         <OnboardingIconGrid avatar={avatar} onSelect={setAvatar} />
         {error && <p className="auth-error" role="alert">{error}</p>}
-        <Button variant="accent" size="block" className="onboard-submit" type="submit" disabled={busy || !trimmed} busy={busy}>Continue</Button>
+        <Button variant="accent" size="block" className="onboard-submit" type="submit" disabled={busy || !trimmed} busy={busy}>{t("common.continue")}</Button>
       </form>
     </AccountShell>
   );

@@ -11,6 +11,8 @@ import {
 import type { useAnimePlayback } from "../../anime/useAnimePlayback";
 import { useTitleVerdict } from "../../../lib/catalog";
 import { episodeCode, formatRemaining, isOpenable, isReleased } from "../../../lib/format";
+import { t, useT, type TranslateFn } from "../../../lib/i18n";
+import { formatDate as formatI18nDate, formatNumber, formatShortDate as formatI18nShortDate } from "../../../lib/i18n/format";
 import { progressMap, seasonsOf, shelfGroupOf, shelfGroups, upNext, useEpisodeOrders, watchedFraction } from "../../../lib/library";
 import { useMeta, useProgress, useProgressOf } from "../../../lib/net";
 import { isResumable, type PlayRequest } from "../../../lib/playback";
@@ -22,37 +24,36 @@ export const ANIME_EPISODE_PAGE = 100, WINDOW_WHOLE = 40, WINDOW_FIRST = 24, WIN
 export const NO_VIDEOS: Video[] = [];
 export type EpisodeFlagGetter = (v: Video) => EpisodeFlags | undefined;
 
-export const shortDateFmt = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
-export const fullDateFmt = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric" });
-const parseValidDate = (iso?: string): Date | undefined => {
-  if (!iso) return undefined;
-  const ts = Date.parse(iso);
-  return Number.isNaN(ts) ? undefined : new Date(ts);
-};
-export const formatShortDate = (iso?: string) => {
-  const dt = parseValidDate(iso);
-  return dt ? shortDateFmt.format(dt) : undefined;
-};
-export const formatFullDate = (iso?: string) => {
-  const dt = parseValidDate(iso);
-  return dt ? fullDateFmt.format(dt) : undefined;
-};
+export const formatShortDate = (iso?: string, locale?: string): string | undefined =>
+  formatI18nShortDate(iso, locale) || undefined;
+export const formatFullDate = (iso?: string, locale?: string): string | undefined =>
+  formatI18nDate(iso, { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }, locale) || undefined;
 export const compactRuntime = (raw?: string) => raw?.replace(/\s*min\b/i, "m").replace(/\s*hr\b/i, "h");
-export const shortCode = (v: Video) => (v.season === 0 ? `Special ${v.episode}` : `S${v.season}:E${v.episode}`);
+export const shortCode = (v: Video, translate: TranslateFn = t) =>
+  v.season === 0
+    ? translate("detail.episode.specialNumber", { episode: v.episode })
+    : translate("detail.episode.shortCode", { season: v.season, episode: v.episode });
 
-export function dateLine(v: Video, unreleased = !isOpenable(v)) {
-  const date = formatFullDate(v.released);
-  if (!date) return unreleased ? "Not yet released" : undefined;
-  return isReleased(v) ? date : unreleased ? `Coming ${date}` : `Airs ${date}`;
+export function dateLine(v: Video, unreleased = !isOpenable(v), translate: TranslateFn = t, locale?: string) {
+  const date = formatFullDate(v.released, locale);
+  if (!date) return unreleased ? translate("detail.notYetReleased") : undefined;
+  return isReleased(v) ? date : unreleased ? translate("detail.comingDate", { date }) : translate("detail.airsDate", { date });
 }
 
-export function formatIsoDate(iso?: string): string | undefined {
+export function formatIsoDate(iso?: string, locale?: string): string | undefined {
   if (!iso) return undefined;
   const [y, m, d] = iso.split("-").map(Number);
   if (!y) return undefined;
   if (!m) return String(y);
   const dt = new Date(Date.UTC(y, m - 1, d || 1));
-  return Number.isNaN(dt.getTime()) ? iso : dt.toLocaleDateString(undefined, d ? { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" } : { month: "short", year: "numeric", timeZone: "UTC" });
+  if (Number.isNaN(dt.getTime())) return iso;
+  return (
+    formatI18nDate(
+      dt,
+      d ? { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" } : { month: "short", year: "numeric", timeZone: "UTC" },
+      locale,
+    ) || iso
+  );
 }
 
 export type AnimeFactInput = {
@@ -61,28 +62,34 @@ export type AnimeFactInput = {
   studios?: string[]; source?: string | null; producers?: string[]; averageScore?: number | null; favourites?: number | null; aka?: string;
 };
 
-export function buildAnimeFactRows(f: AnimeFactInput, includeExtra = true): [string, string][] {
-  const aired = f.aired.filter(Boolean);
+export function buildAnimeFactRows(f: AnimeFactInput, includeExtra = true, translate: TranslateFn = t, locale?: string): [string, string][] {
+  const aired = f.aired.filter((v): v is string => !!v);
+  const airedText = aired.length === 2 ? translate("detail.animeFactAiredRange", { start: aired[0], end: aired[1] }) : aired[0];
   const rows: [string, string | undefined][] = [
-    ["Format", f.format ? (FORMAT_LABEL[f.format as MediaFormat] ?? f.format) : undefined],
-    ["Episodes", f.episodes ? String(f.episodes) : undefined],
-    ["Episode length", f.duration ? `${f.duration} min` : undefined],
-    ["Status", f.status ? (STATUS_LABEL[f.status as MediaStatus] ?? f.status) : undefined],
-    ["Aired", aired.length ? aired.join(" to ") : undefined],
-    ["Season", f.season && f.seasonYear ? `${SEASON_LABEL[f.season as MediaSeason] ?? f.season} ${f.seasonYear}` : undefined],
-    ["Studio", f.studios?.length ? f.studios.join(", ") : undefined],
-    ["Source", f.source ? (SOURCE_LABEL[f.source] ?? f.source) : undefined],
-    ["Producers", includeExtra && f.producers?.length ? f.producers.join(", ") : undefined],
-    ["Average score", f.averageScore ? `${f.averageScore}%` : undefined],
-    ["Favourites", includeExtra && f.favourites ? f.favourites.toLocaleString() : undefined],
-    ["Also known as", f.aka || undefined],
+    [translate("detail.animeFactFormat"), f.format ? (FORMAT_LABEL[f.format as MediaFormat] ?? f.format) : undefined],
+    [translate("detail.episodes"), f.episodes ? String(f.episodes) : undefined],
+    [translate("detail.animeFactEpisodeLength"), f.duration ? translate("media.runtimeMinutes", { minutes: f.duration }) : undefined],
+    [translate("detail.status"), f.status ? (STATUS_LABEL[f.status as MediaStatus] ?? f.status) : undefined],
+    [translate("detail.animeFactAired"), airedText],
+    [translate("detail.animeFactSeason"), f.season && f.seasonYear ? `${SEASON_LABEL[f.season as MediaSeason] ?? f.season} ${f.seasonYear}` : undefined],
+    [translate("detail.animeFactStudio"), f.studios?.length ? f.studios.join(", ") : undefined],
+    [translate("detail.animeFactSource"), f.source ? (SOURCE_LABEL[f.source] ?? f.source) : undefined],
+    [translate("detail.animeFactProducers"), includeExtra && f.producers?.length ? f.producers.join(", ") : undefined],
+    [translate("detail.animeFactAverageScore"), f.averageScore ? `${f.averageScore}%` : undefined],
+    [translate("detail.animeFactFavourites"), includeExtra && f.favourites ? formatNumber(f.favourites, undefined, locale) : undefined],
+    [translate("detail.alsoKnownAs"), f.aka || undefined],
   ];
   return rows.filter((r): r is [string, string] => !!r[1]);
 }
 
-export function buildAnimeRichFacts(data: AnimeRichDetails, titleName: string, opts?: { maxAka?: number; includeExtra?: boolean }): [string, string][] {
+export function buildAnimeRichFacts(data: AnimeRichDetails, titleName: string, opts?: { maxAka?: number; includeExtra?: boolean }, translate: TranslateFn = t, locale?: string): [string, string][] {
   const aka = (data.synonyms ?? []).filter((s) => s.toLowerCase() !== titleName.toLowerCase()).slice(0, opts?.maxAka ?? 4).join(" · ");
-  return buildAnimeFactRows({ ...data, aired: [formatIsoDate(data.startDate), data.status === "RELEASING" ? "now" : formatIsoDate(data.endDate)], aka }, opts?.includeExtra ?? false);
+  return buildAnimeFactRows(
+    { ...data, aired: [formatIsoDate(data.startDate, locale), data.status === "RELEASING" ? translate("detail.animeFactNow") : formatIsoDate(data.endDate, locale)], aka },
+    opts?.includeExtra ?? false,
+    translate,
+    locale,
+  );
 }
 
 export function formatRankingText(r: { context?: string; allTime?: boolean; year?: number | null; season?: string | null }) {
@@ -98,23 +105,23 @@ export function episodeTiming(v: Video, p: Progress | undefined, opts: { meta?: 
   return { unreleased, soon, playable, fraction, watched, inProgress, timeLabel: inProgress && p ? formatRemaining(p.position, p.duration) : opts.runtime, shortDate: formatShortDate(v.released), fullDate: formatFullDate(v.released) };
 }
 
-export function seriesEpisodeRequest(metaId: string, v: Video, resumable: boolean, opts?: { displayNumber?: number; continuous?: boolean }): PlayRequest {
-  const code = opts?.continuous && opts.displayNumber !== undefined && v.season > 0 ? `Episode ${opts.displayNumber}` : episodeCode(v.season, v.episode);
-  const t = v.title?.trim();
-  return { type: "series", metaId, videoId: v.id, resumable, subtitle: t ? `${code} · ${t}` : code };
+export function seriesEpisodeRequest(metaId: string, v: Video, resumable: boolean, opts?: { displayNumber?: number; continuous?: boolean }, translate: TranslateFn = t): PlayRequest {
+  const code = opts?.continuous && opts.displayNumber !== undefined && v.season > 0 ? translate("media.episodeNumber", { episode: opts.displayNumber }) : episodeCode(v.season, v.episode);
+  const title = v.title?.trim();
+  return { type: "series", metaId, videoId: v.id, resumable, subtitle: title ? `${code} · ${title}` : code };
 }
 
-export const animeEpisodeRequest = (metaId: string | undefined, v: Video, resumable: boolean): PlayRequest | undefined =>
-  v.id.startsWith(PENDING_EPISODE) || !metaId ? undefined : { type: "series", metaId, videoId: v.id, resumable, subtitle: `Episode ${v.episode}${v.title ? ` · ${v.title}` : ""}` };
+export const animeEpisodeRequest = (metaId: string | undefined, v: Video, resumable: boolean, translate: TranslateFn = t): PlayRequest | undefined =>
+  v.id.startsWith(PENDING_EPISODE) || !metaId ? undefined : { type: "series", metaId, videoId: v.id, resumable, subtitle: `${translate("media.episodeNumber", { episode: v.episode })}${v.title ? ` · ${v.title}` : ""}` };
 
-export function animeHeroPlayRequest(pb: ReturnType<typeof useAnimePlayback>, displayName: string): PlayRequest | null {
+export function animeHeroPlayRequest(pb: ReturnType<typeof useAnimePlayback>, displayName: string, translate: TranslateFn = t): PlayRequest | null {
   const target = pb.isMovie ? pb.metaId : pb.next.ep?.video?.id;
   if (!target || !pb.metaId) return null;
-  return { type: pb.isMovie ? "movie" : "series", metaId: pb.metaId, videoId: target, resumable: isResumable(pb.byVideo.get(target), watchedFraction()), subtitle: pb.next.ep ? `Episode ${pb.next.ep.number}${pb.next.ep.title ? ` · ${pb.next.ep.title}` : ""}` : displayName };
+  return { type: pb.isMovie ? "movie" : "series", metaId: pb.metaId, videoId: target, resumable: isResumable(pb.byVideo.get(target), watchedFraction()), subtitle: pb.next.ep ? `${translate("media.episodeNumber", { episode: pb.next.ep.number })}${pb.next.ep.title ? ` · ${pb.next.ep.title}` : ""}` : displayName };
 }
 
-export const animeUnavailableText = (pb: Pick<ReturnType<typeof useAnimePlayback>, "loading" | "metaLoading" | "metaId" | "isMovie">, target?: string) =>
-  !pb.loading && !pb.metaId ? "Not linked to any sources yet" : !pb.metaLoading && pb.metaId && !target && !pb.isMovie ? "No episodes to play yet" : undefined;
+export const animeUnavailableText = (pb: Pick<ReturnType<typeof useAnimePlayback>, "loading" | "metaLoading" | "metaId" | "isMovie">, target?: string, translate: TranslateFn = t) =>
+  !pb.loading && !pb.metaId ? translate("detail.animeNotLinked") : !pb.metaLoading && pb.metaId && !target && !pb.isMovie ? translate("detail.animeNoEpisodes") : undefined;
 
 export function countWatched(episodes: readonly Video[], map: Map<string, Progress>) {
   const threshold = watchedFraction();
@@ -251,6 +258,7 @@ export function useAnimeFranchise(id: number, preview: AnimeCard | undefined, ph
 
 /** Shared anime episode list state (flags, filler sync, 100-ep pagination, request, deep-link offer). */
 export function useAnimeEpisodesCore(anime: Anime, pb: ReturnType<typeof useAnimePlayback>, episode: string | undefined, onChoose: (req: PlayRequest) => void) {
+  const translate = useT();
   const animeHideRecaps = usePref("animeHideRecaps"), animeSkipFiller = usePref("animeSkipFiller");
   const prefs = useMemo(() => ({ animeHideRecaps, animeSkipFiller }), [animeHideRecaps, animeSkipFiller]);
   const { data: flags } = useEpisodeFlags(pb.malId, [anime.title.english, anime.title.romaji]);
@@ -266,9 +274,15 @@ export function useAnimeEpisodesCore(anime: Anime, pb: ReturnType<typeof useAnim
   const upNextId = pb.next.kind !== "start" ? pb.next.ep?.video?.id : undefined;
   const upTo = Math.max(0, list.findIndex((v) => v.id === (pb.next.ep?.video?.id ?? "")));
   const currentPage = Math.min(Math.max(0, pages - 1), page ?? Math.floor(upTo / ANIME_EPISODE_PAGE));
-  const request = (v: Video): PlayRequest | undefined => animeEpisodeRequest(pb.metaId, v, isResumable(pb.byVideo.get(v.id), watchedFraction()));
+  const request = (v: Video): PlayRequest | undefined => animeEpisodeRequest(pb.metaId, v, isResumable(pb.byVideo.get(v.id), watchedFraction()), translate);
   useOfferedEpisode(episode, list, !!pb.metaId, request, onChoose);
-  const rangeOptions = Array.from({ length: pages }, (_, i) => ({ id: i, label: `Episodes ${list[i * ANIME_EPISODE_PAGE]?.episode}–${list[Math.min(list.length, (i + 1) * ANIME_EPISODE_PAGE) - 1]?.episode}` }));
+  const rangeOptions = Array.from({ length: pages }, (_, i) => ({
+    id: i,
+    label: translate("detail.episode.rangeSpan", {
+      start: list[i * ANIME_EPISODE_PAGE]?.episode ?? 0,
+      end: list[Math.min(list.length, (i + 1) * ANIME_EPISODE_PAGE) - 1]?.episode ?? 0,
+    }),
+  }));
   return { prefs, flags, hasFiller, hasRecaps, list, pages, page, setPage, upNextId, upTo, currentPage, request, rangeOptions };
 }
 

@@ -18,12 +18,26 @@ struct AccountSyncTests {
         return (client, dir, keychain)
     }
 
+    @MainActor
     @Test("Avatar catalog and TV sign-in code formatting come from Rust")
     func avatarsAndTvCodeFormatting() {
         let avatars = avatarOptions()
         #expect(avatars.count == 22)
         #expect(avatars.contains(where: { $0.id == "aurora" && $0.group == "abstract" }))
         #expect(avatars.contains(where: { $0.id == "pip" && $0.group == "friends" }))
+
+        // Every non-glass character avatar (People & Friends) must load its bundled artwork,
+        // and legacy aliases must normalize identically to desktop/Rust.
+        for opt in avatars {
+            if opt.style == "glass" {
+                #expect(ProfileAvatarView.bundledArtwork(for: opt.id) == nil)
+            } else {
+                #expect(ProfileAvatarView.bundledArtwork(for: opt.id) != nil)
+            }
+        }
+        #expect(ProfileAvatarView.resolveAvatarID("panda") == "milo")
+        #expect(ProfileAvatarView.resolveAvatarID("cat") == "pip")
+        #expect(ProfileAvatarView.bundledArtwork(for: "panda") != nil)
 
         #expect(formatTvSignInCode(typed: "hjkmnpqr") == "HJKM-NPQR")
         #expect(isValidTvSignInCode(typed: "hjkm-npqr") == true)

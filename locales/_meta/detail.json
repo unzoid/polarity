@@ -1,0 +1,1132 @@
+{
+  "detail.aboutTitle": {
+    "desc": "Accessible label for title detail section tabs"
+  },
+  "detail.addToList": {
+    "desc": "Action label to add a title to the library or a playlist"
+  },
+  "detail.added": {
+    "desc": "Action label indicating the title is saved in the library or a playlist"
+  },
+  "detail.ageRating": {
+    "desc": "Tooltip explaining an age certification badge"
+  },
+  "detail.alsoKnownAs": {
+    "desc": "Anime detail fact label for alternate title synonyms"
+  },
+  "detail.animeDetailsEmpty": {
+    "desc": "Empty message when AniList rich anime details are unavailable"
+  },
+  "detail.animeFactAired": {
+    "desc": "Anime detail fact label for broadcast dates"
+  },
+  "detail.animeFactAiredRange": {
+    "desc": "Broadcast date range joining start and end dates",
+    "params": {
+      "end": "string",
+      "start": "string"
+    }
+  },
+  "detail.animeFactAverageScore": {
+    "desc": "Anime detail fact label for average rating percentage"
+  },
+  "detail.animeFactEpisodeLength": {
+    "desc": "Anime detail fact label for per-episode duration"
+  },
+  "detail.animeFactFavourites": {
+    "desc": "Anime detail fact label for AniList favourites count"
+  },
+  "detail.animeFactFormat": {
+    "desc": "Anime detail fact label for release format (TV, Movie, OVA, etc.)"
+  },
+  "detail.animeFactNow": {
+    "desc": "End marker in broadcast date range for currently airing anime"
+  },
+  "detail.animeFactProducers": {
+    "desc": "Anime detail fact label for production companies"
+  },
+  "detail.animeFactSeason": {
+    "desc": "Anime detail fact label for broadcast season and year"
+  },
+  "detail.animeFactSource": {
+    "desc": "Anime detail fact label for original source material (Manga, Light Novel, etc.)"
+  },
+  "detail.animeFactStudio": {
+    "desc": "Anime detail fact label for animation studio"
+  },
+  "detail.animeNoEpisodes": {
+    "desc": "Status notice when an anime has no playable episodes yet"
+  },
+  "detail.animeNotLinked": {
+    "desc": "Status notice when an anime entry has no linked playable source ID"
+  },
+  "detail.awards": {
+    "desc": "Title detail section heading for awards and nominations"
+  },
+  "detail.boxOffice": {
+    "desc": "Title detail fact label for theatrical revenue"
+  },
+  "detail.budget": {
+    "desc": "Title detail fact label for production budget"
+  },
+  "detail.charactersAndVoices": {
+    "desc": "Anime details heading for characters and voice actors"
+  },
+  "detail.chooseASource": {
+    "desc": "TV source picker dialog heading"
+  },
+  "detail.chooseSource": {
+    "desc": "Tooltip and button label to open the source picker"
+  },
+  "detail.chooseSourceTitle": {
+    "desc": "Title-cased button label to choose a playback source on TV"
+  },
+  "detail.collection": {
+    "desc": "Title detail tab heading for movies in the same franchise collection"
+  },
+  "detail.continueWatching": {
+    "desc": "Kicker above the resume card inside title detail"
+  },
+  "detail.country": {
+    "desc": "Title detail fact label for production countries"
+  },
+  "detail.createdBy": {
+    "desc": "Title detail fact label for series creators"
+  },
+  "detail.creator": {
+    "desc": "Singular credit label for a series creator"
+  },
+  "detail.creators": {
+    "desc": "Plural credit label for series creators"
+  },
+  "detail.director": {
+    "desc": "Singular credit label for a movie director"
+  },
+  "detail.directors": {
+    "desc": "Plural credit label for movie directors"
+  },
+  "detail.download": {
+    "desc": "Download button label on title detail"
+  },
+  "detail.downloadEpisode": {
+    "desc": "Download button label for a specific episode",
+    "params": {
+      "code": "string"
+    }
+  },
+  "detail.downloaded": {
+    "desc": "Completed download status label"
+  },
+  "detail.elsewhere": {
+    "desc": "Heading above external metadata links (IMDb, TMDB, etc.)"
+  },
+  "detail.english": {
+    "desc": "Voice actor language option for English dub"
+  },
+  "detail.episode.asAired": {
+    "desc": "Default episode order choice following original broadcast order"
+  },
+  "detail.episode.batchActions": {
+    "desc": "Accessible label for the episode multi-select batch toolbar"
+  },
+  "detail.episode.batchCancel": {
+    "desc": "Tooltip and accessible label cancelling a batch episode download"
+  },
+  "detail.episode.batchDownloadLabel": {
+    "desc": "Accessible label for the batch download progress widget"
+  },
+  "detail.episode.batchDownloading": {
+    "desc": "Live status showing active episode batch download progress",
+    "params": {
+      "current": "int",
+      "percent": "int",
+      "total": "int"
+    }
+  },
+  "detail.episode.batchPause": {
+    "desc": "Tooltip and accessible label pausing a batch episode download"
+  },
+  "detail.episode.batchPaused": {
+    "desc": "Live status showing paused batch download count",
+    "params": {
+      "done": "int",
+      "total": "int"
+    }
+  },
+  "detail.episode.batchResume": {
+    "desc": "Tooltip and accessible label resuming a paused batch download"
+  },
+  "detail.episode.bingeFillerSaved": {
+    "desc": "Readout showing how much watch time is saved by hiding filler episodes",
+    "params": {
+      "time": "string"
+    }
+  },
+  "detail.episode.bingeTimeLeft": {
+    "desc": "Approximate remaining binge time readout in EpisodeGrid",
+    "params": {
+      "time": "string"
+    }
+  },
+  "detail.episode.clearSearch": {
+    "desc": "Tooltip on episode search clear button"
+  },
+  "detail.episode.clearSearchAria": {
+    "desc": "Accessible label on episode search clear button"
+  },
+  "detail.episode.compactGrid": {
+    "desc": "Episode layout switcher option for compact numbered tile grid"
+  },
+  "detail.episode.countLower": {
+    "desc": "Lowercase pluralized episode count for inline metadata and TV season rows",
+    "params": {
+      "count": "int"
+    }
+  },
+  "detail.episode.deselectEpisode": {
+    "desc": "Accessible label on a selected episode tile in selection mode",
+    "params": {
+      "episode": "int"
+    }
+  },
+  "detail.episode.doneSelecting": {
+    "desc": "Accessible label on the button exiting episode selection mode"
+  },
+  "detail.episode.downloadCountBtn": {
+    "desc": "Batch download button label showing count of downloadable episodes",
+    "params": {
+      "count": "int"
+    }
+  },
+  "detail.episode.downloadCountTip": {
+    "desc": "Pluralized tooltip for batch downloading N selected episodes",
+    "params": {
+      "count": "int"
+    }
+  },
+  "detail.episode.downloadedAllAlready": {
+    "desc": "Tooltip when all selected episodes are already downloaded"
+  },
+  "detail.episode.downloadedCountFeedback": {
+    "desc": "Feedback message after a batch download finishes cleanly",
+    "params": {
+      "count": "int"
+    }
+  },
+  "detail.episode.downloadedPartialFeedback": {
+    "desc": "Feedback message after a batch download finishes with partial failures",
+    "params": {
+      "done": "int",
+      "failed": "int"
+    }
+  },
+  "detail.episode.downloadsFailedFeedback": {
+    "desc": "Feedback message when every episode in a batch download fails",
+    "params": {
+      "count": "int"
+    }
+  },
+  "detail.episode.downloadsUnavailable": {
+    "desc": "Tooltip when episode downloads are not available for the current title"
+  },
+  "detail.episode.exitSelection": {
+    "desc": "Tooltip for exiting episode multi-select mode"
+  },
+  "detail.episode.exitSelectionAria": {
+    "desc": "Accessible label for toggling off episode multi-select mode"
+  },
+  "detail.episode.fillerCount": {
+    "desc": "Episode grid legend label showing count of filler episodes",
+    "params": {
+      "count": "int"
+    }
+  },
+  "detail.episode.fillerHidden": {
+    "desc": "Active toggle button label when filler episodes are hidden"
+  },
+  "detail.episode.focusSearch": {
+    "desc": "Accessible label to focus an already-open episode search input"
+  },
+  "detail.episode.hideFiller": {
+    "desc": "Toggle button label to hide filler episodes"
+  },
+  "detail.episode.hideFillerAria": {
+    "desc": "Accessible label to hide filler episodes"
+  },
+  "detail.episode.hideRecaps": {
+    "desc": "Toggle button label to hide recap episodes"
+  },
+  "detail.episode.hideWatched": {
+    "desc": "Toggle button label to hide already watched episodes"
+  },
+  "detail.episode.hideWatchedAria": {
+    "desc": "Accessible label to hide watched episodes"
+  },
+  "detail.episode.jumpAria": {
+    "desc": "Accessible label for the Jump to episode number input"
+  },
+  "detail.episode.jumpHiddenByFilter": {
+    "desc": "Status hint when the entered episode number is hidden by active filters",
+    "params": {
+      "episode": "int"
+    }
+  },
+  "detail.episode.jumpInvalid": {
+    "desc": "Status hint when the Jump to episode input is not a positive number"
+  },
+  "detail.episode.jumpNotInRange": {
+    "desc": "Status hint when the entered episode number is outside the active range",
+    "params": {
+      "episode": "int"
+    }
+  },
+  "detail.episode.jumpPlaceholder": {
+    "desc": "Short placeholder inside the Jump to episode number input"
+  },
+  "detail.episode.jumpToUpNext": {
+    "desc": "Button jumping directly to the Up Next or Watching episode in another range",
+    "params": {
+      "episode": "int",
+      "label": "string"
+    }
+  },
+  "detail.episode.kickerUpper": {
+    "desc": "Episode card kicker label displaying the episode number",
+    "params": {
+      "episode": "int"
+    }
+  },
+  "detail.episode.layout": {
+    "desc": "Accessible label for episode view layout switcher"
+  },
+  "detail.episode.listed": {
+    "desc": "Episode layout switcher option for vertical list view"
+  },
+  "detail.episode.markBatchUnwatched": {
+    "desc": "Batch action button marking selected episodes unwatched"
+  },
+  "detail.episode.markBatchWatched": {
+    "desc": "Batch action button marking selected episodes watched"
+  },
+  "detail.episode.markCountUnwatchedTip": {
+    "desc": "Pluralized tooltip for marking N selected episodes unwatched",
+    "params": {
+      "count": "int"
+    }
+  },
+  "detail.episode.markCountWatchedTip": {
+    "desc": "Pluralized tooltip for marking N selected episodes watched",
+    "params": {
+      "count": "int"
+    }
+  },
+  "detail.episode.markedBatchWatchedToast": {
+    "desc": "Pluralized undo toast message after bulk-marking episodes watched",
+    "params": {
+      "count": "int"
+    }
+  },
+  "detail.episode.markedCountUnwatched": {
+    "desc": "Pluralized status feedback after marking N episodes unwatched",
+    "params": {
+      "count": "int"
+    }
+  },
+  "detail.episode.markedCountWatched": {
+    "desc": "Pluralized status feedback after marking N episodes watched",
+    "params": {
+      "count": "int"
+    }
+  },
+  "detail.episode.moreAbout": {
+    "desc": "Accessible label for button expanding a truncated episode synopsis",
+    "params": {
+      "episode": "int"
+    }
+  },
+  "detail.episode.newestFirst": {
+    "desc": "Tooltip when clicking sort switches episodes to newest-first order"
+  },
+  "detail.episode.noFilterMatch": {
+    "desc": "Empty message when episode grid filters hide all episodes in range"
+  },
+  "detail.episode.noSearchMatch": {
+    "desc": "Empty message when episode search matches no episodes",
+    "params": {
+      "query": "string"
+    }
+  },
+  "detail.episode.oldestFirst": {
+    "desc": "Tooltip when clicking sort switches episodes to oldest-first order"
+  },
+  "detail.episode.order": {
+    "desc": "Accessible menu label for TMDB episode order picker"
+  },
+  "detail.episode.orderTitle": {
+    "desc": "Heading and kicker for TMDB episode order picker on TV"
+  },
+  "detail.episode.playEpisode": {
+    "desc": "Accessible label for playing an episode by number",
+    "params": {
+      "episode": "int"
+    }
+  },
+  "detail.episode.playEpisodeTitled": {
+    "desc": "Accessible label for playing an episode with its title",
+    "params": {
+      "episode": "int",
+      "title": "string"
+    }
+  },
+  "detail.episode.range": {
+    "desc": "Season chooser label when episodes are grouped in numeric ranges"
+  },
+  "detail.episode.rangeSpan": {
+    "desc": "Range option label spanning start to end episode numbers",
+    "params": {
+      "end": "int",
+      "start": "int"
+    }
+  },
+  "detail.episode.recapCount": {
+    "desc": "Episode grid legend label showing count of recap episodes",
+    "params": {
+      "count": "int"
+    }
+  },
+  "detail.episode.recapsHidden": {
+    "desc": "Active toggle button label when recap episodes are hidden"
+  },
+  "detail.episode.removeDownloads": {
+    "desc": "Batch action button removing selected downloaded episodes"
+  },
+  "detail.episode.removeDownloadsTip": {
+    "desc": "Pluralized tooltip for removing N selected downloaded episodes",
+    "params": {
+      "count": "int"
+    }
+  },
+  "detail.episode.removedDownloadsFeedback": {
+    "desc": "Pluralized feedback after removing N downloaded episodes",
+    "params": {
+      "count": "int"
+    }
+  },
+  "detail.episode.scrollBack": {
+    "desc": "Accessible label for scrolling episode strip backward"
+  },
+  "detail.episode.scrollForward": {
+    "desc": "Accessible label for scrolling episode strip forward"
+  },
+  "detail.episode.search": {
+    "desc": "Tooltip and accessible label for episode search control"
+  },
+  "detail.episode.searchPlaceholder": {
+    "desc": "Placeholder inside the inline episode filter input"
+  },
+  "detail.episode.select": {
+    "desc": "Toggle button label entering episode multi-select mode"
+  },
+  "detail.episode.selectEpisode": {
+    "desc": "Accessible label on an unselected episode tile in selection mode",
+    "params": {
+      "episode": "int"
+    }
+  },
+  "detail.episode.selectEpisodes": {
+    "desc": "Accessible label and prompt for selecting episodes in EpisodeGrid"
+  },
+  "detail.episode.selectFirst": {
+    "desc": "Tooltip prompting user to select episodes before toggling watched status"
+  },
+  "detail.episode.selectTip": {
+    "desc": "Tooltip explaining episode multi-select and Shift+click range selection"
+  },
+  "detail.episode.selectToDownload": {
+    "desc": "Tooltip prompting user to select episodes before batch downloading"
+  },
+  "detail.episode.shortCode": {
+    "desc": "Compact colon-separated season and episode code (e.g. S1:E4)",
+    "params": {
+      "episode": "int",
+      "season": "int"
+    }
+  },
+  "detail.episode.showFillerAria": {
+    "desc": "Accessible label to show hidden filler episodes again"
+  },
+  "detail.episode.showWatchedAria": {
+    "desc": "Accessible label to show hidden watched episodes again"
+  },
+  "detail.episode.sideBySide": {
+    "desc": "Episode layout switcher option for horizontal strip view"
+  },
+  "detail.episode.sortAsc": {
+    "desc": "Accessible label sorting episodes ascending"
+  },
+  "detail.episode.sortDesc": {
+    "desc": "Accessible label sorting episodes descending"
+  },
+  "detail.episode.sourcesFor": {
+    "desc": "Accessible label on an episode's Choose Source button",
+    "params": {
+      "episode": "int"
+    }
+  },
+  "detail.episode.specialNumber": {
+    "desc": "Short label for a Season 0 special episode",
+    "params": {
+      "episode": "int"
+    }
+  },
+  "detail.episode.tools": {
+    "desc": "Accessible group label for episode search and layout controls"
+  },
+  "detail.episode.unwatched": {
+    "desc": "Filter/selection pill label for unwatched episodes"
+  },
+  "detail.episode.upNext": {
+    "desc": "Episode kicker showing Up Next alongside the episode number",
+    "params": {
+      "episode": "int"
+    }
+  },
+  "detail.episode.watchStatusUnavailable": {
+    "desc": "Tooltip when toggling episode watch status is unavailable"
+  },
+  "detail.episode.watched": {
+    "desc": "Badge and legend label indicating an episode is watched"
+  },
+  "detail.episode.watchedProgress": {
+    "desc": "Summary progress line showing watched out of total episodes",
+    "params": {
+      "total": "int",
+      "watched": "int"
+    }
+  },
+  "detail.episode.watching": {
+    "desc": "Legend and jump label for an in-progress episode"
+  },
+  "detail.extraKindVideo": {
+    "desc": "Fallback extra type label when TMDB extra kind is empty"
+  },
+  "detail.fewerActions": {
+    "desc": "Tooltip and label to collapse the More Actions tray"
+  },
+  "detail.firstAired": {
+    "desc": "Title detail fact label for a series premiere date"
+  },
+  "detail.hiddenNote": {
+    "desc": "Banner on a hidden title's page explaining where it is hidden"
+  },
+  "detail.hideSpoilerTags": {
+    "desc": "Toggle button hiding spoiler tags in anime details"
+  },
+  "detail.imdbRatingAria": {
+    "desc": "Accessible label for IMDb rating badges",
+    "params": {
+      "score": "string"
+    }
+  },
+  "detail.imdbRatingTitle": {
+    "desc": "Tooltip title on card IMDb score badges"
+  },
+  "detail.imdbScoreBadge": {
+    "desc": "Inline IMDb score badge on phone title detail",
+    "params": {
+      "score": "string"
+    }
+  },
+  "detail.information": {
+    "desc": "Anime details heading above key-value metadata facts"
+  },
+  "detail.japanese": {
+    "desc": "Voice actor language option for Japanese audio"
+  },
+  "detail.language": {
+    "desc": "Title detail fact label for original languages"
+  },
+  "detail.loadFailed": {
+    "desc": "Error message when a title detail screen fails to load"
+  },
+  "detail.loadFailedReason": {
+    "desc": "Error message with failure details when a title fails to load",
+    "params": {
+      "error": "string"
+    }
+  },
+  "detail.more": {
+    "desc": "Short button label expanding truncated text or cast list"
+  },
+  "detail.moreActions": {
+    "desc": "Tooltip and label to expand the More Actions tray"
+  },
+  "detail.moreCompact": {
+    "desc": "Compact inline button expanding cast list on Phone"
+  },
+  "detail.moreCount": {
+    "desc": "Tag chip expanding remaining hidden tags",
+    "params": {
+      "count": "int"
+    }
+  },
+  "detail.moreOptionsTitle": {
+    "desc": "Title-cased button label for More Options on TV"
+  },
+  "detail.muteTrailer": {
+    "desc": "Tooltip and accessible label muting the backdrop trailer"
+  },
+  "detail.network": {
+    "desc": "Title detail fact label for TV broadcast network"
+  },
+  "detail.noRelatedTitles": {
+    "desc": "Empty message in TV More Like This panel"
+  },
+  "detail.noSimilarFound": {
+    "desc": "Empty message in Desktop/Phone More Like This tab"
+  },
+  "detail.notYetReleased": {
+    "desc": "Date line for an upcoming episode with no announced air date"
+  },
+  "detail.person.acting": {
+    "desc": "Filmography category heading for acting credits"
+  },
+  "detail.person.actor": {
+    "desc": "Profession label for an actor on a Person page"
+  },
+  "detail.person.birthplace": {
+    "desc": "Person fact label for place of birth"
+  },
+  "detail.person.born": {
+    "desc": "Person fact label for date of birth"
+  },
+  "detail.person.bornAge": {
+    "desc": "Person birth date with current age",
+    "params": {
+      "age": "int",
+      "date": "string"
+    }
+  },
+  "detail.person.bornDate": {
+    "desc": "Compact TV person fact showing birth date",
+    "params": {
+      "date": "string"
+    }
+  },
+  "detail.person.credits": {
+    "desc": "Person page section heading for filmography credits"
+  },
+  "detail.person.died": {
+    "desc": "Person fact label for date of death"
+  },
+  "detail.person.diedAged": {
+    "desc": "Person death date with age at passing",
+    "params": {
+      "age": "int",
+      "date": "string"
+    }
+  },
+  "detail.person.diedDate": {
+    "desc": "Compact TV person fact showing death date",
+    "params": {
+      "date": "string"
+    }
+  },
+  "detail.person.directing": {
+    "desc": "Filmography category heading for directing credits"
+  },
+  "detail.person.knownFor": {
+    "desc": "Person fact and section heading for best-known work"
+  },
+  "detail.person.less": {
+    "desc": "Toggle button collapsing a person's biography"
+  },
+  "detail.person.loadFailed": {
+    "desc": "TV error message when a Person page fails to load"
+  },
+  "detail.person.loadFailedReason": {
+    "desc": "Error message with details when a Person page fails to load",
+    "params": {
+      "error": "string"
+    }
+  },
+  "detail.person.noTitles": {
+    "desc": "Empty message when a person has no credits to display",
+    "params": {
+      "name": "string"
+    }
+  },
+  "detail.person.readMore": {
+    "desc": "TV button expanding a person's biography"
+  },
+  "detail.person.showFilter": {
+    "desc": "Accessible label for All/Movies/Series credits filter on Person page"
+  },
+  "detail.person.showLessTitle": {
+    "desc": "TV button collapsing a person's biography"
+  },
+  "detail.person.showMoreRemaining": {
+    "desc": "Button loading more credits on a Person page with remaining count",
+    "params": {
+      "count": "int"
+    }
+  },
+  "detail.person.writer": {
+    "desc": "Profession label for a writer on a Person page"
+  },
+  "detail.person.writing": {
+    "desc": "Filmography category heading for writing credits"
+  },
+  "detail.playCode": {
+    "desc": "Primary play button label targeting a specific episode code",
+    "params": {
+      "code": "string"
+    }
+  },
+  "detail.playTitle": {
+    "desc": "Accessible label for playing a specific movie part or extra",
+    "params": {
+      "title": "string"
+    }
+  },
+  "detail.rated": {
+    "desc": "Title detail fact label for content rating/certification"
+  },
+  "detail.ratedCertification": {
+    "desc": "Accessible label for an age rating certification badge",
+    "params": {
+      "certification": "string"
+    }
+  },
+  "detail.ratedOutOfTen": {
+    "desc": "Accessible label for a score out of 10",
+    "params": {
+      "score": "string"
+    }
+  },
+  "detail.ratings.avgShort": {
+    "desc": "Short table header abbreviation for season average rating"
+  },
+  "detail.ratings.cellCode": {
+    "desc": "Compact season and episode code in episode ratings tooltip",
+    "params": {
+      "episode": "int",
+      "season": "int"
+    }
+  },
+  "detail.ratings.cellCodeTitled": {
+    "desc": "Compact season and episode code with episode title in ratings tooltip",
+    "params": {
+      "episode": "int",
+      "season": "int",
+      "title": "string"
+    }
+  },
+  "detail.ratings.cellName": {
+    "desc": "Spoken season and episode description in ratings grid accessibility labels",
+    "params": {
+      "episode": "int",
+      "season": "int"
+    }
+  },
+  "detail.ratings.cellNameTitled": {
+    "desc": "Spoken season, episode, and title description in ratings grid accessibility labels",
+    "params": {
+      "episode": "int",
+      "season": "int",
+      "title": "string"
+    }
+  },
+  "detail.ratings.cellNoRatingAria": {
+    "desc": "Accessible label for a released episode cell with no rating",
+    "params": {
+      "episode": "string"
+    }
+  },
+  "detail.ratings.cellNotOutAria": {
+    "desc": "Accessible label for an unreleased episode cell in ratings table",
+    "params": {
+      "episode": "string"
+    }
+  },
+  "detail.ratings.cellRatedAria": {
+    "desc": "Accessible label for a rated episode cell in ratings grid",
+    "params": {
+      "episode": "string",
+      "rating": "string"
+    }
+  },
+  "detail.ratings.chart": {
+    "desc": "Accessible label for ratings view switcher segmented control"
+  },
+  "detail.ratings.chartAriaEpisodes": {
+    "desc": "Accessible SVG description for episode-level ratings timeline chart"
+  },
+  "detail.ratings.chartAriaSeasons": {
+    "desc": "Accessible SVG description for season-level ratings timeline chart"
+  },
+  "detail.ratings.colourByRating": {
+    "desc": "Accessible label for the episode ratings color legend"
+  },
+  "detail.ratings.dialogTitle": {
+    "desc": "Accessible title for the Episode Ratings dialog",
+    "params": {
+      "title": "string"
+    }
+  },
+  "detail.ratings.emptyChart": {
+    "desc": "Empty message when no episodes have ratings to plot on the timeline"
+  },
+  "detail.ratings.epShort": {
+    "desc": "Short episode header code in ratings grid (e.g. E1)",
+    "params": {
+      "episode": "int"
+    }
+  },
+  "detail.ratings.episode": {
+    "desc": "Corner table header and slider label for Episode in ratings views"
+  },
+  "detail.ratings.gridOrientation": {
+    "desc": "Accessible group label for vertical/horizontal ratings grid toggle"
+  },
+  "detail.ratings.horizontalLabel": {
+    "desc": "Accessible label for horizontal ratings grid orientation"
+  },
+  "detail.ratings.horizontalTip": {
+    "desc": "Tooltip for horizontal ratings grid orientation"
+  },
+  "detail.ratings.noRating": {
+    "desc": "Tooltip suffix for a released episode without a rating"
+  },
+  "detail.ratings.notOutYet": {
+    "desc": "Status suffix for an episode that has not aired yet"
+  },
+  "detail.ratings.points": {
+    "desc": "Accessible label for Episodes vs Seasons timeline toggle"
+  },
+  "detail.ratings.seasonAverage": {
+    "desc": "Label for a season's average episode rating"
+  },
+  "detail.ratings.seasonAverageTip": {
+    "desc": "Timeline tooltip for a season average data point",
+    "params": {
+      "rating": "string",
+      "season": "int"
+    }
+  },
+  "detail.ratings.seasonShort": {
+    "desc": "Short season header code in ratings grid and timeline (e.g. S1)",
+    "params": {
+      "season": "int"
+    }
+  },
+  "detail.ratings.stepBad": {
+    "desc": "Episode ratings legend tier for lowest scores (under 5)"
+  },
+  "detail.ratings.stepExcellent": {
+    "desc": "Episode ratings legend tier for 9.0-9.7 scores"
+  },
+  "detail.ratings.stepGood": {
+    "desc": "Episode ratings legend tier for 7.0-8.0 scores"
+  },
+  "detail.ratings.stepGreat": {
+    "desc": "Episode ratings legend tier for 8.0-9.0 scores"
+  },
+  "detail.ratings.stepMasterpiece": {
+    "desc": "Episode ratings legend tier for 9.7+ scores"
+  },
+  "detail.ratings.stepMixed": {
+    "desc": "Episode ratings legend tier for 6.0-7.0 scores"
+  },
+  "detail.ratings.stepPoor": {
+    "desc": "Episode ratings legend tier for 5.0-6.0 scores"
+  },
+  "detail.ratings.stepUnder": {
+    "desc": "Range label for the bottom ratings tier (e.g. under 5)",
+    "params": {
+      "max": "string"
+    }
+  },
+  "detail.ratings.title": {
+    "desc": "Heading for the Episode Ratings section and overlay"
+  },
+  "detail.ratings.titleLower": {
+    "desc": "Button label opening Episode Ratings from the episode toolbar"
+  },
+  "detail.ratings.trendline": {
+    "desc": "Toggle label showing or hiding the ratings timeline trendline"
+  },
+  "detail.ratings.verticalLabel": {
+    "desc": "Accessible label for vertical ratings grid orientation"
+  },
+  "detail.ratings.verticalTip": {
+    "desc": "Tooltip for vertical ratings grid orientation"
+  },
+  "detail.ratings.viewEpisodeList": {
+    "desc": "Ratings view tab showing episodes as a ranked list per season"
+  },
+  "detail.ratings.viewGrid": {
+    "desc": "Ratings view tab showing the season-by-episode heatmap grid"
+  },
+  "detail.ratings.viewTimeline": {
+    "desc": "Ratings view tab showing the ratings line chart over time"
+  },
+  "detail.ratings.viewWrapped": {
+    "desc": "Ratings view tab showing wrapped episode rating tiles by season"
+  },
+  "detail.ratings.votes": {
+    "desc": "Pluralized vote count for episode ratings under 1,000 votes",
+    "params": {
+      "count": "int"
+    }
+  },
+  "detail.ratings.votesCompact": {
+    "desc": "Compact formatted vote count for episode ratings (e.g. 1.2K votes)",
+    "params": {
+      "votes": "string"
+    }
+  },
+  "detail.released": {
+    "desc": "Title detail fact label for a movie release date"
+  },
+  "detail.replayTrailer": {
+    "desc": "Tooltip and accessible label replaying an ended backdrop trailer"
+  },
+  "detail.retryFailedCount": {
+    "desc": "Pluralized count of failed episode downloads under the Retry action",
+    "params": {
+      "count": "int"
+    }
+  },
+  "detail.runtime": {
+    "desc": "Title detail fact label for movie or episode duration"
+  },
+  "detail.saved": {
+    "desc": "Short pill button label indicating a title is saved in Library"
+  },
+  "detail.scoreAudience": {
+    "desc": "Score label for Rotten Tomatoes audience score"
+  },
+  "detail.scoreFresh": {
+    "desc": "Score label for a Fresh Rotten Tomatoes critic score"
+  },
+  "detail.scoreOpenSite": {
+    "desc": "Accessible label for a clickable external score pill",
+    "params": {
+      "site": "string",
+      "value": "string"
+    }
+  },
+  "detail.scoreOpenTip": {
+    "desc": "Tooltip on a clickable external score pill",
+    "params": {
+      "site": "string"
+    }
+  },
+  "detail.scoreRotten": {
+    "desc": "Score label for a Rotten Rotten Tomatoes critic score"
+  },
+  "detail.scoreValueAria": {
+    "desc": "Accessible label for a non-clickable external score badge",
+    "params": {
+      "site": "string",
+      "value": "string"
+    }
+  },
+  "detail.scores": {
+    "desc": "Accessible list label for external rating scores row"
+  },
+  "detail.season": {
+    "desc": "Singular Season label for pickers and buttons"
+  },
+  "detail.seasons": {
+    "desc": "Plural Seasons label for facts and season chooser"
+  },
+  "detail.seasonsAndEpisodes": {
+    "desc": "Combined season and episode count line in TitleDetails",
+    "params": {
+      "episodes": "string",
+      "seasons": "string"
+    }
+  },
+  "detail.seasonsLower": {
+    "desc": "Lowercase pluralized season count for inline TitleDetails facts",
+    "params": {
+      "count": "int"
+    }
+  },
+  "detail.showAllCharacters": {
+    "desc": "Pluralized button expanding all anime characters and voice actors",
+    "params": {
+      "count": "int"
+    }
+  },
+  "detail.showFewerCharacters": {
+    "desc": "Button collapsing the expanded anime characters list"
+  },
+  "detail.showSpoilerTags": {
+    "desc": "Pluralized toggle revealing spoiler tags in anime details",
+    "params": {
+      "count": "int"
+    }
+  },
+  "detail.simkl.add": {
+    "desc": "Button label adding a title to a Simkl list"
+  },
+  "detail.simkl.listTitle": {
+    "desc": "Menu heading for selecting a title's Simkl list status"
+  },
+  "detail.simkl.rate": {
+    "desc": "Short button label to rate a title on Simkl"
+  },
+  "detail.simkl.rateScale": {
+    "desc": "Rating scale detail subtitle (1 to 10) for Simkl and Trakt menus"
+  },
+  "detail.simkl.rateTitle": {
+    "desc": "Menu heading and label to rate a title on Simkl"
+  },
+  "detail.simkl.remove": {
+    "desc": "Menu action removing a title from Simkl lists"
+  },
+  "detail.simkl.removeRating": {
+    "desc": "Menu action removing the user's Simkl or Trakt rating"
+  },
+  "detail.simkl.statusCompleted": {
+    "desc": "Simkl list status: Completed"
+  },
+  "detail.simkl.statusDropped": {
+    "desc": "Simkl list status: Dropped"
+  },
+  "detail.simkl.statusHold": {
+    "desc": "Simkl list status: On Hold"
+  },
+  "detail.simkl.statusPlanToWatch": {
+    "desc": "Simkl list status: Plan to Watch"
+  },
+  "detail.simkl.statusPrefix": {
+    "desc": "Button label showing the title's active Simkl status",
+    "params": {
+      "status": "string"
+    }
+  },
+  "detail.simkl.statusWatching": {
+    "desc": "Simkl list status: Watching"
+  },
+  "detail.simkl.view": {
+    "desc": "External link button opening the title's page on Simkl"
+  },
+  "detail.simkl.yourRating": {
+    "desc": "Accessible label showing user's current Simkl rating out of 10",
+    "params": {
+      "rating": "int"
+    }
+  },
+  "detail.soon": {
+    "desc": "Compact badge on Phone episode card for unreleased episodes without a date"
+  },
+  "detail.sourcesForTitle": {
+    "desc": "Accessible label on a movie part's Choose Source button",
+    "params": {
+      "title": "string"
+    }
+  },
+  "detail.starring": {
+    "desc": "TV detail credits label for top-billed cast"
+  },
+  "detail.status": {
+    "desc": "Title detail fact label for release/airing status"
+  },
+  "detail.stop": {
+    "desc": "Action label stopping an active season batch download"
+  },
+  "detail.story": {
+    "desc": "Title detail section heading for the plot synopsis"
+  },
+  "detail.studio": {
+    "desc": "Title detail fact label for movie production studio"
+  },
+  "detail.tags": {
+    "desc": "Anime details section heading for thematic tags"
+  },
+  "detail.tba": {
+    "desc": "Compact badge for episodes with an unannounced release date"
+  },
+  "detail.trailerFor": {
+    "desc": "Label for the primary trailer item in Trailers & More",
+    "params": {
+      "title": "string"
+    }
+  },
+  "detail.trailersAndExtras": {
+    "desc": "TV options menu item opening Trailers & Extras"
+  },
+  "detail.trailersAndMore": {
+    "desc": "Title detail tab heading for trailers and extras"
+  },
+  "detail.trakt.notSent": {
+    "desc": "Notice explaining a Kitsu-only anime is not tracked by Trakt"
+  },
+  "detail.trakt.rateTitle": {
+    "desc": "Menu heading and button label to rate a title on Trakt"
+  },
+  "detail.trakt.yourRating": {
+    "desc": "Accessible label showing user's current Trakt rating out of 10",
+    "params": {
+      "rating": "int"
+    }
+  },
+  "detail.turnTrailerSoundOff": {
+    "desc": "TV options menu action muting the backdrop trailer"
+  },
+  "detail.turnTrailerSoundOn": {
+    "desc": "TV options menu action unmuting the backdrop trailer"
+  },
+  "detail.tv.addToPlaylist": {
+    "desc": "Accessible dialog label for TV Add to Playlist panel"
+  },
+  "detail.tv.createPlaylist": {
+    "desc": "Save button label when creating a new playlist on TV"
+  },
+  "detail.tv.newPlaylist": {
+    "desc": "Button and heading to create a new playlist on TV"
+  },
+  "detail.tv.playlistNamePlaceholder": {
+    "desc": "On-screen keyboard placeholder for playlist name on TV"
+  },
+  "detail.tv.renamePlaylist": {
+    "desc": "Accessible dialog label for TV Rename Playlist panel"
+  },
+  "detail.tv.renamePlaylistTitle": {
+    "desc": "Heading for TV Rename Playlist panel"
+  },
+  "detail.tv.renameTarget": {
+    "desc": "Accessible label for button renaming a specific playlist",
+    "params": {
+      "name": "string"
+    }
+  },
+  "detail.tv.startsWith": {
+    "desc": "Subtitle in TV New Playlist dialog naming the initial title",
+    "params": {
+      "title": "string"
+    }
+  },
+  "detail.unhide": {
+    "desc": "Short button label restoring a hidden title"
+  },
+  "detail.unmuteTrailer": {
+    "desc": "Tooltip and accessible label unmuting the backdrop trailer"
+  },
+  "detail.voiceActorLanguage": {
+    "desc": "Accessible group label for Japanese/English voice actor switcher"
+  },
+  "detail.watchOfficially": {
+    "desc": "Anime details heading above official streaming links"
+  },
+  "detail.watchTogether": {
+    "desc": "Tooltip and accessible label starting a Watch Party from TitleActions"
+  },
+  "detail.writers": {
+    "desc": "Title detail fact label for writers"
+  }
+}

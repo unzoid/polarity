@@ -7,6 +7,7 @@ import {
   formatFriendCode, friendRank, friends, friendStatus, FRIEND_CODE_LENGTH,
   joiningText, normalizeFriendCode, setFriendsOpen, useFriends, useFriendsOpen,
 } from "../../lib/friends";
+import { useT } from "../../lib/i18n";
 import { getParty, joinParty, leaveParty, useParty } from "../../lib/party";
 import { useNavigation } from "../../lib/router";
 import { openSettings } from "../../lib/settings";
@@ -20,6 +21,7 @@ import { Button, iconButtonClass } from "../ui/Button";
 import { Tip } from "../ui/Tooltip";
 
 export function FriendsPanel() {
+  const t = useT();
   const open = useFriendsOpen();
   const inSheet = useProfileMenuHosts();
   return (
@@ -31,9 +33,9 @@ export function FriendsPanel() {
         <Dialog.Backdrop className="party-dialog-scrim" />
         <Dialog.Popup className="party-dialog friends-dialog">
           <div className="party-dialog-icon" aria-hidden><Users size={22} /></div>
-          <Dialog.Title className="party-dialog-title">Friends</Dialog.Title>
+          <Dialog.Title className="party-dialog-title">{t("social.friends")}</Dialog.Title>
           <FriendsBody />
-          <Dialog.Close className={iconButtonClass("party")} aria-label="Close"><Close size={18} /></Dialog.Close>
+          <Dialog.Close className={iconButtonClass("party")} aria-label={t("common.close")}><Close size={18} /></Dialog.Close>
         </Dialog.Popup>
       </Dialog.Portal>
     </Dialog.Root>
@@ -41,6 +43,7 @@ export function FriendsPanel() {
 }
 
 export function FriendsBody({ inDialog = true }: { inDialog?: boolean }) {
+  const t = useT();
   const Description: ElementType = inDialog ? Dialog.Description : "p";
   const state = useFriends();
   const [busy, setBusy] = useState(false);
@@ -64,10 +67,10 @@ export function FriendsBody({ inDialog = true }: { inDialog?: boolean }) {
     return (
       <>
         <Description className="party-dialog-text">
-          Add friends with a friend code, see when they're online and what they're watching, and join their watch parties in one press. Off until you turn it on, for this profile only.
+          {t("social.friends.introDesc")}
         </Description>
-        <p className="friends-fine">Friends will see that you're online, what you watch, and can join your watch party. You can change each in Settings → Account.</p>
-        <Button variant="primary" className="party-dialog-ok" busy={busy} disabled={busy} onClick={turnOn}>Turn On Friends</Button>
+        <p className="friends-fine">{t("social.friends.introFine")}</p>
+        <Button variant="primary" className="party-dialog-ok" busy={busy} disabled={busy} onClick={turnOn}>{t("social.friends.turnOn")}</Button>
         <p className="party-join-error" role="alert" data-shown={!!(error ?? state.error)}>{error ?? state.error}</p>
       </>
     );
@@ -85,22 +88,22 @@ export function FriendsBody({ inDialog = true }: { inDialog?: boolean }) {
       <OwnCode code={state.settings.code} />
       <AddFriend />
       {state.invites.length > 0 && (
-        <Section title="Invites">
+        <Section title={t("social.friends.sectionInvites")}>
           {state.invites.map((i) => <InviteRow key={i.id} name={i.name} avatar={i.avatar} party={i.party} onDismiss={() => friends.dismissInvite(i.id)} />)}
         </Section>
       )}
       {incoming.length > 0 && (
-        <Section title="Requests">
+        <Section title={t("social.friends.sectionRequests")}>
           {incoming.map((e) => (
             <Row
               key={e.id}
               name={e.name}
               avatar={e.avatar}
-              line="Wants to be friends"
+              line={t("social.friends.wantsToBeFriends")}
               actions={(onError) => (
                 <>
-                  <Act label="Accept" variant="primary" run={() => friends.respond(e.id, true)} onError={onError} />
-                  <Act label="Decline" run={() => friends.respond(e.id, false)} onError={onError} />
+                  <Act label={t("social.friends.accept")} variant="primary" run={() => friends.respond(e.id, true)} onError={onError} />
+                  <Act label={t("social.friends.decline")} run={() => friends.respond(e.id, false)} onError={onError} />
                   <MoreMenu entry={e} remove={false} onError={onError} />
                 </>
               )}
@@ -108,24 +111,24 @@ export function FriendsBody({ inDialog = true }: { inDialog?: boolean }) {
           ))}
         </Section>
       )}
-      <Section title="Friends">
-        {accepted.length === 0 && <p className="friends-empty">No friends yet. Share your code, or add a friend by theirs.</p>}
+      <Section title={t("social.friends")}>
+        {accepted.length === 0 && <p className="friends-empty">{t("social.friends.empty")}</p>}
         {accepted.map((e) => <FriendRow key={e.id} entry={e} presence={state.presence[e.id]} />)}
       </Section>
       {sent.length > 0 && (
-        <Section title="Sent">
-          {sent.map((e) => <Row key={e.id} name={e.name} avatar={e.avatar} line="Request sent" actions={(onError) => <Act label="Withdraw" run={() => friends.remove(e.id)} onError={onError} />} />)}
+        <Section title={t("social.friends.sectionSent")}>
+          {sent.map((e) => <Row key={e.id} name={e.name} avatar={e.avatar} line={t("social.friends.requestSentLine")} actions={(onError) => <Act label={t("social.friends.withdraw")} run={() => friends.remove(e.id)} onError={onError} />} />)}
         </Section>
       )}
       {blocked.length > 0 && (
-        <Section title="Blocked">
-          {blocked.map((e) => <Row key={e.id} name={e.name} avatar={e.avatar} line="Blocked" actions={(onError) => <Act label="Unblock" run={() => friends.unblock(e.id)} onError={onError} />} />)}
+        <Section title={t("social.friends.sectionBlocked")}>
+          {blocked.map((e) => <Row key={e.id} name={e.name} avatar={e.avatar} line={t("social.friends.sectionBlocked")} actions={(onError) => <Act label={t("social.friends.unblock")} run={() => friends.unblock(e.id)} onError={onError} />} />)}
         </Section>
       )}
       <p className="party-join-note" role="status" data-shown={!!joinNote}>{joinNote}</p>
       {inDialog && (
         <button type="button" className="friends-settings-link" onClick={() => (setFriendsOpen(false), openSettings("account"))}>
-          What friends see: Settings → Account
+          {t("social.friends.privacyLink")}
         </button>
       )}
     </div>
@@ -140,12 +143,13 @@ const Section = ({ title, children }: { title: string; children: ReactNode }) =>
 );
 
 function OwnCode({ code }: { code: string }) {
+  const t = useT();
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const timer = useRef<number>(undefined);
   useEffect(() => () => window.clearTimeout(timer.current), []);
   const copy = () => {
-    void navigator.clipboard.writeText(`Add me as a friend on Polarity. Friend code: ${formatFriendCode(code)}`).then(() => {
+    void navigator.clipboard.writeText(t("social.friends.copyMessage", { code: formatFriendCode(code) })).then(() => {
       setCopied(true);
       window.clearTimeout(timer.current);
       timer.current = window.setTimeout(() => setCopied(false), 1800);
@@ -155,18 +159,18 @@ function OwnCode({ code }: { code: string }) {
     <>
       <div className="friends-code-row">
         <div>
-          <span className="party-kicker">Your friend code</span>
-          <div className="friends-code tabular" aria-label={`Friend code ${code.split("").join(" ")}`}>{formatFriendCode(code)}</div>
+          <span className="party-kicker">{t("social.friends.yourCode")}</span>
+          <div className="friends-code tabular" aria-label={t("social.friends.codeAria", { code: code.split("").join(" ") })}>{formatFriendCode(code)}</div>
         </div>
         <div className="friends-code-actions">
-          <Tip content={copied ? "Copied" : "Copy friend code"} closeOnPress={false} side="top">
-            <button type="button" className={iconButtonClass("plain")} aria-label={copied ? "Copied" : "Copy friend code"} onClick={copy}>
+          <Tip content={copied ? t("common.copied") : t("social.copyCode")} closeOnPress={false} side="top">
+            <button type="button" className={iconButtonClass("plain")} aria-label={copied ? t("common.copied") : t("social.copyCode")} onClick={copy}>
               <SwapIcon state={copied ? "copied" : "copy"}>{copied ? <Check size={18} /> : <Copy size={18} />}</SwapIcon>
             </button>
           </Tip>
-          <FriendsMenu label="Friend code options" tip="Friend code options">
+          <FriendsMenu label={t("social.friends.codeOptions")} tip={t("social.friends.codeOptions")}>
             <MenuItem className="menu-item" onSelect={() => (setError(null), void friends.newCode().catch((e) => setError(errorMessage(e))))}>
-              <span>New Code (the old one stops working)</span>
+              <span>{t("social.friends.newCode")}</span>
             </MenuItem>
           </FriendsMenu>
         </div>
@@ -176,25 +180,32 @@ function OwnCode({ code }: { code: string }) {
   );
 }
 
-const ADDED = { sent: "Request sent.", accepted: "You're friends now.", already: "Already friends, or asked already.", blocked: "You blocked that profile." };
-
 function AddFriend() {
+  const t = useT();
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<{ text: string; error: boolean } | null>(null);
+  const addedMessage = (r: "sent" | "accepted" | "already" | "blocked") => {
+    switch (r) {
+      case "sent": return t("social.friends.addedSent");
+      case "accepted": return t("social.friends.addedAccepted");
+      case "already": return t("social.friends.addedAlready");
+      case "blocked": return t("social.friends.addedBlocked");
+    }
+  };
   const submit = () => {
     if (busy) return;
     setBusy(true);
     setNote(null);
     friends.add(code).then(
-      (r) => (setBusy(false), setCode(""), setNote({ text: ADDED[r], error: false })),
+      (r) => (setBusy(false), setCode(""), setNote({ text: addedMessage(r), error: false })),
       (e) => (setBusy(false), setNote({ text: errorMessage(e), error: true })),
     );
   };
   return (
     <form className="party-join friends-add" onSubmit={(e) => (e.preventDefault(), submit())}>
-      <input className="party-join-input tabular" aria-label="Friend code" placeholder="Friend's code" autoComplete="off" spellCheck={false} maxLength={200} value={code} data-invalid={!!note?.error} onChange={(e) => (setCode(e.target.value), setNote(null))} />
-      <Button variant="glass" className="party-join-btn" type="submit" disabled={busy || normalizeFriendCode(code).length !== FRIEND_CODE_LENGTH} busy={busy}>Add</Button>
+      <input className="party-join-input tabular" aria-label={t("social.friendCode")} placeholder={t("social.friends.codePlaceholder")} autoComplete="off" spellCheck={false} maxLength={200} value={code} data-invalid={!!note?.error} onChange={(e) => (setCode(e.target.value), setNote(null))} />
+      <Button variant="glass" className="party-join-btn" type="submit" disabled={busy || normalizeFriendCode(code).length !== FRIEND_CODE_LENGTH} busy={busy}>{t("common.add")}</Button>
       <p className={note?.error ? "party-join-error" : "party-join-note"} role={note?.error ? "alert" : "status"} data-shown={!!note}>{note?.text}</p>
     </form>
   );
@@ -255,11 +266,12 @@ function FriendsMenu({ label, tip, children }: { label: string; tip?: string; ch
 }
 
 function MoreMenu({ entry, remove, onError }: { entry: FriendEntry; remove: boolean; onError: ErrorSink }) {
+  const t = useT();
   const run = (fn: () => Promise<unknown>) => (onError(null), void fn().catch((e) => onError(errorMessage(e))));
   return (
-    <FriendsMenu label={`More for ${entry.name}`}>
-      {remove && <MenuItem className="menu-item" onSelect={() => run(() => friends.remove(entry.id))}><span>Remove Friend</span></MenuItem>}
-      <MenuItem className="menu-item" onSelect={() => run(() => friends.block(entry.id))}><span>Block</span></MenuItem>
+    <FriendsMenu label={t("social.friends.moreFor", { name: entry.name })}>
+      {remove && <MenuItem className="menu-item" onSelect={() => run(() => friends.remove(entry.id))}><span>{t("social.friends.removeFriend")}</span></MenuItem>}
+      <MenuItem className="menu-item" onSelect={() => run(() => friends.block(entry.id))}><span>{t("social.friends.block")}</span></MenuItem>
     </FriendsMenu>
   );
 }
@@ -290,18 +302,20 @@ function FriendRow({ entry, presence }: { entry: FriendEntry; presence: FriendPr
 }
 
 function JoinButton({ party, onError, onJoined }: { party: string; onError: ErrorSink; onJoined?: () => void }) {
+  const t = useT();
   const { profile } = useAccount();
   if (!profile) return null;
-  return <Act label="Join" variant="primary" run={() => joinParty(party, profile).then(() => { onJoined?.(); setFriendsOpen(false); })} onError={onError} />;
+  return <Act label={t("social.party.joinButton")} variant="primary" run={() => joinParty(party, profile).then(() => { onJoined?.(); setFriendsOpen(false); })} onError={onError} />;
 }
 
 function InviteButton({ id, onError }: { id: string; onError: ErrorSink }) {
+  const t = useT();
   const [state, setState] = useState<"idle" | "busy" | "sent">("idle");
   const stateRef = useRef<"idle" | "busy" | "sent">("idle");
   useEffect(() => {
     if (state !== "sent") return;
-    const t = window.setTimeout(() => { stateRef.current = "idle"; setState("idle"); }, 4000);
-    return () => window.clearTimeout(t);
+    const timer = window.setTimeout(() => { stateRef.current = "idle"; setState("idle"); }, 4000);
+    return () => window.clearTimeout(timer);
   }, [state]);
   return (
     <Button
@@ -320,22 +334,23 @@ function InviteButton({ id, onError }: { id: string; onError: ErrorSink }) {
         );
       }}
     >
-      {state === "sent" ? "Invited" : "Invite"}
+      {state === "sent" ? t("social.friends.invited") : t("social.friends.invite")}
     </Button>
   );
 }
 
 export function InviteRow({ name, avatar, party, onDismiss }: { name: string; avatar: string; party: string; onDismiss: () => void }) {
+  const t = useT();
   return (
     <Row
       name={name}
       avatar={avatar}
-      line="Invited you to a watch party"
+      line={t("social.friends.invitedRowLine")}
       online
       actions={(onError) => (
         <>
           <JoinButton party={party} onError={onError} onJoined={onDismiss} />
-          <Button variant="glass" size="sm" onClick={onDismiss}>Not Now</Button>
+          <Button variant="glass" size="sm" onClick={onDismiss}>{t("social.friends.notNow")}</Button>
         </>
       )}
     />
