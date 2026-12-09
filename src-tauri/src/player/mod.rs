@@ -1243,7 +1243,7 @@ async fn start_engine(
 }
 
 /// "--name=value" → (name, value) for in-app libmpv engines.
-#[cfg(mpv_in_app)]
+#[cfg(any(mpv_in_app, test))]
 fn parse_mpv_options<'a>(
     base: &'a [String],
     modern_extra: &'a [String],
@@ -1261,6 +1261,13 @@ fn parse_mpv_options<'a>(
         .collect()
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn macos_extra_args(ca_file: Option<&std::path::Path>) -> Vec<String> {
+    let mut args = vec!["--vo=libmpv".to_owned(), "--curl-enabled=no".to_owned()];
+    args.extend(ca_file.map(|ca| format!("--tls-ca-file={}", ca.display())));
+    args
+}
+
 /// macOS: libmpv in-process, drawing through its render API (`vo=libmpv`).
 #[cfg(target_os = "macos")]
 async fn start_engine(
@@ -1271,7 +1278,9 @@ async fn start_engine(
 ) -> Result<(Engine, IpcStream, bool), String> {
     let lib = mpv_library().ok_or("mpv isn't installed")?;
     let nswindow = window.ns_window().map_err(|e| e.to_string())? as usize;
-    let options = parse_mpv_options(&base, modern_extra, false, &["--vo=libmpv", "--curl-enabled=no"]);
+    let extra = macos_extra_args(polar_player::certs::macos_mpv_ca_file().as_deref());
+    let extra: Vec<&str> = extra.iter().map(String::as_str).collect();
+    let options = parse_mpv_options(&base, modern_extra, false, &extra);
     let player = tokio::task::spawn_blocking(move || apple::Player::start(&lib, nswindow, &options))
         .await
         .map_err(|e| e.to_string())??;
@@ -2002,6 +2011,22 @@ fn make_test_conn(closed_init: bool) -> (Conn, tokio::net::UnixStream, Pending) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn macos_options(ca_file: Option<&std::path::Path>) -> Vec<(String, String)> {
+        let extra = macos_extra_args(ca_file);
+        let extra: Vec<&str> = extra.iter().map(String::as_str).collect();
+        parse_mpv_options(&["--tls-verify=yes".to_owned()], &[], false, &extra)
+    }
+
+    #[test]
+    fn macos_libmpv_options_pass_system_ca_file() {
+        let ca = std::path::Path::new("/etc/ssl/cert.pem");
+        let options = macos_options(Some(ca));
+        assert!(options.contains(&("tls-ca-file".to_owned(), "/etc/ssl/cert.pem".to_owned())));
+        assert!(options.contains(&("vo".to_owned(), "libmpv".to_owned())));
+        assert!(options.contains(&("curl-enabled".to_owned(), "no".to_owned())));
+        assert!(!macos_options(None).iter().any(|(k, _)| k == "tls-ca-file"));
+    }
 
     #[test]
     fn start_file_gate_suppresses_stale_file_events_until_matching_entry_starts() {
