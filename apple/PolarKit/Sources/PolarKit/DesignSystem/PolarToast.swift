@@ -235,7 +235,6 @@ public struct PolarToastOverlay: View {
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     #endif
     @Environment(\.colorScheme) private var colorScheme
-    @State private var dragY: CGFloat = 0
 
     /// Creates a bottom toast host.
     /// - Parameters:
@@ -261,31 +260,30 @@ public struct PolarToastOverlay: View {
 
     public var body: some View {
         ZStack(alignment: .bottom) {
-            Color.clear
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-
             if let toast = center.current {
                 toastCard(toast)
-                    .id(toast.id)
                     .modifier(
                         ToastSwipeDismissModifier(
-                            dragY: $dragY,
                             reduceMotion: reduceMotion,
                             onDragStateChanged: { active in
+                                guard center.current?.id == toast.id else { return }
                                 center.setInteractionPaused(active)
                             },
                             onDismiss: {
+                                guard center.current?.id == toast.id else { return }
                                 center.dismiss()
                             }
                         )
                     )
-                    .transition(.polarToast(reduced: reduceMotion))
                     .padding(.horizontal, PolarSpacing.md)
                     .padding(.bottom, resolvedBottomPadding)
+                    .id(toast.id)
+                    .transition(.polarToast(reduced: reduceMotion))
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        .frame(maxWidth: .infinity, alignment: .bottom)
+        .allowsHitTesting(center.current != nil)
+        .accessibilityHidden(center.current == nil)
         .animation(reduceMotion ? PolarMotion.reduced : PolarMotion.toastMove, value: center.current?.id)
     }
 
@@ -429,40 +427,116 @@ private struct ToastSurfaceModifier<S: InsettableShape>: ViewModifier {
     }
 }
 
+#if !os(tvOS)
+/// Non-observed live drag offset holder so re-grabbing a toast mid snap-back captures its
+/// exact interpolated on-screen offset without triggering extra SwiftUI invalidations.
+@MainActor
+private final class LiveToastOffsetTracker {
+    var currentRawY: CGFloat = 0
+}
+
+private struct LiveToastOffsetModifier: ViewModifier, Animatable {
+    var rawDragY: CGFloat
+    let tracker: LiveToastOffsetTracker
+
+    nonisolated var animatableData: CGFloat {
+        get { rawDragY }
+        set { rawDragY = newValue }
+    }
+
+    private static func visualOffset(for rawY: CGFloat) -> CGFloat {
+        rawY >= 0 ? rawY : PolarMotion.rubberband(overshoot: rawY, dimension: 80) * 0.25
+    }
+
+    func body(content: Content) -> some View {
+        tracker.currentRawY = rawDragY
+        return content.offset(y: Self.visualOffset(for: rawDragY))
+    }
+}
+#endif
+
 private struct ToastSwipeDismissModifier: ViewModifier {
-    @Binding var dragY: CGFloat
     let reduceMotion: Bool
     let onDragStateChanged: (Bool) -> Void
     let onDismiss: () -> Void
+
+    #if !os(tvOS)
+    @State private var dragY: CGFloat = 0
+    @State private var dragStartOffset: CGFloat?
+    @State private var isDismissing: Bool = false
+    @State private var offsetTracker = LiveToastOffsetTracker()
+    @GestureState private var isGestureActive: Bool = false
+    #endif
 
     func body(content: Content) -> some View {
         #if os(tvOS)
         content
         #else
         content
-            .offset(y: dragY >= 0 ? dragY : PolarMotion.rubberband(overshoot: dragY, dimension: 80) * 0.25)
+            .modifier(LiveToastOffsetModifier(rawDragY: dragY, tracker: offsetTracker))
+            .allowsHitTesting(!isDismissing)
             .gesture(
                 DragGesture(minimumDistance: 8)
+                    .updating($isGestureActive) { _, state, _ in
+                        state = true
+                    }
                     .onChanged { value in
-                        onDragStateChanged(true)
-                        dragY = value.translation.height
+                        guard !isDismissing else { return }
+                        let anchor: CGFloat
+                        if let existingAnchor = dragStartOffset {
+                            anchor = existingAnchor
+                        } else {
+                            anchor = offsetTracker.currentRawY
+                            dragStartOffset = anchor
+                            onDragStateChanged(true)
+                        }
+                        var transaction = Transaction()
+                        transaction.animation = nil
+                        transaction.disablesAnimations = true
+                        withTransaction(transaction) {
+                            dragY = anchor + value.translation.height
+                        }
                     }
                     .onEnded { value in
-                        if value.translation.height > 24 || value.predictedEndTranslation.height > 48 {
+                        guard !isDismissing else { return }
+                        let anchor = dragStartOffset ?? offsetTracker.currentRawY
+                        dragStartOffset = nil
+                        let finalY = anchor + value.translation.height
+                        let predictedY = anchor + value.predictedEndTranslation.height
+
+                        if finalY > 24 || predictedY > 48 {
+                            isDismissing = true
                             onDragStateChanged(false)
+                            // Slide monotonically downward from the live drag offset while the
+                            // removal transition fades out rather than bouncing back toward y = 0.
+                            let exitOffset = reduceMotion
+                                ? finalY
+                                : max(finalY + 18, min(predictedY, finalY + 48))
                             withAnimation(reduceMotion ? PolarMotion.reduced : PolarMotion.quick) {
+                                dragY = exitOffset
                                 onDismiss()
                             }
                         } else {
                             onDragStateChanged(false)
-                        }
-                        withAnimation(reduceMotion ? nil : PolarMotion.quick) {
-                            dragY = 0
+                            withAnimation(reduceMotion ? nil : PolarMotion.quick) {
+                                dragY = 0
+                            }
                         }
                     }
             )
+            .onChange(of: isGestureActive) { _, active in
+                guard !active, !isDismissing, dragStartOffset != nil else { return }
+                dragStartOffset = nil
+                onDragStateChanged(false)
+                withAnimation(reduceMotion ? nil : PolarMotion.quick) {
+                    dragY = 0
+                }
+            }
             .onDisappear {
-                dragY = 0
+                if dragStartOffset != nil {
+                    dragStartOffset = nil
+                    onDragStateChanged(false)
+                }
             }
         #endif
     }

@@ -73,6 +73,7 @@ public final class GameControllerMonitor {
     }
 
     public private(set) var connectedNames: [String] = []
+    public private(set) var detectedGlyphStyle: String = "xbox"
     public var isConnected: Bool { !connectedNames.isEmpty }
     public var onAction: ((Action) -> Void)?
     /// Fires with `(controllerName, connected)` on connect/disconnect when `controllerAlertsEnabled` is true.
@@ -115,6 +116,69 @@ public final class GameControllerMonitor {
         defaults.string(forKey: Self.labelsKey) ?? "auto"
     }
 
+    /// Resolved button-glyph family (`"playstation"`, `"nintendo"`, or `"xbox"`), honoring
+    /// `"auto"` ("Match Controller") via connected `GCController` auto-detection.
+    public var effectivePadLabels: String {
+        let configured = padLabels.lowercased()
+        switch configured {
+        case "playstation", "nintendo", "xbox":
+            return configured
+        default:
+            return detectedGlyphStyle
+        }
+    }
+
+    /// Auto-detected glyph family (`"playstation"`, `"nintendo"`, or `"xbox"`) for currently connected
+    /// controllers, preferring the first extended gamepad when multiple controllers are paired.
+    public static var detectedGlyphStyle: String {
+        let controllers = GCController.controllers()
+        if let primary = controllers.first(where: { $0.extendedGamepad != nil }) ?? controllers.first {
+            return glyphStyle(for: primary)
+        }
+        return "xbox"
+    }
+
+    /// Classifies a connected `GCController` into `"playstation"`, `"nintendo"`, or `"xbox"` using
+    /// GameController gamepad subclasses, SF Symbol button hints, product category, and vendor name.
+    public static func glyphStyle(for controller: GCController) -> String {
+        if controller.extendedGamepad is GCDualSenseGamepad
+            || controller.extendedGamepad is GCDualShockGamepad
+            || controller.physicalInputProfile is GCDualSenseGamepad
+            || controller.physicalInputProfile is GCDualShockGamepad {
+            return "playstation"
+        }
+        if let symbol = controller.extendedGamepad?.buttonA.sfSymbolsName?.lowercased(),
+           symbol.contains("xmark") {
+            return "playstation"
+        }
+        return glyphStyle(
+            vendorName: controller.vendorName,
+            productCategory: controller.productCategory
+        )
+    }
+
+    /// Pure metadata classifier mapping controller vendor/category text to `"playstation"`,
+    /// `"nintendo"`, or `"xbox"`.
+    public nonisolated static func glyphStyle(vendorName: String?, productCategory: String) -> String {
+        let haystack = "\(vendorName ?? "") \(productCategory)".lowercased()
+        if haystack.contains("dualsense")
+            || haystack.contains("dualshock")
+            || haystack.contains("playstation")
+            || haystack.contains("sony")
+            || haystack.contains("ps4")
+            || haystack.contains("ps5") {
+            return "playstation"
+        }
+        if haystack.contains("nintendo")
+            || haystack.contains("joy-con")
+            || haystack.contains("joycon")
+            || haystack.contains("switch")
+            || haystack.contains("pro controller") {
+            return "nintendo"
+        }
+        return "xbox"
+    }
+
     public var padHintsEnabled: Bool {
         defaults.object(forKey: Self.hintsKey) as? Bool ?? true
     }
@@ -141,6 +205,7 @@ public final class GameControllerMonitor {
 
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        self.detectedGlyphStyle = Self.detectedGlyphStyle
     }
 
     deinit {
@@ -205,6 +270,7 @@ public final class GameControllerMonitor {
     private func refreshControllers() {
         let all = GCController.controllers()
         connectedNames = all.map { $0.vendorName ?? "Game Controller" }
+        detectedGlyphStyle = Self.detectedGlyphStyle
         cleanup.setAttachedHandlers(!all.isEmpty)
         for controller in all {
             attachHandlers(to: controller)
@@ -351,6 +417,18 @@ public final class GameControllerMonitor {
             micro.buttonX.pressedChangedHandler = { _, _, pressed in
                 if pressed { onDiscrete(.close) }
             }
+            micro.dpad.left.pressedChangedHandler = { _, _, pressed in
+                onHold(.seekBackward, pressed)
+            }
+            micro.dpad.right.pressedChangedHandler = { _, _, pressed in
+                onHold(.seekForward, pressed)
+            }
+            micro.dpad.up.pressedChangedHandler = { _, _, pressed in
+                onHold(.volumeUp, pressed)
+            }
+            micro.dpad.down.pressedChangedHandler = { _, _, pressed in
+                onHold(.volumeDown, pressed)
+            }
         }
     }
 
@@ -370,5 +448,9 @@ public final class GameControllerMonitor {
         controller.extendedGamepad?.leftThumbstick.valueChangedHandler = nil
         controller.microGamepad?.buttonA.pressedChangedHandler = nil
         controller.microGamepad?.buttonX.pressedChangedHandler = nil
+        controller.microGamepad?.dpad.left.pressedChangedHandler = nil
+        controller.microGamepad?.dpad.right.pressedChangedHandler = nil
+        controller.microGamepad?.dpad.up.pressedChangedHandler = nil
+        controller.microGamepad?.dpad.down.pressedChangedHandler = nil
     }
 }

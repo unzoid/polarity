@@ -1,6 +1,6 @@
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode, type RefObject } from "react";
 import { DownloadButton } from "../components/DownloadButton";
-import { Info, Instant } from "../components/icons";
+import { Info, Instant, LastUsed } from "../components/icons";
 import { Img } from "../components/Img";
 import { BookmarksPopover } from "../components/player/BookmarksPopover";
 import { formatChapterDetail, resolveActiveChapterId } from "../components/player/ChapterList";
@@ -548,11 +548,16 @@ function DeskSourcesSheet({ p, open }: { p: DeskPlayerSheetsProps; open: boolean
 const DeskSourceRow = memo(function DeskSourceRow({ item: o, selected, onSelect }: { item: OptionItem; selected: boolean; onSelect: (id: string) => void }) {
   const t = useT();
   const press = useSourceRowPress({ onPick: () => onSelect(o.id), onInfo: (a) => o.onInfo?.(a), onMenu: o.onMenu });
+  const markedLastUsed = !selected && !!o.lastUsed;
   return (
-    <div className="dk-pl-src-wrap" data-selected={selected || undefined} data-ready={o.ready}>
+    <div className="dk-pl-src-wrap" data-selected={selected || undefined} data-last-used={markedLastUsed ? "" : undefined} data-ready={o.ready}>
       <button type="button" role="radio" aria-checked={selected} disabled={o.disabled} className="dk-pl-src-row" title={o.note} onClick={() => onSelect(o.id)} {...(o.onInfo ? press : {})}>
-        <span className="dk-pl-src-lead" aria-hidden>{selected ? <IconCheck size={17} stroke={2.3} /> : o.ready === "yes" ? <Instant size={15} fill="currentColor" strokeWidth={0} /> : null}</span>
-        <span className="dk-pl-src-text"><span className="dk-pl-src-label">{o.label}</span>{o.detail && <span className="dk-pl-src-detail">{o.detail}</span>}</span>
+        <span className="dk-pl-src-lead" aria-hidden>{selected ? <IconCheck size={17} stroke={2.3} /> : markedLastUsed ? <LastUsed size={16} /> : o.ready === "yes" ? <Instant size={15} fill="currentColor" strokeWidth={0} /> : null}</span>
+        <span className="dk-pl-src-text">
+          {markedLastUsed && <span className="dk-pl-src-overline">{o.lastUsed}</span>}
+          <span className="dk-pl-src-label">{o.label}</span>
+          {o.detail && <span className="dk-pl-src-detail">{o.detail}</span>}
+        </span>
         {o.badge && <span className="dk-pl-src-badge" data-tone={o.badge.tone}>{o.badge.icon ?? o.badge.text}</span>}
       </button>
       {o.onInfo && (

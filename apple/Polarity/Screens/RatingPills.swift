@@ -233,72 +233,73 @@ struct RatingPillsRow: View {
         .fixedSize()
     }
 
+    private static let urlPathSegmentAllowed: CharacterSet = {
+        var allowed = CharacterSet.urlPathAllowed
+        allowed.remove(charactersIn: "/?#%;&+=")
+        return allowed
+    }()
+
+    private func providerQueryURL(host: String, path: String, queryName: String, value: String) -> URL? {
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = host
+        components.path = path
+        components.queryItems = [URLQueryItem(name: queryName, value: value)]
+        if let encodedQuery = components.percentEncodedQuery {
+            components.percentEncodedQuery = encodedQuery.replacingOccurrences(of: "+", with: "%2B")
+        }
+        return components.url
+    }
+
+    private func providerPathSearchURL(host: String, prefix: String, value: String) -> URL? {
+        guard let encoded = value.addingPercentEncoding(withAllowedCharacters: Self.urlPathSegmentAllowed),
+              !encoded.isEmpty else {
+            return nil
+        }
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = host
+        components.percentEncodedPath = "\(prefix)\(encoded)/"
+        return components.url
+    }
+
     private func providerURL(for mark: ProviderMark) -> URL? {
         let cleanImdb = imdbId.flatMap { $0.hasPrefix("tt") ? $0 : nil }
-        let encodedName = titleName?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed)
-        let encodedPathName = titleName?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .addingPercentEncoding(withAllowedCharacters: .urlPathAllowed)
+        let trimmedName = titleName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let searchName = trimmedName.flatMap { $0.isEmpty ? nil : $0 }
         let isSeries = kind == "series"
 
-        let raw: String?
         switch mark {
         case .imdb:
             if let cleanImdb {
-                raw = "https://www.imdb.com/title/\(cleanImdb)/"
-            } else if let encodedName, !encodedName.isEmpty {
-                raw = "https://www.imdb.com/find/?q=\(encodedName)"
-            } else {
-                raw = nil
+                return URL(string: "https://www.imdb.com/title/\(cleanImdb)/")
             }
+            return searchName.flatMap { providerQueryURL(host: "www.imdb.com", path: "/find/", queryName: "q", value: $0) }
         case .tmdb:
             if let tmdbId {
-                raw = "https://www.themoviedb.org/\(isSeries ? "tv" : "movie")/\(tmdbId)"
-            } else if let encodedName, !encodedName.isEmpty {
-                raw = "https://www.themoviedb.org/search?query=\(encodedName)"
-            } else {
-                raw = nil
+                return URL(string: "https://www.themoviedb.org/\(isSeries ? "tv" : "movie")/\(tmdbId)")
             }
+            return searchName.flatMap { providerQueryURL(host: "www.themoviedb.org", path: "/search", queryName: "query", value: $0) }
         case .trakt:
             if let cleanImdb {
-                raw = "https://app.trakt.tv/\(isSeries ? "shows" : "movies")/\(cleanImdb)"
-            } else if let encodedName, !encodedName.isEmpty {
-                raw = "https://trakt.tv/search?query=\(encodedName)"
-            } else {
-                raw = nil
+                return URL(string: "https://app.trakt.tv/\(isSeries ? "shows" : "movies")/\(cleanImdb)")
             }
+            return searchName.flatMap { providerQueryURL(host: "trakt.tv", path: "/search", queryName: "query", value: $0) }
         case .letterboxd:
             if let cleanImdb, !isSeries {
-                raw = "https://letterboxd.com/imdb/\(cleanImdb)/"
-            } else if let encodedPathName, !encodedPathName.isEmpty {
-                raw = "https://letterboxd.com/search/\(encodedPathName)/"
-            } else {
-                raw = nil
+                return URL(string: "https://letterboxd.com/imdb/\(cleanImdb)/")
             }
+            return searchName.flatMap { providerPathSearchURL(host: "letterboxd.com", prefix: "/search/", value: $0) }
         case .rottenTomatoes, .audience:
-            if let encodedName, !encodedName.isEmpty {
-                raw = "https://www.rottentomatoes.com/search?search=\(encodedName)"
-            } else {
-                raw = nil
-            }
+            return searchName.flatMap { providerQueryURL(host: "www.rottentomatoes.com", path: "/search", queryName: "search", value: $0) }
         case .metacritic:
-            if let encodedPathName, !encodedPathName.isEmpty {
-                raw = "https://www.metacritic.com/search/\(encodedPathName)/"
-            } else {
-                raw = nil
-            }
+            return searchName.flatMap { providerPathSearchURL(host: "www.metacritic.com", prefix: "/search/", value: $0) }
         case .mal:
             if let malId {
-                raw = "https://myanimelist.net/anime/\(malId)"
-            } else if let encodedName, !encodedName.isEmpty {
-                raw = "https://myanimelist.net/search/all?q=\(encodedName)"
-            } else {
-                raw = nil
+                return URL(string: "https://myanimelist.net/anime/\(malId)")
             }
+            return searchName.flatMap { providerQueryURL(host: "myanimelist.net", path: "/search/all", queryName: "q", value: $0) }
         }
-        return raw.flatMap(URL.init(string:))
     }
 
     private func scoreColor(for mark: ProviderMark) -> Color {

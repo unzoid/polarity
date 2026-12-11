@@ -6,6 +6,7 @@ import UIKit
 struct FriendsView: View {
     @Bindable var model: AppModel
     @Environment(\.polarAccent) private var accent
+    @Environment(\.motionReduced) private var reduceMotion
 
     @State private var settings: FriendSettingsInfo?
     @State private var friends: [FriendItem] = []
@@ -19,6 +20,15 @@ struct FriendsView: View {
     @State private var copiedCodeTask: Task<Void, Never>?
     @State private var feedbackCount = 0
     @State private var lastLoadedProfileID: String?
+    @State private var privacySaveTask: Task<Void, Never>?
+    @State private var privacyFlushID: UInt64 = 0
+    @State private var privacyRevision: UInt64 = 0
+
+    private enum PrivacyField {
+        case online
+        case watching
+        case joinable
+    }
 
     // Granular busy states (per-action & per-row instead of one global lock)
     @State private var togglingFriends = false
@@ -147,14 +157,15 @@ struct FriendsView: View {
             } else if loading && !loadedOnce {
                 Section {
                     VStack(spacing: 12) {
-                        ForEach(0..<3, id: \.self) { _ in
+                        ForEach(0..<3, id: \.self) { idx in
+                            let base = idx * 3
                             HStack(spacing: 12) {
-                                PolarSkeleton(cornerRadius: 18)
+                                PolarSkeleton(cornerRadius: 18, staggerIndex: base)
                                     .frame(width: 36, height: 36)
                                 VStack(alignment: .leading, spacing: 6) {
-                                    PolarSkeleton(cornerRadius: 4)
+                                    PolarSkeleton(cornerRadius: 0, staggerIndex: base + 1)
                                         .frame(width: 140, height: 14)
-                                    PolarSkeleton(cornerRadius: 4)
+                                    PolarSkeleton(cornerRadius: 0, staggerIndex: base + 2)
                                         .frame(width: 90, height: 10)
                                 }
                                 Spacer()
@@ -162,8 +173,10 @@ struct FriendsView: View {
                             .padding(.vertical, 4)
                         }
                     }
+                    .accessibilityHidden(true)
                 }
                 .polarGroupedRow()
+                .transition(.opacity)
             } else {
                 if let errorMessage, !errorMessage.isEmpty {
                     noticeCardSection {
@@ -215,6 +228,8 @@ struct FriendsView: View {
         }
         .listStyle(.insetGrouped)
         .polarGroupedList()
+        .contentMargins(.bottom, canSearchFriends ? 96 : 24, for: .scrollContent)
+        .animation(PolarMotion.adaptive(PolarMotion.imageFade, reduced: reduceMotion), value: loading && !loadedOnce)
         .tint(PolarColors.ink)
         .scrollDismissesKeyboard(.interactively)
         .modifier(ConditionalSearchableModifier(
@@ -367,8 +382,8 @@ struct FriendsView: View {
                 icon: "person.2",
                 title: PolarL10n.string("apple_player.connectWithFriends", defaultValue: "Connect with Friends"),
                 message: PolarL10n.string(
-                    "apple_player.connectWithFriendsMessage",
-                    defaultValue: "Add friends with an 8-character friend code, share what you're watching, and invite them into Watch Parties in one tap. Off until you turn it on, for this profile only."
+                    "apple_player.connectWithFriendsProfileMessage",
+                    defaultValue: "Add friends with an 8-character friend code and invite them into Watch Parties in one tap. Friends is currently off for this profile — turn it on anytime."
                 ),
                 compact: true,
                 actionTitle: togglingFriends
@@ -436,8 +451,11 @@ struct FriendsView: View {
                 Button {
                     copyFriendCode(settings.formattedCode)
                 } label: {
-                    Label(copiedCode ? L10n.Common.copied : L10n.Common.copy, systemImage: copiedCode ? "checkmark" : "doc.on.doc")
-                        .font(.polar(.caption, weight: .semibold))
+                    HStack(spacing: 5) {
+                        Image(systemName: copiedCode ? "checkmark" : "doc.on.doc")
+                        Text(copiedCode ? L10n.Common.copied : L10n.Common.copy)
+                    }
+                    .font(.polar(.caption, weight: .semibold))
                 }
                 .buttonStyle(.bordered)
                 .tint(PolarColors.ink)
@@ -455,6 +473,9 @@ struct FriendsView: View {
                 .accessibilityLabel(PolarL10n.string("apple_player.a11yShareFriendCode", defaultValue: "Share Friend Code"))
             }
             .padding(.vertical, 4)
+            .alignmentGuide(.listRowSeparatorLeading) { dimensions in
+                dimensions[.leading]
+            }
 
             Button {
                 confirmingResetCode = true
@@ -472,6 +493,9 @@ struct FriendsView: View {
                             .tint(PolarColors.ink)
                     }
                 }
+            }
+            .alignmentGuide(.listRowSeparatorLeading) { dimensions in
+                dimensions[.leading]
             }
             .disabled(resettingCode || togglingFriends)
         } header: {
@@ -758,17 +782,17 @@ struct FriendsView: View {
         Section {
             Toggle(
                 PolarL10n.string("apple_player.privacyShowOnline", defaultValue: "Show When Online"),
-                isOn: privacyBinding(\.online, settings: settings)
+                isOn: privacyBinding(.online)
             )
                 .tint(accent)
             Toggle(
                 PolarL10n.string("apple_player.privacyShowWatching", defaultValue: "Show What I'm Watching"),
-                isOn: privacyBinding(\.watching, settings: settings)
+                isOn: privacyBinding(.watching)
             )
                 .tint(accent)
             Toggle(
                 PolarL10n.string("apple_player.privacyAllowJoinParties", defaultValue: "Allow Friends to Join My Parties"),
-                isOn: privacyBinding(\.joinable, settings: settings)
+                isOn: privacyBinding(.joinable)
             )
                 .tint(accent)
         } header: {
@@ -940,6 +964,10 @@ struct FriendsView: View {
             addCode = ""
         }
         lastLoadedProfileID = currentProfileID
+        privacySaveTask?.cancel()
+        privacySaveTask = nil
+        privacyFlushID &+= 1
+        privacyRevision &+= 1
         settings = nil
         friends = []
         loadedOnce = false
@@ -992,16 +1020,75 @@ struct FriendsView: View {
         }
     }
 
-    private func privacyBinding(_ keyPath: KeyPath<FriendSettingsInfo, Bool>, settings current: FriendSettingsInfo) -> Binding<Bool> {
+    private func privacyBinding(_ field: PrivacyField) -> Binding<Bool> {
         Binding(
-            get: { current[keyPath: keyPath] },
+            get: {
+                guard let current = self.settings else { return false }
+                switch field {
+                case .online: return current.online
+                case .watching: return current.watching
+                case .joinable: return current.joinable
+                }
+            },
             set: { newValue in
-                let online = keyPath == \.online ? newValue : current.online
-                let watching = keyPath == \.watching ? newValue : current.watching
-                let joinable = keyPath == \.joinable ? newValue : current.joinable
-                Task { await updatePrivacy(online: online, watching: watching, joinable: joinable) }
+                applyPrivacyToggle(field: field, value: newValue)
             }
         )
+    }
+
+    private func applyPrivacyToggle(field: PrivacyField, value: Bool) {
+        guard let latest = settings else { return }
+        clearBanners()
+        let online = field == .online ? value : latest.online
+        let watching = field == .watching ? value : latest.watching
+        let joinable = field == .joinable ? value : latest.joinable
+        settings = FriendSettingsInfo(
+            code: latest.code,
+            formattedCode: latest.formattedCode,
+            online: online,
+            watching: watching,
+            joinable: joinable
+        )
+        privacyRevision &+= 1
+        schedulePrivacyFlush()
+    }
+
+    private func schedulePrivacyFlush() {
+        guard privacySaveTask == nil else { return }
+        privacyFlushID &+= 1
+        let myFlushID = privacyFlushID
+        privacySaveTask = Task { @MainActor in
+            defer {
+                if privacyFlushID == myFlushID {
+                    privacySaveTask = nil
+                }
+            }
+            while !Task.isCancelled {
+                let targetRevision = privacyRevision
+                guard let client = model.client, let desired = settings else { return }
+                do {
+                    try await client.friendsSetPrivacy(
+                        online: desired.online,
+                        watching: desired.watching,
+                        joinable: desired.joinable
+                    )
+                    guard !Task.isCancelled else { return }
+                    if privacyRevision == targetRevision {
+                        feedbackCount += 1
+                        return
+                    }
+                    // Another toggle landed while this RPC was in flight; continue loop with latest state.
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    if privacyRevision == targetRevision {
+                        errorMessage = CoreDiagnostics.redact(error.localizedDescription)
+                        await load()
+                        return
+                    }
+                    // A newer toggle supersedes the failed write; retry with latest state.
+                }
+            }
+        }
     }
 
     private func load() async {
@@ -1031,6 +1118,10 @@ struct FriendsView: View {
 
     private func toggleFriends(_ enabled: Bool) async {
         guard let client = model.client, canUseFriends, !togglingFriends else { return }
+        privacySaveTask?.cancel()
+        privacySaveTask = nil
+        privacyFlushID &+= 1
+        privacyRevision &+= 1
         togglingFriends = true
         clearBanners()
         defer { togglingFriends = false }
@@ -1066,19 +1157,6 @@ struct FriendsView: View {
             feedbackCount += 1
         } catch {
             errorMessage = CoreDiagnostics.redact(error.localizedDescription)
-        }
-    }
-
-    private func updatePrivacy(online: Bool, watching: Bool, joinable: Bool) async {
-        guard let client = model.client, let s = settings else { return }
-        clearBanners()
-        settings = FriendSettingsInfo(code: s.code, formattedCode: s.formattedCode, online: online, watching: watching, joinable: joinable)
-        do {
-            try await client.friendsSetPrivacy(online: online, watching: watching, joinable: joinable)
-            feedbackCount += 1
-        } catch {
-            errorMessage = CoreDiagnostics.redact(error.localizedDescription)
-            await load()
         }
     }
 

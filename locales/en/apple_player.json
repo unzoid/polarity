@@ -479,6 +479,8 @@
   "apple_player.tvSimilarTo": "Similar to {title}",
   "apple_player.tvSourceCouldntPlay": "The source couldn't be played: {reason}.",
   "apple_player.tvSourceDidntPlay": "This source didn't play",
+  "apple_player.tvSourceLastUsed": "Last used",
+  "apple_player.tvSourceUsedOn": "Used on {episode}",
   "apple_player.tvStarringLine": "Starring: {cast}",
   "apple_player.tvStorageProblemNotice": "Watch progress couldn't be read ({reason}), so it won't be saved to disk this run.",
   "apple_player.tvSyncFailed": "This profile's settings couldn't be synced right now. {reason}",

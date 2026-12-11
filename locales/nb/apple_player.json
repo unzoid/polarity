@@ -479,6 +479,8 @@
   "apple_player.tvSimilarTo": "Lignende som {title}",
   "apple_player.tvSourceCouldntPlay": "Kilden kunne ikke spilles av: {reason}.",
   "apple_player.tvSourceDidntPlay": "Denne kilden kunne ikke spilles av",
+  "apple_player.tvSourceLastUsed": "Sist brukt",
+  "apple_player.tvSourceUsedOn": "Brukt på {episode}",
   "apple_player.tvStarringLine": "Medvirkende: {cast}",
   "apple_player.tvStorageProblemNotice": "Avspillingsfremdrift kunne ikke leses ({reason}), så den lagres ikke til disk i denne økten.",
   "apple_player.tvSyncFailed": "Denne profilens innstillinger kunne ikke synkroniseres akkurat nå. {reason}",

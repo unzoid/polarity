@@ -33,10 +33,10 @@ struct RatingGridModel {
             for cell in cells {
                 if cell.released {
                     released.append(cell)
-                }
-                if let rating = cell.rating {
-                    sum += rating
-                    ratedCount += 1
+                    if let rating = cell.rating {
+                        sum += rating
+                        ratedCount += 1
+                    }
                 }
             }
             self.releasedCells = released
@@ -157,6 +157,15 @@ struct EpisodeRatingsOverlay: View {
     @AppStorage("polar.episodeRatingsAxis") private var horizontal = false
     @State private var direction: Edge = .trailing
     @State private var dragY: CGFloat = 0
+    @State private var dragBaseY: CGFloat = 0
+    @State private var isDraggingDismiss = false
+    @State private var isDismissingOverlay = false
+    @State private var didInvokeDismiss = false
+    @State private var dismissFade: Double = 1
+    @State private var dragOffsetTracker = LiveDragOffsetTracker()
+    @State private var deferredOpenTask: Task<Void, Never>?
+    @State private var dismissSafetyTask: Task<Void, Never>?
+    @GestureState private var dismissDragLive = false
 
     private var isCompactHeight: Bool { verticalSizeClass == .compact }
 
@@ -183,7 +192,7 @@ struct EpisodeRatingsOverlay: View {
                     Rectangle().fill(.ultraThinMaterial).overlay(frostedTint)
                 }
             }
-            .opacity(max(0.25, 1.0 - Double(dragY) / 360.0))
+            .opacity(max(0.0, max(0.25, 1.0 - Double(dragY) / 360.0) * dismissFade))
             .ignoresSafeArea()
 
             VStack(spacing: isCompactHeight ? 6 : 14) {
@@ -210,9 +219,12 @@ struct EpisodeRatingsOverlay: View {
                 ZStack {
                     switch view {
                     case .grid:
-                        RatingsGridView(grid: grid, horizontal: horizontal, onOpen: open)
-                            .id(horizontal)
-                            .transition(slide)
+                        ZStack {
+                            RatingsGridView(grid: grid, horizontal: horizontal, onOpen: open)
+                                .id(horizontal)
+                                .transition(.opacity)
+                        }
+                        .transition(slide)
                     case .wrapped:
                         RatingsWrappedView(grid: grid, onOpen: open).transition(slide)
                     case .timeline:
@@ -227,7 +239,8 @@ struct EpisodeRatingsOverlay: View {
                 RatingsLegend(compact: isCompactHeight)
                     .padding(.bottom, isCompactHeight ? 4 : 8)
             }
-            .offset(y: dragY)
+            .modifier(LiveVerticalOffsetModifier(offsetY: dragY, tracker: dragOffsetTracker))
+            .opacity(dismissFade)
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if !isCompactHeight {
                     Button {
@@ -242,13 +255,30 @@ struct EpisodeRatingsOverlay: View {
                             .shadow(color: .black.opacity(colorScheme == .light ? 0.18 : 0.4), radius: 14, y: 5)
                     }
                     .buttonStyle(PolarPressStyle())
+                    .opacity(dismissFade)
                     .padding(.top, 4)
                     .padding(.bottom, 14)
                     .accessibilityLabel(L10n.Common.close)
                 }
             }
         }
+        .allowsHitTesting(!isDismissingOverlay)
         .presentationBackground(.clear)
+        .onChange(of: dismissDragLive) { _, active in
+            if !active && isDraggingDismiss && !isDismissingOverlay {
+                isDraggingDismiss = false
+                dragBaseY = 0
+                withAnimation(PolarMotion.adaptive(PolarMotion.snappy, reduced: reduceMotion)) {
+                    dragY = 0
+                }
+            }
+        }
+        .onDisappear {
+            deferredOpenTask?.cancel()
+            deferredOpenTask = nil
+            dismissSafetyTask?.cancel()
+            dismissSafetyTask = nil
+        }
     }
 
     private var chartPicker: some View {
@@ -348,22 +378,88 @@ struct EpisodeRatingsOverlay: View {
 
     private var dismissDragGesture: some Gesture {
         DragGesture(minimumDistance: 12)
+            .updating($dismissDragLive) { _, state, _ in
+                state = true
+            }
             .onChanged { value in
-                guard value.translation.height > 0, abs(value.translation.height) > abs(value.translation.width) else { return }
-                dragY = value.translation.height * 0.72
+                guard !isDismissingOverlay else { return }
+                let dx = value.translation.width
+                let dy = value.translation.height
+                if !isDraggingDismiss {
+                    let liveY = dragOffsetTracker.liveOffsetY
+                    let regrabbing = liveY > 1
+                    guard abs(dy) > abs(dx), (regrabbing || dy > 0) else { return }
+                    dragBaseY = liveY
+                    isDraggingDismiss = true
+                }
+                let nextY = max(0, dragBaseY + dy * 0.72)
+                var tx = Transaction()
+                tx.disablesAnimations = true
+                withTransaction(tx) {
+                    dragY = nextY
+                }
             }
             .onEnded { value in
-                let dy = value.translation.height
-                let predicted = value.predictedEndTranslation.height
-                let threshold: CGFloat = isCompactHeight ? 72 : 100
-                if dy > threshold || (predicted - dy > 120 && dy > 24) {
-                    dismiss()
+                guard isDraggingDismiss, !isDismissingOverlay else { return }
+                isDraggingDismiss = false
+                let effectiveDy = max(0, dragBaseY + value.translation.height * 0.72)
+                let predictedDelta = (value.predictedEndTranslation.height - value.translation.height) * 0.72
+                let threshold: CGFloat = isCompactHeight ? 52 : 72
+                if effectiveDy > threshold || (predictedDelta > 86 && effectiveDy > 18) {
+                    performDragDismiss(
+                        currentOffset: effectiveDy,
+                        extraTravel: max(140, min(320, predictedDelta * 0.45))
+                    )
                 } else {
+                    dragBaseY = 0
                     withAnimation(PolarMotion.adaptive(PolarMotion.snappy, reduced: reduceMotion)) {
                         dragY = 0
                     }
                 }
             }
+    }
+
+    private func finishDragDismiss() {
+        guard !didInvokeDismiss else { return }
+        didInvokeDismiss = true
+        dismissSafetyTask?.cancel()
+        dismissSafetyTask = nil
+        var tx = Transaction()
+        tx.disablesAnimations = true
+        withTransaction(tx) {
+            dismiss()
+        }
+    }
+
+    private func performDragDismiss(currentOffset: CGFloat, extraTravel: CGFloat) {
+        guard !isDismissingOverlay else { return }
+        isDismissingOverlay = true
+        dismissSafetyTask?.cancel()
+
+        if reduceMotion {
+            withAnimation(PolarMotion.reduced, completionCriteria: .removed) {
+                dismissFade = 0
+            } completion: {
+                finishDragDismiss()
+            }
+        } else {
+            withAnimation(PolarMotion.quick, completionCriteria: .removed) {
+                dragY = currentOffset + extraTravel
+                dismissFade = 0
+            } completion: {
+                finishDragDismiss()
+            }
+        }
+
+        dismissSafetyTask = Task { @MainActor in
+            do {
+                try await Task.sleep(for: .milliseconds(260))
+            } catch {
+                return
+            }
+            guard !Task.isCancelled else { return }
+            finishDragDismiss()
+        }
     }
 
     private func summaryStrip(compact: Bool) -> some View {
@@ -445,9 +541,16 @@ struct EpisodeRatingsOverlay: View {
             onOpen(ep)
             dismiss()
         } else {
+            deferredOpenTask?.cancel()
             dismiss()
-            Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(250))
+            deferredOpenTask = Task { @MainActor in
+                do {
+                    try await Task.sleep(for: .milliseconds(250))
+                } catch {
+                    return
+                }
+                guard !Task.isCancelled else { return }
+                deferredOpenTask = nil
                 onOpen(ep)
             }
         }
@@ -700,6 +803,7 @@ private struct RatingsGridView: View {
                 .padding(.vertical, 6)
                 .frame(minWidth: geo.size.width, alignment: .center)
             }
+            .polarImmediateScrollTouches()
         }
     }
 
@@ -764,6 +868,7 @@ private struct RatingsWrappedView: View {
             .padding(.horizontal, 16)
             .padding(.bottom, 12)
         }
+        .polarImmediateScrollTouches()
     }
 
     private func tile(_ cell: RatingGridModel.Cell) -> some View {
@@ -1006,33 +1111,39 @@ private struct RatingsTimelineView: View {
 
                     Group {
                         if let selected, let p = pts.first(where: { $0.x == selected }) {
-                            Button {
-                                if let e = p.episode {
-                                    PolarHaptics.impact(.light)
-                                    onOpen(e)
+                            let pillContent = HStack(spacing: 8) {
+                                Circle()
+                                    .fill(RatingScale.fill(p.rating))
+                                    .overlay(Circle().strokeBorder(PolarColors.hairline, lineWidth: 0.75))
+                                    .frame(width: 10, height: 10)
+                                Text(p.label)
+                                    .font(.polar(14, weight: .semibold, relativeTo: .subheadline).monospacedDigit())
+                                    .foregroundStyle(PolarColors.ink)
+                                    .lineLimit(1)
+                                if p.episode != nil {
+                                    Image(systemName: "play.fill")
+                                        .font(.polar(11, weight: .semibold, relativeTo: .caption2))
+                                        .foregroundStyle(PolarColors.inkSecondary)
                                 }
-                            } label: {
-                                HStack(spacing: 8) {
-                                    Circle()
-                                        .fill(RatingScale.fill(p.rating))
-                                        .overlay(Circle().strokeBorder(PolarColors.hairline, lineWidth: 0.75))
-                                        .frame(width: 10, height: 10)
-                                    Text(p.label)
-                                        .font(.polar(14, weight: .semibold, relativeTo: .subheadline).monospacedDigit())
-                                        .foregroundStyle(PolarColors.ink)
-                                        .lineLimit(1)
-                                    if p.episode != nil {
-                                        Image(systemName: "play.fill")
-                                            .font(.polar(11, weight: .semibold, relativeTo: .caption2))
-                                            .foregroundStyle(PolarColors.inkSecondary)
-                                    }
-                                }
-                                .padding(.horizontal, 16)
-                                .frame(minHeight: isCompactHeight ? 34 : 44)
-                                .background(PolarColors.titleCard, in: Capsule())
-                                .overlay(Capsule().strokeBorder(PolarColors.hairlineStrong, lineWidth: 0.75))
                             }
-                            .buttonStyle(PolarPressStyle())
+                            .padding(.horizontal, 16)
+                            .frame(minHeight: isCompactHeight ? 34 : 44)
+                            .background(PolarColors.titleCard, in: Capsule())
+                            .overlay(Capsule().strokeBorder(PolarColors.hairlineStrong, lineWidth: 0.75))
+
+                            if let episode = p.episode {
+                                Button {
+                                    PolarHaptics.impact(.light)
+                                    onOpen(episode)
+                                } label: {
+                                    pillContent
+                                }
+                                .buttonStyle(PolarPressStyle())
+                            } else {
+                                pillContent
+                                    .accessibilityElement(children: .combine)
+                                    .accessibilityLabel(p.label)
+                            }
                         } else {
                             Text(PolarL10n.string("apple_detail.touchOrDragChartHint", defaultValue: "Touch or drag on the chart to inspect an episode."))
                                 .polarText(.caption)
@@ -1046,6 +1157,7 @@ private struct RatingsTimelineView: View {
             }
             .padding(.bottom, isCompactHeight ? 6 : 12)
         }
+        .polarImmediateScrollTouches()
         .onChange(of: bySeasons) { _, _ in
             PolarHaptics.selection()
             selected = nil
@@ -1112,8 +1224,10 @@ private struct RatingsEpisodeList: View {
             return cells
         case .highest:
             return cells.sorted { a, b in
-                switch (a.rating, b.rating) {
-                case let (ra?, rb?): return ra != rb ? ra > rb : a.episode.episode < b.episode.episode
+                let ra = a.released ? a.rating : nil
+                let rb = b.released ? b.rating : nil
+                switch (ra, rb) {
+                case let (aScore?, bScore?): return aScore != bScore ? aScore > bScore : a.episode.episode < b.episode.episode
                 case (_?, nil): return true
                 case (nil, _?): return false
                 case (nil, nil): return a.episode.episode < b.episode.episode
@@ -1121,8 +1235,10 @@ private struct RatingsEpisodeList: View {
             }
         case .lowest:
             return cells.sorted { a, b in
-                switch (a.rating, b.rating) {
-                case let (ra?, rb?): return ra != rb ? ra < rb : a.episode.episode < b.episode.episode
+                let ra = a.released ? a.rating : nil
+                let rb = b.released ? b.rating : nil
+                switch (ra, rb) {
+                case let (aScore?, bScore?): return aScore != bScore ? aScore < bScore : a.episode.episode < b.episode.episode
                 case (_?, nil): return true
                 case (nil, _?): return false
                 case (nil, nil): return a.episode.episode < b.episode.episode
@@ -1324,6 +1440,7 @@ private struct RatingsEpisodeList: View {
                 .padding(.horizontal, 16)
                 .padding(.bottom, 12)
             }
+            .polarImmediateScrollTouches()
         }
     }
 
@@ -1338,5 +1455,25 @@ private struct RatingsEpisodeList: View {
                 .locale(polarL10n.locale)
         )
         return PolarL10n.format("apple_detail.votesCompact", defaultValue: "%1$@ votes", compact)
+    }
+}
+
+@MainActor
+private final class LiveDragOffsetTracker {
+    var liveOffsetY: CGFloat = 0
+}
+
+private struct LiveVerticalOffsetModifier: ViewModifier, Animatable {
+    var offsetY: CGFloat
+    let tracker: LiveDragOffsetTracker
+
+    nonisolated var animatableData: CGFloat {
+        get { offsetY }
+        set { offsetY = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        let _ = { tracker.liveOffsetY = offsetY }()
+        content.offset(y: offsetY)
     }
 }

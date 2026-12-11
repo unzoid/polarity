@@ -6,6 +6,7 @@ import UIKit
 /// (up to 60 pending) and offline download completion alerts.
 struct NotificationsSettingsView: View {
     @Bindable var model: AppModel
+    @Environment(\.polarAccent) private var accentColor
     @Environment(\.polarL10n) private var polarL10n
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
@@ -18,8 +19,24 @@ struct NotificationsSettingsView: View {
         model.notifications.episodesEnabled || model.notifications.seasonsEnabled
     }
 
-    private var accentColor: Color {
-        model.settings.resolvedAccentColor
+    private var scopeTitle: String {
+        switch model.notifications.scope {
+        case "started":
+            PolarL10n.string("apple_settings.scopeStartedShows", defaultValue: "Only Shows I've Started")
+        default:
+            PolarL10n.string("apple_settings.scopeEverythingMyList", defaultValue: "Everything in My List")
+        }
+    }
+
+    private var pacingTitle: String {
+        switch model.notifications.pacing {
+        case "quiet":
+            PolarL10n.string("apple_settings.pacingQuiet", defaultValue: "Quiet")
+        case "all":
+            PolarL10n.string("apple_settings.allOption", defaultValue: "All")
+        default:
+            PolarL10n.string("apple_settings.pacingBalanced", defaultValue: "Balanced")
+        }
     }
 
     var body: some View {
@@ -92,9 +109,12 @@ struct NotificationsSettingsView: View {
                     Button {
                         Task { await requestAndRefresh() }
                     } label: {
-                        Label(PolarL10n.string("apple_settings.allowNotificationsAction", defaultValue: "Allow Notifications"), systemImage: "bell.badge.fill")
-                            .polarText(.headline)
-                            .foregroundStyle(PolarColors.ink)
+                        HStack(spacing: 12) {
+                            PolarMonochromeIconTile("bell.badge.fill")
+                            Text(PolarL10n.string("apple_settings.allowNotificationsAction", defaultValue: "Allow Notifications"))
+                                .polarText(.headline)
+                                .foregroundStyle(PolarColors.ink)
+                        }
                     }
                     .polarGroupedRow()
                 }
@@ -151,47 +171,53 @@ struct NotificationsSettingsView: View {
                 .tint(accentColor)
                 .polarGroupedRow()
 
-                Picker(selection: Binding(
-                    get: { model.notifications.scope },
-                    set: { newScope in
-                        model.notifications.scope = newScope
-                        rescheduleIfPermitted()
-                    }
-                )) {
-                    Text(PolarL10n.string("apple_settings.scopeEverythingMyList", defaultValue: "Everything in My List")).tag("library")
-                    Text(PolarL10n.string("apple_settings.scopeStartedShows", defaultValue: "Only Shows I've Started")).tag("started")
-                } label: {
+                SettingsMenuPickerRow(
+                    selection: Binding(
+                        get: { model.notifications.scope },
+                        set: { newScope in
+                            model.notifications.scope = newScope
+                            rescheduleIfPermitted()
+                        }
+                    ),
+                    selectedTitle: scopeTitle,
+                    valueColor: PolarColors.inkSecondary
+                ) {
                     HStack(spacing: 12) {
                         PolarMonochromeIconTile("line.3.horizontal.decrease.circle")
                         Text(PolarL10n.string("apple_settings.showsToFollowLabel", defaultValue: "Shows to Follow"))
                             .polarText(.body)
                             .foregroundStyle(PolarColors.ink)
                     }
+                } content: {
+                    Text(PolarL10n.string("apple_settings.scopeEverythingMyList", defaultValue: "Everything in My List")).tag("library")
+                    Text(PolarL10n.string("apple_settings.scopeStartedShows", defaultValue: "Only Shows I've Started")).tag("started")
                 }
-                .tint(PolarColors.inkSecondary)
                 .disabled(!showsNotificationsOn)
                 .opacity(showsNotificationsOn ? 1 : 0.45)
                 .polarGroupedRow()
 
-                Picker(selection: Binding(
-                    get: { model.notifications.pacing },
-                    set: { newPacing in
-                        model.notifications.pacing = newPacing
-                        rescheduleIfPermitted()
-                    }
-                )) {
-                    Text(PolarL10n.string("apple_settings.pacingQuiet", defaultValue: "Quiet")).tag("quiet")
-                    Text(PolarL10n.string("apple_settings.pacingBalanced", defaultValue: "Balanced")).tag("balanced")
-                    Text(PolarL10n.string("apple_settings.allOption", defaultValue: "All")).tag("all")
-                } label: {
+                SettingsMenuPickerRow(
+                    selection: Binding(
+                        get: { model.notifications.pacing },
+                        set: { newPacing in
+                            model.notifications.pacing = newPacing
+                            rescheduleIfPermitted()
+                        }
+                    ),
+                    selectedTitle: pacingTitle,
+                    valueColor: PolarColors.inkSecondary
+                ) {
                     HStack(spacing: 12) {
                         PolarMonochromeIconTile("slider.horizontal.3")
                         Text(PolarL10n.string("apple_settings.notificationPaceLabel", defaultValue: "Notification Pace"))
                             .polarText(.body)
                             .foregroundStyle(PolarColors.ink)
                     }
+                } content: {
+                    Text(PolarL10n.string("apple_settings.pacingQuiet", defaultValue: "Quiet")).tag("quiet")
+                    Text(PolarL10n.string("apple_settings.pacingBalanced", defaultValue: "Balanced")).tag("balanced")
+                    Text(PolarL10n.string("apple_settings.allOption", defaultValue: "All")).tag("all")
                 }
-                .tint(PolarColors.inkSecondary)
                 .disabled(!showsNotificationsOn)
                 .opacity(showsNotificationsOn ? 1 : 0.45)
                 .polarGroupedRow()

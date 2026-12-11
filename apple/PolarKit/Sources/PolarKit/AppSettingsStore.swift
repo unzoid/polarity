@@ -160,10 +160,48 @@ public struct PolarSettingsDocument: Equatable, Sendable {
         tune.save(to: defaults)
     }
 
+    private static let animeNo4kKeyPrefix = "polarity.prefs.animeNo4k"
+
+    /// Space-scoped `UserDefaults` key persisting `animeNo4k` independently per profile/account
+    /// space so Rust `update_settings_json` dropping unknown keys never wipes the preference.
+    public static func animeNo4kStorageKey(for space: String) -> String {
+        let normalized = space.trimmingCharacters(in: .whitespacesAndNewlines)
+        let target = normalized.isEmpty ? "local" : normalized
+        return "\(animeNo4kKeyPrefix).\(target)"
+    }
+
+    /// Reads the persisted space-scoped `animeNo4k` value (migrating the legacy global key for `"local"`).
+    public static func persistedAnimeNo4k(for space: String, defaults: UserDefaults = .standard) -> Bool? {
+        let scopedKey = animeNo4kStorageKey(for: space)
+        if let value = defaults.object(forKey: scopedKey) as? Bool {
+            return value
+        }
+        let normalized = space.trimmingCharacters(in: .whitespacesAndNewlines)
+        if normalized.isEmpty || normalized == "local",
+           let legacy = defaults.object(forKey: animeNo4kKeyPrefix) as? Bool {
+            defaults.set(legacy, forKey: scopedKey)
+            return legacy
+        }
+        return nil
+    }
+
+    /// Persists `animeNo4k` scoped to `space` and keeps the legacy `"polarity.prefs.animeNo4k"` key in sync.
+    public static func persistAnimeNo4k(_ value: Bool, for space: String, defaults: UserDefaults = .standard) {
+        defaults.set(value, forKey: animeNo4kStorageKey(for: space))
+        defaults.set(value, forKey: animeNo4kKeyPrefix)
+    }
+
+    /// Removes persisted space-scoped `animeNo4k` state (e.g. on profile deletion or sign-out).
+    public static func clearPersistedAnimeNo4k(for space: String, defaults: UserDefaults = .standard) {
+        let normalized = space.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalized.isEmpty else { return }
+        defaults.removeObject(forKey: animeNo4kStorageKey(for: normalized))
+    }
+
     /// Synchronizes the `animeNo4k` preference with the legacy `@AppStorage("polarity.prefs.animeNo4k")` key
     /// so screens reading either source remain consistent.
     public static func syncAnimeNo4kPreference(_ value: Bool, defaults: UserDefaults = .standard) {
-        defaults.set(value, forKey: "polarity.prefs.animeNo4k")
+        defaults.set(value, forKey: animeNo4kKeyPrefix)
     }
 
     /// The player's preferences for one title: Settings → Anime's languages stand in for an anime's.

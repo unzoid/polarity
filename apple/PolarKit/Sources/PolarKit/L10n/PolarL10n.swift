@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import os
 import SwiftUI
 
 /// Descriptor for one of Polarity's 25 supported interface languages.
@@ -84,8 +85,9 @@ public struct PolarInterfaceLanguage: Identifiable, Hashable, Sendable {
 }
 
 /// Thread-safe runtime bundle & locale state backing `PolarL10n`, allowing lock-protected
-/// `nonisolated` lookups from Swift 6 strict-concurrency code alongside `@MainActor @Observable` UI updates.
-private final class PolarL10nRuntimeState: @unchecked Sendable {
+/// `nonisolated` lookups from Swift 6 strict-concurrency code alongside lock-free `@MainActor`
+/// fast paths and `@Observable` UI updates.
+private final class PolarL10nRuntimeState: Sendable {
     struct Snapshot: Sendable {
         let settingCode: String
         let activeCode: String
@@ -94,80 +96,91 @@ private final class PolarL10nRuntimeState: @unchecked Sendable {
         let englishBundle: Bundle
         let rootBundle: Bundle
         let activeBundleMatchesActiveCode: Bool
+        let isArabicScript: Bool
     }
 
-    private let lock = NSLock()
+    private struct LockedState: Sendable {
+        var lprojCache: [String: Bundle?]
+        var snapshot: Snapshot
+    }
+
     private let rootBundle: Bundle
-    private var lprojCache: [String: Bundle?] = [:]
     private let englishBundle: Bundle
-    private var settingCode: String
-    private var activeCode: String
-    private var locale: Locale
-    private var activeBundle: Bundle
-    private var activeBundleMatchesActiveCode: Bool
+    private let state: OSAllocatedUnfairLock<LockedState>
 
     init(rootBundle: Bundle, settingCode: String, preferredLanguages: [String]) {
         self.rootBundle = rootBundle
         let resolvedEn = Self.locateLprojBundle(for: "en", in: rootBundle)
-        self.lprojCache["en"] = resolvedEn
-        self.englishBundle = resolvedEn ?? rootBundle
+        var initialCache: [String: Bundle?] = ["en": resolvedEn]
+        let englishBundle = resolvedEn ?? rootBundle
+        self.englishBundle = englishBundle
 
         let initialActive = PolarL10n.resolveCode(for: settingCode, preferredLanguages: preferredLanguages)
-        self.settingCode = settingCode
-        self.activeCode = initialActive
-        self.locale = Locale(identifier: initialActive)
-
-        if let cached = self.lprojCache[initialActive] {
-            self.activeBundle = cached ?? self.englishBundle
-            self.activeBundleMatchesActiveCode = cached != nil
+        let activeBundle: Bundle
+        let activeBundleMatchesActiveCode: Bool
+        if let cached = initialCache[initialActive] {
+            activeBundle = cached ?? englishBundle
+            activeBundleMatchesActiveCode = cached != nil
         } else {
             let located = Self.locateLprojBundle(for: initialActive, in: rootBundle)
-            self.lprojCache[initialActive] = located
-            self.activeBundle = located ?? self.englishBundle
-            self.activeBundleMatchesActiveCode = located != nil
+            initialCache[initialActive] = located
+            activeBundle = located ?? englishBundle
+            activeBundleMatchesActiveCode = located != nil
         }
-    }
 
-    func update(settingCode: String, preferredLanguages: [String]) -> (settingCode: String, activeCode: String) {
-        let nextActive = PolarL10n.resolveCode(for: settingCode, preferredLanguages: preferredLanguages)
-        lock.lock()
-        defer { lock.unlock() }
-
-        self.settingCode = settingCode
-        self.activeCode = nextActive
-        self.locale = Locale(identifier: nextActive)
-
-        let located: Bundle?
-        if let cached = lprojCache[nextActive] {
-            located = cached
-        } else {
-            let found = Self.locateLprojBundle(for: nextActive, in: rootBundle)
-            lprojCache[nextActive] = found
-            located = found
-        }
-        self.activeBundle = located ?? englishBundle
-        self.activeBundleMatchesActiveCode = located != nil
-        return (settingCode, nextActive)
-    }
-
-    func snapshot() -> Snapshot {
-        lock.lock()
-        defer { lock.unlock() }
-        return Snapshot(
+        let initialSnapshot = Snapshot(
             settingCode: settingCode,
-            activeCode: activeCode,
-            locale: locale,
+            activeCode: initialActive,
+            locale: Locale(identifier: initialActive),
             activeBundle: activeBundle,
             englishBundle: englishBundle,
             rootBundle: rootBundle,
-            activeBundleMatchesActiveCode: activeBundleMatchesActiveCode
+            activeBundleMatchesActiveCode: activeBundleMatchesActiveCode,
+            isArabicScript: initialActive == "ar"
+        )
+        self.state = OSAllocatedUnfairLock(
+            initialState: LockedState(lprojCache: initialCache, snapshot: initialSnapshot)
         )
     }
 
+    func update(settingCode: String, preferredLanguages: [String]) -> Snapshot {
+        let nextActive = PolarL10n.resolveCode(for: settingCode, preferredLanguages: preferredLanguages)
+        let root = rootBundle
+        let english = englishBundle
+        return state.withLock { locked in
+            let located: Bundle?
+            if let cached = locked.lprojCache[nextActive] {
+                located = cached
+            } else {
+                let found = Self.locateLprojBundle(for: nextActive, in: root)
+                locked.lprojCache[nextActive] = found
+                located = found
+            }
+
+            let locale = locked.snapshot.activeCode == nextActive
+                ? locked.snapshot.locale
+                : Locale(identifier: nextActive)
+            let nextSnapshot = Snapshot(
+                settingCode: settingCode,
+                activeCode: nextActive,
+                locale: locale,
+                activeBundle: located ?? english,
+                englishBundle: english,
+                rootBundle: root,
+                activeBundleMatchesActiveCode: located != nil,
+                isArabicScript: nextActive == "ar"
+            )
+            locked.snapshot = nextSnapshot
+            return nextSnapshot
+        }
+    }
+
+    func snapshot() -> Snapshot {
+        state.withLock { $0.snapshot }
+    }
+
     var isArabicScript: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return activeCode == "ar"
+        state.withLock { $0.snapshot.isArabicScript }
     }
 
     /// Resolves `<code >.lproj` inside `rootBundle` on both case-insensitive (macOS simulator)
@@ -213,9 +226,43 @@ public final class PolarL10n {
     public static let shared = PolarL10n(runtimeState: sharedRuntimeState)
 
     private nonisolated static let missingSentinel = "\u{0000}__POLAR_L10N_MISSING__\u{0000}"
+    private nonisolated static let englishLocale = Locale(identifier: "en")
+    private static let resolvedFormatCacheLimit = 2048
+
+    private struct ResolvedFormat: Sendable {
+        let format: String
+        let locale: Locale
+    }
+
+    private enum CachedFormatEntry {
+        case found(ResolvedFormat)
+        case missing
+    }
+
+    private enum DurationBucket: Hashable {
+        case seconds
+        case minutes
+        case hoursMinutes
+    }
+
+    private struct DurationFormatterKey: Hashable {
+        let localeIdentifier: String
+        let bucket: DurationBucket
+    }
+
+    private static var relativeDateFormatters: [String: RelativeDateTimeFormatter] = [:]
+    private static var durationFormatters: [DurationFormatterKey: DateComponentsFormatter] = [:]
+    private static var shortDateStyles: [String: Date.FormatStyle] = [:]
+    private static var integerFormatStyles: [String: IntegerFormatStyle<Int>] = [:]
 
     @ObservationIgnored
     private let runtimeState: PolarL10nRuntimeState
+
+    @ObservationIgnored
+    private var mainActorSnapshot: PolarL10nRuntimeState.Snapshot
+
+    @ObservationIgnored
+    private var resolvedFormatCache: [String: CachedFormatEntry] = [:]
 
     /// Raw persisted setting (`""` = follow system language, or a canonical language code).
     public private(set) var settingCode: String
@@ -225,7 +272,8 @@ public final class PolarL10n {
 
     /// Active `Locale` matching `activeCode`.
     public var locale: Locale {
-        Locale(identifier: activeCode)
+        _ = activeCode
+        return mainActorSnapshot.locale
     }
 
     /// Active interface layout direction (`.rightToLeft` for Arabic, `.leftToRight` otherwise).
@@ -246,7 +294,7 @@ public final class PolarL10n {
     /// Whether `Bundle.module` (or the injected root bundle) contains a dedicated `.lproj` for `activeCode`.
     public var hasBundleForActiveCode: Bool {
         _ = activeCode
-        return runtimeState.snapshot().activeBundleMatchesActiveCode
+        return mainActorSnapshot.activeBundleMatchesActiveCode
     }
 
     public init(
@@ -261,6 +309,7 @@ public final class PolarL10n {
         )
         let snap = state.snapshot()
         self.runtimeState = state
+        self.mainActorSnapshot = snap
         self.settingCode = snap.settingCode
         self.activeCode = snap.activeCode
     }
@@ -268,16 +317,17 @@ public final class PolarL10n {
     private init(runtimeState: PolarL10nRuntimeState) {
         let snap = runtimeState.snapshot()
         self.runtimeState = runtimeState
+        self.mainActorSnapshot = snap
         self.settingCode = snap.settingCode
         self.activeCode = snap.activeCode
     }
 
     /// Thread-safe check for whether the shared runtime locale is currently Arabic cursive script.
-    /// Registers an `@Observable` dependency when evaluated on the main thread.
+    /// Registers an `@Observable` dependency when evaluated on the main thread with zero locking.
     public nonisolated static var isArabicScriptActive: Bool {
         if Thread.isMainThread {
-            MainActor.assumeIsolated {
-                _ = shared.activeCode
+            return MainActor.assumeIsolated {
+                shared.activeCode == "ar"
             }
         }
         return sharedRuntimeState.isArabicScript
@@ -285,11 +335,19 @@ public final class PolarL10n {
 
     /// Returns `true` when `locale` represents an Arabic script locale (`ar`, `ar-SA`, etc.).
     public nonisolated static func isArabicLocale(_ locale: Locale) -> Bool {
-        if let code = locale.language.languageCode?.identifier.lowercased(), code == "ar" {
-            return true
+        if let code = locale.language.languageCode?.identifier, !code.isEmpty {
+            return code.caseInsensitiveCompare("ar") == .orderedSame
         }
-        let id = locale.identifier.replacingOccurrences(of: "_", with: "-").lowercased()
-        return id == "ar" || id.hasPrefix("ar-")
+        let utf8 = locale.identifier.utf8
+        guard utf8.count >= 2 else { return false }
+        let i0 = utf8.startIndex
+        let i1 = utf8.index(after: i0)
+        let c0 = utf8[i0] | 0x20
+        let c1 = utf8[i1] | 0x20
+        guard c0 == UInt8(ascii: "a") && c1 == UInt8(ascii: "r") else { return false }
+        if utf8.count == 2 { return true }
+        let c2 = utf8[utf8.index(after: i1)]
+        return c2 == UInt8(ascii: "-") || c2 == UInt8(ascii: "_")
     }
 
     /// Resolves a persisted `displayLanguage` setting (`""` = System default, or an explicit tag)
@@ -368,12 +426,19 @@ public final class PolarL10n {
 
     /// Applies a new language setting using an explicit `preferredLanguages` list (useful for testing).
     public func apply(settingCode: String, preferredLanguages: [String]) {
-        let updated = runtimeState.update(settingCode: settingCode, preferredLanguages: preferredLanguages)
-        if self.settingCode != updated.settingCode {
-            self.settingCode = updated.settingCode
+        let snap = runtimeState.update(settingCode: settingCode, preferredLanguages: preferredLanguages)
+        let bundleChanged = self.activeCode != snap.activeCode
+            || self.mainActorSnapshot.activeBundle !== snap.activeBundle
+            || self.mainActorSnapshot.activeBundleMatchesActiveCode != snap.activeBundleMatchesActiveCode
+        self.mainActorSnapshot = snap
+        if bundleChanged {
+            resolvedFormatCache.removeAll(keepingCapacity: true)
         }
-        if self.activeCode != updated.activeCode {
-            self.activeCode = updated.activeCode
+        if self.settingCode != snap.settingCode {
+            self.settingCode = snap.settingCode
+        }
+        if self.activeCode != snap.activeCode {
+            self.activeCode = snap.activeCode
         }
     }
 
@@ -382,8 +447,8 @@ public final class PolarL10n {
     /// Looks up a plain localized string from the active `.lproj` bundle on `PolarL10n.shared`.
     public nonisolated static func string(_ key: String, defaultValue: String = "") -> String {
         if Thread.isMainThread {
-            MainActor.assumeIsolated {
-                _ = shared.activeCode
+            return MainActor.assumeIsolated {
+                shared.lookupRawFormatOnMainActor(forKey: key, defaultValue: defaultValue).format
             }
         }
         return lookupRawFormat(in: sharedRuntimeState, forKey: key, defaultValue: defaultValue).format
@@ -391,12 +456,14 @@ public final class PolarL10n {
 
     /// Looks up and formats a localized string (including `.stringsdict` plural rules) on `PolarL10n.shared`.
     public nonisolated static func format(_ key: String, defaultValue: String = "", arguments: [CVarArg]) -> String {
+        let resolved: ResolvedFormat
         if Thread.isMainThread {
-            MainActor.assumeIsolated {
-                _ = shared.activeCode
+            resolved = MainActor.assumeIsolated {
+                shared.lookupRawFormatOnMainActor(forKey: key, defaultValue: defaultValue)
             }
+        } else {
+            resolved = lookupRawFormat(in: sharedRuntimeState, forKey: key, defaultValue: defaultValue)
         }
-        let resolved = lookupRawFormat(in: sharedRuntimeState, forKey: key, defaultValue: defaultValue)
         return String(format: resolved.format, locale: resolved.locale, arguments: arguments)
     }
 
@@ -409,8 +476,8 @@ public final class PolarL10n {
     /// `en.lproj`, `Bundle.module`, `defaultValue`, and finally `key`.
     public nonisolated func string(_ key: String, defaultValue: String = "") -> String {
         if Thread.isMainThread {
-            MainActor.assumeIsolated {
-                _ = self.activeCode
+            return MainActor.assumeIsolated {
+                self.lookupRawFormatOnMainActor(forKey: key, defaultValue: defaultValue).format
             }
         }
         return Self.lookupRawFormat(in: runtimeState, forKey: key, defaultValue: defaultValue).format
@@ -419,12 +486,14 @@ public final class PolarL10n {
     /// Looks up a localized format template (including `.stringsdict` plural dictionaries) and
     /// formats it with the active runtime `Locale`.
     public nonisolated func format(_ key: String, defaultValue: String = "", arguments: [CVarArg]) -> String {
+        let resolved: ResolvedFormat
         if Thread.isMainThread {
-            MainActor.assumeIsolated {
-                _ = self.activeCode
+            resolved = MainActor.assumeIsolated {
+                self.lookupRawFormatOnMainActor(forKey: key, defaultValue: defaultValue)
             }
+        } else {
+            resolved = Self.lookupRawFormat(in: runtimeState, forKey: key, defaultValue: defaultValue)
         }
-        let resolved = Self.lookupRawFormat(in: runtimeState, forKey: key, defaultValue: defaultValue)
         return String(format: resolved.format, locale: resolved.locale, arguments: arguments)
     }
 
@@ -433,42 +502,92 @@ public final class PolarL10n {
         format(key, defaultValue: defaultValue, arguments: args)
     }
 
+    private func lookupRawFormatOnMainActor(forKey key: String, defaultValue: String) -> ResolvedFormat {
+        _ = activeCode
+        if let cached = resolvedFormatCache[key] {
+            switch cached {
+            case let .found(resolved):
+                return resolved
+            case .missing:
+                return ResolvedFormat(
+                    format: defaultValue.isEmpty ? key : defaultValue,
+                    locale: Self.englishLocale
+                )
+            }
+        }
+        if let resolved = Self.resolveRawFormat(in: mainActorSnapshot, forKey: key) {
+            if resolvedFormatCache.count >= Self.resolvedFormatCacheLimit {
+                resolvedFormatCache.removeAll(keepingCapacity: true)
+            }
+            resolvedFormatCache[key] = .found(resolved)
+            return resolved
+        }
+        if resolvedFormatCache.count >= Self.resolvedFormatCacheLimit {
+            resolvedFormatCache.removeAll(keepingCapacity: true)
+        }
+        resolvedFormatCache[key] = .missing
+        return ResolvedFormat(
+            format: defaultValue.isEmpty ? key : defaultValue,
+            locale: Self.englishLocale
+        )
+    }
+
     private nonisolated static func lookupRawFormat(
         in state: PolarL10nRuntimeState,
         forKey key: String,
         defaultValue: String
-    ) -> (format: String, locale: Locale) {
+    ) -> ResolvedFormat {
         let snap = state.snapshot()
-        let englishLocale = Locale(identifier: "en")
+        if let resolved = resolveRawFormat(in: snap, forKey: key) {
+            return resolved
+        }
+        return ResolvedFormat(
+            format: defaultValue.isEmpty ? key : defaultValue,
+            locale: englishLocale
+        )
+    }
 
+    private nonisolated static func resolveRawFormat(
+        in snap: PolarL10nRuntimeState.Snapshot,
+        forKey key: String
+    ) -> ResolvedFormat? {
         let candidate = snap.activeBundle.localizedString(forKey: key, value: missingSentinel, table: nil)
         if candidate != missingSentinel {
             let effectiveLocale = snap.activeBundleMatchesActiveCode ? snap.locale : englishLocale
-            return (candidate, effectiveLocale)
+            return ResolvedFormat(format: candidate, locale: effectiveLocale)
         }
 
         if snap.activeBundle !== snap.englishBundle {
             let fallback = snap.englishBundle.localizedString(forKey: key, value: missingSentinel, table: nil)
             if fallback != missingSentinel {
-                return (fallback, englishLocale)
+                return ResolvedFormat(format: fallback, locale: englishLocale)
             }
         }
 
         if snap.activeBundle !== snap.rootBundle && snap.englishBundle !== snap.rootBundle {
             let rootFallback = snap.rootBundle.localizedString(forKey: key, value: missingSentinel, table: nil)
             if rootFallback != missingSentinel {
-                return (rootFallback, englishLocale)
+                return ResolvedFormat(format: rootFallback, locale: englishLocale)
             }
         }
 
-        return (defaultValue.isEmpty ? key : defaultValue, englishLocale)
+        return nil
     }
 
     // MARK: - Locale-Aware Formatting Helpers
 
     /// Formats an integer according to the active runtime `locale`.
     public func formatNumber(_ value: Int) -> String {
-        value.formatted(.number.locale(locale))
+        let code = activeCode
+        let style: IntegerFormatStyle<Int>
+        if let cached = Self.integerFormatStyles[code] {
+            style = cached
+        } else {
+            let created = IntegerFormatStyle<Int>.number.locale(mainActorSnapshot.locale)
+            Self.integerFormatStyles[code] = created
+            style = created
+        }
+        return value.formatted(style)
     }
 
     /// Formats a floating-point number according to the active runtime `locale`.
@@ -483,32 +602,66 @@ public final class PolarL10n {
 
     /// Formats a date in abbreviated form (e.g. `Dec 8, 2026` in `en`) using the active runtime `locale`.
     public func formatShortDate(_ date: Date) -> String {
-        date.formatted(Date.FormatStyle(date: .abbreviated, time: .omitted, locale: locale))
+        let code = activeCode
+        let style: Date.FormatStyle
+        if let cached = Self.shortDateStyles[code] {
+            style = cached
+        } else {
+            let created = Date.FormatStyle(date: .abbreviated, time: .omitted, locale: mainActorSnapshot.locale)
+            Self.shortDateStyles[code] = created
+            style = created
+        }
+        return date.formatted(style)
     }
 
     /// Formats a relative timestamp (e.g. `2 hr. ago`, `in 3 days`) using the active runtime `locale`.
     public func formatRelativeDate(_ date: Date, relativeTo reference: Date = Date()) -> String {
-        let formatter = RelativeDateTimeFormatter()
-        formatter.locale = locale
-        formatter.unitsStyle = .short
+        let code = activeCode
+        let formatter: RelativeDateTimeFormatter
+        if let cached = Self.relativeDateFormatters[code] {
+            formatter = cached
+        } else {
+            let created = RelativeDateTimeFormatter()
+            created.locale = mainActorSnapshot.locale
+            created.unitsStyle = .short
+            Self.relativeDateFormatters[code] = created
+            formatter = created
+        }
         return formatter.localizedString(for: date, relativeTo: reference)
     }
 
     /// Formats a media duration in seconds (e.g. `1h 30m`, `42m`, `15s`) using the active runtime `locale`.
     public func formatDuration(_ seconds: TimeInterval) -> String {
         let clamped = max(0, seconds)
-        let formatter = DateComponentsFormatter()
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.locale = locale
-        formatter.calendar = calendar
-        formatter.unitsStyle = .abbreviated
-        formatter.zeroFormattingBehavior = .dropLeading
-        if clamped < 60 {
-            formatter.allowedUnits = [.second]
+        let bucket: DurationBucket = if clamped < 60 {
+            .seconds
         } else if clamped < 3600 {
-            formatter.allowedUnits = [.minute]
+            .minutes
         } else {
-            formatter.allowedUnits = [.hour, .minute]
+            .hoursMinutes
+        }
+        let code = activeCode
+        let key = DurationFormatterKey(localeIdentifier: code, bucket: bucket)
+        let formatter: DateComponentsFormatter
+        if let cached = Self.durationFormatters[key] {
+            formatter = cached
+        } else {
+            let created = DateComponentsFormatter()
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.locale = mainActorSnapshot.locale
+            created.calendar = calendar
+            created.unitsStyle = .abbreviated
+            created.zeroFormattingBehavior = .dropLeading
+            switch bucket {
+            case .seconds:
+                created.allowedUnits = [.second]
+            case .minutes:
+                created.allowedUnits = [.minute]
+            case .hoursMinutes:
+                created.allowedUnits = [.hour, .minute]
+            }
+            Self.durationFormatters[key] = created
+            formatter = created
         }
         return formatter.string(from: clamped) ?? "\(Int(clamped))s"
     }

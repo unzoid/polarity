@@ -257,12 +257,7 @@
   content-visibility: auto;
   contain-intrinsic-block-size: auto 21rem;
 }
-.tv [data-offscreen] .skeleton, .tv [data-offscreen] .skeleton::after,
-.tv-card-skeleton[data-idle] .skeleton, .tv-card-skeleton[data-idle] .skeleton::after {
-  animation: none !important;
-  transform: none !important;
-}
-.tv [data-offscreen] .skeleton::after, .tv-card-skeleton[data-idle] .skeleton::after { display: none; }
+.tv [data-offscreen] .skeleton, .tv-card-skeleton[data-idle] .skeleton { animation: none !important; }
 .tv-rail-spacer { flex: none; pointer-events: none; }
 .tv-rails:focus-within .tv-rail:not(:focus-within), .tv-search-results:focus-within .tv-rail:not(:focus-within),
 .tv-cal-day[data-past="true"]:not(:focus-within) {
@@ -1100,6 +1095,7 @@
   border-radius: 0.9rem;
   &:focus { outline: none; background: rgb(255 255 255 / 0.12); box-shadow: inset 0 0 0 var(--tv-ring) #fff; }
 }
+.tv .stream-overline { font-size: 0.78rem; }
 .tv .badge {
   height: auto;
   gap: 0.3em;

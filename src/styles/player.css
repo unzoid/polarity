@@ -518,6 +518,13 @@
   font-size: var(--fs-md); font-weight: 500; letter-spacing: 0;
   opacity: 0.72;
 }
+.options-item[data-last-used] .options-check { color: color-mix(in srgb, var(--accent, #5e5ce6) 62%, white); }
+.options-overline {
+  font-size: 0.65625rem; font-weight: 700; letter-spacing: 0.07em; line-height: 1.2; text-transform: uppercase;
+  color: color-mix(in srgb, var(--accent, #5e5ce6) 62%, white);
+  margin-bottom: 1px;
+}
+:root[dir="rtl"] .options-overline { letter-spacing: 0; }
 .options-badge {
   flex: none;
   padding: 0.1875rem 0.5rem;
@@ -652,11 +659,9 @@ html[data-os="android"] .options-columns {
 .scrubber-preview[data-live="true"][data-loading="true"]:not([data-has-frame="true"])::after {
   content: "";
   position: absolute; inset: 0;
-  background: linear-gradient(90deg, transparent 0%, rgb(255 255 255 / 0.08) 50%, transparent 100%);
-  transform: translateX(-100%); animation: scrubber-thumb-shimmer 1.1s var(--ease-std) infinite;
-}
-@keyframes scrubber-thumb-shimmer {
-  to { transform: translateX(100%); }
+  background: rgb(255 255 255 / 0.0784);
+  animation: var(--skel-pulse);
+  animation-delay: var(--skel-d, 0ms);
 }
 @media (hover: hover) and (pointer: fine) {
   .scrubber:hover {

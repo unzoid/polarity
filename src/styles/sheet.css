@@ -124,6 +124,17 @@
   color: var(--text-2);
 }
 .stream-row[data-current="true"] .stream-lead, .stream-row[data-ready="yes"] .stream-lead { color: var(--text); }
+.stream-row[data-last-used] .stream-lead { color: color-mix(in srgb, var(--accent, #5e5ce6) 62%, white); }
+.stream-row[data-last-used] .stream-title { color: var(--text); }
+.stream-overline {
+  font-size: 0.65625rem; font-weight: 700; letter-spacing: 0.07em; line-height: 1.2; text-transform: uppercase;
+  color: color-mix(in srgb, var(--accent, #5e5ce6) 62%, white);
+  margin-bottom: 1px;
+}
+:root[data-scheme="light"] :is(.stream-row[data-last-used] .stream-lead, .stream-overline) {
+  color: color-mix(in srgb, var(--accent, #5e5ce6) 88%, black);
+}
+:root[dir="rtl"] .stream-overline { letter-spacing: 0; }
 .stream-row[data-ready="no"] :is(.stream-text, .stream-size) { opacity: 0.5; }
 .stream-text {
   flex: 1;

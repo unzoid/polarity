@@ -1,6 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import logo from "../assets/polarity-white.png";
 import { Tip } from "../components/ui/Tooltip";
+import { EdgeBlur } from "../components/EdgeBlur";
 import { WindowControls } from "../components/WindowControls";
 import { addRecentSearch, clearSearchPivot, setSearchText, useSearchActivity, useSearchPivot, useSearchText } from "../lib/catalog";
 import { useT } from "../lib/i18n";
@@ -68,7 +69,7 @@ export const NavBar = memo(function NavBar({ root, pages, homeView, onHomeView, 
   ];
   return (
     <header className="dk-nav" style={{ zIndex: z } as CSSProperties} inert={inert || undefined} data-tauri-drag-region>
-      <div className="dk-nav-blur" aria-hidden />
+      <EdgeBlur className="dk-nav-blur" edge="top" layers={6} step={1.1} curve={1.7} />
       <div className="dk-nav-bg" aria-hidden />
       <button type="button" className="dk-nav-logo" aria-label={t("nav.brandHome")} onClick={() => home({ kind: "all" })}>
         <img src={logo} alt="" draggable={false} />

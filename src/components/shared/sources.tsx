@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject } from "react";
-import { AlertCircle, Check, Filters, Info, Instant, Puzzle, Reset } from "../icons";
+import { AlertCircle, Check, Filters, Info, Instant, LastUsed, Puzzle, Reset } from "../icons";
 import { useSourceInfo, useSourceRowPress } from "../SourceInfo";
 import { createTooltipController, Tooltip, TooltipArrow, TooltipContent, TooltipTrigger } from "../ui/Tooltip";
 import { useTvMode } from "../../tv/tvMode";
@@ -8,9 +8,12 @@ import { errorMessage } from "../../lib/errors";
 import { runtimeSeconds } from "../../lib/format";
 import { t, useLocale, useT } from "../../lib/i18n";
 import { titleOfVideo } from "../../lib/library";
-import { refreshStreams, useMeta, usePartialStreams, useStreams } from "../../lib/net";
+import { refreshStreams, useMeta, usePartialStreams, useProgress, useStreams } from "../../lib/net";
 import {
   airedAt,
+  lastUsedInfoValue,
+  lastUsedLabel,
+  lastUsedSource,
   NO_TORRENT_ENGINE,
   READY_CHECKS,
   readinessNote,
@@ -43,6 +46,7 @@ export function streamRowKey(s: RankedStream, occurrence = 0): string {
 
 export function useSourcesController({
   type,
+  metaId,
   videoId,
   onPick,
   tv = false,
@@ -51,6 +55,7 @@ export function useSourcesController({
   paginate = true,
 }: {
   type: ContentType;
+  metaId?: string;
   videoId: string;
   onPick: (s: RankedStream) => void;
   tv?: boolean;
@@ -59,6 +64,7 @@ export function useSourcesController({
   paginate?: boolean;
 }) {
   const tr = useT();
+  const { locale } = useLocale();
   const qc = useQueryClient();
   const whole = useStreams(type, videoId);
   const partial = usePartialStreams(type, videoId);
@@ -70,12 +76,19 @@ export function useSourcesController({
   const retry = useCallback(() => void refreshStreams(qc, type, videoId), [qc, type, videoId]);
 
   const { settings } = useTitleSettings(type, videoId);
-  const baseId = useMemo(() => titleOfVideo(videoId), [videoId]);
+  const baseId = useMemo(() => metaId ?? titleOfVideo(videoId), [metaId, videoId]);
   const { data: meta } = useMeta(type, baseId);
+  const { data: progress } = useProgress(baseId);
   const wantedTitle = useMemo(() => wantedTitleOf(meta, videoId), [meta, videoId]);
   const runtimeSec = useMemo(() => runtimeSeconds(meta?.runtime), [meta?.runtime]);
   const aired = useMemo(() => airedAt(meta, videoId), [meta, videoId]);
   const f = useSourceFilters(data?.streams, settings, undefined, runtimeSec, aired, meta?.details?.originalLanguage, wantedTitle);
+  const orderedStreams = useMemo(() => f.view.map((x) => x.r), [f.view]);
+  const lastUsed = useMemo(
+    () => lastUsedSource(progress, { type, metaId: baseId, videoId }, orderedStreams, (r) => !r.otherEpisode && !f.wrongTitle(r)),
+    [progress, type, baseId, videoId, orderedStreams, f.wrongTitle],
+  );
+  const lastUsedText = useMemo(() => (lastUsed ? lastUsedLabel(lastUsed, videoId) : undefined), [lastUsed, videoId, locale]);
   const readyTargets = useMemo(() => {
     const n = Math.min(f.matched, READY_CHECKS);
     const out: RankedStream[] = new Array(n);
@@ -88,14 +101,22 @@ export function useSourcesController({
   const onPickRef = useRef(onPick);
   onPickRef.current = onPick;
   const handlePick = useCallback((s: RankedStream) => onPickRef.current(s), []);
-  const infoRef = useRef({ info, f, includeBest });
-  infoRef.current = { info, f, includeBest };
+  const infoRef = useRef({ info, f, includeBest, lastUsed, videoId, tr });
+  infoRef.current = { info, f, includeBest, lastUsed, videoId, tr };
   const showInfo = useCallback((s: RankedStream, anchor: HTMLElement) => {
-    const { info: curInfo, f: curF, includeBest: withBest } = infoRef.current;
+    const { info: curInfo, f: curF, includeBest: withBest, lastUsed: curLastUsed, videoId: curVideoId, tr: curTr } = infoRef.current;
+    const matchedLastUsed = curLastUsed && !s.otherEpisode && !curF.wrongTitle(s) && streamKey(s) === curLastUsed.key ? curLastUsed : undefined;
     curInfo.show(
       s,
       sourceRow(s).title,
-      { filter: curF.filter, sort: curF.sort, match: curF.match(s), wrongTitle: curF.wrongTitle(s), ...(withBest ? { best: curF.bestMatch } : {}) },
+      {
+        filter: curF.filter,
+        sort: curF.sort,
+        match: curF.match(s),
+        wrongTitle: curF.wrongTitle(s),
+        ...(withBest ? { best: curF.bestMatch } : {}),
+        ...(matchedLastUsed ? { lastUsed: { label: curTr("player.sources.lastUsed"), value: lastUsedInfoValue(matchedLastUsed, curVideoId) } } : {}),
+      },
       anchor,
     );
   }, []);
@@ -148,8 +169,23 @@ export function useSourcesController({
     const visibleRest: RankedStream[] = [];
     const visibleFlat: RankedStream[] = [];
     if (grouped) {
+      let liftedIdx = -1;
+      if (lastUsed && budget > 0) {
+        for (let i = 0; i < matched; i++) {
+          if (i === pickAt) continue;
+          const r = view[i].r;
+          if (streamKey(r) !== lastUsed.key) continue;
+          const isUnplayable = !!r.stream.infoHash && !torrentsPlayHere;
+          if (!isUnplayable && ready.get(lastUsed.key)?.state !== "notReady") {
+            liftedIdx = i;
+            visibleRest.push(r);
+            budget--;
+          }
+          break;
+        }
+      }
       for (let i = 0; i < matched && budget > 0; i++) {
-        if (i === pickAt) continue;
+        if (i === pickAt || i === liftedIdx) continue;
         visibleRest.push(view[i].r);
         budget--;
       }
@@ -186,13 +222,13 @@ export function useSourcesController({
 
     const bestSummary = showBest && best ? featuredMatchSummary(f.match(best)) : null;
     return { best, showBest, bestSummary, visibleRest, visibleFlat, visibleOthers, visibleOtherEpisodes, otherHeading };
-  }, [f.view, f.matched, f.otherEpisodes, f.match, f.wrongTitle, grouped, pickAt, visible, virtualize, tr]);
+  }, [f.view, f.matched, f.otherEpisodes, f.match, f.wrongTitle, grouped, pickAt, visible, virtualize, tr, lastUsed, ready]);
 
   const loadMore = useCallback(() => setVisible((n) => Math.min(totalCount, n + SOURCES_STEP)), [totalCount]);
 
   return {
     whole, data, isLoading, isError, error, hidden: data?.hidden ?? 0, f, ready, info, handlePick, showInfo, moreRef,
-    grouped, ...sliced, remaining, loadMore, retry, virtualize, scrollRef,
+    grouped, ...sliced, remaining, loadMore, retry, virtualize, scrollRef, lastUsed, lastUsedText,
   };
 }
 
@@ -224,9 +260,9 @@ export function sourcesEmptyInfo(
 type InfoTipController = ReturnType<typeof createTooltipController<string>>;
 
 function PressStreamRowButton({
-  s, overlay, featured, current, readyAttr, titleAttr, onPick, onInfo, onMenu, children,
+  s, overlay, featured, current, lastUsed, readyAttr, titleAttr, onPick, onInfo, onMenu, children,
 }: {
-  s: RankedStream; overlay: boolean; featured?: boolean; current?: boolean; readyAttr?: "yes" | "no"; titleAttr?: string;
+  s: RankedStream; overlay: boolean; featured?: boolean; current?: boolean; lastUsed?: boolean; readyAttr?: "yes" | "no"; titleAttr?: string;
   onPick: (s: RankedStream) => void; onInfo: (s: RankedStream, anchor: HTMLElement) => void;
   onMenu?: (s: RankedStream, anchor: HTMLElement) => void; children: ReactNode;
 }) {
@@ -240,6 +276,7 @@ function PressStreamRowButton({
       className={overlay ? "ph-src-row stream-row" : "stream-row pressable"}
       data-featured={featured || undefined}
       data-current={current || undefined}
+      data-last-used={lastUsed ? "" : undefined}
       data-ready={readyAttr}
       onClick={handlePick}
       {...press}
@@ -256,6 +293,7 @@ export const SharedStreamRow = memo(function SharedStreamRow({
   featured,
   matchSummary,
   current,
+  lastUsedLabel,
   readiness,
   onPick,
   onInfo,
@@ -267,6 +305,7 @@ export const SharedStreamRow = memo(function SharedStreamRow({
   featured?: boolean;
   matchSummary?: string | null;
   current?: boolean;
+  lastUsedLabel?: string;
   readiness?: Readiness;
   onPick: (s: RankedStream) => void;
   onInfo: (s: RankedStream, anchor: HTMLElement) => void;
@@ -285,15 +324,23 @@ export const SharedStreamRow = memo(function SharedStreamRow({
   const readyAttr = isReady ? ("yes" as const) : unplayable || readiness?.state === "notReady" ? ("no" as const) : undefined;
   const ref = useRef<HTMLButtonElement>(null);
   const playingLabel = tr("player.sources.playing");
+  const markedLastUsed = !current && !!lastUsedLabel;
   const detail = [current ? playingLabel : note?.short, row.detail].filter(Boolean).join(" · ");
   const tagClass = overlay ? "ph-src-tag" : "badge";
 
   const inner = (
     <>
       <span className={overlay ? "ph-src-lead" : "stream-lead"} aria-hidden>
-        {current ? <Check size={overlay ? 15 : 16} strokeWidth={2.5} /> : isReady ? <Instant size={overlay ? 14 : 15} fill="currentColor" strokeWidth={0} /> : null}
+        {current ? (
+          <Check size={overlay ? 15 : 16} strokeWidth={2.5} />
+        ) : markedLastUsed ? (
+          <LastUsed size={overlay ? 15 : 16} />
+        ) : isReady ? (
+          <Instant size={overlay ? 14 : 15} fill="currentColor" strokeWidth={0} />
+        ) : null}
       </span>
       <span className={overlay ? "ph-src-text" : "stream-text"}>
+        {markedLastUsed && <span className={overlay ? "ph-src-overline" : "stream-overline"}>{lastUsedLabel}</span>}
         <span className={overlay ? "ph-src-main" : "stream-main"}>
           <span className={overlay ? "ph-src-name" : "stream-title"}>{row.title}</span>
           {badges.map((b) => <span key={b.key} className={tagClass} data-kind={b.kind}>{b.label}</span>)}
@@ -303,10 +350,7 @@ export const SharedStreamRow = memo(function SharedStreamRow({
         {overlay ? (
           detail && <span className="ph-src-detail">{detail}</span>
         ) : (
-          <span className="stream-sub t-caption">
-            {current ? `${playingLabel} · ` : note ? `${note.short} · ` : ""}
-            {row.detail}
-          </span>
+          <span className="stream-sub t-caption">{detail}</span>
         )}
         {featured && matchSummary && <span className={overlay ? "ph-src-why" : "stream-match-pill"}>{matchSummary}</span>}
       </span>
@@ -334,7 +378,7 @@ export const SharedStreamRow = memo(function SharedStreamRow({
 
   if (overlay || onMenu) {
     return (
-      <PressStreamRowButton s={s} overlay={overlay} featured={featured} current={current} readyAttr={readyAttr} titleAttr={titleAttr} onPick={onPick} onInfo={onInfo} onMenu={onMenu}>
+      <PressStreamRowButton s={s} overlay={overlay} featured={featured} current={current} lastUsed={markedLastUsed} readyAttr={readyAttr} titleAttr={titleAttr} onPick={onPick} onInfo={onInfo} onMenu={onMenu}>
         {inner}
       </PressStreamRowButton>
     );
@@ -347,6 +391,7 @@ export const SharedStreamRow = memo(function SharedStreamRow({
         className="stream-row pressable"
         data-featured={featured || undefined}
         data-current={current || undefined}
+        data-last-used={markedLastUsed ? "" : undefined}
         data-ready={readyAttr}
         onClick={handleClick}
         onContextMenu={handleContextMenu}
@@ -361,7 +406,7 @@ export const SharedStreamRow = memo(function SharedStreamRow({
 
 type FlatSourceItem =
   | { kind: "kicker"; key: string; text: string }
-  | { kind: "row"; key: string; s: RankedStream; lookupKey: string; featured?: boolean; matchSummary?: string | null };
+  | { kind: "row"; key: string; s: RankedStream; lookupKey: string; featured?: boolean; matchSummary?: string | null; isLastUsed?: boolean };
 
 function useSourcesWindow(
   listRef: RefObject<HTMLElement | null>,
@@ -466,12 +511,16 @@ export function StreamResultsBody({
   const flatItems = useMemo((): FlatSourceItem[] => {
     const out: FlatSourceItem[] = [];
     const seen = new Map<string, number>();
-    const pushRow = (s: RankedStream, featured?: boolean, matchSummary?: string | null) => {
+    let markedLastUsed = false;
+    const lastUsedKey = ctrl.lastUsed?.key;
+    const pushRow = (s: RankedStream, featured?: boolean, matchSummary?: string | null, eligible = true) => {
       const lookupKey = streamKey(s);
       const baseId = `${lookupKey}\0${s.addon}\0${s.requestId ?? ""}`;
       const occ = seen.get(baseId) ?? 0;
       seen.set(baseId, occ + 1);
-      out.push({ kind: "row", key: streamRowKey(s, occ), s, lookupKey, featured, matchSummary });
+      const isLastUsed = eligible && !markedLastUsed && !!lastUsedKey && lookupKey === lastUsedKey;
+      if (isLastUsed) markedLastUsed = true;
+      out.push({ kind: "row", key: streamRowKey(s, occ), s, lookupKey, featured, matchSummary, isLastUsed });
     };
     if (ctrl.showBest && ctrl.best) {
       out.push({ kind: "kicker", key: "kicker:best", text: tr("player.sources.sortBest") });
@@ -488,10 +537,10 @@ export function StreamResultsBody({
     }
     if (ctrl.visibleOtherEpisodes.length > 0) {
       out.push({ kind: "kicker", key: "kicker:other-eps", text: ctrl.otherHeading });
-      for (let i = 0; i < ctrl.visibleOtherEpisodes.length; i++) pushRow(ctrl.visibleOtherEpisodes[i]);
+      for (let i = 0; i < ctrl.visibleOtherEpisodes.length; i++) pushRow(ctrl.visibleOtherEpisodes[i], false, null, false);
     }
     return out;
-  }, [ctrl.showBest, ctrl.best, ctrl.bestSummary, ctrl.visibleRest, ctrl.grouped, ctrl.visibleFlat, ctrl.visibleOthers, ctrl.visibleOtherEpisodes, ctrl.otherHeading, tr]);
+  }, [ctrl.showBest, ctrl.best, ctrl.bestSummary, ctrl.visibleRest, ctrl.grouped, ctrl.visibleFlat, ctrl.visibleOthers, ctrl.visibleOtherEpisodes, ctrl.otherHeading, ctrl.lastUsed, tr]);
 
   const win = useSourcesWindow(vlistRef, ctrl.scrollRef, flatItems.length, ctrl.virtualize, variant === "overlay" ? 60 : 64);
   const shownItems = win.active ? flatItems.slice(win.start, win.end) : flatItems;
@@ -507,6 +556,7 @@ export function StreamResultsBody({
         featured={item.featured}
         matchSummary={item.matchSummary}
         current={currentKey === item.lookupKey}
+        lastUsedLabel={item.isLastUsed && currentKey !== item.lookupKey ? ctrl.lastUsedText : undefined}
         readiness={ctrl.ready.get(item.lookupKey)}
         onPick={ctrl.handlePick}
         onInfo={ctrl.showInfo}

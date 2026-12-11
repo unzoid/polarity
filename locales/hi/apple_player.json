@@ -479,6 +479,8 @@
   "apple_player.tvSimilarTo": "{title} से मिलते-जुलते",
   "apple_player.tvSourceCouldntPlay": "यह स्रोत नहीं चल सका: {reason}।",
   "apple_player.tvSourceDidntPlay": "यह स्रोत नहीं चला",
+  "apple_player.tvSourceLastUsed": "पिछली बार उपयोग किया गया",
+  "apple_player.tvSourceUsedOn": "{episode} पर उपयोग किया गया",
   "apple_player.tvStarringLine": "मुख्य कलाकार: {cast}",
   "apple_player.tvStorageProblemNotice": "देखने की प्रगति पढ़ी नहीं जा सकी ({reason}), इसलिए इस सत्र में यह डिस्क पर सहेजी नहीं जाएगी।",
   "apple_player.tvSyncFailed": "इस प्रोफ़ाइल की सेटिंग्स अभी सिंक नहीं हो सकीं। {reason}",

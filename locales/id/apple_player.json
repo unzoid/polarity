@@ -476,6 +476,8 @@
   "apple_player.tvSimilarTo": "Serupa dengan {title}",
   "apple_player.tvSourceCouldntPlay": "Sumber tidak dapat diputar: {reason}.",
   "apple_player.tvSourceDidntPlay": "Sumber ini tidak dapat diputar",
+  "apple_player.tvSourceLastUsed": "Terakhir digunakan",
+  "apple_player.tvSourceUsedOn": "Digunakan di {episode}",
   "apple_player.tvStarringLine": "Dibintangi: {cast}",
   "apple_player.tvStorageProblemNotice": "Progres tontonan tidak dapat dibaca ({reason}), sehingga tidak akan disimpan ke disk pada sesi ini.",
   "apple_player.tvSyncFailed": "Pengaturan profil ini tidak dapat disinkronkan saat ini. {reason}",

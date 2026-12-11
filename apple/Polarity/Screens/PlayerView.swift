@@ -15,7 +15,6 @@ struct PlayerView: View {
     @Environment(\.motionReduced) private var reduceMotion
     @Environment(\.polarAccent) private var accentColor
     @Environment(\.scenePhase) private var scenePhase
-    @AppStorage("polarity.prefs.animeNo4k") private var animeNo4kPref = false
 
     @State private var controller = PolarPlayerController()
     @State private var gameController = GameControllerMonitor()
@@ -38,18 +37,22 @@ struct PlayerView: View {
     @FocusState private var playerKeyboardFocused: Bool
 
     @State private var isScrubbing = false
-    @State private var scrubPosition: Double = 0
     @State private var scrubOriginPosition: Double = 0
     @State private var scrubPreviewed = false
-    @State private var lastScrubPreviewTime: Double = 0
-    @State private var lastScrubPreviewAt: ContinuousClock.Instant = .now
     @State private var backKick = 0
     @State private var forwardKick = 0
     @State private var rippleSide: SkipTransportButton.Direction?
     @State private var rippleID = 0
     @State private var lastDoubleTapSeekSide: SkipTransportButton.Direction?
     @State private var lastDoubleTapSeekAt: ContinuousClock.Instant?
+    @State private var pendingSideTapSide: SkipTransportButton.Direction?
+    @State private var pendingSideTapAt: ContinuousClock.Instant?
+    @State private var pendingSideTapTask: Task<Void, Never>?
+    @State private var lastHoldFastEndedAt: ContinuousClock.Instant?
     @State private var brightnessLevel: Double = PlayerSceneUtilities.screenBrightness
+    @State private var initialSystemBrightness: Double?
+    @State private var didAdjustBrightness = false
+    @State private var didAttachVolumeControl = false
     @State private var isDraggingBrightnessRail = false
     @State private var dragHud: DragHud?
     @State private var dragHudHeld = false
@@ -59,6 +62,7 @@ struct PlayerView: View {
     @State private var isHorizontalSeeking = false
     @State private var showSwipeSeekHud = false
     @State private var swipeSeekOrigin: Double = 0
+    @State private var swipeSeekDuration: Double = 0
     @State private var swipeSeekLockDx: CGFloat = 0
     @State private var swipeSeekWasPlaying = false
     @State private var swipeSeekPreviewed = false
@@ -75,6 +79,7 @@ struct PlayerView: View {
     @GestureState private var isPanGestureActive = false
     @GestureState private var isHoldFastGestureActive = false
     @GestureState private var isMagnifying = false
+    @State private var panCancelledByPinch = false
     @State private var toastMessage: String?
     @State private var toastTask: Task<Void, Never>?
 
@@ -86,18 +91,22 @@ struct PlayerView: View {
     @State private var lastSeenPartyChatId: String?
     @State private var showingRatingPrompt = false
     @State private var deferredUpNextEpisode: Episode?
+    @State private var deferredUpNextFromCredits = false
     @State private var ratedVideoIds: Set<String> = []
     @State private var copiedErrorDetails = false
     @State private var hasScrobbledStart = false
     @State private var hasScrobbledStop = false
+    @State private var completedVideoId: String?
 
     /// Episodes played on by themselves since the last touch (Settings → Playback → Still Watching).
     @State private var autoAdvancedInRow = 0
     @State private var askingStillWatching = false
     @State private var pendingAdvance: Episode?
+    @State private var pendingAdvanceFromCredits = false
     @State private var hapticCount = 0
 
     @State private var activeSheet: PlayerSheet?
+    @State private var partySheetPosition: Double = 0
     @State private var deferredPartyPlayback: PartyPlaybackInfo?
     @State private var pendingPartyLinkConfirm: PendingPartyLinkConfirm?
     @State private var confirmedPartyLinkKeys: Set<String> = []
@@ -106,6 +115,7 @@ struct PlayerView: View {
     @State private var switchSourceRequest: SourceSheetRequest?
     @State private var switchSourceIsPartyFollow = false
     @State private var openSettingsAfterSourceDismiss = false
+    @State private var initialProgressByVideo: [String: [Resume]] = [:]
 
     /// What's open over the video (`OptionsOverlay.tsx`): every picker frosts the picture the same way.
     enum PlayerPanel: Equatable {
@@ -132,8 +142,7 @@ struct PlayerView: View {
     }
 
     private var isInPostCredits: Bool {
-        guard let post = (controller.mergedSkipSegments ?? controller.skipSegments)?.postCredits else { return false }
-        return controller.position >= post.start && controller.position < post.end
+        controller.inPostCreditsWindow
     }
 
     enum PlayerSheet: String, Identifiable {
@@ -182,18 +191,14 @@ struct PlayerView: View {
             resumeAt: autoRequest.resumeAt,
             episodes: autoRequest.episodes,
             isAnime: autoRequest.isAnime,
-            runtimeSec: autoRequest.runtimeSec
+            runtimeSec: autoRequest.runtimeSec,
+            fillerEpisodeIDs: autoRequest.fillerEpisodeIDs
         )
         self.initialRequest = placeholder
         self.autoResolveRequest = autoRequest
         self._currentRequest = State(initialValue: placeholder)
         self._isResolvingSources = State(initialValue: true)
         self.model = model
-    }
-
-    private var displayedPosition: Double {
-        if isHorizontalSeeking { return swipeSeekTarget }
-        return isScrubbing ? scrubPosition : controller.position
     }
 
     private var seekStep: Int {
@@ -295,6 +300,7 @@ struct PlayerView: View {
         }
         .statusBarHidden(true)
         .persistentSystemOverlays(.hidden)
+        .environment(\.colorScheme, .dark)
         .preferredColorScheme(.dark)
     }
 
@@ -342,7 +348,7 @@ struct PlayerView: View {
                         deltaSeconds: swipeSeekDelta,
                         isBackward: swipeSeekBackward,
                         targetSeconds: swipeSeekTarget,
-                        durationSeconds: controller.duration
+                        durationSeconds: swipeSeekDuration
                     )
                     Spacer(minLength: 0)
                 }
@@ -442,8 +448,9 @@ struct PlayerView: View {
                 card: currentRequest.card,
                 episodes: currentRequest.episodes,
                 currentVideoId: currentRequest.videoId,
-                currentFraction: controller.duration > 0 ? controller.position / controller.duration : 0,
+                clock: controller.clock,
                 isAnime: currentRequest.isAnime,
+                fillerEpisodeIDs: currentRequest.fillerEpisodeIDs,
                 model: model,
                 onSelect: { ep in
                     closePanel()
@@ -482,10 +489,11 @@ struct PlayerView: View {
         case .party:
             PlayerWatchPartyPanel(
                 model: model,
-                currentPosition: controller.position,
+                currentPositionProvider: { controller.clock.position },
                 onOpenSettings: {
                     closePanel()
                     hideTask?.cancel()
+                    partySheetPosition = controller.clock.position
                     activeSheet = .party
                 },
                 onClose: closePanel
@@ -503,9 +511,27 @@ struct PlayerView: View {
             .onDisappear(perform: handlePlayerDisappear)
             .onChange(of: scenePhase) { _, phase in
                 if phase != .active {
-                    controller.saveProgressNow()
+                    controller.saveProgressNow(flush: true)
                     cancelTransientGestures()
+                    if didAdjustBrightness, let initial = initialSystemBrightness {
+                        PlayerSceneUtilities.setScreenBrightness(initial)
+                    }
+                    if didAttachVolumeControl {
+                        PlayerSceneUtilities.detachVolumeControl()
+                        didAttachVolumeControl = false
+                    }
                 } else {
+                    if didAdjustBrightness {
+                        PlayerSceneUtilities.setScreenBrightness(brightnessLevel)
+                    } else {
+                        let current = PlayerSceneUtilities.screenBrightness
+                        initialSystemBrightness = current
+                        brightnessLevel = current
+                    }
+                    if !didAttachVolumeControl {
+                        PlayerSceneUtilities.attachVolumeControl()
+                        didAttachVolumeControl = true
+                    }
                     restoreKeyboardFocus()
                 }
             }
@@ -513,10 +539,19 @@ struct PlayerView: View {
                 if !isActive && (panAxis != nil || isHorizontalSeeking) {
                     cancelTransientGestures()
                 }
+                if !isActive && !isMagnifying && panCancelledByPinch {
+                    panCancelledByPinch = false
+                }
+            }
+            .onChange(of: isMagnifying) { _, magnifying in
+                if !magnifying && !isPanGestureActive && panCancelledByPinch {
+                    panCancelledByPinch = false
+                }
             }
             .onChange(of: isHoldFastGestureActive) { _, isActive in
                 if !isActive && holdingFastSpeed {
                     holdingFastSpeed = false
+                    lastHoldFastEndedAt = .now
                     controller.setTemporarySpeed(nil)
                 }
             }
@@ -596,8 +631,8 @@ struct PlayerView: View {
                     scrobble(action: .start)
                 }
             }
-            .onChange(of: controller.duration) { _, newDuration in
-                if newDuration > 0 && controller.loaded && !controller.paused && !hasScrobbledStart {
+            .onChange(of: controller.hasKnownDuration) { _, hasDuration in
+                if hasDuration && controller.loaded && !controller.paused && !hasScrobbledStart {
                     scrobble(action: .start)
                 }
             }
@@ -613,6 +648,10 @@ struct PlayerView: View {
             }
             .onChange(of: controller.ended) { _, didEnd in
                 if didEnd {
+                    if let completed = controller.makeCompletedResume() {
+                        model.markWatched(resume: completed)
+                        completedVideoId = currentRequest.videoId
+                    }
                     scrobble(action: .stop, forceComplete: true)
                     maybeShowPostWatchRating()
                 }
@@ -735,6 +774,8 @@ struct PlayerView: View {
                 if let pendingParty = deferredPartyPlayback {
                     deferredPartyPlayback = nil
                     handlePartyPlaybackRequest(pendingParty)
+                } else {
+                    handleWatchPartyRoomMediaChange()
                 }
                 restoreKeyboardFocus()
             }) { sheet in
@@ -744,7 +785,7 @@ struct PlayerView: View {
                         WatchPartySheetView(
                             model: model,
                             currentMedia: currentRequest.card.id.hasPrefix("local:") ? nil : currentPartyMedia,
-                            currentPosition: controller.position,
+                            currentPosition: partySheetPosition,
                             currentPaused: controller.paused,
                             onSwitchToPartyMedia: { pb in
                                 // `WatchPartySheetView` already validated and prompted `LinkConfirm` before handing off,
@@ -757,15 +798,19 @@ struct PlayerView: View {
                                     }
                                 }
                                 deferredPartyPlayback = pb
+                            },
+                            currentPositionProvider: { controller.clock.position },
+                            onRequestShellModalDismiss: {
+                                dismissPlayerForShellModal()
                             }
                         )
                     }
                 }
-                .polarityPreferences(model.settings)
+                .polarPreferences(model.appearancePreferences)
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
                 .presentationBackground(PolarColors.sheet)
-                .preferredColorScheme(model.settings.resolvedColorScheme)
+                .preferredColorScheme(model.appearancePreferences.resolvedColorScheme)
             }
             .fullScreenCover(item: $switchSourceRequest, onDismiss: {
                 if openSettingsAfterSourceDismiss {
@@ -774,12 +819,15 @@ struct PlayerView: View {
                 } else {
                     scheduleAutoHide()
                     restoreKeyboardFocus()
+                    handleWatchPartyRoomMediaChange()
                 }
             }) { req in
                 SourcesOverlayView(
                     request: req,
                     model: model,
                     currentSourceURL: currentRequest.source.url,
+                    currentSourceKey: SourceIdentity.key(for: currentRequest.source),
+                    progressSnapshot: initialProgressByVideo[req.videoId],
                     onSelectSource: { chosen in
                         handleSourceOverlaySelection(req: req, chosen: chosen)
                     },
@@ -788,18 +836,38 @@ struct PlayerView: View {
                     }
                 )
             }
+            .task(id: currentRequest.videoId) {
+                let vid = currentRequest.videoId
+                guard initialProgressByVideo[vid] == nil, let client = model.client else { return }
+                let metaId = currentRequest.card.id
+                let snapshot = await Task.detached(priority: .userInitiated) {
+                    client.progressFor(metaId: metaId)
+                }.value
+                guard !Task.isCancelled else { return }
+                if initialProgressByVideo[vid] == nil {
+                    initialProgressByVideo[vid] = snapshot
+                }
+            }
     }
 
     // MARK: Lifecycle & Observer Handlers
 
     private func handlePlayerAppear() {
-        brightnessLevel = PlayerSceneUtilities.screenBrightness
+        let initial = PlayerSceneUtilities.screenBrightness
+        initialSystemBrightness = initial
+        brightnessLevel = initial
+        didAdjustBrightness = false
+        if !didAttachVolumeControl {
+            PlayerSceneUtilities.attachVolumeControl()
+            didAttachVolumeControl = true
+        }
+        controller.suppressAutoSkip = model.watchParty.isInParty
         applyPlayerPreferences(isAnime: currentRequest.isAnime)
         controller.tune = PlayerTuneState.loadSaved()
         controller.onRequestNextEpisode = {
             if let nextEp = currentRequest.nextEpisode {
                 autoAdvancedInRow = 0
-                autoAdvance(to: nextEp)
+                autoAdvance(to: nextEp, fromCredits: false)
             }
         }
         controller.onRequestPreviousEpisode = {
@@ -875,6 +943,7 @@ struct PlayerView: View {
         }
         gameController.onSkipIntro = {
             if touchLocked { revealUnlockChip(); return }
+            guard !hasBlockingControllerOverlay, panel == nil else { return }
             if let skip = controller.activeSkip {
                 controller.skipActiveSegment()
                 model.watchParty.notifyLocalSeek(to: skip.endSeconds + 0.05)
@@ -883,6 +952,7 @@ struct PlayerView: View {
         }
         gameController.onToggleTracks = {
             if touchLocked { revealUnlockChip(); return }
+            guard !hasBlockingControllerOverlay else { return }
             if panel == .tracks {
                 closePanel()
             } else {
@@ -891,6 +961,7 @@ struct PlayerView: View {
         }
         gameController.onNextEpisode = {
             if touchLocked { revealUnlockChip(); return }
+            guard !hasBlockingControllerOverlay, panel == nil else { return }
             if let nextEp = currentRequest.nextEpisode {
                 playEpisode(nextEp)
             }
@@ -903,6 +974,14 @@ struct PlayerView: View {
 
     private func handlePlayerDisappear() {
         cancelTransientGestures()
+        if didAdjustBrightness, let initial = initialSystemBrightness {
+            PlayerSceneUtilities.setScreenBrightness(initial)
+            didAdjustBrightness = false
+        }
+        if didAttachVolumeControl {
+            PlayerSceneUtilities.detachVolumeControl()
+            didAttachVolumeControl = false
+        }
         partySwitchTask?.cancel()
         partySwitchTask = nil
         playbackLimitTask?.cancel()
@@ -991,6 +1070,7 @@ struct PlayerView: View {
     }
 
     private func handleWatchPartyActiveChange(_ active: Bool) {
+        controller.suppressAutoSkip = active
         if active {
             model.watchParty.attachPlayer(controller, videoId: currentRequest.videoId)
             lastSeenPartyChatId = model.watchParty.state?.chat.last?.id
@@ -1040,13 +1120,17 @@ struct PlayerView: View {
         if showingRatingPrompt {
             if remaining != nil, let nextEp = currentRequest.nextEpisode {
                 deferredUpNextEpisode = nextEp
+                deferredUpNextFromCredits = true
                 controller.cancelUpNext()
             }
             return
         }
         guard !isInPostCredits else { return }
         if remaining == 0, let nextEp = currentRequest.nextEpisode {
-            autoAdvance(to: nextEp)
+            if maybeShowPostWatchRating(pendingNextEpisode: nextEp, fromCredits: true) {
+                return
+            }
+            autoAdvance(to: nextEp, fromCredits: true)
         }
     }
 
@@ -1066,8 +1150,13 @@ struct PlayerView: View {
         let sameVideo = req.videoId == currentRequest.videoId
         let hadNoSource = currentRequest.source.url.isEmpty
         if !sameVideo && !hadNoSource {
-            controller.saveProgressNow()
+            if completedVideoId != currentRequest.videoId {
+                controller.saveProgressNow(flush: true)
+            }
             scrobble(action: .stop)
+        }
+        if !sameVideo {
+            completedVideoId = nil
         }
         let nextReq = PlaybackSessionRequest(
             card: req.card,
@@ -1080,7 +1169,8 @@ struct PlayerView: View {
             resumeAt: (sameVideo && !hadNoSource) ? max(0, controller.position) : req.resumeAt,
             episodes: req.episodes.isEmpty ? currentRequest.episodes : req.episodes,
             isAnime: req.isAnime,
-            runtimeSec: req.runtimeSec ?? currentRequest.runtimeSec
+            runtimeSec: req.runtimeSec ?? currentRequest.runtimeSec,
+            fillerEpisodeIDs: req.fillerEpisodeIDs.isEmpty ? currentRequest.fillerEpisodeIDs : req.fillerEpisodeIDs
         )
         applyPlayerPreferences(isAnime: nextReq.isAnime)
         currentRequest = nextReq
@@ -1101,22 +1191,6 @@ struct PlayerView: View {
 
     // MARK: Gesture Layer
 
-    /// Single inline clock to the right of the Netflix scrubber (no leading `-` in default remaining mode).
-    private var trailingClock: String {
-        let remaining = max(0, controller.duration - displayedPosition)
-        switch model.settings.timeDisplay {
-        case "elapsed", "total":
-            return "\(PlaybackTimeFormat.clock(displayedPosition)) / \(PlaybackTimeFormat.clock(controller.duration))"
-        case "endsAt":
-            guard controller.duration > 0 else { return PlaybackTimeFormat.clock(remaining) }
-            let end = Date().addingTimeInterval(remaining / max(controller.effectiveSpeed, 0.1))
-            let endTime = end.formatted(Date.FormatStyle(date: .omitted, time: .shortened, locale: PolarL10n.shared.locale))
-            return L10n.Player.endsAt(time: endTime)
-        default:
-            return PlaybackTimeFormat.clock(remaining)
-        }
-    }
-
     private func cycleTimeDisplay() {
         let order = ["remaining", "elapsed", "endsAt"]
         let at = order.firstIndex(of: model.settings.timeDisplay == "total" ? "elapsed" : model.settings.timeDisplay) ?? 0
@@ -1126,54 +1200,119 @@ struct PlayerView: View {
         PolarHaptics.selection()
     }
 
+    private func toggleControlsVisibility() {
+        if reduceMotion {
+            showControls.toggle()
+        } else {
+            withAnimation(.easeOut(duration: 0.2)) {
+                showControls.toggle()
+            }
+        }
+        if showControls {
+            scheduleAutoHide()
+        } else {
+            hideTask?.cancel()
+        }
+    }
+
+    private func cancelPendingSideTap() {
+        pendingSideTapTask?.cancel()
+        pendingSideTapTask = nil
+        pendingSideTapSide = nil
+        pendingSideTapAt = nil
+    }
+
+    private func handleVideoSurfaceTap(at location: CGPoint, size: CGSize) {
+        autoAdvancedInRow = 0
+        if holdingFastSpeed || isHorizontalSeeking || panAxis != nil || isMagnifying {
+            return
+        }
+        if let holdEnded = lastHoldFastEndedAt, ContinuousClock.now - holdEnded < .milliseconds(140) {
+            return
+        }
+        if touchLocked {
+            cancelPendingSideTap()
+            revealUnlockChip()
+            return
+        }
+        if panel == .speed {
+            cancelPendingSideTap()
+            closePanel()
+            return
+        }
+
+        let width = max(size.width, 1)
+        let sideZoneFraction: CGFloat = 1.0 / 3.0
+        let inLeftZone = location.x < width * sideZoneFraction
+        let inRightZone = location.x > width * (1.0 - sideZoneFraction)
+
+        // Center third responds on frame 0 with zero double-tap wait.
+        guard inLeftZone || inRightZone else {
+            cancelPendingSideTap()
+            lastDoubleTapSeekSide = nil
+            lastDoubleTapSeekAt = nil
+            toggleControlsVisibility()
+            return
+        }
+
+        let tapSide: SkipTransportButton.Direction = inLeftZone ? .back : .forward
+        let now = ContinuousClock.now
+
+        // Rapid continuation taps within 650ms of a double-tap seek accumulate ±20s/±30s immediately.
+        if panel == nil,
+           let lastSide = lastDoubleTapSeekSide,
+           let lastAt = lastDoubleTapSeekAt,
+           lastSide == tapSide,
+           now - lastAt < .milliseconds(650) {
+            cancelPendingSideTap()
+            lastDoubleTapSeekAt = now
+            triggerSeek(direction: tapSide, withRipple: true)
+            return
+        }
+
+        // Second tap on the same skip zone within 230ms: cancel pending HUD toggle and skip
+        // cleanly without flickering the HUD.
+        if panel == nil,
+           let pendingSide = pendingSideTapSide,
+           let pendingAt = pendingSideTapAt,
+           pendingSide == tapSide,
+           now - pendingAt < .milliseconds(230) {
+            cancelPendingSideTap()
+            lastDoubleTapSeekSide = tapSide
+            lastDoubleTapSeekAt = now
+            triggerSeek(direction: tapSide, withRipple: true)
+            return
+        }
+
+        // First tap in a side skip zone: use a crisp 230ms window instead of UIKit's ~350ms
+        // double-tap failure timeout so double-tap skip stays flicker-free and single-taps feel snappy.
+        cancelPendingSideTap()
+        lastDoubleTapSeekSide = nil
+        lastDoubleTapSeekAt = nil
+        pendingSideTapSide = tapSide
+        pendingSideTapAt = now
+        pendingSideTapTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(230))
+            guard !Task.isCancelled,
+                  !touchLocked,
+                  panel == nil,
+                  !holdingFastSpeed,
+                  !isHorizontalSeeking,
+                  panAxis == nil,
+                  !isMagnifying
+            else { return }
+            pendingSideTapTask = nil
+            pendingSideTapSide = nil
+            pendingSideTapAt = nil
+            toggleControlsVisibility()
+        }
+    }
+
     private func gestureLayer(size: CGSize) -> some View {
         Color.clear
             .contentShape(Rectangle())
-            .onTapGesture(count: 2) { location in
-                guard !touchLocked else {
-                    revealUnlockChip()
-                    return
-                }
-                let dir: SkipTransportButton.Direction = location.x < size.width / 2 ? .back : .forward
-                lastDoubleTapSeekSide = dir
-                lastDoubleTapSeekAt = .now
-                triggerSeek(direction: dir, withRipple: true)
-            }
             .onTapGesture(count: 1) { location in
-                autoAdvancedInRow = 0
-                if touchLocked {
-                    revealUnlockChip()
-                    return
-                }
-                if panel == .speed {
-                    closePanel()
-                    return
-                }
-                // Rapid continuation taps within 650ms of a double-tap seek accumulate ±20s/±30s smoothly.
-                let tapSide: SkipTransportButton.Direction = location.x < size.width / 2 ? .back : .forward
-                if panel == nil,
-                   let lastSide = lastDoubleTapSeekSide,
-                   let lastAt = lastDoubleTapSeekAt,
-                   lastSide == tapSide,
-                   ContinuousClock.now - lastAt < .milliseconds(650) {
-                    lastDoubleTapSeekAt = .now
-                    triggerSeek(direction: tapSide, withRipple: true)
-                    return
-                }
-                lastDoubleTapSeekSide = nil
-                lastDoubleTapSeekAt = nil
-                if reduceMotion {
-                    showControls.toggle()
-                } else {
-                    withAnimation(.easeOut(duration: 0.2)) {
-                        showControls.toggle()
-                    }
-                }
-                if showControls {
-                    scheduleAutoHide()
-                } else {
-                    hideTask?.cancel()
-                }
+                handleVideoSurfaceTap(at: location, size: size)
             }
             .gesture(
                 DragGesture(minimumDistance: 14)
@@ -1181,7 +1320,7 @@ struct PlayerView: View {
                         state = true
                     }
                     .onChanged { value in
-                        guard !touchLocked, !holdingFastSpeed, !isMagnifying, panel == nil else { return }
+                        guard !touchLocked, !holdingFastSpeed, !isMagnifying, !panCancelledByPinch, panel == nil else { return }
                         if panAxis == nil {
                             // Exclude system edges (Control Center, home indicator, portrait back-swipe).
                             let start = value.startLocation
@@ -1192,13 +1331,16 @@ struct PlayerView: View {
                             let absX = abs(value.translation.width)
                             let absY = abs(value.translation.height)
                             guard hypot(absX, absY) >= 14 else { return }
+                            cancelPendingSideTap()
 
                             if absX > absY * 1.25 && controller.duration > 0 {
                                 panAxis = .seek
                                 swipeSeekFadeTask?.cancel()
                                 swipeSeekOrigin = controller.position
+                                swipeSeekDuration = controller.duration
                                 swipeSeekLockDx = value.translation.width
-                                swipeSeekWasPlaying = !controller.paused
+                                // Never pause locally during Watch Party swipe-seek so WatchPartySession doesn't broadcast Pause room-wide.
+                                swipeSeekWasPlaying = !controller.paused && !model.watchParty.isInParty
                                 swipeSeekPreviewed = false
                                 swipeSeekTarget = controller.position
                                 swipeSeekDelta = 0
@@ -1271,19 +1413,22 @@ struct PlayerView: View {
                                 swipeSeekBackward = false
                             }
 
-                            let now = ContinuousClock.now
-                            if now - lastSwipePreviewAt >= .milliseconds(180),
-                               abs(target - lastSwipePreviewTime) >= 1.0 {
-                                lastSwipePreviewAt = now
-                                lastSwipePreviewTime = target
-                                swipeSeekPreviewed = true
-                                controller.seekPreview(to: target)
+                            if !model.watchParty.isInParty {
+                                let now = ContinuousClock.now
+                                if now - lastSwipePreviewAt >= .milliseconds(180),
+                                   abs(target - lastSwipePreviewTime) >= 1.0 {
+                                    lastSwipePreviewAt = now
+                                    lastSwipePreviewTime = target
+                                    swipeSeekPreviewed = true
+                                    controller.seekPreview(to: target)
+                                }
                             }
                         case .brightness:
                             guard let base = dragStartValue else { return }
                             let deltaFraction = Double(-value.translation.height) / max(Double(size.height) * 0.58, 190)
                             let next = min(max(base + deltaFraction, 0.02), 1.0)
                             brightnessLevel = next
+                            didAdjustBrightness = true
                             PlayerSceneUtilities.setScreenBrightness(next)
                             showLevelHud(DragHud(kind: .brightness, fraction: next))
                         case .volume:
@@ -1299,6 +1444,13 @@ struct PlayerView: View {
                         }
                     }
                     .onEnded { _ in
+                        if isMagnifying || panCancelledByPinch {
+                            cancelTransientGestures()
+                            if !isMagnifying {
+                                panCancelledByPinch = false
+                            }
+                            return
+                        }
                         let endedAxis = panAxis
                         panAxis = nil
                         dragStartValue = nil
@@ -1346,6 +1498,7 @@ struct PlayerView: View {
                               controller.speed < 2.99
                         else { return }
                         if case .second(true, _) = value, !holdingFastSpeed {
+                            cancelPendingSideTap()
                             let nextFast = controller.speed >= 2.0 ? min(3.0, controller.speed + 0.5) : 2.0
                             fastSpeedTarget = nextFast
                             holdingFastSpeed = true
@@ -1359,6 +1512,7 @@ struct PlayerView: View {
                     .onEnded { _ in
                         if holdingFastSpeed {
                             holdingFastSpeed = false
+                            lastHoldFastEndedAt = .now
                             controller.setTemporarySpeed(nil)
                         }
                     }
@@ -1368,8 +1522,24 @@ struct PlayerView: View {
                     .updating($isMagnifying) { _, state, _ in
                         state = true
                     }
+                    .onChanged { _ in
+                        if !panCancelledByPinch {
+                            panCancelledByPinch = true
+                            if panAxis != nil || isHorizontalSeeking {
+                                cancelTransientGestures()
+                            } else {
+                                cancelPendingSideTap()
+                            }
+                        }
+                    }
                     .onEnded { value in
-                        guard !touchLocked, panel == nil else { return }
+                        cancelPendingSideTap()
+                        let allowPinch = !touchLocked && panel == nil
+                        Task { @MainActor in
+                            await Task.yield()
+                            panCancelledByPinch = false
+                        }
+                        guard allowPinch else { return }
                         guard value.magnification > 1.08 || value.magnification < 0.92 else { return }
                         let fill = value.magnification > 1.08
                         var next = controller.tune
@@ -1480,7 +1650,6 @@ struct PlayerView: View {
                     Image(systemName: iconName)
                         .font(.system(size: compact ? 40 : 48, weight: .regular))
                         .foregroundStyle(accentColor)
-                        .shadow(color: .black.opacity(0.5), radius: 8, y: 2)
 
                     VStack(spacing: 4) {
                         Text(heading)
@@ -1504,7 +1673,7 @@ struct PlayerView: View {
                                 } label: {
                                     Label(PolarL10n.string("apple_player.returnToFullScreen", defaultValue: "Return to Full Screen"), systemImage: "pip.exit")
                                 }
-                                .buttonStyle(PolarPrimaryPillButtonStyle())
+                                .buttonStyle(PolarPrimaryPillButtonStyle(onArtwork: true))
                             } else {
                                 if controller.isUsingAVHandoff {
                                     Button {
@@ -1513,7 +1682,7 @@ struct PlayerView: View {
                                     } label: {
                                         Label(PolarL10n.string("apple_player.playOnThisDevice", defaultValue: "Play on This Device"), systemImage: "iphone")
                                     }
-                                    .buttonStyle(PolarPrimaryPillButtonStyle())
+                                    .buttonStyle(PolarPrimaryPillButtonStyle(onArtwork: true))
                                 }
                                 AirPlayRoutePicker()
                                     .frame(width: 44, height: 44)
@@ -1555,7 +1724,6 @@ struct PlayerView: View {
         Image(systemName: systemName)
             .font(.polar(size, weight: .medium))
             .foregroundStyle(active ? accentColor : Color.white.opacity(0.92))
-            .shadow(color: .black.opacity(0.55), radius: 4, y: 1)
             .frame(width: 40, height: 40)
             .frame(minWidth: 44, minHeight: 44)
             .contentShape(Rectangle())
@@ -1591,13 +1759,11 @@ struct PlayerView: View {
                         Text(formattedHeaderTitle)
                             .font(.polar(16, weight: .semibold))
                             .foregroundStyle(.white)
-                            .shadow(color: .black.opacity(0.55), radius: 4, y: 1)
                             .lineLimit(1)
                         if let sleepRem = controller.sleepTimerRemainingSeconds, controller.sleepTimerChoice != .off {
                             Label(PlaybackTimeFormat.clock(Double(sleepRem)), systemImage: "moon.zzz.fill")
                                 .font(.polar(11, weight: .semibold).monospacedDigit())
                                 .foregroundStyle(accentColor)
-                                .shadow(color: .black.opacity(0.5), radius: 3, y: 1)
                         }
                     }
                     .padding(.leading, 4)
@@ -1623,7 +1789,6 @@ struct PlayerView: View {
                                         .font(.polar(12.5, weight: .bold).monospacedDigit())
                                 }
                                 .foregroundStyle(panel == .party ? accentColor : Color.white.opacity(0.92))
-                                .shadow(color: .black.opacity(0.55), radius: 4, y: 1)
                                 .padding(.horizontal, 6)
                                 .frame(minWidth: 44, minHeight: 44)
                                 .contentShape(Rectangle())
@@ -1638,7 +1803,6 @@ struct PlayerView: View {
                     AirPlayRoutePicker()
                         .frame(width: 40, height: 40)
                         .frame(minWidth: 44, minHeight: 44)
-                        .shadow(color: .black.opacity(0.55), radius: 4, y: 1)
 
                     if controller.isPiPSupported {
                         Button {
@@ -1766,6 +1930,7 @@ struct PlayerView: View {
                                 trackHeight: brightnessTrackH,
                                 onDrag: { next in
                                     brightnessLevel = next
+                                    didAdjustBrightness = true
                                     PlayerSceneUtilities.setScreenBrightness(next)
                                 },
                                 onDragStateChanged: { dragging in
@@ -1809,7 +1974,7 @@ struct PlayerView: View {
                                 .font(.system(size: compact ? 38 : 44, weight: .regular))
                                 .foregroundStyle(.white.opacity(0.95))
                                 .offset(x: controller.paused ? 2 : 0)
-                                .shadow(color: .black.opacity(0.55), radius: 8, y: 2)
+                                .shadow(color: .black.opacity(0.42), radius: 5, y: 1)
                                 .frame(width: 84, height: 84)
                                 .contentShape(Rectangle())
                                 .contentTransition(.symbolEffect(.replace))
@@ -1883,49 +2048,38 @@ struct PlayerView: View {
     // MARK: Sleek Scrubber with Buffered Range, Chapters, Segments & Preview Thumbnails
 
     private var scrubberRow: some View {
-        PlayerScrubber(
-            position: min(max(displayedPosition, 0), max(controller.duration, 0)),
-            duration: controller.duration,
-            buffered: controller.bufferedPosition,
+        PlayerTimelineBar(
+            clock: controller.clock,
             segments: controller.mergedSkipSegments ?? controller.skipSegments,
             chapters: controller.chapters,
             seekPreviews: controller.seekPreviews,
             showPreviews: model.settings.seekPreviews,
             step: Double(seekStep),
-            trailing: trailingClock,
+            timeDisplay: model.settings.timeDisplay,
+            effectiveSpeed: controller.effectiveSpeed,
+            isScrubbingActive: isScrubbing,
+            overridePosition: isHorizontalSeeking ? swipeSeekTarget : nil,
             onTrailingTap: cycleTimeDisplay,
-            onBegin: {
-                scrubOriginPosition = controller.position
-                scrubPosition = controller.position
+            onScrubBegin: { startPos in
+                scrubOriginPosition = startPos
                 scrubPreviewed = false
-                lastScrubPreviewTime = controller.position
-                lastScrubPreviewAt = .now
                 isScrubbing = true
                 hideTask?.cancel()
             },
-            onChange: { target in
-                scrubPosition = target
-                // Fallback live keyframe preview when Seekr thumbnail sprites aren't available.
-                if controller.seekPreviews == nil || !model.settings.seekPreviews {
-                    let now = ContinuousClock.now
-                    if now - lastScrubPreviewAt >= .milliseconds(220),
-                       abs(target - lastScrubPreviewTime) >= 1.5 {
-                        lastScrubPreviewAt = now
-                        lastScrubPreviewTime = target
-                        scrubPreviewed = true
-                        controller.seekPreview(to: target)
-                    }
+            onScrubPreview: { target in
+                if !scrubPreviewed {
+                    scrubPreviewed = true
                 }
+                controller.seekPreview(to: target)
             },
-            onEnd: { target in
-                scrubPosition = target
+            onScrubEnd: { target in
                 scrubPreviewed = false
                 controller.seek(to: target)
                 model.watchParty.notifyLocalSeek(to: target)
                 isScrubbing = false
                 scheduleAutoHide()
             },
-            onCancel: {
+            onScrubCancel: {
                 if scrubPreviewed {
                     scrubPreviewed = false
                     controller.seek(to: scrubOriginPosition)
@@ -2048,7 +2202,6 @@ struct PlayerView: View {
                     .contentTransition(.numericText())
             }
             .foregroundStyle(action.active ? accentColor : .white.opacity(0.92))
-            .shadow(color: .black.opacity(0.5), radius: 3, y: 1)
             .fixedSize()
             .frame(height: 38)
             .padding(.vertical, 3)
@@ -2071,7 +2224,6 @@ struct PlayerView: View {
                     .contentTransition(.numericText())
             }
             .foregroundStyle(action.active ? accentColor : .white.opacity(0.92))
-            .shadow(color: .black.opacity(0.5), radius: 3, y: 1)
             .frame(maxWidth: .infinity, minHeight: 44)
             .contentShape(Rectangle())
         }
@@ -2131,7 +2283,7 @@ struct PlayerView: View {
                                     .font(.polar(12, weight: .semibold))
                                     .foregroundStyle(.white)
                             }
-                            .buttonStyle(PolarGlassButtonStyle())
+                            .buttonStyle(PolarGlassButtonStyle(onArtwork: true))
                         }
 
                         if !party.quiet {
@@ -2293,7 +2445,7 @@ struct PlayerView: View {
                         }
                         .padding(.horizontal, 14)
                         .padding(.vertical, 10)
-                        .polarGlass(in: Capsule())
+                        .polarGlass(in: Capsule(), onArtwork: true)
                     }
 
                     if showingRatingPrompt, !touchLocked, !showingEpisodesOverlay {
@@ -2307,7 +2459,7 @@ struct PlayerView: View {
                         } label: {
                             Label(skip.kind.localizedLabel, systemImage: "forward.end.fill")
                         }
-                        .buttonStyle(PolarPrimaryPillButtonStyle())
+                        .buttonStyle(PolarPrimaryPillButtonStyle(onArtwork: true))
                         .transition(reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity))
                     } else if let remaining = controller.upNextRemaining,
                               let nextEp = currentRequest.nextEpisode,
@@ -2335,17 +2487,17 @@ struct PlayerView: View {
                                 Button(PolarL10n.string("apple_player.playNext", defaultValue: "Play Next")) {
                                     controller.cancelUpNext()
                                     autoAdvancedInRow = 0
-                                    autoAdvance(to: nextEp)
+                                    autoAdvance(to: nextEp, fromCredits: true)
                                 }
-                                .buttonStyle(PolarPrimaryPillButtonStyle())
+                                .buttonStyle(PolarPrimaryPillButtonStyle(onArtwork: true))
                                 Button(L10n.Common.cancel) {
                                     controller.cancelUpNext()
                                 }
-                                .buttonStyle(PolarGlassButtonStyle())
+                                .buttonStyle(PolarGlassButtonStyle(onArtwork: true))
                             }
                         }
                         .padding(14)
-                        .polarGlass(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .polarGlass(in: RoundedRectangle(cornerRadius: 16, style: .continuous), onArtwork: true)
                     }
                 }
                 .padding(.trailing, PolarSpacing.md)
@@ -2400,24 +2552,30 @@ struct PlayerView: View {
             }
         }
         .padding(14)
-        .polarGlass(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .polarGlass(in: RoundedRectangle(cornerRadius: 16, style: .continuous), onArtwork: true)
     }
 
-    private func maybeShowPostWatchRating() {
+    @discardableResult
+    private func maybeShowPostWatchRating(pendingNextEpisode: Episode? = nil, fromCredits: Bool = false) -> Bool {
         let askRating = UserDefaults.standard.bool(forKey: "polarity.prefs.askRating")
         guard askRating,
               model.trackers.contains(where: \.linked),
               !currentRequest.card.id.hasPrefix("local:"),
               !ratedVideoIds.contains(currentRequest.videoId)
-        else { return }
+        else { return false }
         ratedVideoIds.insert(currentRequest.videoId)
         // Pause/defer Up Next countdown while the viewer is answering the rating prompt (#18 P1.7).
-        if let nextEp = currentRequest.nextEpisode,
-           model.settings.autoplayNext,
-           controller.sleepTimerChoice != .endOfEpisode,
-           !controller.sleepTimerEnded,
-           (controller.upNextRemaining != nil || controller.ended) {
+        if let pendingNextEpisode {
+            deferredUpNextEpisode = pendingNextEpisode
+            deferredUpNextFromCredits = fromCredits
+            controller.cancelUpNext()
+        } else if let nextEp = currentRequest.nextEpisode,
+                  model.settings.autoplayNext,
+                  controller.sleepTimerChoice != .endOfEpisode,
+                  !controller.sleepTimerEnded,
+                  (controller.upNextRemaining != nil || controller.ended) {
             deferredUpNextEpisode = nextEp
+            deferredUpNextFromCredits = true
             controller.cancelUpNext()
         }
         if reduceMotion {
@@ -2425,6 +2583,7 @@ struct PlayerView: View {
         } else {
             withAnimation(.easeOut(duration: 0.22)) { showingRatingPrompt = true }
         }
+        return true
     }
 
     private func dismissRatingPrompt() {
@@ -2434,12 +2593,14 @@ struct PlayerView: View {
 
     private func resumeDeferredUpNextIfNeeded() {
         guard let nextEp = deferredUpNextEpisode else { return }
+        let fromCredits = deferredUpNextFromCredits
         deferredUpNextEpisode = nil
+        deferredUpNextFromCredits = false
         guard nextEp.id == currentRequest.nextEpisode?.id,
               controller.sleepTimerChoice != .endOfEpisode,
               !controller.sleepTimerEnded
         else { return }
-        autoAdvance(to: nextEp)
+        autoAdvance(to: nextEp, fromCredits: fromCredits)
     }
 
     private func submitPostWatchRating(_ score: UInt8) {
@@ -2474,15 +2635,15 @@ struct PlayerView: View {
                     .tint(.white)
                     .scaleEffect(1.3)
                     .frame(width: 56, height: 56)
-                    .background(Color.black.opacity(0.36), in: Circle())
-                    .shadow(color: .black.opacity(0.45), radius: 8, y: 2)
+                    .background(Color.black.opacity(0.46), in: Circle())
+                    .overlay(Circle().strokeBorder(Color.white.opacity(0.08), lineWidth: 0.75))
             }
 
             if let statusText, !statusText.isEmpty {
                 Text(statusText)
                     .font(.polar(13, weight: .medium))
                     .foregroundStyle(.white.opacity(0.84))
-                    .shadow(color: .black.opacity(0.6), radius: 4, y: 1)
+                    .shadow(color: .black.opacity(0.55), radius: 3, y: 1)
             }
 
             if showStallActions {
@@ -2492,13 +2653,13 @@ struct PlayerView: View {
                             _ = controller.switchToNextCandidate()
                             PolarHaptics.impact(.light)
                         }
-                        .buttonStyle(PolarPrimaryPillButtonStyle())
+                        .buttonStyle(PolarPrimaryPillButtonStyle(onArtwork: true))
                     }
                     Button(PolarL10n.string("apple_player.switchSource", defaultValue: "Switch Source")) {
                         hideTask?.cancel()
                         switchSourceRequest = makeSourceSwitchRequest()
                     }
-                    .buttonStyle(PolarGlassButtonStyle())
+                    .buttonStyle(PolarGlassButtonStyle(onArtwork: true))
                 }
                 .padding(.top, 2)
             }
@@ -2515,6 +2676,15 @@ struct PlayerView: View {
             return CoreDiagnostics.redact("\(base)\nResolve Error: \(safeResolve)")
         }
         return base
+    }
+
+    private func dismissPlayerForShellModal() {
+        partySwitchTask?.cancel()
+        partySwitchTask = nil
+        playbackLimitTask?.cancel()
+        resolveTask?.cancel()
+        controller.close()
+        dismiss()
     }
 
     private func closeAndOpenSettings(route: String? = nil) {
@@ -2596,7 +2766,7 @@ struct PlayerView: View {
             .buttonStyle(.plain)
         }
         .padding(22)
-        .polarGlass(in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .polarGlass(in: RoundedRectangle(cornerRadius: 18, style: .continuous), onArtwork: true)
     }
 
     @ViewBuilder
@@ -2607,42 +2777,42 @@ struct PlayerView: View {
                 controller.close()
                 dismiss()
             }
-            .buttonStyle(PolarPrimaryPillButtonStyle())
+            .buttonStyle(PolarPrimaryPillButtonStyle(onArtwork: true))
             Button(PolarL10n.string("apple_player.sourceSettings", defaultValue: "Source Settings")) {
                 closeAndOpenSettings()
             }
-            .buttonStyle(PolarGlassButtonStyle())
+            .buttonStyle(PolarGlassButtonStyle(onArtwork: true))
         } else if isResolveError && resolveErrorKind == .noAddons {
             Button(PolarL10n.string("apple_player.manageAddons", defaultValue: "Manage Add-ons")) {
                 closeAndOpenSettings()
             }
-            .buttonStyle(PolarPrimaryPillButtonStyle())
+            .buttonStyle(PolarPrimaryPillButtonStyle(onArtwork: true))
             Button(PolarL10n.string("apple_player.tryAgain", defaultValue: "Try Again")) {
                 let req = pendingResolveRequest ?? makeSourceSwitchRequest(autoStart: true)
                 resolveAndStart(req, preferredBingeGroup: nil, fresh: true)
             }
-            .buttonStyle(PolarGlassButtonStyle())
+            .buttonStyle(PolarGlassButtonStyle(onArtwork: true))
             Button(L10n.Common.close) {
                 resolveTask?.cancel()
                 controller.close()
                 dismiss()
             }
-            .buttonStyle(PolarGlassButtonStyle())
+            .buttonStyle(PolarGlassButtonStyle(onArtwork: true))
         } else if isResolveError && resolveErrorKind == .allFiltered {
             Button(PolarL10n.string("apple_player.sourceSettings", defaultValue: "Source Settings")) {
                 closeAndOpenSettings()
             }
-            .buttonStyle(PolarPrimaryPillButtonStyle())
+            .buttonStyle(PolarPrimaryPillButtonStyle(onArtwork: true))
             Button(PolarL10n.string("apple_player.chooseSource", defaultValue: "Choose Source")) {
                 openPendingOrCurrentSourcePicker(isResolveError: true)
             }
-            .buttonStyle(PolarGlassButtonStyle())
+            .buttonStyle(PolarGlassButtonStyle(onArtwork: true))
             Button(L10n.Common.close) {
                 resolveTask?.cancel()
                 controller.close()
                 dismiss()
             }
-            .buttonStyle(PolarGlassButtonStyle())
+            .buttonStyle(PolarGlassButtonStyle(onArtwork: true))
         } else {
             Button(isResolveError ? PolarL10n.string("apple_player.tryAgain", defaultValue: "Try Again") : L10n.Common.retry) {
                 if isResolveError {
@@ -2652,7 +2822,7 @@ struct PlayerView: View {
                     controller.retryCurrentSource()
                 }
             }
-            .buttonStyle(PolarPrimaryPillButtonStyle())
+            .buttonStyle(PolarPrimaryPillButtonStyle(onArtwork: true))
             Button(
                 isResolveError
                     ? PolarL10n.string("apple_player.chooseSource", defaultValue: "Choose Source")
@@ -2660,13 +2830,13 @@ struct PlayerView: View {
             ) {
                 openPendingOrCurrentSourcePicker(isResolveError: isResolveError)
             }
-            .buttonStyle(PolarGlassButtonStyle())
+            .buttonStyle(PolarGlassButtonStyle(onArtwork: true))
             Button(L10n.Common.close) {
                 resolveTask?.cancel()
                 controller.close()
                 dismiss()
             }
-            .buttonStyle(PolarGlassButtonStyle())
+            .buttonStyle(PolarGlassButtonStyle(onArtwork: true))
         }
     }
 
@@ -2683,7 +2853,8 @@ struct PlayerView: View {
                 runtimeSec: pending.runtimeSec,
                 episodes: pending.episodes.isEmpty ? currentRequest.episodes : pending.episodes,
                 isAnime: pending.isAnime,
-                autoStart: false
+                autoStart: false,
+                fillerEpisodeIDs: pending.fillerEpisodeIDs.isEmpty ? currentRequest.fillerEpisodeIDs : pending.fillerEpisodeIDs
             )
         } else {
             switchSourceRequest = makeSourceSwitchRequest()
@@ -2875,11 +3046,14 @@ struct PlayerView: View {
             panel = nil
         }
         hideTask?.cancel()
+        partySheetPosition = controller.clock.position
         activeSheet = .party
     }
 
     private func lockControls() {
+        cancelPendingSideTap()
         hideTask?.cancel()
+        panel = nil
         touchLocked = true
         showControls = false
         unlockHintNudged = false
@@ -2937,6 +3111,7 @@ struct PlayerView: View {
     }
 
     private func openPanel(_ next: PlayerPanel) {
+        cancelPendingSideTap()
         hideTask?.cancel()
         if next == .party {
             partyToastTask?.cancel()
@@ -3062,11 +3237,55 @@ struct PlayerView: View {
         }
     }
 
+    private var hasBlockingControllerOverlay: Bool {
+        activeSheet != nil
+            || switchSourceRequest != nil
+            || askingStillWatching
+            || controller.sleepTimerEnded
+            || showingRatingPrompt
+            || pendingPartyLinkConfirm != nil
+            || pendingPartySwitchCode != nil
+            || (activeSheet == nil && model.watchParty.exitNotice != nil)
+    }
+
     private func handleExternalAction(_ action: GameControllerMonitor.Action) {
         if touchLocked {
             revealUnlockChip()
             return
         }
+        if action == .close {
+            if activeSheet != nil {
+                activeSheet = nil
+                return
+            }
+            if switchSourceRequest != nil {
+                switchSourceRequest = nil
+                return
+            }
+            if askingStillWatching {
+                askingStillWatching = false
+                pendingAdvance = nil
+                pendingAdvanceFromCredits = false
+                controller.setPaused(false)
+                return
+            }
+            if controller.sleepTimerEnded {
+                controller.dismissSleepTimerEnded(resume: true)
+                return
+            }
+            if showingRatingPrompt {
+                dismissRatingPrompt()
+                return
+            }
+            if panel != nil {
+                closePanel()
+                return
+            }
+            controller.close()
+            dismiss()
+            return
+        }
+        guard !hasBlockingControllerOverlay, panel == nil else { return }
         switch action {
         case .togglePause:
             toggleLocalPlayPause()
@@ -3079,12 +3298,7 @@ struct PlayerView: View {
         case .volumeDown:
             stepVolume(by: -10)
         case .close:
-            if panel != nil {
-                closePanel()
-            } else {
-                controller.close()
-                dismiss()
-            }
+            break
         }
     }
 
@@ -3100,11 +3314,13 @@ struct PlayerView: View {
             runtimeSec: currentRequest.runtimeSec ?? (controller.duration > 0 ? controller.duration : nil),
             episodes: currentRequest.episodes,
             isAnime: currentRequest.isAnime,
-            autoStart: autoStart
+            autoStart: autoStart,
+            fillerEpisodeIDs: currentRequest.fillerEpisodeIDs
         )
     }
 
     private func cancelTransientGestures() {
+        cancelPendingSideTap()
         if holdingFastSpeed {
             holdingFastSpeed = false
             controller.setTemporarySpeed(nil)
@@ -3144,11 +3360,13 @@ struct PlayerView: View {
         }
     }
 
-    private func openEpisodeSources(_ ep: Episode) {
+    private func openEpisodeSources(_ ep: Episode, saveCurrentProgress: Bool = true) {
         hideTask?.cancel()
         switchSourceIsPartyFollow = false
         if !currentRequest.source.url.isEmpty {
-            controller.saveProgressNow()
+            if saveCurrentProgress && completedVideoId != currentRequest.videoId {
+                controller.saveProgressNow(flush: true)
+            }
             controller.setPaused(true)
         }
         let savedResume = model.progressForVideo(metaId: currentRequest.card.id, videoId: ep.id)
@@ -3163,7 +3381,8 @@ struct PlayerView: View {
             runtimeSec: controller.duration > 0 ? controller.duration : currentRequest.runtimeSec,
             episodes: currentRequest.episodes,
             isAnime: currentRequest.isAnime,
-            autoStart: false
+            autoStart: false,
+            fillerEpisodeIDs: currentRequest.fillerEpisodeIDs
         )
     }
 
@@ -3179,7 +3398,7 @@ struct PlayerView: View {
         let expectedRuntime = controller.duration > 0 ? controller.duration : currentRequest.runtimeSec
 
         if !currentRequest.source.url.isEmpty {
-            controller.saveProgressNow()
+            controller.saveProgressNow(flush: true)
             scrobble(action: .stop)
         }
 
@@ -3195,7 +3414,8 @@ struct PlayerView: View {
             runtimeSec: expectedRuntime,
             episodes: currentRequest.episodes,
             isAnime: currentRequest.isAnime,
-            autoStart: true
+            autoStart: true,
+            fillerEpisodeIDs: currentRequest.fillerEpisodeIDs
         )
         resolveAndStart(nextReq, preferredBingeGroup: bingeGroup, fresh: true)
     }
@@ -3497,6 +3717,7 @@ struct PlayerView: View {
         hideTask?.cancel()
 
         let viewing = ViewingLimit.active(for: model)
+        let fillerIDs = req.fillerEpisodeIDs.isEmpty ? currentRequest.fillerEpisodeIDs : req.fillerEpisodeIDs
 
         // 1. Completed offline download plays directly with zero network wait (unless blocked by viewing limit).
         if !viewing.isRestricted, let offline = model.downloadForVideo(req.videoId), offline.state == .done {
@@ -3512,7 +3733,8 @@ struct PlayerView: View {
                 resumeAt: req.resumeAt,
                 episodes: req.episodes.isEmpty ? currentRequest.episodes : req.episodes,
                 isAnime: req.isAnime,
-                runtimeSec: req.runtimeSec
+                runtimeSec: req.runtimeSec,
+                fillerEpisodeIDs: fillerIDs
             )
             pendingResolveRequest = nil
             currentRequest = playback
@@ -3534,13 +3756,18 @@ struct PlayerView: View {
         }
 
         let episodesList = req.episodes.isEmpty ? currentRequest.episodes : req.episodes
-        let hideAnime4k = req.isAnime && animeNo4kPref
-        let savedURL = SourceAutoPickPlanner.extractSavedURL(
-            from: client.progressFor(metaId: req.card.id),
-            videoId: req.videoId
-        )
+        let hideAnime4k = req.isAnime && model.settings.animeNo4k
+        let reqMetaId = req.card.id
+        let reqVideoId = req.videoId
 
         resolveTask = Task { @MainActor in
+            let savedURL: String? = await Task.detached(priority: .userInitiated) {
+                SourceAutoPickPlanner.extractSavedURL(
+                    from: client.progressFor(metaId: reqMetaId),
+                    videoId: reqVideoId
+                )
+            }.value
+            guard !Task.isCancelled else { return }
             if viewing.isRestricted {
                 let allowed = await ViewingLimitCertificationResolver.shared.isCardAllowed(
                     req.card,
@@ -3568,7 +3795,8 @@ struct PlayerView: View {
                         resumeAt: req.resumeAt,
                         episodes: episodesList,
                         isAnime: req.isAnime,
-                        runtimeSec: req.runtimeSec
+                        runtimeSec: req.runtimeSec,
+                        fillerEpisodeIDs: fillerIDs
                     )
                     pendingResolveRequest = nil
                     currentRequest = playback
@@ -3641,7 +3869,8 @@ struct PlayerView: View {
                 episodes: episodesList,
                 isAnime: req.isAnime,
                 candidates: candidates,
-                runtimeSec: req.runtimeSec
+                runtimeSec: req.runtimeSec,
+                fillerEpisodeIDs: fillerIDs
             )
             let switchingEpisode = currentRequest.videoId != next.videoId
             pendingResolveRequest = nil
@@ -3665,11 +3894,12 @@ struct PlayerView: View {
     /// The up-next countdown ran out: the next episode plays. With Auto-Pick on it resolves & fails over
     /// directly inside the player (preferring the previous episode's `bingeGroup`); otherwise its sources open.
     /// After `stillWatchingAfter` episodes in a row without a touch, it asks first.
-    private func autoAdvance(to ep: Episode) {
+    private func autoAdvance(to ep: Episode, fromCredits: Bool = false) {
         let limit = model.settings.stillWatchingAfter
         if limit > 0 && autoAdvancedInRow >= limit {
             controller.setPaused(true)
             pendingAdvance = ep
+            pendingAdvanceFromCredits = fromCredits
             if reduceMotion {
                 askingStillWatching = true
             } else {
@@ -3678,16 +3908,25 @@ struct PlayerView: View {
             return
         }
         autoAdvancedInRow += 1
+        if fromCredits || controller.ended {
+            if let completed = controller.makeCompletedResume() {
+                model.markWatched(resume: completed)
+                completedVideoId = currentRequest.videoId
+            } else {
+                controller.saveProgressNow(flush: true)
+            }
+            scrobble(action: .stop, forceComplete: true)
+        } else {
+            controller.saveProgressNow(flush: true)
+            scrobble(action: .stop)
+        }
         guard model.settings.autoPickSource else {
-            openEpisodeSources(ep)
+            openEpisodeSources(ep, saveCurrentProgress: false)
             return
         }
         let activeStreamJson = (controller.activeSource ?? currentRequest.source).streamJson
         let bingeGroup = SourceAutoPickPlanner.extractBingeGroup(from: activeStreamJson)
         let expectedRuntime = controller.duration > 0 ? controller.duration : currentRequest.runtimeSec
-
-        controller.saveProgressNow()
-        scrobble(action: .stop)
 
         let savedResume = model.progressForVideo(metaId: currentRequest.card.id, videoId: ep.id)
         let nextReq = SourceSheetRequest(
@@ -3701,7 +3940,8 @@ struct PlayerView: View {
             runtimeSec: expectedRuntime,
             episodes: currentRequest.episodes,
             isAnime: currentRequest.isAnime,
-            autoStart: true
+            autoStart: true,
+            fillerEpisodeIDs: currentRequest.fillerEpisodeIDs
         )
         resolveAndStart(nextReq, preferredBingeGroup: bingeGroup, fresh: true)
     }
@@ -3732,8 +3972,10 @@ struct PlayerView: View {
             askingStillWatching = false
             autoAdvancedInRow = 0
             if let ep = pendingAdvance {
+                let fromCredits = pendingAdvanceFromCredits
                 pendingAdvance = nil
-                autoAdvance(to: ep)
+                pendingAdvanceFromCredits = false
+                autoAdvance(to: ep, fromCredits: fromCredits)
             } else {
                 controller.setPaused(false)
             }
@@ -3769,6 +4011,17 @@ private struct DoubleTapRippleOverlay: View {
     let side: SkipTransportButton.Direction
     let id: Int
 
+    var body: some View {
+        // Keying by `id` mounts a fresh burst per double-tap so rapid consecutive taps
+        // never coalesce `animate = false -> true` within the same SwiftUI transaction.
+        DoubleTapRippleBurst(side: side)
+            .id(id)
+    }
+}
+
+private struct DoubleTapRippleBurst: View {
+    let side: SkipTransportButton.Direction
+
     @Environment(\.motionReduced) private var reduceMotion
     @State private var animate = false
 
@@ -3793,18 +4046,14 @@ private struct DoubleTapRippleOverlay: View {
         }
         .environment(\.layoutDirection, .leftToRight)
         .ignoresSafeArea()
-        .onAppear { trigger() }
-        .onChange(of: id) { _, _ in trigger() }
-    }
-
-    private func trigger() {
-        guard !reduceMotion else {
-            animate = true
-            return
-        }
-        animate = false
-        withAnimation(.easeOut(duration: 0.38)) {
-            animate = true
+        .onAppear {
+            if reduceMotion {
+                animate = true
+            } else {
+                withAnimation(.easeOut(duration: 0.38)) {
+                    animate = true
+                }
+            }
         }
     }
 }
@@ -3856,6 +4105,8 @@ private struct SkipTransportButton: View {
     @State private var totalSeconds = 10
     @State private var arrowAngle: Double = 0
     @State private var totalScale: CGFloat = 1.0
+    @State private var kickGeneration: UInt64 = 0
+    @State private var settleTask: Task<Void, Never>?
     @State private var foldTask: Task<Void, Never>?
 
     var body: some View {
@@ -3875,24 +4126,22 @@ private struct SkipTransportButton: View {
                     .frame(width: arcSize, height: arcSize)
                     .scaleEffect(x: direction == .back ? -1 : 1, y: 1)
                     .rotationEffect(.degrees(reduceMotion ? 0 : arrowAngle))
-                    .shadow(color: .black.opacity(0.5), radius: 5, y: 1)
 
                 Text("\(seconds)")
                     .font(.polar(compact ? 13 : 14.5, weight: .semibold).monospacedDigit())
                     .foregroundStyle(.white.opacity(0.95))
                     .offset(y: 0.5)
-                    .shadow(color: .black.opacity(0.5), radius: 3, y: 1)
                     .opacity(isOut ? 0 : 1)
                     .scaleEffect(isOut ? 0.65 : 1.0)
 
                 Text("\(direction == .back ? "−" : "+")\(totalSeconds)")
                     .font(.polar(18, weight: .semibold).monospacedDigit())
                     .foregroundStyle(.white)
-                    .shadow(color: .black.opacity(0.55), radius: 4, y: 1)
                     .scaleEffect(reduceMotion ? 1.0 : totalScale)
                     .offset(x: isOut ? (direction == .back ? -kickOffset : kickOffset) : 0)
                     .opacity(isOut ? 1 : 0)
             }
+            .shadow(color: .black.opacity(0.42), radius: 4, y: 1)
             .frame(width: 68, height: 68)
             .contentShape(Circle())
             .opacity(visible ? 1 : 0)
@@ -3909,6 +4158,10 @@ private struct SkipTransportButton: View {
             guard newVal > oldVal else { return }
             let delta = max(1, newVal - oldVal) * seconds
             totalSeconds = isOut ? (totalSeconds + delta) : delta
+            kickGeneration &+= 1
+            let gen = kickGeneration
+            settleTask?.cancel()
+            settleTask = nil
 
             if reduceMotion {
                 isOut = true
@@ -3920,16 +4173,20 @@ private struct SkipTransportButton: View {
                     arrowAngle = direction == .back ? -38 : 38
                     totalScale = 1.14
                 }
-                withAnimation(.easeOut(duration: 0.20).delay(0.11)) {
-                    arrowAngle = 0
-                    totalScale = 1.0
+                settleTask = Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(110))
+                    guard !Task.isCancelled, kickGeneration == gen else { return }
+                    withAnimation(.easeOut(duration: 0.20)) {
+                        arrowAngle = 0
+                        totalScale = 1.0
+                    }
                 }
             }
 
             foldTask?.cancel()
-            foldTask = Task {
+            foldTask = Task { @MainActor in
                 try? await Task.sleep(for: .milliseconds(900))
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, kickGeneration == gen else { return }
                 if reduceMotion {
                     isOut = false
                 } else {
@@ -3940,6 +4197,8 @@ private struct SkipTransportButton: View {
             }
         }
         .onDisappear {
+            settleTask?.cancel()
+            settleTask = nil
             foldTask?.cancel()
             foldTask = nil
         }
@@ -3952,9 +4211,10 @@ private struct PlayerEpisodeRailOverlay: View {
     let card: Card
     let episodes: [Episode]
     let currentVideoId: String
-    /// How far into the episode playing the player is now.
-    let currentFraction: Double
+    /// Isolated playback clock read only by the active episode card's 3pt progress bar.
+    let clock: PlayerClockState
     let isAnime: Bool
+    let fillerEpisodeIDs: Set<String>
     @Bindable var model: AppModel
     let onSelect: (Episode) -> Void
     var onDownloadStatus: ((String) -> Void)? = nil
@@ -3971,8 +4231,9 @@ private struct PlayerEpisodeRailOverlay: View {
         card: Card,
         episodes: [Episode],
         currentVideoId: String,
-        currentFraction: Double,
+        clock: PlayerClockState,
         isAnime: Bool,
+        fillerEpisodeIDs: Set<String> = [],
         model: AppModel,
         onSelect: @escaping (Episode) -> Void,
         onDownloadStatus: ((String) -> Void)? = nil,
@@ -3981,8 +4242,9 @@ private struct PlayerEpisodeRailOverlay: View {
         self.card = card
         self.episodes = episodes
         self.currentVideoId = currentVideoId
-        self.currentFraction = currentFraction
+        self.clock = clock
         self.isAnime = isAnime
+        self.fillerEpisodeIDs = fillerEpisodeIDs
         self.model = model
         self.onSelect = onSelect
         self.onDownloadStatus = onDownloadStatus
@@ -4065,34 +4327,42 @@ private struct PlayerEpisodeRailOverlay: View {
                 .padding(.horizontal, 20)
                 .padding(.top, 12)
 
-                // Horizontal Episode Rail matching EpisodeRail.tsx
-                ScrollViewReader { proxy in
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        LazyHStack(alignment: .top, spacing: 16) {
-                            ForEach(seasonEpisodes, id: \.id) { ep in
-                                let isPlaying = ep.id == currentVideoId
-                                episodeRailCard(ep, isPlaying: isPlaying)
-                                    .id(ep.id)
+                // Vertically scrollable container around the horizontal rail so overviews never clip in compact landscape.
+                ScrollView(.vertical, showsIndicators: false) {
+                    ScrollViewReader { proxy in
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            LazyHStack(alignment: .top, spacing: 16) {
+                                ForEach(seasonEpisodes, id: \.id) { ep in
+                                    let isPlaying = ep.id == currentVideoId
+                                    episodeRailCard(ep, isPlaying: isPlaying)
+                                        .id(ep.id)
+                                }
                             }
+                            .padding(.horizontal, 24)
+                            .padding(.bottom, 24)
                         }
-                        .padding(.horizontal, 24)
-                        .padding(.bottom, 24)
-                    }
-                    .onAppear {
-                        if let client = model.client {
-                            progress = Dictionary(client.progressFor(metaId: card.id).map { ($0.videoId, $0) }, uniquingKeysWith: { a, _ in a })
+                        .polarImmediateScrollTouches()
+                        .task(id: card.id) {
+                            guard let client = model.client else { return }
+                            let metaId = card.id
+                            let entries = await Task.detached(priority: .userInitiated) {
+                                client.progressFor(metaId: metaId)
+                            }.value
+                            guard !Task.isCancelled else { return }
+                            progress = Dictionary(entries.map { ($0.videoId, $0) }, uniquingKeysWith: { a, _ in a })
                         }
-                    }
-                    .task(id: selectedSeason) {
-                        guard seasonEpisodes.contains(where: { $0.id == currentVideoId }) else { return }
-                        await Task.yield()
-                        proxy.scrollTo(currentVideoId, anchor: .leading)
+                        .task(id: selectedSeason) {
+                            guard seasonEpisodes.contains(where: { $0.id == currentVideoId }) else { return }
+                            await Task.yield()
+                            proxy.scrollTo(currentVideoId, anchor: .leading)
+                        }
                     }
                 }
-
-                Spacer(minLength: 0)
+                .polarImmediateScrollTouches()
             }
         }
+        .environment(\.colorScheme, .dark)
+        .preferredColorScheme(.dark)
         .onDisappear {
             for task in downloadResolveTasks.values {
                 task.cancel()
@@ -4107,7 +4377,6 @@ private struct PlayerEpisodeRailOverlay: View {
         let isResolving = resolvingDownloadIds.contains(ep.id)
         let saved = progress[ep.id]
         let state = EpisodeState(ep, progress: saved)
-        let fraction = isPlaying ? min(max(currentFraction, 0), 1) : state.fraction
         let hideStill = spoilers.blurStills && !state.watched && !isPlaying
         let meta = episodeMeta(ep, state: state, progress: saved, runtime: nil)
         return VStack(alignment: .leading, spacing: 8) {
@@ -4117,13 +4386,19 @@ private struct PlayerEpisodeRailOverlay: View {
                 }
             } label: {
                 ZStack {
-                    PolarImage(url: ep.thumbnail ?? card.background, maxPixelSize: 520)
-                        .frame(width: 248, height: 140)
-                        .blur(radius: hideStill ? 22 : 0)
-                        .brightness(hideStill ? -0.3 : 0)
-                        .scaleEffect(hideStill ? 1.15 : 1)
-                        .frame(width: 248, height: 140)
-                        .clipped()
+                    if hideStill {
+                        PolarImage(url: ep.thumbnail ?? card.background, maxPixelSize: 520)
+                            .frame(width: 248, height: 140)
+                            .blur(radius: 22)
+                            .brightness(-0.3)
+                            .scaleEffect(1.15)
+                            .frame(width: 248, height: 140)
+                            .clipped()
+                    } else {
+                        PolarImage(url: ep.thumbnail ?? card.background, maxPixelSize: 520)
+                            .frame(width: 248, height: 140)
+                            .clipped()
+                    }
 
                     if !isPlaying && !state.unreleased {
                         Circle()
@@ -4157,17 +4432,27 @@ private struct PlayerEpisodeRailOverlay: View {
                             .accessibilityLabel(PolarL10n.string("apple_player.watched", defaultValue: "Watched"))
                     }
                 }
-                .overlay(alignment: .bottom) {
-                    if fraction > 0 && (isPlaying || !state.watched) {
-                        GeometryReader { geo in
-                            ZStack(alignment: .leading) {
-                                Rectangle().fill(Color.white.opacity(0.3))
-                                Rectangle().fill(accentColor).frame(width: geo.size.width * max(fraction, 0.03))
-                            }
-                        }
-                        .environment(\.layoutDirection, .leftToRight)
-                        .frame(height: 3)
+                .overlay(alignment: .topTrailing) {
+                    if isAnime && fillerEpisodeIDs.contains(ep.id) {
+                        Text(PolarL10n.string("apple_detail.fillerBadge", defaultValue: "Filler"))
+                            .font(.polar(10.5, weight: .bold))
+                            .foregroundStyle(PolarColors.warning)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Color.black.opacity(0.76), in: Capsule())
+                            .overlay(Capsule().strokeBorder(PolarColors.warning.opacity(0.45), lineWidth: 0.75))
+                            .padding(8)
                     }
+                }
+                .overlay(alignment: .bottom) {
+                    EpisodeRailProgressBar(
+                        clock: clock,
+                        isPlaying: isPlaying,
+                        savedFraction: state.fraction,
+                        watched: state.watched,
+                        width: 248,
+                        accentColor: accentColor
+                    )
                 }
                 .frame(width: 248, height: 140)
                 .background(Color.white.opacity(0.06))
@@ -4266,7 +4551,18 @@ private struct PlayerEpisodeRailOverlay: View {
                 animeNo4k: false
             )
             guard !Task.isCancelled else { return }
-            if let best = result.sources.first(where: { !$0.source.otherEpisode })?.source {
+            let candidates = SourceAutoPickPlanner.buildCandidates(
+                from: result.sources,
+                settings: model.settings,
+                isAnime: isAnime,
+                hideAnime4k: isAnime && model.settings.animeNo4k,
+                tracker: SourceReliabilityTracker.shared
+            )
+            let downloadable = candidates.first { src in
+                let lower = src.url.lowercased()
+                return lower.hasPrefix("http://") || lower.hasPrefix("https://")
+            }
+            if let best = downloadable {
                 let req = SourceSheetRequest(
                     card: card,
                     videoId: ep.id,
@@ -4276,7 +4572,8 @@ private struct PlayerEpisodeRailOverlay: View {
                     episodeTitle: ep.title,
                     resumeAt: 0,
                     episodes: episodes,
-                    isAnime: isAnime
+                    isAnime: isAnime,
+                    fillerEpisodeIDs: fillerEpisodeIDs
                 )
                 let epCode = L10n.Media.seasonEpisode(season: Int(ep.season), episode: Int(ep.episode))
                 do {
@@ -4294,6 +4591,37 @@ private struct PlayerEpisodeRailOverlay: View {
                     PolarL10n.format("apple_player.noDownloadableSourceForEpisode", defaultValue: "No downloadable source found for %1$@", epCode)
                 )
             }
+        }
+    }
+}
+
+/// Leaf progress bar isolating `PlayerClockState` reads to the active episode card inside `PlayerEpisodeRailOverlay`.
+private struct EpisodeRailProgressBar: View {
+    let clock: PlayerClockState
+    let isPlaying: Bool
+    let savedFraction: Double
+    let watched: Bool
+    let width: CGFloat
+    let accentColor: Color
+
+    var body: some View {
+        let fraction: Double = {
+            if isPlaying {
+                let dur = clock.duration
+                guard dur > 0 else { return 0 }
+                return min(max(clock.position / dur, 0), 1)
+            }
+            return savedFraction
+        }()
+        if fraction > 0 && (isPlaying || !watched) {
+            ZStack(alignment: .leading) {
+                Rectangle().fill(Color.white.opacity(0.3))
+                Rectangle()
+                    .fill(accentColor)
+                    .frame(width: width * max(fraction, 0.03))
+            }
+            .environment(\.layoutDirection, .leftToRight)
+            .frame(width: width, height: 3)
         }
     }
 }

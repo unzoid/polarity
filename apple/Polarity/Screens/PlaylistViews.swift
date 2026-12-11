@@ -821,56 +821,58 @@ struct PlaylistsCollectionView: View {
                     .keyboardShortcut(.escape, modifiers: [])
                 }
             } else {
-                ToolbarItem(placement: .topBarTrailing) {
-                    HStack(spacing: 4) {
-                        if !matched.isEmpty {
-                            Button {
-                                enterSelectionMode()
-                            } label: {
-                                Image(systemName: "checkmark.circle")
-                                    .font(.system(size: 16, weight: .medium))
-                                    .foregroundStyle(PolarColors.ink)
-                                    .frame(width: 34, height: 36)
-                                    .contentShape(Rectangle())
-                            }
-                            .accessibilityLabel(
-                                PolarL10n.string("apple_library.selectPlaylists", defaultValue: "Select Playlists")
-                            )
-                        }
-
-                        if !model.playlists.isEmpty {
-                            Button {
-                                toggleViewMode()
-                            } label: {
-                                Image(systemName: viewMode == .grid ? "list.bullet" : "square.grid.2x2")
-                                    .font(.system(size: 16, weight: .medium))
-                                    .foregroundStyle(PolarColors.ink)
-                                    .frame(width: 34, height: 36)
-                                    .contentShape(Rectangle())
-                            }
-                            .accessibilityLabel(
-                                viewMode == .grid
-                                    ? PolarL10n.string("apple_library.switchToListView", defaultValue: "Switch to List View")
-                                    : PolarL10n.string("apple_library.switchToGridView", defaultValue: "Switch to Grid View")
-                            )
-                        }
-
+                if !matched.isEmpty {
+                    ToolbarItem(placement: .topBarTrailing) {
                         Button {
-                            newPlaylistName = ""
-                            showingCreate = true
+                            enterSelectionMode()
                         } label: {
-                            Image(systemName: "plus")
+                            Image(systemName: "checkmark.circle")
                                 .font(.system(size: 16, weight: .medium))
                                 .foregroundStyle(PolarColors.ink)
-                                .frame(width: 34, height: 36)
+                                .frame(minWidth: 44, minHeight: 44)
                                 .contentShape(Rectangle())
                         }
-                        .disabled(model.playlists.count >= Self.maxPlaylists)
-                        .keyboardShortcut("n", modifiers: .command)
                         .accessibilityLabel(
-                            PolarL10n.string("apple_library.createPlaylist", defaultValue: "Create Playlist")
+                            PolarL10n.string("apple_library.selectPlaylists", defaultValue: "Select Playlists")
                         )
                     }
+                }
+
+                if !model.playlists.isEmpty {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            toggleViewMode()
+                        } label: {
+                            Image(systemName: viewMode == .grid ? "list.bullet" : "square.grid.2x2")
+                                .font(.system(size: 16, weight: .medium))
+                                .foregroundStyle(PolarColors.ink)
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .accessibilityLabel(
+                            viewMode == .grid
+                                ? PolarL10n.string("apple_library.switchToListView", defaultValue: "Switch to List View")
+                                : PolarL10n.string("apple_library.switchToGridView", defaultValue: "Switch to Grid View")
+                        )
+                    }
+                }
+
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        newPlaylistName = ""
+                        showingCreate = true
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.system(size: 16, weight: .medium))
+                            .foregroundStyle(PolarColors.ink)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .disabled(model.playlists.count >= Self.maxPlaylists)
+                    .keyboardShortcut("n", modifiers: .command)
+                    .accessibilityLabel(
+                        PolarL10n.string("apple_library.createPlaylist", defaultValue: "Create Playlist")
+                    )
                 }
             }
         }
@@ -1283,6 +1285,7 @@ struct PlaylistDetailView: View {
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.polarToast) private var polarToast
     @Environment(\.polarAccent) private var polarAccent
+    @Environment(\.polarWatchedThreshold) private var watchedThreshold
 
     @AppStorage("polarity.playlistDetail.viewMode") private var storedViewMode: String = DisplayMode.list.rawValue
 
@@ -1395,7 +1398,7 @@ struct PlaylistDetailView: View {
 
     private var watchedMetaIDs: Set<String> {
         var ids: Set<String> = []
-        for entry in model.watchHistory where entry.progressFraction >= PolarWatched.threshold {
+        for entry in model.watchHistory where entry.progressFraction >= watchedThreshold {
             ids.insert(entry.metaId)
         }
         return ids
@@ -1468,35 +1471,44 @@ struct PlaylistDetailView: View {
                     && visible.contains { model.resolvedPlaylistDisplay(for: $0).kind == "series" }
                 let showFilterBar = hasMixedKinds || kindFilter != .all || sortOrder != .custom
 
-                if playlist.items.isEmpty {
-                    emptyPlaylistScrollView(playlist: playlist)
-                } else if viewingLimit.isRestricted && isFilteringViewingLimit && visible.isEmpty {
-                    loadingViewingLimitView(playlist: playlist)
-                } else if visible.isEmpty && hiddenByLimit > 0 {
-                    restrictedEmptyScrollView(playlist: playlist, hiddenCount: hiddenByLimit)
-                } else if viewMode == .grid {
-                    gridModeContent(
-                        playlist: playlist,
-                        visible: visible,
-                        items: items,
-                        watched: watched,
-                        resumes: resumes,
-                        hiddenByLimit: hiddenByLimit,
-                        hasMixedKinds: hasMixedKinds,
-                        showFilterBar: showFilterBar
-                    )
-                } else {
-                    listModeContent(
-                        playlist: playlist,
-                        visible: visible,
-                        items: items,
-                        watched: watched,
-                        resumes: resumes,
-                        hiddenByLimit: hiddenByLimit,
-                        hasMixedKinds: hasMixedKinds,
-                        showFilterBar: showFilterBar
-                    )
+                let isViewingLimitLoading = viewingLimit.isRestricted && isFilteringViewingLimit && visible.isEmpty
+                Group {
+                    if playlist.items.isEmpty {
+                        emptyPlaylistScrollView(playlist: playlist)
+                            .transition(.opacity)
+                    } else if isViewingLimitLoading {
+                        loadingViewingLimitView(playlist: playlist)
+                            .transition(.opacity)
+                    } else if visible.isEmpty && hiddenByLimit > 0 {
+                        restrictedEmptyScrollView(playlist: playlist, hiddenCount: hiddenByLimit)
+                            .transition(.opacity)
+                    } else if viewMode == .grid {
+                        gridModeContent(
+                            playlist: playlist,
+                            visible: visible,
+                            items: items,
+                            watched: watched,
+                            resumes: resumes,
+                            hiddenByLimit: hiddenByLimit,
+                            hasMixedKinds: hasMixedKinds,
+                            showFilterBar: showFilterBar
+                        )
+                        .transition(.opacity)
+                    } else {
+                        listModeContent(
+                            playlist: playlist,
+                            visible: visible,
+                            items: items,
+                            watched: watched,
+                            resumes: resumes,
+                            hiddenByLimit: hiddenByLimit,
+                            hasMixedKinds: hasMixedKinds,
+                            showFilterBar: showFilterBar
+                        )
+                        .transition(.opacity)
+                    }
                 }
+                .animation(PolarMotion.adaptive(PolarMotion.imageFade, reduced: reduceMotion), value: isViewingLimitLoading)
             } else {
                 PolarEmptyState(
                     icon: "trash",
@@ -1659,8 +1671,9 @@ struct PlaylistDetailView: View {
         }
         .sheet(item: $addTitlesTarget) { target in
             AddFromMyListSheet(playlistId: target.id, playlistName: target.name, model: model)
-                .polarityPreferences(model.settings)
-                .preferredColorScheme(model.settings.resolvedColorScheme)
+                .polarPreferences(model.appearancePreferences)
+                .preferredColorScheme(model.appearancePreferences.resolvedColorScheme)
+                .environment(\.polarToast, polarToast)
                 .tint(PolarColors.ink)
         }
     }
@@ -1704,8 +1717,13 @@ struct PlaylistDetailView: View {
             VStack(alignment: .leading, spacing: PolarSpacing.md) {
                 headerCard(playlist, visibleItems: [], watchedCount: 0)
                 if viewMode == .grid {
-                    PolarCardGridSkeleton(count: 6, minItemWidth: isRegularWidth ? 160 : 108)
-                        .padding(.top, 4)
+                    PolarCardGridSkeleton(
+                        count: 6,
+                        minItemWidth: isRegularWidth ? 160 : 108,
+                        showTitles: cardStyle.showTitles,
+                        staggerOffset: 0
+                    )
+                    .padding(.top, 4)
                 } else {
                     PolarSpinner(label: PolarL10n.string("apple_library.loadingPlaylist", defaultValue: "Loading playlist…"))
                         .frame(maxWidth: .infinity)
@@ -1717,6 +1735,7 @@ struct PlaylistDetailView: View {
             .frame(maxWidth: isRegularWidth && viewMode == .list ? 820 : .infinity)
             .frame(maxWidth: .infinity)
         }
+        .scrollDisabled(true)
     }
 
     private func restrictedEmptyScrollView(playlist: PlaylistRecord, hiddenCount: Int) -> some View {
@@ -1976,171 +1995,173 @@ struct PlaylistDetailView: View {
                     .keyboardShortcut(.escape, modifiers: [])
                 }
             } else {
+                if !visible.isEmpty {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            enterSelectionMode()
+                        } label: {
+                            Image(systemName: "checkmark.circle")
+                                .font(.system(size: 16, weight: .medium))
+                                .foregroundStyle(PolarColors.ink)
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .accessibilityLabel(PolarL10n.string("apple_library.selectItems", defaultValue: "Select Items"))
+                    }
+
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            toggleViewMode()
+                        } label: {
+                            Image(systemName: viewMode == .grid ? "list.bullet" : "square.grid.2x2")
+                                .font(.system(size: 16, weight: .medium))
+                                .foregroundStyle(PolarColors.ink)
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .accessibilityLabel(
+                            viewMode == .grid
+                                ? PolarL10n.string("apple_library.viewAsList", defaultValue: "View as List")
+                                : PolarL10n.string("apple_library.viewAsGrid", defaultValue: "View as Grid")
+                        )
+                    }
+                }
+
                 ToolbarItem(placement: .topBarTrailing) {
-                    HStack(spacing: 4) {
+                    Menu {
                         if !visible.isEmpty {
                             Button {
                                 enterSelectionMode()
                             } label: {
-                                Image(systemName: "checkmark.circle")
-                                    .font(.system(size: 16, weight: .medium))
-                                    .foregroundStyle(PolarColors.ink)
-                                    .frame(width: 34, height: 36)
-                                    .contentShape(Rectangle())
+                                Label(
+                                    PolarL10n.string("apple_library.selectItems", defaultValue: "Select Items"),
+                                    systemImage: "checkmark.circle"
+                                )
                             }
-                            .accessibilityLabel(PolarL10n.string("apple_library.selectItems", defaultValue: "Select Items"))
+
+                            if viewMode == .list, canReorder {
+                                Button {
+                                    if reduceMotion {
+                                        editMode = .active
+                                    } else {
+                                        withAnimation(PolarMotion.quick) {
+                                            editMode = .active
+                                        }
+                                    }
+                                    feedbackCount += 1
+                                } label: {
+                                    Label(
+                                        PolarL10n.string("apple_library.reorderItems", defaultValue: "Reorder Items"),
+                                        systemImage: "arrow.up.arrow.down.square"
+                                    )
+                                }
+                            }
 
                             Button {
                                 toggleViewMode()
                             } label: {
-                                Image(systemName: viewMode == .grid ? "list.bullet" : "square.grid.2x2")
-                                    .font(.system(size: 16, weight: .medium))
-                                    .foregroundStyle(PolarColors.ink)
-                                    .frame(width: 34, height: 36)
-                                    .contentShape(Rectangle())
+                                Label(
+                                    viewMode == .list
+                                        ? PolarL10n.string("apple_library.viewAsGrid", defaultValue: "View as Grid")
+                                        : PolarL10n.string("apple_library.viewAsList", defaultValue: "View as List"),
+                                    systemImage: viewMode == .list ? "square.grid.2x2" : "list.bullet"
+                                )
                             }
-                            .accessibilityLabel(
-                                viewMode == .grid
-                                    ? PolarL10n.string("apple_library.viewAsList", defaultValue: "View as List")
-                                    : PolarL10n.string("apple_library.viewAsGrid", defaultValue: "View as Grid")
+                        }
+
+                        if visible.count > 1 {
+                            Menu {
+                                ForEach(SortOrder.allCases) { order in
+                                    Button {
+                                        sortOrder = order
+                                        feedbackCount += 1
+                                    } label: {
+                                        if sortOrder == order {
+                                            Label(order.label, systemImage: "checkmark")
+                                        } else {
+                                            Text(order.label)
+                                        }
+                                    }
+                                }
+                            } label: {
+                                Label(
+                                    PolarL10n.format("apple_library.sortCurrent", defaultValue: "Sort: %1$@", sortOrder.label),
+                                    systemImage: "arrow.up.arrow.down"
+                                )
+                            }
+                        }
+
+                        if hasMixedKinds {
+                            Menu {
+                                ForEach(KindFilter.allCases) { kind in
+                                    Button {
+                                        kindFilter = kind
+                                        feedbackCount += 1
+                                    } label: {
+                                        if kindFilter == kind {
+                                            Label(kind.label, systemImage: "checkmark")
+                                        } else {
+                                            Text(kind.label)
+                                        }
+                                    }
+                                }
+                            } label: {
+                                Label(
+                                    PolarL10n.format("apple_library.filterCurrent", defaultValue: "Filter: %1$@", kindFilter.label),
+                                    systemImage: "line.3.horizontal.decrease.circle"
+                                )
+                            }
+                        }
+
+                        if !model.library.isEmpty {
+                            Divider()
+                            Button {
+                                addTitlesTarget = AddTitlesTarget(id: playlist.id, name: playlist.name)
+                            } label: {
+                                Label(
+                                    PolarL10n.string("apple_library.addFromMyList", defaultValue: "Add from My List"),
+                                    systemImage: "plus.circle"
+                                )
+                            }
+                        }
+
+                        Button {
+                            renameText = playlist.name
+                            showingRename = true
+                        } label: {
+                            Label(
+                                PolarL10n.string("apple_library.renamePlaylist", defaultValue: "Rename Playlist"),
+                                systemImage: "pencil"
                             )
                         }
 
-                        Menu {
-                            if !visible.isEmpty {
-                                Button {
-                                    enterSelectionMode()
-                                } label: {
-                                    Label(
-                                        PolarL10n.string("apple_library.selectItems", defaultValue: "Select Items"),
-                                        systemImage: "checkmark.circle"
-                                    )
-                                }
-
-                                if viewMode == .list, canReorder {
-                                    Button {
-                                        if reduceMotion {
-                                            editMode = .active
-                                        } else {
-                                            withAnimation(PolarMotion.quick) {
-                                                editMode = .active
-                                            }
-                                        }
-                                        feedbackCount += 1
-                                    } label: {
-                                        Label(
-                                            PolarL10n.string("apple_library.reorderItems", defaultValue: "Reorder Items"),
-                                            systemImage: "arrow.up.arrow.down.square"
-                                        )
-                                    }
-                                }
-
-                                Button {
-                                    toggleViewMode()
-                                } label: {
-                                    Label(
-                                        viewMode == .list
-                                            ? PolarL10n.string("apple_library.viewAsGrid", defaultValue: "View as Grid")
-                                            : PolarL10n.string("apple_library.viewAsList", defaultValue: "View as List"),
-                                        systemImage: viewMode == .list ? "square.grid.2x2" : "list.bullet"
-                                    )
-                                }
-                            }
-
-                            if visible.count > 1 {
-                                Menu {
-                                    ForEach(SortOrder.allCases) { order in
-                                        Button {
-                                            sortOrder = order
-                                            feedbackCount += 1
-                                        } label: {
-                                            if sortOrder == order {
-                                                Label(order.label, systemImage: "checkmark")
-                                            } else {
-                                                Text(order.label)
-                                            }
-                                        }
-                                    }
-                                } label: {
-                                    Label(
-                                        PolarL10n.format("apple_library.sortCurrent", defaultValue: "Sort: %1$@", sortOrder.label),
-                                        systemImage: "arrow.up.arrow.down"
-                                    )
-                                }
-                            }
-
-                            if hasMixedKinds {
-                                Menu {
-                                    ForEach(KindFilter.allCases) { kind in
-                                        Button {
-                                            kindFilter = kind
-                                            feedbackCount += 1
-                                        } label: {
-                                            if kindFilter == kind {
-                                                Label(kind.label, systemImage: "checkmark")
-                                            } else {
-                                                Text(kind.label)
-                                            }
-                                        }
-                                    }
-                                } label: {
-                                    Label(
-                                        PolarL10n.format("apple_library.filterCurrent", defaultValue: "Filter: %1$@", kindFilter.label),
-                                        systemImage: "line.3.horizontal.decrease.circle"
-                                    )
-                                }
-                            }
-
-                            if !model.library.isEmpty {
-                                Divider()
-                                Button {
-                                    addTitlesTarget = AddTitlesTarget(id: playlist.id, name: playlist.name)
-                                } label: {
-                                    Label(
-                                        PolarL10n.string("apple_library.addFromMyList", defaultValue: "Add from My List"),
-                                        systemImage: "plus.circle"
-                                    )
-                                }
-                            }
-
-                            Button {
-                                renameText = playlist.name
-                                showingRename = true
-                            } label: {
+                        if !visible.isEmpty {
+                            ShareLink(item: playlistShareText(for: playlist, items: visible, model: model)) {
                                 Label(
-                                    PolarL10n.string("apple_library.renamePlaylist", defaultValue: "Rename Playlist"),
-                                    systemImage: "pencil"
+                                    PolarL10n.string("apple_library.shareList", defaultValue: "Share List"),
+                                    systemImage: "square.and.arrow.up"
                                 )
                             }
-
-                            if !visible.isEmpty {
-                                ShareLink(item: playlistShareText(for: playlist, items: visible, model: model)) {
-                                    Label(
-                                        PolarL10n.string("apple_library.shareList", defaultValue: "Share List"),
-                                        systemImage: "square.and.arrow.up"
-                                    )
-                                }
-                            }
-
-                            Divider()
-
-                            Button(role: .destructive) {
-                                confirmingDelete = true
-                            } label: {
-                                Label(
-                                    PolarL10n.string("apple_library.deletePlaylist", defaultValue: "Delete Playlist"),
-                                    systemImage: "trash"
-                                )
-                            }
-                        } label: {
-                            Image(systemName: "ellipsis")
-                                .font(.system(size: 16, weight: .medium))
-                                .foregroundStyle(PolarColors.ink)
-                                .frame(width: 34, height: 36)
-                                .contentShape(Rectangle())
                         }
-                        .accessibilityLabel(PolarL10n.string("apple_library.playlistOptionsA11y", defaultValue: "Playlist Options"))
+
+                        Divider()
+
+                        Button(role: .destructive) {
+                            confirmingDelete = true
+                        } label: {
+                            Label(
+                                PolarL10n.string("apple_library.deletePlaylist", defaultValue: "Delete Playlist"),
+                                systemImage: "trash"
+                            )
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 16, weight: .medium))
+                            .foregroundStyle(PolarColors.ink)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
+                    .accessibilityLabel(PolarL10n.string("apple_library.playlistOptionsA11y", defaultValue: "Playlist Options"))
                 }
             }
         }
@@ -2398,15 +2419,21 @@ struct PlaylistDetailView: View {
                 )
 
             VStack(alignment: .leading, spacing: 4) {
-                if !display.isHydrated && display.name == entry.id && isHydrating {
-                    PolarSkeleton(cornerRadius: 4)
-                        .frame(width: 150, height: 15)
-                } else {
-                    Text(display.name)
-                        .polarText(.headline)
-                        .foregroundStyle(PolarColors.ink)
-                        .lineLimit(2)
+                let isTitleHydrating = !display.isHydrated && display.name == entry.id && isHydrating
+                Group {
+                    if isTitleHydrating {
+                        PolarSkeleton(cornerRadius: 0, staggerIndex: visibleIndex)
+                            .frame(width: 150, height: 15)
+                            .transition(.opacity)
+                    } else {
+                        Text(display.name)
+                            .polarText(.headline)
+                            .foregroundStyle(PolarColors.ink)
+                            .lineLimit(2)
+                            .transition(.opacity)
+                    }
                 }
+                .animation(PolarMotion.adaptive(PolarMotion.imageFade, reduced: reduceMotion), value: isTitleHydrating)
 
                 HStack(spacing: 6) {
                     Text(display.kind == "series" ? L10n.Media.series : L10n.Media.movie)
@@ -2837,6 +2864,7 @@ private struct AddFromMyListSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.polarAccent) private var polarAccent
+    @Environment(\.polarToast) private var polarToast
 
     @State private var query = ""
     @State private var errorMessage: String?
@@ -3030,6 +3058,13 @@ private struct AddFromMyListSheet: View {
                 }
             }
         }
+        .overlay {
+            if let polarToast {
+                PolarToastOverlay(center: polarToast, bottomClearance: 12)
+            }
+        }
+        .polarPreferences(model.appearancePreferences)
+        .preferredColorScheme(model.appearancePreferences.resolvedColorScheme)
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
         .presentationBackground(PolarColors.sheet)
@@ -3375,7 +3410,13 @@ struct PlaylistPickerSheet: View {
                 )
             }
         }
-        .polarityPreferences(model.settings)
+        .overlay {
+            if let polarToast {
+                PolarToastOverlay(center: polarToast, bottomClearance: 12)
+            }
+        }
+        .polarPreferences(model.appearancePreferences)
+        .preferredColorScheme(model.appearancePreferences.resolvedColorScheme)
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
         .presentationBackground(PolarColors.sheet)

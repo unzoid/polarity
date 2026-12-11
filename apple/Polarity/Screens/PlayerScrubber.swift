@@ -179,7 +179,6 @@ struct PlayerScrubber: View {
                 Text(trailing)
                     .font(.polar(12.5, weight: .medium).monospacedDigit())
                     .foregroundStyle(.white.opacity(0.92))
-                    .shadow(color: .black.opacity(0.5), radius: 3, y: 1)
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
                     .frame(minWidth: 42, minHeight: 44, alignment: .trailing)
@@ -243,14 +242,18 @@ struct PlayerScrubber: View {
 
         return VStack(spacing: 6) {
             if let cue = activeCue {
-                SpriteThumbnailView(cue: cue)
+                SpriteThumbnailView(cue: cue, adjacentSheets: adjacentSheetURLs(for: cue))
                     .frame(width: 160, height: 90)
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
                             .strokeBorder(Color.white.opacity(0.24), lineWidth: 1)
                     )
-                    .shadow(color: .black.opacity(0.6), radius: 10, y: 4)
+                    .background {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(Color.black.opacity(0.88))
+                            .shadow(color: .black.opacity(0.6), radius: 10, y: 4)
+                    }
             }
 
             VStack(spacing: 2) {
@@ -306,6 +309,20 @@ struct PlayerScrubber: View {
         // Bottom-anchored above the 44pt track box so 1-line, 2-line fine-scrub, and thumbnail bubbles
         // always grow upward and never collide with the track or scaled knob.
         .offset(x: clampedX, y: -42)
+    }
+
+    private func adjacentSheetURLs(for cue: SeekCue) -> [String] {
+        guard let track = seekPreviews else { return [] }
+        var ordered: [String] = []
+        var seen = Set<String>()
+        for entry in track.cues where !entry.sheet.isEmpty && seen.insert(entry.sheet).inserted {
+            ordered.append(entry.sheet)
+        }
+        guard let idx = ordered.firstIndex(of: cue.sheet) else { return [] }
+        var neighbors: [String] = []
+        if idx + 1 < ordered.count { neighbors.append(ordered[idx + 1]) }
+        if idx > 0 { neighbors.append(ordered[idx - 1]) }
+        return neighbors
     }
 
     private func segmentLabel(at seconds: Double) -> String? {
@@ -416,20 +433,39 @@ private struct ScrubberBubbleWidthKey: PreferenceKey {
 
 /// Renders a single cropped tile from a Seekr preview sprite sheet using full-resolution decoding
 /// so sprite sheets exceeding 4096px preserve exact `cue.x/y/w/h` pixel coordinates.
+/// Sheet loading is keyed strictly on `cue.sheet` (not tile coordinates) so scrubbing across tiles
+/// never cancels an in-flight HTTP sheet download, while individual tiles crop synchronously.
 private struct SpriteThumbnailView: View {
     let cue: SeekCue
+    var adjacentSheets: [String] = []
 
-    @State private var tileImage: UIImage?
-    @State private var loadedKey: String?
+    @State private var loadedSheetURL: String?
+    @State private var loadedSheetImage: UIImage?
 
-    private var cueKey: String {
-        "\(cue.sheet)|\(cue.x)|\(cue.y)|\(cue.w)|\(cue.h)"
+    private var activeSheetImage: UIImage? {
+        if loadedSheetURL == cue.sheet, let loadedSheetImage {
+            return loadedSheetImage
+        }
+        return ImagePipeline.shared.cachedFullResolutionImageNow(for: cue.sheet)
+    }
+
+    private var croppedTileImage: UIImage? {
+        guard let cg = activeSheetImage?.cgImage else { return nil }
+        let cropRect = CGRect(
+            x: Int(cue.x),
+            y: Int(cue.y),
+            width: Int(cue.w),
+            height: Int(cue.h)
+        )
+        let bounded = cropRect.intersection(CGRect(x: 0, y: 0, width: cg.width, height: cg.height))
+        guard !bounded.isEmpty, let cropped = cg.cropping(to: bounded) else { return nil }
+        return UIImage(cgImage: cropped)
     }
 
     var body: some View {
         ZStack {
             Color.black.opacity(0.88)
-            if let tileImage {
+            if let tileImage = croppedTileImage {
                 Image(uiImage: tileImage)
                     .resizable()
                     .scaledToFill()
@@ -439,29 +475,147 @@ private struct SpriteThumbnailView: View {
                     .scaleEffect(0.75)
             }
         }
-        .task(id: cueKey) {
-            let key = cueKey
-            if loadedKey == key, tileImage != nil { return }
-            let sheet: UIImage?
-            if let cached = ImagePipeline.shared.cachedFullResolutionImageNow(for: cue.sheet) {
-                sheet = cached
-            } else {
-                sheet = await ImagePipeline.shared.loadFullResolution(urlString: cue.sheet)
+        .task(id: cue.sheet) {
+            let targetSheet = cue.sheet
+            if loadedSheetURL != targetSheet {
+                let cached = ImagePipeline.shared.cachedFullResolutionImageNow(for: targetSheet)
+                loadedSheetImage = cached
+                loadedSheetURL = cached != nil ? targetSheet : nil
             }
-            guard let sheet,
-                  !Task.isCancelled,
-                  let cg = sheet.cgImage
-            else { return }
-            let cropRect = CGRect(
-                x: Int(cue.x),
-                y: Int(cue.y),
-                width: Int(cue.w),
-                height: Int(cue.h)
-            )
-            let bounded = cropRect.intersection(CGRect(x: 0, y: 0, width: cg.width, height: cg.height))
-            if !bounded.isEmpty, let cropped = cg.cropping(to: bounded) {
-                tileImage = UIImage(cgImage: cropped)
-                loadedKey = key
+            if loadedSheetURL != targetSheet || loadedSheetImage == nil {
+                let fetched = await ImagePipeline.shared.loadFullResolution(urlString: targetSheet)
+                guard !Task.isCancelled else { return }
+                if let fetched {
+                    loadedSheetImage = fetched
+                    loadedSheetURL = targetSheet
+                } else {
+                    loadedSheetImage = nil
+                    loadedSheetURL = nil
+                }
+            }
+            if !adjacentSheets.isEmpty, !Task.isCancelled {
+                await ImagePipeline.shared.prefetchFullResolution(urls: adjacentSheets, replaceExisting: true)
+            }
+        }
+    }
+}
+
+/// Cached `@MainActor` short-time formatter for the scrubber's "Ends at" mode so clock ticks
+/// never reallocate `Date.FormatStyle` or `DateFormatter` instances.
+@MainActor
+private enum PlayerClockFormatter {
+    private static var cachedLocaleIdentifier: String?
+    private static let endsAtFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateStyle = .none
+        formatter.timeStyle = .short
+        return formatter
+    }()
+
+    static func endsAtLabel(remainingSeconds: Double, speed: Double) -> String {
+        let locale = PolarL10n.shared.locale
+        if cachedLocaleIdentifier != locale.identifier {
+            cachedLocaleIdentifier = locale.identifier
+            endsAtFormatter.locale = locale
+        }
+        let end = Date().addingTimeInterval(remainingSeconds / max(speed, 0.1))
+        return L10n.Player.endsAt(time: endsAtFormatter.string(from: end))
+    }
+}
+
+/// Leaf timeline container isolating `PlayerClockState` (`position`, `duration`, `bufferedPosition`)
+/// and live scrub-drag position from `PlayerView.body` so playback ticks and 120Hz scrubbing only
+/// invalidate the scrubber row.
+struct PlayerTimelineBar: View {
+    let clock: PlayerClockState
+    let segments: SkipSegments?
+    let chapters: [PlaybackChapter]
+    let seekPreviews: SeekPreviewTrack?
+    let showPreviews: Bool
+    let step: Double
+    let timeDisplay: String
+    let effectiveSpeed: Double
+    let isScrubbingActive: Bool
+    let overridePosition: Double?
+    let onTrailingTap: () -> Void
+    let onScrubBegin: (Double) -> Void
+    let onScrubPreview: (Double) -> Void
+    let onScrubEnd: (Double) -> Void
+    let onScrubCancel: () -> Void
+
+    @State private var isLocalScrubbing = false
+    @State private var localScrubPosition: Double = 0
+    @State private var lastPreviewTime: Double = 0
+    @State private var lastPreviewAt: ContinuousClock.Instant = .now
+
+    private var displayedPosition: Double {
+        if let overridePosition { return overridePosition }
+        return isLocalScrubbing ? localScrubPosition : clock.position
+    }
+
+    private var trailingClock: String {
+        let dur = clock.duration
+        let pos = displayedPosition
+        let remaining = max(0, dur - pos)
+        switch timeDisplay {
+        case "elapsed", "total":
+            return "\(PlaybackTimeFormat.clock(pos)) / \(PlaybackTimeFormat.clock(dur))"
+        case "endsAt":
+            guard dur > 0 else { return PlaybackTimeFormat.clock(remaining) }
+            return PlayerClockFormatter.endsAtLabel(remainingSeconds: remaining, speed: effectiveSpeed)
+        default:
+            return PlaybackTimeFormat.clock(remaining)
+        }
+    }
+
+    var body: some View {
+        let dur = clock.duration
+        let clampedPos = min(max(displayedPosition, 0), max(dur, 0))
+        PlayerScrubber(
+            position: clampedPos,
+            duration: dur,
+            buffered: clock.bufferedPosition,
+            segments: segments,
+            chapters: chapters,
+            seekPreviews: seekPreviews,
+            showPreviews: showPreviews,
+            step: step,
+            trailing: trailingClock,
+            onTrailingTap: onTrailingTap,
+            onBegin: {
+                let startPos = clock.position
+                localScrubPosition = startPos
+                lastPreviewTime = startPos
+                lastPreviewAt = .now
+                isLocalScrubbing = true
+                onScrubBegin(startPos)
+            },
+            onChange: { target in
+                localScrubPosition = target
+                // Fallback live keyframe preview when Seekr thumbnail sprites aren't available.
+                if seekPreviews == nil || !showPreviews {
+                    let now = ContinuousClock.now
+                    if now - lastPreviewAt >= .milliseconds(220),
+                       abs(target - lastPreviewTime) >= 1.5 {
+                        lastPreviewAt = now
+                        lastPreviewTime = target
+                        onScrubPreview(target)
+                    }
+                }
+            },
+            onEnd: { target in
+                localScrubPosition = target
+                isLocalScrubbing = false
+                onScrubEnd(target)
+            },
+            onCancel: {
+                isLocalScrubbing = false
+                onScrubCancel()
+            }
+        )
+        .onChange(of: isScrubbingActive) { _, active in
+            if !active && isLocalScrubbing {
+                isLocalScrubbing = false
             }
         }
     }

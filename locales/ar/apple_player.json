@@ -491,6 +491,8 @@
   "apple_player.tvSimilarTo": "مشابه لـ {title}",
   "apple_player.tvSourceCouldntPlay": "تعذّر تشغيل المصدر: {reason}.",
   "apple_player.tvSourceDidntPlay": "تعذّر تشغيل هذا المصدر",
+  "apple_player.tvSourceLastUsed": "آخر استخدام",
+  "apple_player.tvSourceUsedOn": "استُخدم في {episode}",
   "apple_player.tvStarringLine": "بطولة: {cast}",
   "apple_player.tvStorageProblemNotice": "تعذّرت قراءة تقدّم المشاهدة ({reason})، لذا لن يُحفَظ على القرص في هذه الجلسة.",
   "apple_player.tvSyncFailed": "تعذّرت مزامنة إعدادات هذا الملف الشخصي حاليًا. {reason}",

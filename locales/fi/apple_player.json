@@ -479,6 +479,8 @@
   "apple_player.tvSimilarTo": "Samankaltaisia kuin {title}",
   "apple_player.tvSourceCouldntPlay": "Lähdettä ei voitu toistaa: {reason}.",
   "apple_player.tvSourceDidntPlay": "Tämä lähde ei toistunut",
+  "apple_player.tvSourceLastUsed": "Viimeksi käytetty",
+  "apple_player.tvSourceUsedOn": "Käytetty jaksossa {episode}",
   "apple_player.tvStarringLine": "Pääosissa: {cast}",
   "apple_player.tvStorageProblemNotice": "Katseluedistymistä ei voitu lukea ({reason}), joten sitä ei tallenneta levylle tällä käyttökerralla.",
   "apple_player.tvSyncFailed": "Tämän profiilin asetuksia ei voitu synkronoida juuri nyt. {reason}",

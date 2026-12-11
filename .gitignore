@@ -22,10 +22,11 @@ fuzz/coverage/
 apple-tv/Core/
 # libmpv for tvOS and its licences, written by scripts/ios-mpv.sh tv-simulator / tv-device.
 apple-tv/Vendor/
-# The Apple TV app: the generated Xcode project and Info.plist (apple-tv/project.yml).
+# The Apple TV app: the generated Xcode project, Info.plist, and local xcconfig (apple-tv/project.yml).
 apple-tv/PolarityTV.xcodeproj/
 apple-tv/Generated/
 apple-tv/build/
+apple-tv/Local.xcconfig
 # The native iOS/iPadOS app (apple/project.yml, scripts/ios-core.sh, scripts/ios-mpv.sh).
 apple/Polarity.xcodeproj/
 apple/Generated/

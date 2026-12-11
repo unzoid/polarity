@@ -88,10 +88,16 @@ export function useSource(
   const qc = useQueryClient();
   const progress = useProgress(metaId);
   const [saved, setSaved] = useState<Progress | null | undefined>(undefined);
+  const [savedProgress, setSavedProgress] = useState<readonly Progress[] | undefined>(undefined);
   useEffect(() => {
     if (saved !== undefined) return;
-    if (progress.data) setSaved(progress.data.find((p) => p.videoId === videoId) ?? null);
-    else if (progress.isError) setSaved(null);
+    if (progress.data) {
+      setSaved(progress.data.find((p) => p.videoId === videoId) ?? null);
+      setSavedProgress(progress.data);
+    } else if (progress.isError) {
+      setSaved(null);
+      setSavedProgress([]);
+    }
   }, [progress.data, progress.isError, saved, videoId]);
 
   const downloads = useDownloads();
@@ -422,7 +428,7 @@ export function useSource(
   }, [candidatesReady, activeCandidate, attempt, metaId, videoId]);
 
   return {
-    state, attempt, resume: saved ?? undefined, kind: (candidates?.[attempt] ?? {}) as SourceKind, match: matchRef, halted: () => halted.current,
+    state, attempt, resume: saved ?? undefined, savedProgress, kind: (candidates?.[attempt] ?? {}) as SourceKind, match: matchRef, halted: () => halted.current,
     answerNotice: (play: boolean) => { if (play) setPrefs({ torrentNotice: false }); noticeAnswer.current?.(play); },
     retry: () => {
       halted.current = false;

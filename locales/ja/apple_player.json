@@ -476,6 +476,8 @@
   "apple_player.tvSimilarTo": "「{title}」に似た作品",
   "apple_player.tvSourceCouldntPlay": "ソースを再生できませんでした：{reason}。",
   "apple_player.tvSourceDidntPlay": "このソースは再生できませんでした",
+  "apple_player.tvSourceLastUsed": "前回使用",
+  "apple_player.tvSourceUsedOn": "{episode} で使用",
   "apple_player.tvStarringLine": "出演：{cast}",
   "apple_player.tvStorageProblemNotice": "視聴状況を保存データから読み込めませんでした（{reason}）。今回のセッションではディスクに保存されません。",
   "apple_player.tvSyncFailed": "現在このプロフィールの設定を同期できません。{reason}",

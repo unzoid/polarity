@@ -703,6 +703,8 @@ public struct PlaybackSessionRequest: Identifiable, Hashable, Sendable {
     public let candidates: [Source]
     /// Expected movie/episode duration in seconds, used for post-load placeholder clip detection.
     public let runtimeSec: Double?
+    /// Episode IDs marked as anime filler so Up Next / Next / Previous can skip them when `animeSkipFiller` is enabled.
+    public var fillerEpisodeIDs: Set<String> = []
 
     public init(
         card: Card,
@@ -716,7 +718,8 @@ public struct PlaybackSessionRequest: Identifiable, Hashable, Sendable {
         episodes: [Episode] = [],
         isAnime: Bool = false,
         candidates: [Source] = [],
-        runtimeSec: Double? = nil
+        runtimeSec: Double? = nil,
+        fillerEpisodeIDs: Set<String> = []
     ) {
         self.isAnime = isAnime
         self.id = "\(card.id)|\(videoId)|\(source.url)"
@@ -731,6 +734,7 @@ public struct PlaybackSessionRequest: Identifiable, Hashable, Sendable {
         self.episodes = episodes
         self.candidates = candidates
         self.runtimeSec = runtimeSec
+        self.fillerEpisodeIDs = fillerEpisodeIDs
     }
 
     /// Returns a copy with a different active `source` (used when failover or manual switch changes streams).
@@ -747,25 +751,48 @@ public struct PlaybackSessionRequest: Identifiable, Hashable, Sendable {
             episodes: episodes,
             isAnime: isAnime,
             candidates: candidates ?? self.candidates,
-            runtimeSec: runtimeSec
+            runtimeSec: runtimeSec,
+            fillerEpisodeIDs: fillerEpisodeIDs
         )
     }
 
-    /// Next regular episode in the series after `videoId`, if any.
+    /// Next regular episode in the series after `videoId`, skipping anime filler episodes when `animeSkipFiller` is on.
     public var nextEpisode: Episode? {
+        nextEpisode(skipFiller: isAnime && UserDefaults.standard.bool(forKey: "polarity.prefs.animeSkipFiller"))
+    }
+
+    /// Next regular episode in the series after `videoId`, optionally skipping `fillerEpisodeIDs`.
+    public func nextEpisode(skipFiller: Bool) -> Episode? {
         guard let idx = episodes.firstIndex(where: { $0.id == videoId }) else { return nil }
         let current = episodes[idx]
+        let shouldSkipFiller = skipFiller && isAnime && !fillerEpisodeIDs.isEmpty
         return episodes[(idx + 1)...].first { ep in
-            current.season == 0 ? ep.season == 0 : ep.season != 0
+            let matchesSeasonKind = current.season == 0 ? ep.season == 0 : ep.season != 0
+            guard matchesSeasonKind else { return false }
+            if shouldSkipFiller, fillerEpisodeIDs.contains(ep.id) {
+                return false
+            }
+            return true
         }
     }
 
-    /// Previous regular episode in the series before `videoId`, if any.
+    /// Previous regular episode in the series before `videoId`, skipping anime filler episodes when `animeSkipFiller` is on.
     public var previousEpisode: Episode? {
+        previousEpisode(skipFiller: isAnime && UserDefaults.standard.bool(forKey: "polarity.prefs.animeSkipFiller"))
+    }
+
+    /// Previous regular episode in the series before `videoId`, optionally skipping `fillerEpisodeIDs`.
+    public func previousEpisode(skipFiller: Bool) -> Episode? {
         guard let idx = episodes.firstIndex(where: { $0.id == videoId }), idx > 0 else { return nil }
         let current = episodes[idx]
+        let shouldSkipFiller = skipFiller && isAnime && !fillerEpisodeIDs.isEmpty
         return episodes[..<idx].last { ep in
-            current.season == 0 ? ep.season == 0 : ep.season != 0
+            let matchesSeasonKind = current.season == 0 ? ep.season == 0 : ep.season != 0
+            guard matchesSeasonKind else { return false }
+            if shouldSkipFiller, fillerEpisodeIDs.contains(ep.id) {
+                return false
+            }
+            return true
         }
     }
 }
@@ -827,29 +854,252 @@ public final class SourceReliabilityTracker {
     }
 }
 
+/// Canonical identity & continuity metadata extracted from a stream's `streamJson`
+/// (mirrors `src/lib/playback/savedSource.ts::sourceKey`).
+public enum SourceIdentity {
+    private static func jsonObject(from streamJson: String) -> [String: Any]? {
+        guard !streamJson.isEmpty,
+              let data = streamJson.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return nil }
+        return json
+    }
+
+    private static func nonEmptyString(_ raw: Any?) -> String? {
+        guard let str = raw as? String else { return nil }
+        let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    /// Canonical stream key: `url` → `infoHash.lowercased()#fileIdx` (missing index = 0) → `ytId` → `externalUrl`.
+    public static func key(streamJson: String, fallbackURL: String? = nil) -> String? {
+        if let json = jsonObject(from: streamJson) {
+            if let url = nonEmptyString(json["url"]) { return url }
+            if let hash = nonEmptyString(json["infoHash"]) {
+                let fileIdx: Int
+                if let n = json["fileIdx"] as? Int {
+                    fileIdx = n
+                } else if let n = json["fileIdx"] as? NSNumber {
+                    fileIdx = n.intValue
+                } else {
+                    fileIdx = 0
+                }
+                return "\(hash.lowercased())#\(fileIdx)"
+            }
+            if let ytId = nonEmptyString(json["ytId"]) { return ytId }
+            if let ext = nonEmptyString(json["externalUrl"]) { return ext }
+        }
+        return nonEmptyString(fallbackURL)
+    }
+
+    public static func key(for source: Source) -> String? {
+        key(streamJson: source.streamJson, fallbackURL: source.url)
+    }
+
+    public static func infoHash(streamJson: String) -> String? {
+        guard let json = jsonObject(from: streamJson),
+              let hash = nonEmptyString(json["infoHash"])
+        else { return nil }
+        return hash.lowercased()
+    }
+
+    public static func bingeGroup(streamJson: String) -> String? {
+        guard let json = jsonObject(from: streamJson),
+              let hints = json["behaviorHints"] as? [String: Any],
+              let group = nonEmptyString(hints["bingeGroup"])
+        else { return nil }
+        return group
+    }
+
+    /// Parses `(season, episode)` from standard IMDb (`tt123:1:4`) or Kitsu (`kitsu:123:4`) video IDs.
+    public static func parseSeasonEpisode(from videoId: String) -> (season: UInt32?, episode: UInt32?) {
+        let parts = videoId.split(separator: ":")
+        if parts.count == 3, parts[0].hasPrefix("tt"),
+           let s = UInt32(parts[1]), let e = UInt32(parts[2]) {
+            return (s, e)
+        }
+        if parts.count == 3, parts[0] == "kitsu",
+           let e = UInt32(parts[2]) {
+            return (nil, e)
+        }
+        return (nil, nil)
+    }
+}
+
+/// The resolved "Last used" source match for a source list (exact video or previous episode in a series).
+public struct LastUsedMatch: Sendable, Equatable {
+    public enum SeriesVia: Sendable, Equatable {
+        case infoHash
+        case bingeGroup
+    }
+
+    public enum Kind: Sendable, Equatable {
+        case exact
+        case series(via: SeriesVia, season: UInt32?, episode: UInt32?)
+    }
+
+    public let key: String
+    public let kind: Kind
+
+    public init(key: String, kind: Kind) {
+        self.key = key
+        self.kind = kind
+    }
+
+    private func shortEpisodeCode(season: UInt32?, episode: UInt32?, currentVideoId: String) -> String? {
+        guard let episode else { return nil }
+        let curSeason = SourceIdentity.parseSeasonEpisode(from: currentVideoId).season
+        if season == nil || (curSeason != nil && curSeason == season) {
+            return PolarL10n.format("detail.ratings.epShort", defaultValue: "E%1$lld", Int64(episode))
+        }
+        if let season {
+            return PolarL10n.format("media.seasonEpisode", defaultValue: "S%1$lld, E%2$lld", Int64(season), Int64(episode))
+        }
+        return PolarL10n.format("detail.ratings.epShort", defaultValue: "E%1$lld", Int64(episode))
+    }
+
+    private func fullEpisodeCode(season: UInt32?, episode: UInt32?) -> String? {
+        guard let episode else { return nil }
+        if let season {
+            return PolarL10n.format("media.seasonEpisode", defaultValue: "S%1$lld, E%2$lld", Int64(season), Int64(episode))
+        }
+        return PolarL10n.format("detail.ratings.epShort", defaultValue: "E%1$lld", Int64(episode))
+    }
+
+    /// Concise detail-line label ("Last used" or "Used on E4" / "Used on S1, E4").
+    public func detailLabel(currentVideoId: String, forTV: Bool = false) -> String {
+        switch kind {
+        case .exact:
+            return forTV
+                ? PolarL10n.string("apple_player.tvSourceLastUsed", defaultValue: "Last used")
+                : PolarL10n.string("apple_detail.sourceLastUsed", defaultValue: "Last used")
+        case let .series(_, season, episode):
+            if let code = shortEpisodeCode(season: season, episode: episode, currentVideoId: currentVideoId) {
+                return forTV
+                    ? PolarL10n.format("apple_player.tvSourceUsedOn", defaultValue: "Used on %1$@", code)
+                    : PolarL10n.format("apple_detail.sourceUsedOn", defaultValue: "Used on %1$@", code)
+            }
+            return forTV
+                ? PolarL10n.string("apple_player.tvSourceLastUsed", defaultValue: "Last used")
+                : PolarL10n.string("apple_detail.sourceLastUsed", defaultValue: "Last used")
+        }
+    }
+
+    /// Descriptive Source Info value explaining why this source is marked.
+    public func infoValue() -> String {
+        switch kind {
+        case .exact:
+            return PolarL10n.string("apple_detail.sourceInfoLastUsedValue", defaultValue: "Last used source for this video")
+        case let .series(via, season, episode):
+            guard let code = fullEpisodeCode(season: season, episode: episode) else {
+                return PolarL10n.string("apple_detail.sourceInfoLastUsedValue", defaultValue: "Last used source for this video")
+            }
+            switch via {
+            case .infoHash:
+                return PolarL10n.format("apple_detail.sourceInfoSameRelease", defaultValue: "Same release as %1$@", code)
+            case .bingeGroup:
+                return PolarL10n.format("apple_detail.sourceInfoSameGroup", defaultValue: "Same add-on series group as %1$@", code)
+            }
+        }
+    }
+}
+
+/// Resolves the single "Last used" source in display order from synced `Resume` progress entries
+/// (mirrors `src/lib/playback/savedSource.ts::lastUsedSource`).
+public enum LastUsedResolver {
+    public static func resolve(
+        progress: [Resume],
+        metaId: String,
+        videoId: String,
+        items: [ScoredSourceItem],
+        isSeries: Bool
+    ) -> LastUsedMatch? {
+        guard !progress.isEmpty, !items.isEmpty else { return nil }
+
+        // 1. Exact video match by canonical SourceIdentity key.
+        if let exact = progress.first(where: { $0.metaId == metaId && $0.videoId == videoId }),
+           let savedKey = SourceIdentity.key(streamJson: exact.streamJson) {
+            if items.contains(where: { !$0.source.otherEpisode && SourceIdentity.key(for: $0.source) == savedKey }) {
+                return LastUsedMatch(key: savedKey, kind: .exact)
+            }
+        }
+
+        // 2. Series continuity match (skip non-series, link IDs, local file IDs).
+        guard isSeries,
+              !metaId.hasPrefix("link:"),
+              !metaId.hasPrefix("file:")
+        else { return nil }
+
+        let latestOther = progress
+            .filter { $0.metaId == metaId && $0.videoId != videoId && !$0.streamJson.isEmpty }
+            .max(by: { $0.updatedAt < $1.updatedAt })
+        guard let latestOther else { return nil }
+
+        let prevHash = SourceIdentity.infoHash(streamJson: latestOther.streamJson)
+        let prevBinge = SourceIdentity.bingeGroup(streamJson: latestOther.streamJson)
+        guard prevHash != nil || prevBinge != nil else { return nil }
+
+        let parsed = SourceIdentity.parseSeasonEpisode(from: latestOther.videoId)
+        let fromSeason = latestOther.season ?? parsed.season
+        let fromEpisode = latestOther.episode ?? parsed.episode
+
+        if let prevHash {
+            for item in items where !item.source.otherEpisode {
+                if SourceIdentity.infoHash(streamJson: item.source.streamJson) == prevHash,
+                   let key = SourceIdentity.key(for: item.source) {
+                    return LastUsedMatch(
+                        key: key,
+                        kind: .series(via: .infoHash, season: fromSeason, episode: fromEpisode)
+                    )
+                }
+            }
+        }
+
+        if let prevBinge {
+            for item in items where !item.source.otherEpisode {
+                if SourceIdentity.bingeGroup(streamJson: item.source.streamJson) == prevBinge,
+                   let key = SourceIdentity.key(for: item.source) {
+                    return LastUsedMatch(
+                        key: key,
+                        kind: .series(via: .bingeGroup, season: fromSeason, episode: fromEpisode)
+                    )
+                }
+            }
+        }
+
+        return nil
+    }
+
+    /// Moves the first item matching `matchKey` to index 0 when `canLift` returns true.
+    public static func liftingFirst(
+        _ items: [ScoredSourceItem],
+        matchingKey matchKey: String?,
+        canLift: (ScoredSourceItem) -> Bool
+    ) -> [ScoredSourceItem] {
+        guard let matchKey, items.count > 1,
+              let idx = items.firstIndex(where: { SourceIdentity.key(for: $0.source) == matchKey }),
+              idx > 0,
+              canLift(items[idx])
+        else { return items }
+        var reordered = items
+        let lifted = reordered.remove(at: idx)
+        reordered.insert(lifted, at: 0)
+        return reordered
+    }
+}
+
 /// Builds a ranked, deduplicated candidate queue for Auto-Pick / Resume / Up Next
 /// (`src/components/player/useSource.ts` + `sources.ts:autoPickOrder` + `savedSource.ts`).
 public enum SourceAutoPickPlanner {
     /// Extracts `behaviorHints.bingeGroup` from a source's `streamJson` when present.
     public static func extractBingeGroup(from streamJson: String) -> String? {
-        guard !streamJson.isEmpty,
-              let data = streamJson.data(using: .utf8),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let hints = json["behaviorHints"] as? [String: Any],
-              let group = hints["bingeGroup"] as? String,
-              !group.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        else { return nil }
-        return group
+        SourceIdentity.bingeGroup(streamJson: streamJson)
     }
 
-    /// Extracts the last-played stream URL for `videoId` from saved progress entries (`savedSource.ts`).
+    /// Extracts the last-played stream identity key (URL or torrent/YouTube key) for `videoId` from saved progress entries (`savedSource.ts`).
     public static func extractSavedURL(from progress: [Resume], videoId: String) -> String? {
-        guard let match = progress.first(where: { $0.videoId == videoId }),
-              let data = match.streamJson.data(using: .utf8),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let url = json["url"] as? String, !url.isEmpty
-        else { return nil }
-        return url
+        guard let match = progress.first(where: { $0.videoId == videoId }) else { return nil }
+        return SourceIdentity.key(streamJson: match.streamJson)
     }
 
     /// Builds an ordered failover queue prioritizing:
@@ -882,7 +1132,7 @@ public enum SourceAutoPickPlanner {
         let playable = pool.filter { !$0.source.otherEpisode && !$0.source.url.isEmpty }
         guard !playable.isEmpty else { return [] }
 
-        let filter = SourceFilterState.defaultFilter(for: pool, settings: settings)
+        let filter = SourceFilterState.defaultFilter(for: pool, settings: settings, isAnime: isAnime)
         let filtered = filter.apply(to: pool).filter { !$0.source.otherEpisode && !$0.source.url.isEmpty }
 
         let tierA = filtered.filter { !$0.quality.lowQualitySource }
@@ -900,9 +1150,11 @@ public enum SourceAutoPickPlanner {
         }
 
         // 1. Saved stream on Resume (only if URL hasn't just failed in this session)
-        if let savedURL = savedSourceURL, !savedURL.isEmpty,
-           !activeTracker.isURLRecentlyFailed(savedURL),
-           let saved = playable.first(where: { $0.source.url == savedURL }) {
+        if let savedKey = savedSourceURL, !savedKey.isEmpty,
+           let saved = playable.first(where: {
+               $0.source.url == savedKey || SourceIdentity.key(for: $0.source) == savedKey
+           }),
+           !activeTracker.isURLRecentlyFailed(saved.source.url) {
             appendIfNew(saved.source)
         }
 

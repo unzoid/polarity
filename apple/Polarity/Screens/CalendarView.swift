@@ -28,12 +28,17 @@ struct CalendarView: View {
     @Environment(\.layoutDirection) private var layoutDirection
     @Environment(\.polarAccent) private var accent
     @Environment(\.polarToast) private var polarToast
+    @Environment(\.polarWatchedThreshold) private var watchedThreshold
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var mode: Mode = .upcoming
     @State private var upcomingEntries: [CalendarEntryInfo] = []
     @State private var allEntries: [CalendarEntryInfo] = []
     @State private var loadedUpcoming = false
     @State private var loadedAll = false
+    @State private var loadedUpcomingRefreshKey = ""
+    @State private var loadedAllRefreshKey = ""
+    @State private var currentDayKey: String = CalendarView.isoDateFormatter.string(from: Date())
     @State private var loading = true
     @State private var loadError: String?
     @State private var hiddenByViewingLimitCount = 0
@@ -156,10 +161,10 @@ struct CalendarView: View {
 
     private var watchedVideoIDs: Set<String> {
         var ids = Set<String>()
-        for entry in model.watchHistory where entry.progressFraction >= PolarWatched.threshold {
+        for entry in model.watchHistory where entry.progressFraction >= watchedThreshold {
             ids.insert(entry.videoId)
         }
-        for entry in model.continueWatching where entry.progressFraction >= PolarWatched.threshold {
+        for entry in model.continueWatching where entry.progressFraction >= watchedThreshold {
             ids.insert(entry.videoId)
         }
         return ids
@@ -167,7 +172,7 @@ struct CalendarView: View {
 
     private var inProgressByVideoID: [String: Resume] {
         var map: [String: Resume] = [:]
-        for entry in model.continueWatching where entry.progressFraction > 0.02 && entry.progressFraction < PolarWatched.threshold {
+        for entry in model.continueWatching where entry.progressFraction > 0.02 && entry.progressFraction < watchedThreshold {
             map[entry.videoId] = entry
         }
         return map
@@ -175,6 +180,10 @@ struct CalendarView: View {
 
     private var profileLoadKey: String {
         "\(model.accountStatus.activeProfileId ?? "")|\(ViewingLimit.active(for: model).cacheKey)"
+    }
+
+    private var dataRefreshKey: String {
+        "\(profileLoadKey)|\(currentDayKey)|\(model.indexSource)|\(model.settings.language)|\(model.libraryRevision)|\(model.continueWatchingRevision)"
     }
 
     private var activeEntries: [CalendarEntryInfo] {
@@ -215,11 +224,12 @@ struct CalendarView: View {
     }
 
     private var todayKey: String {
-        Self.isoDateFormatter.string(from: Date())
+        currentDayKey
     }
 
     private var isCurrentMonth: Bool {
-        Self.gregorianCalendar.isDate(displayedMonth, equalTo: Date(), toGranularity: .month)
+        let today = Self.isoDateFormatter.date(from: currentDayKey) ?? Date()
+        return Self.gregorianCalendar.isDate(displayedMonth, equalTo: today, toGranularity: .month)
     }
 
     private var remindersActive: Bool {
@@ -265,7 +275,7 @@ struct CalendarView: View {
                             Circle()
                                 .fill(accent)
                                 .frame(width: 7, height: 7)
-                                .offset(x: -9, y: 10)
+                                .offset(x: layoutDirection == .rightToLeft ? 9 : -9, y: 10)
                                 .accessibilityHidden(true)
                         }
                     }
@@ -285,9 +295,18 @@ struct CalendarView: View {
         }
         .onAppear {
             networkMonitor.start()
+            refreshDayIfNeeded()
         }
         .onDisappear {
             networkMonitor.stop()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+            refreshDayIfNeeded()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                refreshDayIfNeeded()
+            }
         }
         .onChange(of: mode) { _, next in
             if next == .upcoming {
@@ -309,17 +328,23 @@ struct CalendarView: View {
             allEntries = []
             loadedUpcoming = false
             loadedAll = false
+            loadedUpcomingRefreshKey = ""
+            loadedAllRefreshKey = ""
             loadError = nil
             hiddenByViewingLimitCount = 0
             lastAutoScrolledKey = nil
             upcomingScrollEpoch += 1
         }
-        .task(id: "\(mode.rawValue)|\(isSplitLayout)|\(profileLoadKey)") {
+        .task(id: "\(mode.rawValue)|\(isSplitLayout)|\(dataRefreshKey)") {
             if isSplitLayout {
                 await loadBothForSplit(force: false)
             } else {
                 await loadForMode(mode, force: false)
             }
+        }
+        .task(id: "\(mode.rawValue)|\(selectedDateKey ?? "")|\(Self.isoMonthPrefix(for: displayedMonth))|\(allEntries.count)") {
+            guard (mode == .month || isSplitLayout), !allEntries.isEmpty else { return }
+            await prefetchMonthVisibleStills(from: allEntries)
         }
         .fullScreenCover(item: $quickPlayRequest, onDismiss: {
             if openSettingsAfterSourcesDismiss {
@@ -332,39 +357,55 @@ struct CalendarView: View {
                 model: model,
                 onRequestSettings: { openSettingsAfterSourcesDismiss = true }
             )
-            .polarityPreferences(model.settings)
+            .polarPreferences(model.appearancePreferences)
+            .environment(\.polarToast, polarToast)
         }
     }
 
     // MARK: - Compact (iPhone) Layout
 
     private var compactBody: some View {
-        VStack(spacing: 0) {
+        let showingSkeleton = isPhoneLandscape
+            ? (loading && upcomingEntries.isEmpty && allEntries.isEmpty)
+            : (loading && activeEntries.isEmpty)
+
+        return VStack(spacing: 0) {
             modeBar
 
-            Group {
+            ZStack {
                 if isPhoneLandscape {
-                    if loading && upcomingEntries.isEmpty && allEntries.isEmpty {
+                    if showingSkeleton {
                         skeletonContent
+                            .transition(.opacity)
                     } else if let loadError, upcomingEntries.isEmpty && allEntries.isEmpty {
                         errorStateView(loadError)
+                            .transition(.opacity)
                     } else if trackedShowCount == 0 && upcomingEntries.isEmpty && allEntries.isEmpty {
                         emptyNoShowsView
+                            .transition(.opacity)
                     } else {
                         compactLandscapeSplitBody
+                            .transition(.opacity)
                     }
-                } else if loading && activeEntries.isEmpty {
+                } else if showingSkeleton {
                     skeletonContent
+                        .transition(.opacity)
                 } else if let loadError, activeEntries.isEmpty {
                     errorStateView(loadError)
+                        .transition(.opacity)
                 } else if trackedShowCount == 0 && activeEntries.isEmpty {
                     emptyNoShowsView
+                        .transition(.opacity)
                 } else if mode == .upcoming {
                     upcomingContent
+                        .transition(.opacity)
                 } else {
                     monthContent
+                        .transition(.opacity)
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .animation(PolarMotion.adaptive(PolarMotion.imageFade, reduced: reduceMotion), value: showingSkeleton)
         }
     }
 
@@ -402,6 +443,7 @@ struct CalendarView: View {
                     .padding(.top, PolarSpacing.xxs)
                     .padding(.bottom, PolarSpacing.md)
                 }
+                .polarImmediateScrollTouches()
                 .frame(width: calendarWidth)
 
                 splitAgendaPane
@@ -414,13 +456,18 @@ struct CalendarView: View {
     // MARK: - Regular (iPad) Adaptive Split Calendar + Agenda Layout
 
     private var regularSplitBody: some View {
-        Group {
-            if loading && upcomingEntries.isEmpty && allEntries.isEmpty {
+        let showingSkeleton = loading && upcomingEntries.isEmpty && allEntries.isEmpty
+
+        return ZStack {
+            if showingSkeleton {
                 skeletonContent
+                    .transition(.opacity)
             } else if let loadError, upcomingEntries.isEmpty && allEntries.isEmpty {
                 errorStateView(loadError)
+                    .transition(.opacity)
             } else if trackedShowCount == 0 && upcomingEntries.isEmpty && allEntries.isEmpty {
                 emptyNoShowsView
+                    .transition(.opacity)
             } else {
                 HStack(alignment: .top, spacing: PolarSpacing.lg) {
                     ScrollView(showsIndicators: false) {
@@ -472,14 +519,18 @@ struct CalendarView: View {
                         .padding(.top, PolarSpacing.sm)
                         .padding(.bottom, PolarSpacing.xl)
                     }
+                    .polarImmediateScrollTouches()
                     .frame(width: 356)
 
                     splitAgendaPane
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
                 .padding(.horizontal, gutter)
+                .transition(.opacity)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .animation(PolarMotion.adaptive(PolarMotion.imageFade, reduced: reduceMotion), value: showingSkeleton)
     }
 
     private var remindersStatusCard: some View {
@@ -555,6 +606,7 @@ struct CalendarView: View {
                 .padding(.top, isPhoneLandscape ? PolarSpacing.xxs : PolarSpacing.sm)
                 .padding(.bottom, PolarSpacing.xl)
             }
+            .polarImmediateScrollTouches()
             .refreshable {
                 await loadBothForSplit(force: true)
             }
@@ -692,6 +744,7 @@ struct CalendarView: View {
                     .padding(.top, isRegular ? PolarSpacing.sm : (isPhoneLandscape ? PolarSpacing.xxs : 0))
                     .padding(.bottom, PolarSpacing.xl)
                 }
+                .polarImmediateScrollTouches()
                 .refreshable {
                     await onRefresh()
                 }
@@ -775,6 +828,7 @@ struct CalendarView: View {
             }
             .padding(.bottom, PolarSpacing.xl)
         }
+        .polarImmediateScrollTouches()
         .refreshable {
             await loadForMode(.month, force: true)
         }
@@ -809,9 +863,9 @@ struct CalendarView: View {
         let cal = Self.localizedGregorianCalendar
         let days = cal.monthGridDates(for: displayedMonth)
         let symbols = cal.orderedVeryShortWeekdaySymbols
-        let navButtonSize: CGFloat = isPhoneLandscape ? 36 : 44
-        let dayCircleSize: CGFloat = isPhoneLandscape ? 28 : 34
-        let dayCellMinHeight: CGFloat = isPhoneLandscape ? 36 : 44
+        let navButtonVisualSize: CGFloat = isPhoneLandscape ? 36 : 44
+        let dayCircleMinSize: CGFloat = isPhoneLandscape ? 30 : 34
+        let dayCellMinHeight: CGFloat = 44
         let dotSize: CGFloat = isPhoneLandscape ? 4 : 5
 
         return VStack(spacing: isPhoneLandscape ? 8 : 12) {
@@ -823,9 +877,10 @@ struct CalendarView: View {
                     Image(systemName: "chevron.backward")
                         .font(.polar(.subheadline, weight: .bold))
                         .foregroundStyle(PolarColors.ink)
-                        .frame(width: navButtonSize, height: navButtonSize)
+                        .frame(width: navButtonVisualSize, height: navButtonVisualSize)
                         .background(PolarColors.surfaceElevated, in: Circle())
-                        .contentShape(Circle())
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(PolarPressStyle())
                 .accessibilityLabel(PolarL10n.string("apple_library.calendarPreviousMonth", defaultValue: "Previous month"))
@@ -848,9 +903,10 @@ struct CalendarView: View {
                     Image(systemName: "chevron.forward")
                         .font(.polar(.subheadline, weight: .bold))
                         .foregroundStyle(PolarColors.ink)
-                        .frame(width: navButtonSize, height: navButtonSize)
+                        .frame(width: navButtonVisualSize, height: navButtonVisualSize)
                         .background(PolarColors.surfaceElevated, in: Circle())
-                        .contentShape(Circle())
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(PolarPressStyle())
                 .accessibilityLabel(PolarL10n.string("apple_library.calendarNextMonth", defaultValue: "Next month"))
@@ -888,12 +944,15 @@ struct CalendarView: View {
                         VStack(spacing: isPhoneLandscape ? 2 : 3) {
                             Text(PolarL10n.shared.formatNumber(cal.component(.day, from: date)))
                                 .font(.polar(isPhoneLandscape ? 13 : 15, weight: (isToday || isSelected) ? .bold : .medium, relativeTo: .subheadline).monospacedDigit())
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
                                 .foregroundStyle(
                                     isSelected ? PolarColors.pillInk
                                         : isToday ? PolarColors.ink
                                         : inMonth ? PolarColors.ink : PolarColors.inkTertiary.opacity(0.45)
                                 )
-                                .frame(width: dayCircleSize, height: dayCircleSize)
+                                .padding(.horizontal, 2)
+                                .frame(minWidth: dayCircleMinSize, minHeight: dayCircleMinSize)
                                 .background {
                                     if isSelected {
                                         Circle().fill(PolarColors.pillLight)
@@ -924,6 +983,7 @@ struct CalendarView: View {
                 }
             }
         }
+        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
         .padding(isPhoneLandscape ? 10 : 14)
         .background(PolarColors.surface, in: RoundedRectangle(cornerRadius: PolarRadii.notice, style: .continuous))
         .overlay(
@@ -1052,12 +1112,13 @@ struct CalendarView: View {
     private var skeletonContent: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: PolarSpacing.lg) {
-                ForEach(0..<3, id: \.self) { _ in
+                ForEach(0..<3, id: \.self) { groupIdx in
+                    let base = groupIdx * 3
                     VStack(alignment: .leading, spacing: 10) {
-                        PolarSkeleton(cornerRadius: 6)
+                        PolarSkeleton(cornerRadius: 0, staggerIndex: base)
                             .frame(width: 130, height: 18)
-                        ForEach(0..<2, id: \.self) { _ in
-                            PolarSkeleton(cornerRadius: PolarRadii.card)
+                        ForEach(0..<2, id: \.self) { rowIdx in
+                            PolarSkeleton(cornerRadius: 0, staggerIndex: base + 1 + rowIdx)
                                 .frame(height: 82)
                         }
                     }
@@ -1065,6 +1126,7 @@ struct CalendarView: View {
             }
             .padding(gutter)
         }
+        .scrollDisabled(true)
     }
 
     private var emptyNoShowsView: some View {
@@ -1085,6 +1147,24 @@ struct CalendarView: View {
     }
 
     // MARK: Actions & Formatting Helpers
+
+    private func refreshDayIfNeeded() {
+        let now = Date()
+        let latest = Self.isoDateFormatter.string(from: now)
+        guard latest != currentDayKey else { return }
+        let previousDate = Self.isoDateFormatter.date(from: currentDayKey) ?? now
+        let wasViewingCurrentMonth = Self.gregorianCalendar.isDate(
+            displayedMonth,
+            equalTo: previousDate,
+            toGranularity: .month
+        )
+        currentDayKey = latest
+        if wasViewingCurrentMonth {
+            displayedMonth = Self.gregorianCalendar.startOfMonth(for: now)
+        }
+        lastAutoScrolledKey = nil
+        upcomingScrollEpoch += 1
+    }
 
     private func jumpToToday() {
         PolarHaptics.selection()
@@ -1175,13 +1255,13 @@ struct CalendarView: View {
         let meta = try? await model.client?.meta(kind: "series", id: entry.showId)
         let episodes = meta?.episodes ?? []
         let existingResume = model.continueWatching.first { $0.videoId == entry.videoId }
-        let resumeAt = (existingResume?.progressFraction ?? 0) < PolarWatched.threshold
+        let resumeAt = (existingResume?.progressFraction ?? 0) < watchedThreshold
             ? (existingResume?.position ?? 0)
             : 0
         let runtimeSec = (existingResume?.duration ?? 0) > 0
             ? existingResume?.duration
             : polarParseRuntimeSeconds(meta?.runtime)
-        let code = "S\(entry.season):E\(entry.episode)"
+        let code = L10n.Media.seasonEpisode(season: Int(entry.season), episode: Int(entry.episode))
         quickPlayRequest = SourceSheetRequest(
             card: showCard,
             videoId: entry.videoId,
@@ -1302,8 +1382,16 @@ struct CalendarView: View {
             loading = false
             return
         }
-        if loadedUpcoming && loadedAll && !force { return }
-        loading = true
+        let targetRefreshKey = dataRefreshKey
+        if loadedUpcoming && loadedAll
+            && loadedUpcomingRefreshKey == targetRefreshKey
+            && loadedAllRefreshKey == targetRefreshKey
+            && !force {
+            return
+        }
+        if upcomingEntries.isEmpty && allEntries.isEmpty {
+            loading = true
+        }
         loadError = nil
         async let rawUpcomingTask = client.calendarEpisodes(includeAll: false)
         async let rawAllTask = client.calendarEpisodes(includeAll: true)
@@ -1326,10 +1414,16 @@ struct CalendarView: View {
         hiddenByViewingLimitCount = max(hiddenUpcoming, hiddenAll)
         loadedUpcoming = true
         loadedAll = true
+        loadedUpcomingRefreshKey = targetRefreshKey
+        loadedAllRefreshKey = targetRefreshKey
         loading = false
         if force {
             lastAutoScrolledKey = nil
             upcomingScrollEpoch += 1
+        }
+        await prefetchStills(for: filteredUpcoming)
+        if selectedDateKey != nil || mode == .month {
+            await prefetchMonthVisibleStills(from: filteredAll)
         }
     }
 
@@ -1339,10 +1433,13 @@ struct CalendarView: View {
             loading = false
             return
         }
+        let targetRefreshKey = dataRefreshKey
         switch target {
         case .upcoming:
-            if loadedUpcoming && !force { return }
-            loading = true
+            if loadedUpcoming && loadedUpcomingRefreshKey == targetRefreshKey && !force { return }
+            if upcomingEntries.isEmpty {
+                loading = true
+            }
             loadError = nil
             let raw = await client.calendarEpisodes(includeAll: false)
             guard !Task.isCancelled else { return }
@@ -1357,14 +1454,18 @@ struct CalendarView: View {
             upcomingEntries = filtered
             hiddenByViewingLimitCount = hidden
             loadedUpcoming = true
+            loadedUpcomingRefreshKey = targetRefreshKey
             loading = false
             if force {
                 lastAutoScrolledKey = nil
                 upcomingScrollEpoch += 1
             }
+            await prefetchStills(for: filtered)
         case .month:
-            if loadedAll && !force { return }
-            loading = true
+            if loadedAll && loadedAllRefreshKey == targetRefreshKey && !force { return }
+            if allEntries.isEmpty {
+                loading = true
+            }
             loadError = nil
             let raw = await client.calendarEpisodes(includeAll: true)
             guard !Task.isCancelled else { return }
@@ -1379,8 +1480,34 @@ struct CalendarView: View {
             allEntries = filtered
             hiddenByViewingLimitCount = hidden
             loadedAll = true
+            loadedAllRefreshKey = targetRefreshKey
             loading = false
+            await prefetchMonthVisibleStills(from: filtered)
         }
+    }
+
+    private func prefetchStills(for entries: [CalendarEntryInfo]) async {
+        guard !entries.isEmpty else { return }
+        let startIndex = entries.firstIndex(where: { $0.dayOffset >= 0 }) ?? 0
+        let windowStart = max(0, startIndex - 4)
+        let windowEnd = min(entries.count, startIndex + 16)
+        let urls = entries[windowStart..<windowEnd].compactMap { entry -> String? in
+            let isAired = entry.dayOffset <= 0
+            return (isAired ? entry.thumbnail : nil) ?? entry.showBackground ?? entry.showPoster
+        }
+        guard !urls.isEmpty else { return }
+        await ImagePipeline.shared.prefetch(urls: urls, maxPixelSize: 320)
+    }
+
+    private func prefetchMonthVisibleStills(from entries: [CalendarEntryInfo]) async {
+        let prefix = Self.isoMonthPrefix(for: displayedMonth)
+        let slice = entries.filter { entry in
+            if let key = selectedDateKey {
+                return entry.airDate == key
+            }
+            return entry.airDate.hasPrefix(prefix)
+        }
+        await prefetchStills(for: slice.isEmpty ? entries : slice)
     }
 }
 
@@ -1440,6 +1567,7 @@ private struct CalendarEpisodeRow: View {
     let onToggleWatched: () -> Void
 
     @Environment(\.titleDrawer) private var drawer
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private var showCard: Card {
         Card(
@@ -1524,22 +1652,40 @@ private struct CalendarEpisodeRow: View {
                 HStack(spacing: 12) {
                     thumbnailView
 
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack(spacing: 6) {
-                            Text(entry.showName)
-                                .polarText(.headline)
-                                .foregroundStyle(PolarColors.ink)
-                                .lineLimit(1)
-                            Spacer(minLength: 4)
-                            statusPill
-                        }
-
-                        Text(episodeSubtitle)
-                            .polarText(.caption)
-                            .monospacedDigit()
-                            .foregroundStyle(PolarColors.inkSecondary)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(entry.showName)
+                            .polarText(.headline)
+                            .foregroundStyle(PolarColors.ink)
                             .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .layoutPriority(1)
+
+                        if dynamicTypeSize.isAccessibilitySize {
+                            VStack(alignment: .leading, spacing: 3) {
+                                statusPill
+                                Text(episodeSubtitle)
+                                    .polarText(.caption)
+                                    .monospacedDigit()
+                                    .foregroundStyle(PolarColors.inkSecondary)
+                                    .lineLimit(2)
+                                    .multilineTextAlignment(.leading)
+                            }
+                        } else {
+                            HStack(spacing: 6) {
+                                statusPill
+                                    .fixedSize(horizontal: true, vertical: true)
+                                Text(episodeSubtitle)
+                                    .polarText(.caption)
+                                    .monospacedDigit()
+                                    .foregroundStyle(PolarColors.inkSecondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                            }
+                        }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
 
@@ -1613,9 +1759,8 @@ private struct CalendarEpisodeRow: View {
     private var thumbnailView: some View {
         let shape = RoundedRectangle(cornerRadius: PolarRadii.episodeStill, style: .continuous)
         return ZStack {
-            PolarImage(url: artURL, maxPixelSize: 320)
+            PolarImage(url: artURL, maxPixelSize: 320, spoilerBlur: blurThumbnail)
                 .frame(width: 112, height: 64)
-                .blur(radius: blurThumbnail ? 14 : 0)
                 .clipped()
 
             VStack {
@@ -1627,6 +1772,7 @@ private struct CalendarEpisodeRow: View {
                             .foregroundStyle(PolarColors.good)
                             .frame(width: 22, height: 22)
                             .background(PolarColors.onArtworkScrim, in: Circle())
+                            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
                             .padding(5)
                             .accessibilityHidden(true)
                     }
@@ -1638,28 +1784,30 @@ private struct CalendarEpisodeRow: View {
                     HStack {
                         Text(episodeCodeText)
                             .font(.polar(10, weight: .bold, relativeTo: .caption2).monospacedDigit())
+                            .lineLimit(1)
                             .foregroundStyle(PolarColors.onArtworkInk)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
                             .background(PolarColors.onArtworkScrim, in: RoundedRectangle(cornerRadius: PolarRadii.ageChip, style: .continuous))
+                            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
                         Spacer(minLength: 0)
                     }
                     .padding(.horizontal, 5)
                     .padding(.bottom, (progressFraction != nil && !isWatched) ? 0 : 5)
 
                     if let progressFraction, !isWatched {
-                        GeometryReader { geo in
-                            ZStack(alignment: .leading) {
-                                Capsule()
-                                    .fill(PolarColors.onArtworkInk.opacity(0.28))
+                        let clamped = min(max(progressFraction, 0.04), 1.0)
+                        Capsule()
+                            .fill(PolarColors.onArtworkInk.opacity(0.28))
+                            .overlay(alignment: .leading) {
                                 Capsule()
                                     .fill(PolarColors.progress)
-                                    .frame(width: max(4, geo.size.width * progressFraction))
+                                    .scaleEffect(x: clamped, y: 1, anchor: .leading)
                             }
-                        }
-                        .frame(height: 3.5)
-                        .padding(.horizontal, 8)
-                        .padding(.bottom, 5)
+                            .clipShape(Capsule())
+                            .frame(height: 3.5)
+                            .padding(.horizontal, 8)
+                            .padding(.bottom, 5)
                     }
                 }
             }
@@ -1676,22 +1824,26 @@ private struct CalendarEpisodeRow: View {
                 Image(systemName: "checkmark")
                     .font(.polar(9, weight: .bold, relativeTo: .caption2))
                 Text(statusBadge)
+                    .lineLimit(1)
             }
             .font(.polar(11, weight: .semibold, relativeTo: .caption2))
             .foregroundStyle(PolarColors.good)
             .padding(.horizontal, 7)
-            .padding(.vertical, 2.5)
+            .padding(.vertical, 2)
             .background(PolarColors.good.opacity(0.14), in: Capsule())
+            .dynamicTypeSize(...DynamicTypeSize.accessibility2)
         } else {
             Text(statusBadge)
                 .font(.polar(11, weight: .semibold, relativeTo: .caption2).monospacedDigit())
+                .lineLimit(1)
                 .foregroundStyle(entry.dayOffset == 0 ? PolarColors.pillInk : PolarColors.inkSecondary)
                 .padding(.horizontal, 7)
-                .padding(.vertical, 2.5)
+                .padding(.vertical, 2)
                 .background(
                     (entry.dayOffset == 0 ? PolarColors.pillLight : PolarColors.surfaceElevated),
                     in: Capsule()
                 )
+                .dynamicTypeSize(...DynamicTypeSize.accessibility2)
         }
     }
 

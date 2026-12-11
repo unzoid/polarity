@@ -157,10 +157,9 @@ struct ViewingLimit: Equatable, Sendable {
 
 /// Centralized Guardian PIN policy for Profile management and sensitive Account/Add-on settings (`ManageGate`).
 enum ProfileGuardPolicy {
-    /// Returns the profile whose PIN must be verified before adding a new profile.
-    /// Whenever any PIN-locked profile exists, adding a profile requires Guardian PIN verification
-    /// so restricted profiles cannot bypass parental controls by creating a new unrestricted profile.
-    static func guardProfileForCreation(
+    /// Resolves the guardian profile whose PIN gates restricted-profile actions, preferring the
+    /// active unrestricted PIN-locked profile, then the first unrestricted PIN-locked profile, then any PIN-locked profile.
+    private static func guardianProfile(
         profiles: [AccountProfile],
         activeProfile: AccountProfile?
     ) -> AccountProfile? {
@@ -173,6 +172,18 @@ enum ProfileGuardPolicy {
         return profiles.first(where: { $0.hasPin })
     }
 
+    /// Returns the profile whose PIN must be verified before adding a new profile.
+    /// Restricted profiles (`viewingLimit != nil`) require a Guardian PIN so they cannot bypass
+    /// parental controls by creating a new unrestricted profile; unrestricted profiles can add
+    /// profiles directly without entering another member's PIN.
+    static func guardProfileForCreation(
+        profiles: [AccountProfile],
+        activeProfile: AccountProfile?
+    ) -> AccountProfile? {
+        guard activeProfile?.viewingLimit != nil else { return nil }
+        return guardianProfile(profiles: profiles, activeProfile: activeProfile)
+    }
+
     /// Returns the profile whose PIN must be verified before editing or deleting `target`.
     static func guardProfileForManagement(
         of target: AccountProfile,
@@ -181,7 +192,7 @@ enum ProfileGuardPolicy {
     ) -> AccountProfile? {
         if target.hasPin { return target }
         if target.viewingLimit != nil || activeProfile?.viewingLimit != nil {
-            return guardProfileForCreation(profiles: profiles, activeProfile: activeProfile)
+            return guardianProfile(profiles: profiles, activeProfile: activeProfile)
         }
         return nil
     }
@@ -193,7 +204,7 @@ enum ProfileGuardPolicy {
         activeProfile: AccountProfile?
     ) -> AccountProfile? {
         guard activeProfile?.viewingLimit != nil else { return nil }
-        return guardProfileForCreation(profiles: profiles, activeProfile: activeProfile)
+        return guardianProfile(profiles: profiles, activeProfile: activeProfile)
     }
 
     /// Convenience check for whether a Guardian PIN prompt is currently required to modify
@@ -323,7 +334,7 @@ final class ViewingLimitCertificationResolver {
     func isCachedTitleAllowed(id: String, limit: ViewingLimit) -> Bool {
         _ = revision
         guard limit.isRestricted else { return true }
-        if id.hasPrefix("local:") { return true }
+        if id.hasPrefix("local:") { return !limit.hideUnrated }
         if let entry = cache[id] {
             return limit.isAllowed(certification: entry)
         }
@@ -486,7 +497,7 @@ final class ViewingLimitCertificationResolver {
         allowNetworkRatings: Bool = true
     ) async -> Bool {
         guard limit.isRestricted else { return true }
-        if id.hasPrefix("local:") { return true }
+        if id.hasPrefix("local:") { return !limit.hideUnrated }
 
         if let cleaned = Self.cleanCertification(ratedHint) {
             seed(id: id, rated: cleaned)
@@ -512,7 +523,7 @@ final class ViewingLimitCertificationResolver {
         allowNetworkRatings: Bool = true
     ) async -> Bool {
         guard limit.isRestricted else { return true }
-        if card.id.hasPrefix("local:") { return true }
+        if card.id.hasPrefix("local:") { return !limit.hideUnrated }
 
         if let anime {
             if Self.isAnimeBlockedByFlags(anime, limit: limit) {
@@ -555,7 +566,7 @@ final class ViewingLimitCertificationResolver {
         guard !Task.isCancelled else { return [] }
         return items.filter { item in
             let itemId = id(item)
-            if itemId.hasPrefix("local:") { return true }
+            if itemId.hasPrefix("local:") { return !limit.hideUnrated }
             let cert = certs[itemId] ?? nil
             return limit.isAllowed(certification: cert)
         }

@@ -116,7 +116,7 @@ export function TvDetail({ type, id, preview, entry, season, episode }: { type: 
           : p.kind === "extras" && meta ? <TvExtrasPanel meta={meta} />
           : p.kind === "playlists" ? <PlaylistsPanel item={shown} onRename={(playlistId) => push({ kind: "name", playlistId })} onNew={() => push({ kind: "name" })} />
           : p.kind === "name" ? <NamePanel item={shown} playlistId={p.playlistId} active={active && e.open && e.id === topOpenId} onDone={pop} />
-          : p.kind === "sources" ? <TvDialogShell label={t("player.sources")} heading={t("detail.chooseASource")} sub={p.subtitle}><div className="tv-scroll tv-sources-list" data-nav-scroll="center"><StreamList type={type} videoId={p.videoId} onPick={(s) => play(p.videoId, p.subtitle, { stream: s })} tv /></div></TvDialogShell>
+          : p.kind === "sources" ? <TvDialogShell label={t("player.sources")} heading={t("detail.chooseASource")} sub={p.subtitle}><div className="tv-scroll tv-sources-list" data-nav-scroll="center"><StreamList type={type} metaId={id} videoId={p.videoId} onPick={(s) => play(p.videoId, p.subtitle, { stream: s })} tv /></div></TvDialogShell>
           : null;
         return body && <PresentPanel key={e.id} open={e.open} onGone={() => setPanels((ps) => ps.filter((x) => x.id !== e.id))}>{body}</PresentPanel>;
       })}

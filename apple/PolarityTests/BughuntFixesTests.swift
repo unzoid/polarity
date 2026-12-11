@@ -205,8 +205,13 @@ struct BughuntFixesTests {
         // Editing a PIN-locked target verifies that target's PIN.
         #expect(ProfileGuardPolicy.guardProfileForManagement(of: teenLocked, profiles: [guardian, teenLocked], activeProfile: guardian)?.id == "p-teen")
 
-        // When no profile has a PIN, no PIN gate is required.
+        // An unrestricted profile without a PIN can add a profile without being prompted for another user's PIN,
+        // while editing a restricted Kids profile still requires a Guardian PIN.
         let unlockedAdult = Self.makeProfile(id: "p-open", name: "Open", hasPin: false)
+        #expect(ProfileGuardPolicy.guardProfileForCreation(profiles: [guardian, unlockedAdult], activeProfile: unlockedAdult) == nil)
+        #expect(ProfileGuardPolicy.guardProfileForManagement(of: kids, profiles: [guardian, unlockedAdult, kids], activeProfile: unlockedAdult)?.id == "p-adult")
+
+        // When no profile has a PIN, no PIN gate is required even from Kids.
         #expect(ProfileGuardPolicy.guardProfileForCreation(profiles: [unlockedAdult, kids], activeProfile: kids) == nil)
     }
 
@@ -550,13 +555,13 @@ struct BughuntFixesTests {
             tags: ["TrueHD Atmos", "Remux"],
             source: "BluRay"
         )
-        let atmosBadges = SourceFilterState.badges(for: truehdAtmos, isSaved: false, maxCount: 6).map(\.label)
+        let atmosBadges = SourceFilterState.badges(for: truehdAtmos, maxCount: 6).map(\.label)
         #expect(atmosBadges.contains("DV"))
         #expect(atmosBadges.contains("Atmos"))
         #expect(atmosBadges.contains("TrueHD"))
         #expect(atmosBadges.contains("Remux"))
 
-        // 2. Extended badges emit AV2, 10-bit, 3D, CAM, and Last Played (while honoring maxCount).
+        // 2. Extended badges emit AV2, 10-bit, 3D, and CAM (honoring maxCount, without a "Last Played" badge).
         let extended = SourceQualityInfo(
             resolution: 1080,
             hdr: false,
@@ -569,18 +574,95 @@ struct BughuntFixesTests {
             tags: ["10-bit", "3D"],
             source: "WEB-DL"
         )
-        let allExtended = SourceFilterState.badges(for: extended, isSaved: true, maxCount: 6)
+        let allExtended = SourceFilterState.badges(for: extended, maxCount: 6)
         let extendedLabels = allExtended.map(\.label)
         #expect(extendedLabels.contains("AV2"))
         #expect(extendedLabels.contains("10-bit"))
         #expect(extendedLabels.contains("3D"))
         #expect(extendedLabels.contains("CAM"))
-        #expect(extendedLabels.contains("Last Played"))
+        #expect(!extendedLabels.contains("Last Played"))
 
-        let capped = SourceFilterState.badges(for: extended, isSaved: true, maxCount: 3)
+        let capped = SourceFilterState.badges(for: extended, maxCount: 3)
         #expect(capped.count == 3)
-        #expect(capped.last?.label == "Last Played")
-        #expect(capped.last?.kind == .saved)
+
+        // 2b. SourceIdentity & LastUsedResolver handle URLs, torrents (infoHash#fileIdx), and series continuity.
+        let packHash = String(repeating: "a", count: 40)
+        #expect(
+            SourceIdentity.key(streamJson: #"{"infoHash":"\#(packHash.uppercased())","fileIdx":2}"#)
+                == "\(packHash)#2"
+        )
+        #expect(
+            SourceIdentity.key(streamJson: #"{"infoHash":"\#(packHash.uppercased())"}"#)
+                == "\(packHash)#0"
+        )
+        let prevEp = Resume(
+            metaId: "tt0000999",
+            videoId: "tt0000999:1:4",
+            kind: "series",
+            name: "Series",
+            poster: nil,
+            background: nil,
+            season: 1,
+            episode: 4,
+            episodeTitle: nil,
+            position: 200,
+            duration: 2400,
+            streamJson: #"{"url":"https://media.example.org/ep4.mkv","infoHash":"\#(packHash.uppercased())","fileIdx":3,"behaviorHints":{"bingeGroup":"grp-1"}}"#,
+            updatedAt: 500
+        )
+        let ep5Binge = ScoredSourceItem(
+            source: Source(
+                addon: "Open",
+                label: "1080p",
+                text: "Ep 5",
+                url: "https://media.example.org/ep5-binge.mkv",
+                headers: [],
+                otherEpisode: false,
+                streamJson: #"{"url":"https://media.example.org/ep5-binge.mkv","behaviorHints":{"bingeGroup":"grp-1"}}"#
+            ),
+            quality: SourceQualityInfo(
+                resolution: 1080,
+                hdr: false,
+                hdr10Plus: false,
+                dolbyVision: false,
+                codec: nil,
+                sizeBytes: nil,
+                lowQualitySource: false,
+                languages: ["en"],
+                tags: [],
+                source: nil
+            ),
+            score: 10,
+            rankPosition: 1,
+            reasons: []
+        )
+        let ep5Pack = ScoredSourceItem(
+            source: Source(
+                addon: "Open",
+                label: "1080p",
+                text: "Ep 5 Pack",
+                url: "https://media.example.org/ep5-pack.mkv",
+                headers: [],
+                otherEpisode: false,
+                streamJson: #"{"url":"https://media.example.org/ep5-pack.mkv","infoHash":"\#(packHash)","fileIdx":4}"#
+            ),
+            quality: ep5Binge.quality,
+            score: 9,
+            rankPosition: 2,
+            reasons: []
+        )
+        let resolvedSeries = LastUsedResolver.resolve(
+            progress: [prevEp],
+            metaId: "tt0000999",
+            videoId: "tt0000999:1:5",
+            items: [ep5Binge, ep5Pack],
+            isSeries: true
+        )
+        #expect(resolvedSeries == LastUsedMatch(key: "https://media.example.org/ep5-pack.mkv", kind: .series(via: .infoHash, season: 1, episode: 4)))
+        let lifted = LastUsedResolver.liftingFirst([ep5Binge, ep5Pack], matchingKey: resolvedSeries?.key) { _ in true }
+        #expect(lifted.first?.source.url == "https://media.example.org/ep5-pack.mkv")
+        let notLifted = LastUsedResolver.liftingFirst([ep5Binge, ep5Pack], matchingKey: resolvedSeries?.key) { _ in false }
+        #expect(notLifted.first?.source.url == "https://media.example.org/ep5-binge.mkv")
 
         // 3. SourceFacets retains "multi" ("Multi-audio") alongside explicit languages.
         let enRemux = Self.makeScoredSource(
@@ -768,5 +850,73 @@ struct BughuntFixesTests {
         model.restoreResumes([unwatchedSentinel])
         #expect(!model.continueWatching.contains(where: { $0.videoId == inProgressEp.videoId }))
         #expect((client.progressFor(metaId: metaId).first(where: { $0.videoId == completedEp.videoId })?.progressFraction ?? 0) >= PolarWatched.threshold)
+    }
+
+    // MARK: - Launch Stage Primitives & Choose Profile on Launch Gate
+
+    @Test("Launch stage primitives expose matching brand geometry, horizon stops, and avatar palettes")
+    func launchStagePrimitives() {
+        let bounds = CGRect(x: 0, y: 0, width: 393, height: 852)
+        let safe = UIEdgeInsets(top: 59, left: 0, bottom: 34, right: 0)
+        let wf = StartupPickerMetrics.wordmarkFrame(in: bounds, safeArea: safe)
+        let delta = StartupPickerMetrics.deltaGlyphCenter(in: bounds, safeArea: safe)
+
+        #expect(abs(wf.minY - (59 + 24)) < 0.01)
+        #expect(abs(wf.height - 26) < 0.01)
+        #expect(abs(wf.midX - bounds.midX) < 0.01)
+        #expect(delta.x > wf.minX && delta.x < wf.maxX)
+        #expect(delta.y > wf.minY && delta.y < wf.maxY)
+        #expect(StartupPickerMetrics.showsWordmark(in: bounds, isRegularWidth: false))
+        #expect(!StartupPickerMetrics.showsWordmark(in: CGRect(x: 0, y: 0, width: 852, height: 393), isRegularWidth: false))
+
+        let path = PolarBrandMarkShape.cgPath(in: CGRect(x: 0, y: 0, width: 72, height: 72))
+        #expect(!path.isEmpty)
+        #expect(!PolarHorizonGlow.horizonStops(for: .dark).isEmpty)
+        #expect(!PolarHorizonGlow.horizonStops(for: .light).isEmpty)
+        let palette = ProfileAvatarView.palette(for: "aurora")
+        #expect(palette.from != palette.to)
+    }
+
+    @Test("Choose Profile on Launch defaults to off, persists per device, and queues cold-launch deep links while choosing")
+    @MainActor
+    func chooseProfileOnLaunchGateAndDeepLinkQueue() throws {
+        let suiteName = "app.getpolar.tests.launchProfileGate.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        // Default is off.
+        #expect(defaults.bool(forKey: AppModel.chooseProfileOnLaunchKey) == false)
+
+        // Seed cached roster + opt-in flag before cold launch.
+        let roster = LaunchProfileRoster(
+            entries: [
+                .init(id: "p-1", name: "Alex", avatar: "aurora", hasPin: false),
+                .init(id: "p-2", name: "Sam", avatar: "ember", hasPin: true),
+            ],
+            activeID: "p-1"
+        )
+        defaults.set(true, forKey: AppModel.chooseProfileOnLaunchKey)
+        defaults.set(try JSONEncoder().encode(roster), forKey: "polarity.launchProfileRoster.v1")
+
+        let model = AppModel(defaults: defaults)
+        #expect(model.chooseProfileOnLaunch == true)
+        #expect(model.launchProfileGate == .choosing)
+        #expect(model.cachedLaunchRoster.map(\.id) == ["p-1", "p-2"])
+
+        // Deep link arriving while on the Startup Profile Picker is queued rather than opening behind the gate.
+        let partyURL = URL(string: "polarity://party?code=AB23CD")!
+        model.handleDeepLink(partyURL)
+        #expect(model.pendingPartyCode == nil)
+        #expect(model.showingWatchParty == false)
+
+        // Resolving the gate replays the queued deep link cleanly.
+        model.resolveLaunchProfileGate()
+        #expect(model.launchProfileGate == .resolved)
+        #expect(model.pendingPartyCode == "AB23CD")
+        #expect(model.showingWatchParty == true)
+
+        // Toggling preference off writes immediately to UserDefaults.
+        model.chooseProfileOnLaunch = false
+        #expect(defaults.bool(forKey: AppModel.chooseProfileOnLaunchKey) == false)
     }
 }

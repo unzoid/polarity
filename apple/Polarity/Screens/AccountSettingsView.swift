@@ -10,6 +10,7 @@ import UniformTypeIdentifiers
 struct AccountSettingsView: View {
     @Bindable var model: AppModel
     @Environment(\.polarL10n) private var polarL10n
+    @Environment(\.polarAccent) private var accent
 
     @AppStorage("polarity.account.dismissedPlainNotice.v1") private var dismissedPlainNoticeFingerprint = ""
 
@@ -191,32 +192,32 @@ struct AccountSettingsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showingPassphraseSet) {
             PassphraseSheet(mode: .set, model: model)
-                .polarityPreferences(model.settings)
-                .preferredColorScheme(model.settings.resolvedColorScheme)
+                .polarPreferences(model.appearancePreferences)
+                .preferredColorScheme(model.appearancePreferences.resolvedColorScheme)
                 .tint(PolarColors.ink)
         }
         .sheet(isPresented: $showingPassphraseUnlock) {
             PassphraseSheet(mode: .unlock, model: model)
-                .polarityPreferences(model.settings)
-                .preferredColorScheme(model.settings.resolvedColorScheme)
+                .polarPreferences(model.appearancePreferences)
+                .preferredColorScheme(model.appearancePreferences.resolvedColorScheme)
                 .tint(PolarColors.ink)
         }
         .sheet(isPresented: $showingApproveTv) {
             ApproveTvCodeSheet(model: model, initialCode: model.pendingTvCode)
-                .polarityPreferences(model.settings)
-                .preferredColorScheme(model.settings.resolvedColorScheme)
+                .polarPreferences(model.appearancePreferences)
+                .preferredColorScheme(model.appearancePreferences.resolvedColorScheme)
                 .tint(PolarColors.ink)
         }
         .sheet(isPresented: $showingLocalProfileSwitcher) {
             ProfileSwitcherSheet(model: model)
-                .polarityPreferences(model.settings)
-                .preferredColorScheme(model.settings.resolvedColorScheme)
+                .polarPreferences(model.appearancePreferences)
+                .preferredColorScheme(model.appearancePreferences.resolvedColorScheme)
                 .tint(PolarColors.ink)
         }
         .fullScreenCover(isPresented: $showingLocalSignIn) {
             SignInSheetView(model: model)
-                .polarityPreferences(model.settings)
-                .preferredColorScheme(model.settings.resolvedColorScheme)
+                .polarPreferences(model.appearancePreferences)
+                .preferredColorScheme(model.appearancePreferences.resolvedColorScheme)
                 .tint(PolarColors.ink)
         }
         .sheet(item: $pendingGuardRequest, onDismiss: {
@@ -234,8 +235,8 @@ struct AccountSettingsView: View {
                     pendingGuardRequest = nil
                 }
             )
-            .polarityPreferences(model.settings)
-            .preferredColorScheme(model.settings.resolvedColorScheme)
+            .polarPreferences(model.appearancePreferences)
+            .preferredColorScheme(model.appearancePreferences.resolvedColorScheme)
             .tint(PolarColors.ink)
         }
         .confirmationDialog(
@@ -456,7 +457,7 @@ struct AccountSettingsView: View {
             }
 
             if let err = model.accountError ?? actionError {
-                Label(CoreDiagnostics.redact(err), systemImage: "exclamationmark.triangle.fill")
+                Label(Self.userFacingSyncMessage(for: err), systemImage: "exclamationmark.triangle.fill")
                     .font(.polar(.caption))
                     .foregroundStyle(PolarColors.warning)
             }
@@ -472,8 +473,8 @@ struct AccountSettingsView: View {
             }
 
             if let summary = model.lastSyncSummary, !summary.warnings.isEmpty {
-                ForEach(summary.warnings, id: \.self) { warning in
-                    Label(CoreDiagnostics.redact(warning), systemImage: "exclamationmark.circle")
+                ForEach(Self.userFacingSyncWarnings(summary.warnings), id: \.self) { warning in
+                    Label(warning, systemImage: "exclamationmark.circle")
                         .font(.polar(.caption))
                         .foregroundStyle(PolarColors.warning)
                 }
@@ -517,10 +518,35 @@ struct AccountSettingsView: View {
                         .foregroundStyle(PolarColors.inkSecondary)
                 }
             }
+
+            Toggle(isOn: Binding(
+                get: { model.chooseProfileOnLaunch },
+                set: { newValue in
+                    PolarHaptics.selection()
+                    model.chooseProfileOnLaunch = newValue
+                }
+            )) {
+                HStack(spacing: 12) {
+                    PolarMonochromeIconTile("person.crop.rectangle.stack")
+                    Text(PolarL10n.string("apple_settings.chooseProfileOnLaunch", defaultValue: "Choose Profile on Launch"))
+                        .foregroundStyle(PolarColors.ink)
+                }
+            }
+            .tint(accent)
+            .accessibilityIdentifier("settings.account.chooseProfileOnLaunch")
         } header: {
             PolarGroupedSectionHeader(
                 PolarL10n.format("apple_settings.profilesCountHeader", defaultValue: "Profiles (%1$lld)", Int64(model.accountStatus.profiles.count))
             )
+        } footer: {
+            Text(
+                PolarL10n.string(
+                    "apple_settings.chooseProfileOnLaunchFooter",
+                    defaultValue: "Show your profiles each time Polarity opens. When off, Polarity opens to the last profile used on this device."
+                )
+            )
+            .font(.polar(.footnote))
+            .foregroundStyle(PolarColors.inkSecondary)
         }
         .polarGroupedRow()
     }
@@ -871,6 +897,68 @@ struct AccountSettingsView: View {
         }
         let relative = PolarL10n.shared.formatRelativeDate(syncedDate, relativeTo: now)
         return PolarL10n.format("apple_settings.syncedRelative", defaultValue: "Synced · %1$@", relative)
+    }
+
+    /// Maps raw Postgres/PostgREST/SQL backend sync errors into concise, user-friendly copy for
+    /// the visible Account Settings banner while keeping raw technical warnings intact on
+    /// `model.lastSyncSummary` / `model.accountError` for Diagnostics.
+    @MainActor
+    private static func userFacingSyncWarnings(_ warnings: [String]) -> [String] {
+        var seen: Set<String> = []
+        var result: [String] = []
+        for raw in warnings {
+            let clean = userFacingSyncMessage(for: raw)
+            if !clean.isEmpty, seen.insert(clean).inserted {
+                result.append(clean)
+            }
+        }
+        return result
+    }
+
+    @MainActor
+    private static func userFacingSyncMessage(for raw: String) -> String {
+        let redacted = CoreDiagnostics.redact(raw).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !redacted.isEmpty else { return redacted }
+        let lower = redacted.lowercased()
+        let sqlMarkers = [
+            "on conflict",
+            "unique or exclusion constraint",
+            "exclusion constraint",
+            "unique constraint",
+            "foreign key constraint",
+            "violates ",
+            "row-level security",
+            "schema cache",
+            "relation \"",
+            "column \"",
+            "syntax error",
+            "duplicate key",
+            "null value in column",
+            "permission denied for",
+            "operator does not exist",
+            "pgrst",
+            "sqlstate",
+            "postgres",
+            "postgrest",
+            "42p10",
+            "42703",
+            "23505",
+            "23503",
+            "42501",
+        ]
+        if sqlMarkers.contains(where: { lower.contains($0) }) {
+            if lower.contains("playlist") {
+                return PolarL10n.string(
+                    "apple_settings.playlistSyncUploadUnavailable",
+                    defaultValue: "Some playlist sync changes couldn't be uploaded right now. Try syncing again later."
+                )
+            }
+            return PolarL10n.string(
+                "apple_settings.syncChangesUploadUnavailable",
+                defaultValue: "Some sync changes couldn't be uploaded right now. Try syncing again later."
+            )
+        }
+        return redacted
     }
 }
 

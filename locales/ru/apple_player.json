@@ -485,6 +485,8 @@
   "apple_player.tvSimilarTo": "Похоже на «{title}»",
   "apple_player.tvSourceCouldntPlay": "Не удалось воспроизвести источник: {reason}.",
   "apple_player.tvSourceDidntPlay": "Этот источник не воспроизвёлся",
+  "apple_player.tvSourceLastUsed": "Последний выбор",
+  "apple_player.tvSourceUsedOn": "Использовано в {episode}",
   "apple_player.tvStarringLine": "В ролях: {cast}",
   "apple_player.tvStorageProblemNotice": "Не удалось прочитать прогресс просмотра ({reason}), поэтому в этом сеансе он не сохранится на диск.",
   "apple_player.tvSyncFailed": "Сейчас не удалось синхронизировать настройки этого профиля. {reason}",

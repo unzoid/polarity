@@ -173,7 +173,11 @@ public final class PolarPlayerMediaSession {
                 if reason == .oldDeviceUnavailable {
                     self.onPause?()
                 }
-                if reason == .newDeviceAvailable || reason == .oldDeviceUnavailable || reason == .routeConfigurationChange {
+                if reason == .newDeviceAvailable
+                    || reason == .oldDeviceUnavailable
+                    || reason == .routeConfigurationChange
+                    || reason == .override
+                    || reason == .categoryChange {
                     self.onAirPlayRouteChanged?(hasAirPlay)
                 }
             }

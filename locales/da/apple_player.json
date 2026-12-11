@@ -479,6 +479,8 @@
   "apple_player.tvSimilarTo": "Ligner {title}",
   "apple_player.tvSourceCouldntPlay": "Kilden kunne ikke afspilles: {reason}.",
   "apple_player.tvSourceDidntPlay": "Denne kilde kunne ikke afspilles",
+  "apple_player.tvSourceLastUsed": "Sidst brugt",
+  "apple_player.tvSourceUsedOn": "Brugt på {episode}",
   "apple_player.tvStarringLine": "Medvirkende: {cast}",
   "apple_player.tvStorageProblemNotice": "Visningsfremgang kunne ikke læses ({reason}), så den gemmes ikke til disk under denne session.",
   "apple_player.tvSyncFailed": "Denne profils indstillinger kunne ikke synkroniseres lige nu. {reason}",

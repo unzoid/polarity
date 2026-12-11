@@ -20,6 +20,9 @@ struct SourcesOverlayView: View {
     let request: SourceSheetRequest
     @Bindable var model: AppModel
     var currentSourceURL: String? = nil
+    var currentSourceKey: String? = nil
+    /// Optional pre-captured progress snapshot (used by in-player switching so live saves don't overwrite "Last used").
+    var progressSnapshot: [Resume]? = nil
     /// When `true`, tapping a source starts an offline download instead of opening the player.
     var downloadOnly: Bool = false
     var onSelectSource: ((Source) -> Void)? = nil
@@ -27,35 +30,127 @@ struct SourcesOverlayView: View {
     var onRequestSettings: (() -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.titleDrawer) private var drawer
+    @Environment(\.polarToast) private var polarToast
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.motionReduced) private var reduceMotion
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.colorScheme) private var colorScheme
 
-    @AppStorage("polarity.prefs.animeNo4k") private var animeNo4kPref = false
-
     @State private var subView: OverlaySubView = .list
     @State private var response: ScoredSourcesResponse?
     @State private var loading = true
-    @State private var filter = SourceFilterState()
-    @State private var hideAnime4k = false
+    @State private var filter: SourceFilterState
+    @State private var hideAnime4k: Bool
     @State private var groupByAddon = false
     @State private var expandedSections: Set<String> = []
     @State private var activePlayback: PlaybackSessionRequest?
     @State private var downloadMessage: String?
     @State private var downloadError = false
     @State private var downloadOfflineReady: OfflineDownload?
+    @State private var pendingOverwriteSource: Source?
     @State private var readinessByURL: [String: StreamReadiness] = [:]
     @State private var probingURLs: Set<String> = []
-    @State private var savedSourceURL: String?
+    @State private var progressEntries: [Resume] = []
     @State private var inspectedItem: InspectedSource?
     @State private var loadTask: Task<Void, Never>?
     @State private var readinessTask: Task<Void, Never>?
+    @State private var progressTask: Task<Void, Never>?
     @State private var loadGeneration: UInt64 = 0
     @State private var readinessGeneration: UInt64 = 0
     @State private var hasPlayedFromOverlay = false
     @State private var deferredOpenSettings = false
     @State private var blockedByViewingLimit = false
+    @State private var derived = SourcesDerivedCache()
+    @State private var readinessBuffer = ReadinessBatchBuffer()
+
+    init(
+        request: SourceSheetRequest,
+        model: AppModel,
+        currentSourceURL: String? = nil,
+        currentSourceKey: String? = nil,
+        progressSnapshot: [Resume]? = nil,
+        downloadOnly: Bool = false,
+        onSelectSource: ((Source) -> Void)? = nil,
+        onRequestSettings: (() -> Void)? = nil
+    ) {
+        self.request = request
+        self._model = Bindable(wrappedValue: model)
+        self.currentSourceURL = currentSourceURL
+        self.currentSourceKey = currentSourceKey
+        self.progressSnapshot = progressSnapshot
+        self.downloadOnly = downloadOnly
+        self.onSelectSource = onSelectSource
+        self.onRequestSettings = onRequestSettings
+        var initialFilter = SourceFilterState()
+        initialFilter.sort = SourceFilterState.sort(fromSetting: model.settings.sourceSort)
+        initialFilter.hideNonMatching = model.settings.sourceFiltersHide
+        self._filter = State(initialValue: initialFilter)
+        self._hideAnime4k = State(initialValue: request.isAnime && model.settings.animeNo4k)
+    }
+
+    @MainActor private static var deferredSettingsTask: Task<Void, Never>?
+    @MainActor private static var deferredSettingsGeneration: UInt64 = 0
+
+    private struct SourcesDerivedKey: Equatable {
+        let generation: UInt64
+        let hasResponse: Bool
+        let filter: SourceFilterState
+        let hideAnime4k: Bool
+    }
+
+    private struct SourcesDerivedCache {
+        var key: SourcesDerivedKey?
+        var allSources: [ScoredSourceItem] = []
+        var anime4kHiddenCount: Int = 0
+        var facets: SourceFacets = SourceFacets(items: [], filter: SourceFilterState())
+        var filteredSources: [ScoredSourceItem] = []
+        var matchedMain: [ScoredSourceItem] = []
+        var softOtherMain: [ScoredSourceItem] = []
+        var otherEpRows: [ScoredSourceItem] = []
+        var hasOtherEpisodes: Bool = false
+        var matchedCount: Int = 0
+    }
+
+    @MainActor
+    private final class ReadinessBatchBuffer {
+        private var pending: [String: StreamReadiness] = [:]
+        private var flushTask: Task<Void, Never>?
+
+        func enqueue(
+            url: String,
+            status: StreamReadiness,
+            flush: @escaping @MainActor ([String: StreamReadiness]) -> Void
+        ) {
+            pending[url] = status
+            guard flushTask == nil else { return }
+            flushTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(90))
+                guard !Task.isCancelled, let self else { return }
+                let batch = self.pending
+                self.pending.removeAll(keepingCapacity: true)
+                self.flushTask = nil
+                if !batch.isEmpty {
+                    flush(batch)
+                }
+            }
+        }
+
+        func flushNow(flush: @MainActor ([String: StreamReadiness]) -> Void) {
+            flushTask?.cancel()
+            flushTask = nil
+            guard !pending.isEmpty else { return }
+            let batch = pending
+            pending.removeAll(keepingCapacity: true)
+            flush(batch)
+        }
+
+        func cancel() {
+            flushTask?.cancel()
+            flushTask = nil
+            pending.removeAll(keepingCapacity: false)
+        }
+    }
 
     private struct InspectedSource: Identifiable {
         let id: String
@@ -86,6 +181,13 @@ struct SourcesOverlayView: View {
         colorScheme == .light ? Color(white: 0.96).opacity(0.80) : Color.black.opacity(0.86)
     }
 
+    private var edgeFadeBaseColor: Color {
+        if reduceTransparency {
+            return PolarColors.canvas
+        }
+        return colorScheme == .light ? Color(white: 0.96) : Color.black
+    }
+
     private var rawSources: [ScoredSourceItem] { response?.sources ?? [] }
 
     /// When Settings → Anime → Hide 4K Upscale Sources is on, hides 2160p anime releases while non-4K sources exist.
@@ -95,20 +197,94 @@ struct SourcesOverlayView: View {
         return non4k.isEmpty ? sources : non4k
     }
 
-    private var allSources: [ScoredSourceItem] {
-        visibleSources(from: rawSources, hideAnime4k: hideAnime4k)
+    private var allSources: [ScoredSourceItem] { derived.allSources }
+    private var anime4kHiddenCount: Int { derived.anime4kHiddenCount }
+    private var facets: SourceFacets { derived.facets }
+    private var filteredSources: [ScoredSourceItem] { derived.filteredSources }
+
+    private func buildDerivedSources(
+        response: ScoredSourcesResponse?,
+        generation: UInt64,
+        filter: SourceFilterState,
+        hideAnime4k: Bool
+    ) -> SourcesDerivedCache {
+        let key = SourcesDerivedKey(
+            generation: generation,
+            hasResponse: response != nil,
+            filter: filter,
+            hideAnime4k: hideAnime4k
+        )
+        guard let response else {
+            return SourcesDerivedCache(key: key)
+        }
+        let raw = response.sources
+        let visible = visibleSources(from: raw, hideAnime4k: hideAnime4k)
+        let filtered = filter.apply(to: visible)
+        let facets = SourceFacets(items: visible, filter: filter)
+        var nonOtherEp: [ScoredSourceItem] = []
+        var otherEpRows: [ScoredSourceItem] = []
+        nonOtherEp.reserveCapacity(filtered.count)
+        for item in filtered {
+            if item.source.otherEpisode {
+                otherEpRows.append(item)
+            } else {
+                nonOtherEp.append(item)
+            }
+        }
+        let matchedMain: [ScoredSourceItem]
+        let softOtherMain: [ScoredSourceItem]
+        if filter.hideNonMatching {
+            matchedMain = nonOtherEp
+            softOtherMain = []
+        } else {
+            var matched: [ScoredSourceItem] = []
+            var soft: [ScoredSourceItem] = []
+            matched.reserveCapacity(nonOtherEp.count)
+            for item in nonOtherEp {
+                if filter.matches(item) {
+                    matched.append(item)
+                } else {
+                    soft.append(item)
+                }
+            }
+            matchedMain = matched
+            softOtherMain = soft
+        }
+        let matchedCount = matchedMain.count
+
+        return SourcesDerivedCache(
+            key: key,
+            allSources: visible,
+            anime4kHiddenCount: max(0, raw.count - visible.count),
+            facets: facets,
+            filteredSources: filtered,
+            matchedMain: matchedMain,
+            softOtherMain: softOtherMain,
+            otherEpRows: otherEpRows,
+            hasOtherEpisodes: visible.contains { $0.source.otherEpisode },
+            matchedCount: matchedCount
+        )
     }
 
-    private var anime4kHiddenCount: Int {
-        max(0, rawSources.count - allSources.count)
-    }
-
-    private var facets: SourceFacets {
-        SourceFacets(items: allSources, filter: filter)
-    }
-
-    private var filteredSources: [ScoredSourceItem] {
-        filter.apply(to: allSources)
+    private func syncDerivedSources(
+        response: ScoredSourcesResponse?,
+        generation: UInt64,
+        filter: SourceFilterState,
+        hideAnime4k: Bool
+    ) {
+        let nextKey = SourcesDerivedKey(
+            generation: generation,
+            hasResponse: response != nil,
+            filter: filter,
+            hideAnime4k: hideAnime4k
+        )
+        guard derived.key != nextKey else { return }
+        derived = buildDerivedSources(
+            response: response,
+            generation: generation,
+            filter: filter,
+            hideAnime4k: hideAnime4k
+        )
     }
 
     private var configuredSort: SourceFilterState.Sort {
@@ -130,7 +306,38 @@ struct SourcesOverlayView: View {
     }
 
     private func makeDefaultFilter(for items: [ScoredSourceItem]) -> SourceFilterState {
-        SourceFilterState.defaultFilter(for: items, settings: model.settings)
+        SourceFilterState.defaultFilter(for: items, settings: model.settings, isAnime: request.isAnime)
+    }
+
+    private var effectiveCurrentKey: String? {
+        if let currentSourceKey, !currentSourceKey.isEmpty { return currentSourceKey }
+        if let currentSourceURL, !currentSourceURL.isEmpty { return currentSourceURL }
+        return nil
+    }
+
+    private func isCurrentSource(_ source: Source) -> Bool {
+        guard let cur = effectiveCurrentKey else { return false }
+        return SourceIdentity.key(for: source) == cur || source.url == cur
+    }
+
+    private var effectiveProgress: [Resume] {
+        progressSnapshot ?? progressEntries
+    }
+
+    private var resolvedLastUsed: LastUsedMatch? {
+        LastUsedResolver.resolve(
+            progress: effectiveProgress,
+            metaId: request.card.id,
+            videoId: request.videoId,
+            items: derived.matchedMain + derived.softOtherMain,
+            isSeries: request.card.kind == "series"
+        )
+    }
+
+    private func canLiftLastUsed(_ item: ScoredSourceItem) -> Bool {
+        if readinessByURL[item.source.url] == .notReady { return false }
+        if downloadOnly && !Self.isDownloadableURL(item.source.url) { return false }
+        return true
     }
 
     private func makeRows(_ items: [ScoredSourceItem], section: String) -> [IndexedSourceRow] {
@@ -178,9 +385,27 @@ struct SourcesOverlayView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 
-            // Signature floating 58pt round Close / Done button in portrait; landscape places Close / Done
+            // Signature floating 58pt round Close / Done button in portrait over a smooth bottom fade veil
+            // so scrolling rows never visually clash behind the button; landscape places Close / Done
             // in the compact header bar so 4–5+ source rows stay visible simultaneously.
             if !isCompactHeight {
+                VStack(spacing: 0) {
+                    Spacer()
+                    LinearGradient(
+                        stops: [
+                            .init(color: edgeFadeBaseColor.opacity(0), location: 0.0),
+                            .init(color: edgeFadeBaseColor.opacity(0.62), location: 0.36),
+                            .init(color: edgeFadeBaseColor.opacity(0.92), location: 0.68),
+                            .init(color: edgeFadeBaseColor.opacity(0.98), location: 1.0),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .frame(height: 152)
+                }
+                .ignoresSafeArea(edges: .bottom)
+                .allowsHitTesting(false)
+
                 VStack {
                     Spacer()
                     Button {
@@ -214,23 +439,57 @@ struct SourcesOverlayView: View {
         }
         .presentationBackground(.clear)
         .fullScreenCover(item: $activePlayback, onDismiss: {
-            loadSavedSourceURL()
+            loadProgressEntries()
         }) { playback in
             PlayerView(request: playback, model: model)
+                .polarPreferences(model.appearancePreferences)
+                .environment(\.polarToast, polarToast)
         }
         .sheet(item: $inspectedItem) { inspected in
+            let activeLastUsed = resolvedLastUsed
+            let inspectedLastUsed: LastUsedMatch? = {
+                guard let activeLastUsed,
+                      !inspected.item.source.otherEpisode,
+                      SourceIdentity.key(for: inspected.item.source) == activeLastUsed.key
+                else { return nil }
+                return activeLastUsed
+            }()
             SourceInfoSheet(
                 item: inspected.item,
                 request: request,
                 filter: filter,
                 readiness: readinessByURL[inspected.item.source.url],
-                isSaved: savedSourceURL == inspected.item.source.url,
+                lastUsed: inspectedLastUsed,
                 isDownloaded: inspected.isDownloaded
             )
             .polarityPreferences(model.settings)
+            .environment(\.polarToast, polarToast)
             .preferredColorScheme(model.settings.resolvedColorScheme)
         }
-        .task(id: "\(request.id)|\(model.accountStatus.activeProfileId ?? "")|\(ViewingLimit.active(for: model).cacheKey)") {
+        .alert(
+            PolarL10n.string("apple_detail.replaceDownloadTitle", defaultValue: "Replace Existing Download?"),
+            isPresented: Binding(
+                get: { pendingOverwriteSource != nil },
+                set: { if !$0 { pendingOverwriteSource = nil } }
+            ),
+            presenting: pendingOverwriteSource
+        ) { source in
+            Button(PolarL10n.string("apple_detail.replaceDownloadAction", defaultValue: "Replace"), role: .destructive) {
+                pendingOverwriteSource = nil
+                startDownload(source)
+            }
+            Button(L10n.Common.cancel, role: .cancel) {
+                pendingOverwriteSource = nil
+            }
+        } message: { _ in
+            Text(
+                PolarL10n.string(
+                    "apple_detail.replaceDownloadMessage",
+                    defaultValue: "This video is already downloaded offline. Starting a new download will replace the saved file."
+                )
+            )
+        }
+        .task(id: "\(request.id)|\(model.accountStatus.activeProfileId ?? "")|\(ViewingLimit.active(for: model).cacheKey)|\(model.addonsRevision)") {
             let viewing = ViewingLimit.active(for: model)
             if viewing.isRestricted {
                 let allowed = await ViewingLimitCertificationResolver.shared.isCardAllowed(
@@ -245,41 +504,88 @@ struct SourcesOverlayView: View {
                     cancelInFlightTasks()
                     loading = false
                     response = nil
+                    derived = SourcesDerivedCache()
                     return
                 }
             } else {
                 blockedByViewingLimit = false
             }
-            hideAnime4k = request.isAnime && animeNo4kPref
-            loadSavedSourceURL()
+            hideAnime4k = request.isAnime && model.settings.animeNo4k
+            async let progressLoadTask: Void = loadProgressEntriesAsync()
             await performLoad(applyDefaultFilter: true)
+            await progressLoadTask
         }
-        .onChange(of: filter) { _, _ in
-            guard !loading, response != nil else { return }
-            startReadinessProbes(for: filteredSources, generation: loadGeneration)
+        .onAppear {
+            Self.deferredSettingsTask?.cancel()
+            Self.deferredSettingsTask = nil
         }
-        .onChange(of: hideAnime4k) { _, _ in
+        .onChange(of: model.settings.animeNo4k) { _, newValue in
+            hideAnime4k = request.isAnime && newValue
+        }
+        .onChange(of: model.settings.sourceFiltersHide) { _, newValue in
+            if filter.hideNonMatching != newValue {
+                filter.hideNonMatching = newValue
+            }
+        }
+        .onChange(of: filter) { _, newFilter in
+            syncDerivedSources(response: response, generation: loadGeneration, filter: newFilter, hideAnime4k: hideAnime4k)
             guard !loading, response != nil else { return }
-            startReadinessProbes(for: filteredSources, generation: loadGeneration)
+            startReadinessProbes(for: derived.filteredSources, generation: loadGeneration)
+        }
+        .onChange(of: hideAnime4k) { _, newHide in
+            syncDerivedSources(response: response, generation: loadGeneration, filter: filter, hideAnime4k: newHide)
+            guard !loading, response != nil else { return }
+            startReadinessProbes(for: derived.filteredSources, generation: loadGeneration)
         }
         .onDisappear {
             cancelInFlightTasks()
             if deferredOpenSettings {
                 deferredOpenSettings = false
-                Task { @MainActor in
+                let capturedTab = model.selectedTab
+                let capturedProfile = model.accountStatus.activeProfileId
+                let capturedDrawerOpenCount = drawer?.openCount ?? 0
+                let capturedModel = model
+                let capturedDrawer = drawer
+                Self.deferredSettingsTask?.cancel()
+                Self.deferredSettingsGeneration &+= 1
+                let gen = Self.deferredSettingsGeneration
+                Self.deferredSettingsTask = Task { @MainActor in
+                    defer {
+                        if Self.deferredSettingsGeneration == gen {
+                            Self.deferredSettingsTask = nil
+                        }
+                    }
                     try? await Task.sleep(for: .milliseconds(350))
-                    model.showingSettings = true
+                    guard !Task.isCancelled, Self.deferredSettingsGeneration == gen else { return }
+                    guard capturedModel.selectedTab == capturedTab,
+                          capturedModel.accountStatus.activeProfileId == capturedProfile,
+                          !capturedModel.showingSettings,
+                          !capturedModel.showingProfileSwitcher,
+                          !capturedModel.showingSignIn,
+                          !capturedModel.showingWatchParty,
+                          (capturedDrawer?.openCount ?? 0) == capturedDrawerOpenCount else {
+                        return
+                    }
+                    capturedModel.showingSettings = true
                 }
             }
         }
     }
 
+    private func cancelReadinessProbes() {
+        readinessGeneration &+= 1
+        readinessTask?.cancel()
+        readinessTask = nil
+        readinessBuffer.cancel()
+        probingURLs = []
+    }
+
     private func cancelInFlightTasks() {
         loadTask?.cancel()
         loadTask = nil
-        readinessTask?.cancel()
-        readinessTask = nil
-        probingURLs = []
+        progressTask?.cancel()
+        progressTask = nil
+        cancelReadinessProbes()
     }
 
     private func requestOpenSettings() {
@@ -304,10 +610,17 @@ struct SourcesOverlayView: View {
                 filterControls
                     .frame(maxWidth: contentMaxWidth)
             }
+
+            if let downloadMessage {
+                downloadStatusBanner(downloadMessage)
+                    .frame(maxWidth: contentMaxWidth)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
         }
         .padding(.horizontal, isCompactHeight ? 16 : 20)
         .padding(.top, isCompactHeight ? 6 : 14)
         .padding(.bottom, isCompactHeight ? 4 : 6)
+        .animation(PolarMotion.adaptive(PolarMotion.quick, reduced: reduceMotion), value: downloadMessage)
 
         if isCompactHeight {
             Rectangle()
@@ -315,127 +628,140 @@ struct SourcesOverlayView: View {
                 .frame(height: 0.75)
         }
 
-        if blockedByViewingLimit {
-            stateContainer {
-                PolarEmptyState(
-                    icon: "hand.raised.fill",
-                    title: ViewingLimit.notice,
-                    message: PolarL10n.string(
-                        "apple_detail.viewingLimitRestrictedMessage",
-                        defaultValue: "This title exceeds the active profile's viewing restrictions."
-                    ),
-                    compact: isCompactHeight,
-                    actionTitle: L10n.Common.close,
-                    actionIcon: "xmark",
-                    action: { dismiss() }
-                )
-            }
-        } else if loading && response == nil {
-            loadingSkeletons
-        } else if response == nil {
-            stateContainer {
-                PolarErrorState(
-                    title: PolarL10n.string("apple_detail.sourcesUnavailableTitle", defaultValue: "Sources Unavailable"),
-                    message: PolarL10n.string(
-                        "apple_detail.sourcesUnavailableMessage",
-                        defaultValue: "The media engine isn't ready yet. Try again in a moment."
-                    ),
-                    icon: "exclamationmark.triangle.fill",
-                    retryTitle: PolarL10n.string("apple_detail.tryAgain", defaultValue: "Try Again"),
-                    isRetrying: loading,
-                    onRetry: { triggerReload(applyDefaultFilter: true) },
-                    compact: isCompactHeight
-                )
-            }
-        } else if let response, response.asked.isEmpty {
-            stateContainer {
-                PolarEmptyState(
-                    icon: "puzzlepiece.extension",
-                    title: PolarL10n.string("apple_detail.noStreamAddonsTitle", defaultValue: "No Stream Add-ons Installed"),
-                    message: PolarL10n.string(
-                        "apple_detail.noStreamAddonsMessage",
-                        defaultValue: "Polarity is a media player. Connect a compatible stream add-on in Settings → Add-ons to load playable sources for this title."
-                    ),
-                    compact: isCompactHeight,
-                    actionTitle: PolarL10n.string("apple_detail.manageAddons", defaultValue: "Manage Add-ons"),
-                    actionIcon: "puzzlepiece.extension",
-                    action: { requestOpenSettings() }
-                )
-            }
-        } else if let response, response.sources.isEmpty {
-            if response.hidden > 0 {
+        let isInitialLoading = loading && response == nil
+        Group {
+            if blockedByViewingLimit {
                 stateContainer {
                     PolarEmptyState(
-                        icon: "line.3.horizontal.decrease.circle",
-                        title: PolarL10n.string("apple_detail.allSourcesFilteredTitle", defaultValue: "All Sources Filtered"),
-                        message: PolarL10n.format(
-                            "apple_detail.allSourcesFilteredMessage",
-                            defaultValue: "All %1$lld sources are hidden by your settings in Settings → Sources.",
-                            Int64(response.hidden)
+                        icon: "hand.raised.fill",
+                        title: ViewingLimit.notice,
+                        message: PolarL10n.string(
+                            "apple_detail.viewingLimitRestrictedMessage",
+                            defaultValue: "This title exceeds the active profile's viewing restrictions."
                         ),
                         compact: isCompactHeight,
-                        actionTitle: PolarL10n.string("apple_detail.sourceSettings", defaultValue: "Source Settings"),
-                        actionIcon: "slider.horizontal.3",
-                        action: { requestOpenSettings() },
-                        secondaryTitle: PolarL10n.string("apple_detail.tryAgain", defaultValue: "Try Again"),
-                        secondaryAction: { triggerReload(applyDefaultFilter: true) }
+                        actionTitle: L10n.Common.close,
+                        actionIcon: "xmark",
+                        action: { dismiss() }
                     )
                 }
-            } else if !response.failed.isEmpty {
+                .transition(.opacity)
+            } else if isInitialLoading {
+                loadingSkeletons
+                    .transition(.opacity)
+            } else if response == nil {
                 stateContainer {
                     PolarErrorState(
-                        title: PolarL10n.string("apple_detail.addonsDidntRespondTitle", defaultValue: "Add-ons Didn't Respond"),
-                        message: PolarL10n.format(
-                            "apple_detail.noResponseFromAddons",
-                            defaultValue: "No response from %1$@.",
-                            response.failed.joined(separator: ", ")
+                        title: PolarL10n.string("apple_detail.sourcesUnavailableTitle", defaultValue: "Sources Unavailable"),
+                        message: PolarL10n.string(
+                            "apple_detail.sourcesUnavailableMessage",
+                            defaultValue: "The media engine isn't ready yet. Try again in a moment."
                         ),
-                        icon: "wifi.exclamationmark",
+                        icon: "exclamationmark.triangle.fill",
                         retryTitle: PolarL10n.string("apple_detail.tryAgain", defaultValue: "Try Again"),
                         isRetrying: loading,
                         onRetry: { triggerReload(applyDefaultFilter: true) },
-                        secondaryTitle: PolarL10n.string("apple_detail.manageAddons", defaultValue: "Manage Add-ons"),
-                        secondaryAction: { requestOpenSettings() },
                         compact: isCompactHeight
                     )
                 }
-            } else {
+                .transition(.opacity)
+            } else if let response, response.asked.isEmpty {
                 stateContainer {
                     PolarEmptyState(
-                        icon: "film.stack",
-                        title: PolarL10n.string("apple_detail.noSourcesFoundTitle", defaultValue: "No Sources Found"),
+                        icon: "puzzlepiece.extension",
+                        title: PolarL10n.string("apple_detail.noStreamAddonsTitle", defaultValue: "No Stream Add-ons Installed"),
                         message: PolarL10n.string(
-                            "apple_detail.noSourcesFoundMessage",
-                            defaultValue: "Installed add-ons returned no playable streams for this video."
+                            "apple_detail.noStreamAddonsMessage",
+                            defaultValue: "Polarity is a media player. Connect a compatible stream add-on in Settings → Add-ons to load playable sources for this title."
                         ),
                         compact: isCompactHeight,
-                        actionTitle: PolarL10n.string("apple_detail.tryAgain", defaultValue: "Try Again"),
-                        actionIcon: "arrow.clockwise",
-                        action: { triggerReload(applyDefaultFilter: true) },
-                        secondaryTitle: PolarL10n.string("apple_detail.manageAddons", defaultValue: "Manage Add-ons"),
-                        secondaryAction: { requestOpenSettings() }
+                        actionTitle: PolarL10n.string("apple_detail.manageAddons", defaultValue: "Manage Add-ons"),
+                        actionIcon: "puzzlepiece.extension",
+                        action: { requestOpenSettings() }
                     )
                 }
+                .transition(.opacity)
+            } else if let response, response.sources.isEmpty {
+                Group {
+                    if response.hidden > 0 {
+                        stateContainer {
+                            PolarEmptyState(
+                                icon: "line.3.horizontal.decrease.circle",
+                                title: PolarL10n.string("apple_detail.allSourcesFilteredTitle", defaultValue: "All Sources Filtered"),
+                                message: PolarL10n.format(
+                                    "apple_detail.allSourcesFilteredMessage",
+                                    defaultValue: "All %1$lld sources are hidden by your settings in Settings → Sources.",
+                                    Int64(response.hidden)
+                                ),
+                                compact: isCompactHeight,
+                                actionTitle: PolarL10n.string("apple_detail.sourceSettings", defaultValue: "Source Settings"),
+                                actionIcon: "slider.horizontal.3",
+                                action: { requestOpenSettings() },
+                                secondaryTitle: PolarL10n.string("apple_detail.tryAgain", defaultValue: "Try Again"),
+                                secondaryAction: { triggerReload(applyDefaultFilter: true) }
+                            )
+                        }
+                    } else if !response.failed.isEmpty {
+                        stateContainer {
+                            PolarErrorState(
+                                title: PolarL10n.string("apple_detail.addonsDidntRespondTitle", defaultValue: "Add-ons Didn't Respond"),
+                                message: PolarL10n.format(
+                                    "apple_detail.noResponseFromAddons",
+                                    defaultValue: "No response from %1$@.",
+                                    response.failed.joined(separator: ", ")
+                                ),
+                                icon: "wifi.exclamationmark",
+                                retryTitle: PolarL10n.string("apple_detail.tryAgain", defaultValue: "Try Again"),
+                                isRetrying: loading,
+                                onRetry: { triggerReload(applyDefaultFilter: true) },
+                                secondaryTitle: PolarL10n.string("apple_detail.manageAddons", defaultValue: "Manage Add-ons"),
+                                secondaryAction: { requestOpenSettings() },
+                                compact: isCompactHeight
+                            )
+                        }
+                    } else {
+                        stateContainer {
+                            PolarEmptyState(
+                                icon: "film.stack",
+                                title: PolarL10n.string("apple_detail.noSourcesFoundTitle", defaultValue: "No Sources Found"),
+                                message: PolarL10n.string(
+                                    "apple_detail.noSourcesFoundMessage",
+                                    defaultValue: "Installed add-ons returned no playable streams for this video."
+                                ),
+                                compact: isCompactHeight,
+                                actionTitle: PolarL10n.string("apple_detail.tryAgain", defaultValue: "Try Again"),
+                                actionIcon: "arrow.clockwise",
+                                action: { triggerReload(applyDefaultFilter: true) },
+                                secondaryTitle: PolarL10n.string("apple_detail.manageAddons", defaultValue: "Manage Add-ons"),
+                                secondaryAction: { requestOpenSettings() }
+                            )
+                        }
+                    }
+                }
+                .transition(.opacity)
+            } else if filteredSources.isEmpty {
+                stateContainer {
+                    PolarEmptyState(
+                        icon: "line.3.horizontal.decrease.circle",
+                        title: PolarL10n.string("apple_detail.noMatchingSourcesTitle", defaultValue: "No Matching Sources"),
+                        message: PolarL10n.format(
+                            "apple_detail.noMatchingSourcesMessage",
+                            defaultValue: "None of the %1$lld available sources match the active filters.",
+                            Int64(allSources.count)
+                        ),
+                        compact: isCompactHeight,
+                        actionTitle: PolarL10n.string("apple_detail.clearFilters", defaultValue: "Clear Filters"),
+                        actionIcon: "xmark.circle",
+                        action: { clearAllFilters() }
+                    )
+                }
+                .transition(.opacity)
+            } else {
+                sourceRowsScrollView
+                    .transition(.opacity)
             }
-        } else if filteredSources.isEmpty {
-            stateContainer {
-                PolarEmptyState(
-                    icon: "line.3.horizontal.decrease.circle",
-                    title: PolarL10n.string("apple_detail.noMatchingSourcesTitle", defaultValue: "No Matching Sources"),
-                    message: PolarL10n.format(
-                        "apple_detail.noMatchingSourcesMessage",
-                        defaultValue: "None of the %1$lld available sources match the active filters.",
-                        Int64(allSources.count)
-                    ),
-                    compact: isCompactHeight,
-                    actionTitle: PolarL10n.string("apple_detail.clearFilters", defaultValue: "Clear Filters"),
-                    actionIcon: "xmark.circle",
-                    action: { clearAllFilters() }
-                )
-            }
-        } else {
-            sourceRowsScrollView
         }
+        .animation(PolarMotion.adaptive(PolarMotion.imageFade, reduced: reduceMotion), value: isInitialLoading)
     }
 
     @ViewBuilder
@@ -565,19 +891,21 @@ struct SourcesOverlayView: View {
                     Spacer(minLength: 28)
                 }
                 content()
-                Spacer(minLength: isCompactHeight ? 24 : 112)
+                Spacer(minLength: isCompactHeight ? 24 : 124)
             }
             .frame(maxWidth: .infinity)
             .padding(.top, isCompactHeight ? 8 : 20)
         }
+        .polarImmediateScrollTouches()
     }
 
     @ViewBuilder
     private var sourceRowsScrollView: some View {
-        let nonOtherEp = filteredSources.filter { !$0.source.otherEpisode }
-        let matchedMain = filter.hideNonMatching ? nonOtherEp : nonOtherEp.filter { filter.matches($0) }
-        let softOtherMain = filter.hideNonMatching ? [] : nonOtherEp.filter { !filter.matches($0) }
-        let otherEpRows = filteredSources.filter { $0.source.otherEpisode }
+        let matchedMain = derived.matchedMain
+        let softOtherMain = derived.softOtherMain
+        let otherEpRows = derived.otherEpRows
+        let lastUsed = resolvedLastUsed
+        let lastUsedKey = lastUsed?.key
 
         let showBest = !groupByAddon && filter.sort == .best && !matchedMain.isEmpty
         let bestPickIdx: Int? = {
@@ -585,80 +913,116 @@ struct SourcesOverlayView: View {
             return matchedMain.firstIndex(where: { readinessByURL[$0.source.url] != .notReady }) ?? 0
         }()
         let bestItem = bestPickIdx.map { matchedMain[$0] }
-        let moreItems: [ScoredSourceItem] = {
+        let bestMatchesLastUsed = bestItem.map { SourceIdentity.key(for: $0.source) == lastUsedKey } ?? false
+        let rawMoreItems: [ScoredSourceItem] = {
             guard let bestPickIdx else { return matchedMain }
             return matchedMain.enumerated().compactMap { $0.offset == bestPickIdx ? nil : $0.element }
+        }()
+        let moreItems: [ScoredSourceItem] = {
+            guard showBest, !bestMatchesLastUsed else { return rawMoreItems }
+            return LastUsedResolver.liftingFirst(rawMoreItems, matchingKey: lastUsedKey, canLift: canLiftLastUsed)
+        }()
+        let groupedAddonSections: [(addon: String, rows: [IndexedSourceRow])] = {
+            guard groupByAddon && !matchedMain.isEmpty else { return [] }
+            return groupedByAddon(matchedMain).map { group in
+                let ordered = filter.sort == .best
+                    ? LastUsedResolver.liftingFirst(group.items, matchingKey: lastUsedKey, canLift: canLiftLastUsed)
+                    : group.items
+                return (addon: group.addon, rows: makeRows(ordered, section: "addon:\(group.addon)"))
+            }
+        }()
+        let moreRows = makeRows(moreItems, section: "main")
+        let softRows = makeRows(softOtherMain, section: "soft")
+        let markedRowID: String? = {
+            guard let lastUsedKey, !bestMatchesLastUsed else { return nil }
+            if groupByAddon {
+                for section in groupedAddonSections {
+                    if let hit = section.rows.first(where: { SourceIdentity.key(for: $0.item.source) == lastUsedKey }) {
+                        return hit.id
+                    }
+                }
+            } else if let hit = moreRows.first(where: { SourceIdentity.key(for: $0.item.source) == lastUsedKey }) {
+                return hit.id
+            }
+            return softRows.first(where: { SourceIdentity.key(for: $0.item.source) == lastUsedKey })?.id
         }()
 
         ScrollView(showsIndicators: false) {
             LazyVStack(alignment: .leading, spacing: 0) {
-                if let downloadMessage {
-                    downloadStatusBanner(downloadMessage)
-                }
-
-                if matchedMain.isEmpty && !softOtherMain.isEmpty {
+                if matchedMain.isEmpty && (!softOtherMain.isEmpty || !otherEpRows.isEmpty) {
+                    let noticeText = !softOtherMain.isEmpty
+                        ? PolarL10n.string("apple_detail.noSourcesMatchEveryFilter", defaultValue: "No sources match every filter.")
+                        : (filter.isActive || groupByAddon)
+                            ? PolarL10n.string(
+                                "apple_detail.noSourcesForEpisodeMatchFilters",
+                                defaultValue: "No sources for this episode match the active filters."
+                            )
+                            : PolarL10n.string(
+                                "apple_detail.noSourcesForThisEpisode",
+                                defaultValue: "No sources found for this episode."
+                            )
                     VStack(spacing: 10) {
-                        Text(PolarL10n.string("apple_detail.noSourcesMatchEveryFilter", defaultValue: "No sources match every filter."))
+                        Text(noticeText)
                             .font(.polar(14, relativeTo: .subheadline))
                             .foregroundStyle(PolarColors.inkSecondary)
-                        Button {
-                            clearAllFilters()
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "xmark.circle")
-                                    .font(.polar(13, weight: .semibold, relativeTo: .caption))
-                                Text(PolarL10n.string("apple_detail.clearFilters", defaultValue: "Clear Filters"))
+                            .multilineTextAlignment(.center)
+                        if filter.isActive || groupByAddon {
+                            Button {
+                                clearAllFilters()
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "xmark.circle")
+                                        .font(.polar(13, weight: .semibold, relativeTo: .caption))
+                                    Text(PolarL10n.string("apple_detail.clearFilters", defaultValue: "Clear Filters"))
+                                }
+                                .font(.polar(13.5, weight: .semibold, relativeTo: .subheadline))
+                                .foregroundStyle(PolarColors.ink)
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 9)
+                                .frame(minHeight: 38)
+                                .background(PolarColors.fill3, in: Capsule())
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
                             }
-                            .font(.polar(13.5, weight: .semibold, relativeTo: .subheadline))
-                            .foregroundStyle(PolarColors.ink)
-                            .padding(.horizontal, 16)
-                            .frame(height: 38)
-                            .background(PolarColors.fill3, in: Capsule())
-                            .frame(minHeight: 44)
-                            .contentShape(Rectangle())
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 14)
                 }
 
                 if groupByAddon && !matchedMain.isEmpty {
-                    let grouped = groupedByAddon(matchedMain)
-                    ForEach(grouped, id: \.addon) { group in
-                        sectionKicker("\(group.addon) · \(PolarL10n.shared.formatNumber(group.items.count))")
-                        let rows = makeRows(group.items, section: "addon:\(group.addon)")
-                        ForEach(rows) { row in
+                    ForEach(groupedAddonSections, id: \.addon) { group in
+                        sectionKicker("\(group.addon) · \(PolarL10n.shared.formatNumber(group.rows.count))")
+                        ForEach(group.rows) { row in
                             if row.showLeadingHairline { rowHairline }
-                            sourceRow(row.item, featured: false)
+                            sourceRow(row.item, featured: false, lastUsed: row.id == markedRowID ? lastUsed : nil)
                         }
                     }
                 } else {
                     if let bestItem {
                         sectionKicker(PolarL10n.string("apple_detail.sourceSortBestMatch", defaultValue: "Best Match"))
-                        sourceRow(bestItem, featured: true)
+                        sourceRow(bestItem, featured: true, lastUsed: bestMatchesLastUsed ? lastUsed : nil)
                     }
 
-                    if !moreItems.isEmpty {
+                    if !moreRows.isEmpty {
                         sectionKicker(
                             showBest
                                 ? PolarL10n.string("apple_detail.moreSources", defaultValue: "More Sources")
                                 : PolarL10n.string("apple_detail.allSources", defaultValue: "All Sources")
                         )
-                        let rows = makeRows(moreItems, section: "main")
-                        ForEach(rows) { row in
+                        ForEach(moreRows) { row in
                             if row.showLeadingHairline { rowHairline }
-                            sourceRow(row.item, featured: false)
+                            sourceRow(row.item, featured: false, lastUsed: row.id == markedRowID ? lastUsed : nil)
                         }
                     }
                 }
 
-                if !softOtherMain.isEmpty {
+                if !softRows.isEmpty {
                     sectionKicker(PolarL10n.string("apple_detail.otherSources", defaultValue: "Other Sources"))
-                    let rows = makeRows(softOtherMain, section: "soft")
-                    ForEach(rows) { row in
+                    ForEach(softRows) { row in
                         if row.showLeadingHairline { rowHairline }
-                        sourceRow(row.item, featured: false)
+                        sourceRow(row.item, featured: false, lastUsed: row.id == markedRowID ? lastUsed : nil)
                     }
                 }
 
@@ -667,7 +1031,7 @@ struct SourcesOverlayView: View {
                     let rows = makeRows(otherEpRows, section: "otherEp")
                     ForEach(rows) { row in
                         if row.showLeadingHairline { rowHairline }
-                        sourceRow(row.item, featured: false)
+                        sourceRow(row.item, featured: false, lastUsed: nil)
                     }
                 }
 
@@ -749,30 +1113,37 @@ struct SourcesOverlayView: View {
             .frame(maxWidth: .infinity)
             .padding(.horizontal, isCompactHeight ? 16 : 20)
             .padding(.top, isCompactHeight ? 4 : 10)
-            .padding(.bottom, isCompactHeight ? 20 : 124)
+            .padding(.bottom, isCompactHeight ? 24 : 140)
         }
+        .polarImmediateScrollTouches()
         .refreshable {
             await performLoad(applyDefaultFilter: false)
         }
-        .sensoryFeedback(.selection, trigger: filter)
-        .mask(
-            LinearGradient(
-                stops: isCompactHeight
-                    ? [
-                        .init(color: .black, location: 0.0),
-                        .init(color: .black, location: 0.94),
-                        .init(color: .clear, location: 1.0),
-                    ]
-                    : [
-                        .init(color: .clear, location: 0.0),
-                        .init(color: .black, location: 0.03),
-                        .init(color: .black, location: 0.84),
-                        .init(color: .clear, location: 1.0),
+        .overlay(alignment: .top) {
+            if !isCompactHeight {
+                LinearGradient(
+                    colors: [edgeFadeBaseColor.opacity(0.88), edgeFadeBaseColor.opacity(0)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .frame(height: 18)
+                .allowsHitTesting(false)
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if isCompactHeight {
+                LinearGradient(
+                    colors: [
+                        edgeFadeBaseColor.opacity(0),
+                        edgeFadeBaseColor.opacity(0.78),
                     ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-        )
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .frame(height: 24)
+                .allowsHitTesting(false)
+            }
+        }
     }
 
     private func downloadStatusBanner(_ message: String) -> some View {
@@ -791,7 +1162,8 @@ struct SourcesOverlayView: View {
                 }
                 .font(.polar(12.5, weight: .bold, relativeTo: .caption))
                 .foregroundStyle(PolarColors.ink)
-                .padding(.horizontal, 8)
+                .fixedSize()
+                .padding(.horizontal, 6)
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
                 .buttonStyle(.plain)
@@ -803,17 +1175,34 @@ struct SourcesOverlayView: View {
                 }
                 .font(.polar(12.5, weight: .bold, relativeTo: .caption))
                 .foregroundStyle(PolarColors.inkSecondary)
-                .padding(.horizontal, 8)
+                .fixedSize()
+                .padding(.horizontal, 6)
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
                 .buttonStyle(.plain)
             }
+            Button {
+                PolarHaptics.selection()
+                withAnimation(PolarMotion.adaptive(PolarMotion.quick, reduced: reduceMotion)) {
+                    downloadMessage = nil
+                    downloadError = false
+                    downloadOfflineReady = nil
+                }
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.polar(11, weight: .bold, relativeTo: .caption2))
+                    .foregroundStyle(PolarColors.inkSecondary)
+                    .frame(minWidth: 32, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(L10n.Common.close)
         }
-        .padding(.horizontal, 12)
+        .padding(.leading, 12)
+        .padding(.trailing, 4)
         .padding(.vertical, 2)
         .background(PolarColors.fill3, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .padding(.top, 4)
-        .padding(.bottom, 6)
+        .padding(.top, 2)
     }
 
     private func groupedByAddon(_ items: [ScoredSourceItem]) -> [(addon: String, items: [ScoredSourceItem])] {
@@ -829,26 +1218,30 @@ struct SourcesOverlayView: View {
         return order.map { ($0, buckets[$0] ?? []) }
     }
 
-    private func sourceRow(_ item: ScoredSourceItem, featured: Bool) -> some View {
+    private func sourceRow(_ item: ScoredSourceItem, featured: Bool, lastUsed: LastUsedMatch?) -> some View {
         let dl = model.downloadForVideo(request.videoId)
         let isSameURL = dl?.url == item.source.url
         let isDownloaded = isSameURL && dl?.state == .done
         let isDownloading = isSameURL && (dl?.state == .downloading || dl?.state == .paused)
         let isPausedDownload = isSameURL && dl?.state == .paused
+        let canDownload = Self.isDownloadableURL(item.source.url)
         let offlineForRow = isDownloaded ? dl : nil
+        let isCurrent = isCurrentSource(item.source)
         return CardlessSourceRow(
             item: item,
             featured: featured,
-            isCurrent: item.source.url == currentSourceURL,
-            isSaved: savedSourceURL == item.source.url && item.source.url != currentSourceURL,
+            isCurrent: isCurrent,
+            lastUsed: isCurrent ? nil : lastUsed,
+            currentVideoId: request.videoId,
             readiness: readinessByURL[item.source.url],
             isProbing: probingURLs.contains(item.source.url) && readinessByURL[item.source.url] == nil,
             runtimeSec: request.runtimeSec,
             downloadOnly: downloadOnly,
+            canDownload: canDownload,
             isDownloaded: isDownloaded,
             isDownloading: isDownloading,
             isPausedDownload: isPausedDownload,
-            showDownload: !downloadOnly && onSelectSource == nil,
+            showDownload: !downloadOnly && onSelectSource == nil && canDownload,
             onPick: {
                 if downloadOnly {
                     if let offlineForRow {
@@ -873,7 +1266,7 @@ struct SourcesOverlayView: View {
                                 defaultValue: "Already downloading — check Library → Downloads."
                             )
                     } else {
-                        startDownload(item.source)
+                        requestDownload(item.source)
                     }
                 } else {
                     select(item.source)
@@ -881,7 +1274,7 @@ struct SourcesOverlayView: View {
             },
             onDownload: {
                 guard !isDownloaded && !isDownloading else { return }
-                startDownload(item.source)
+                requestDownload(item.source)
             },
             onPlayOffline: offlineForRow.map { offline in
                 { playOffline(offline) }
@@ -905,7 +1298,7 @@ struct SourcesOverlayView: View {
     private var filterControls: some View {
         let f = facets
         let showResolutions = f.resolutions.count > 1 || filter.resolution != .all
-        let showAddon = f.addons.count > 1
+        let showAddon = f.addons.count > 1 || filter.addon != nil
         let active = activeChips
 
         if isCompactHeight {
@@ -932,6 +1325,7 @@ struct SourcesOverlayView: View {
                     }
                 }
             }
+            .polarImmediateScrollTouches()
             .animation(PolarMotion.adaptive(PolarMotion.quick, reduced: reduceMotion), value: filter)
         } else {
             VStack(spacing: 8) {
@@ -954,6 +1348,7 @@ struct SourcesOverlayView: View {
                             activeFilterPills(active)
                         }
                     }
+                    .polarImmediateScrollTouches()
                 }
             }
             .animation(PolarMotion.adaptive(PolarMotion.quick, reduced: reduceMotion), value: filter)
@@ -996,9 +1391,9 @@ struct SourcesOverlayView: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.85)
                 .foregroundStyle(selected ? PolarColors.pillInk : PolarColors.ink.opacity(dim ? 0.38 : 0.78))
-                .padding(.horizontal, equalWidth ? 4 : 13)
-                .frame(maxWidth: equalWidth ? .infinity : nil)
-                .frame(height: isCompactHeight ? 34 : 40)
+                .padding(.horizontal, equalWidth ? 6 : 13)
+                .padding(.vertical, isCompactHeight ? 7 : 9)
+                .frame(maxWidth: equalWidth ? .infinity : nil, minHeight: isCompactHeight ? 34 : 40)
                 .background(selected ? PolarColors.pillLight : PolarColors.fill2, in: Capsule())
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
@@ -1030,8 +1425,8 @@ struct SourcesOverlayView: View {
             .font(.polar(isCompactHeight ? 13 : 14, weight: .semibold, relativeTo: .subheadline))
             .foregroundStyle(isSelected ? PolarColors.ink : PolarColors.inkSecondary)
             .padding(.horizontal, isCompactHeight ? 12 : 14)
-            .frame(maxWidth: expand ? .infinity : nil)
-            .frame(height: isCompactHeight ? 34 : 40)
+            .padding(.vertical, isCompactHeight ? 7 : 9)
+            .frame(maxWidth: expand ? .infinity : nil, minHeight: isCompactHeight ? 34 : 40)
             .background(isSelected ? PolarColors.fill4 : PolarColors.fill2, in: Capsule())
             .overlay(
                 Capsule()
@@ -1066,15 +1461,16 @@ struct SourcesOverlayView: View {
                         .font(.polar(11, weight: .bold, relativeTo: .caption2).monospacedDigit())
                         .foregroundStyle(PolarColors.pillInk)
                         .padding(.horizontal, 5.5)
-                        .frame(height: 18)
+                        .padding(.vertical, 2)
+                        .frame(minHeight: 18)
                         .background(PolarColors.pillLight, in: Capsule())
                 }
             }
             .font(.polar(isCompactHeight ? 13 : 14, weight: .semibold, relativeTo: .subheadline))
             .foregroundStyle(hasActive ? PolarColors.ink : PolarColors.inkSecondary)
             .padding(.horizontal, isCompactHeight ? 12 : 14)
-            .frame(maxWidth: expand ? .infinity : nil)
-            .frame(height: isCompactHeight ? 34 : 40)
+            .padding(.vertical, isCompactHeight ? 7 : 9)
+            .frame(maxWidth: expand ? .infinity : nil, minHeight: isCompactHeight ? 34 : 40)
             .background(hasActive ? PolarColors.fill4 : PolarColors.fill2, in: Capsule())
             .overlay(
                 Capsule()
@@ -1110,7 +1506,8 @@ struct SourcesOverlayView: View {
                 .font(.polar(12.5, weight: .semibold, relativeTo: .caption))
                 .foregroundStyle(PolarColors.ink)
                 .padding(.horizontal, 12)
-                .frame(height: 34)
+                .padding(.vertical, 7)
+                .frame(minHeight: 34)
                 .background(PolarColors.fill3, in: Capsule())
                 .overlay(Capsule().strokeBorder(PolarColors.hairline, lineWidth: 0.75))
                 .frame(minHeight: 44)
@@ -1215,16 +1612,33 @@ struct SourcesOverlayView: View {
             }
 
             ScrollView(showsIndicators: false) {
+                let filteredAddonTotal = facets.addons.reduce(0) { $0 + $1.count }
                 VStack(spacing: 6) {
                     addonOptionButton(
                         label: PolarL10n.string("apple_detail.allAddons", defaultValue: "All add-ons"),
-                        count: allSources.count,
+                        count: filteredAddonTotal,
                         selected: filter.addon == nil
                     ) {
                         PolarHaptics.selection()
                         filter.addon = nil
                         withAnimation(PolarMotion.adaptive(PolarMotion.quick, reduced: reduceMotion)) {
                             subView = .list
+                        }
+                    }
+                    if let selectedAddon = filter.addon,
+                       !facets.addons.contains(where: { $0.key == selectedAddon }) {
+                        addonOptionButton(
+                            label: selectedAddon.isEmpty
+                                ? PolarL10n.string("apple_detail.unknownAddon", defaultValue: "Unknown Add-on")
+                                : selectedAddon,
+                            count: 0,
+                            selected: true
+                        ) {
+                            PolarHaptics.selection()
+                            filter.addon = nil
+                            withAnimation(PolarMotion.adaptive(PolarMotion.quick, reduced: reduceMotion)) {
+                                subView = .list
+                            }
                         }
                     }
                     ForEach(facets.addons) { item in
@@ -1246,8 +1660,9 @@ struct SourcesOverlayView: View {
                 .frame(maxWidth: contentMaxWidth)
                 .frame(maxWidth: .infinity)
                 .padding(.top, isCompactHeight ? 12 : 24)
-                .padding(.bottom, isCompactHeight ? 24 : 130)
+                .padding(.bottom, isCompactHeight ? 24 : 140)
             }
+            .polarImmediateScrollTouches()
         }
     }
 
@@ -1282,7 +1697,7 @@ struct SourcesOverlayView: View {
 
     private var filtersPickerContent: some View {
         let f = facets
-        let matchedCount = filter.hideNonMatching ? filteredSources.count : filteredSources.filter { filter.matches($0) }.count
+        let matchedCount = derived.matchedCount
         return VStack(spacing: 0) {
             if isCompactHeight {
                 HStack(spacing: 10) {
@@ -1395,7 +1810,7 @@ struct SourcesOverlayView: View {
                         filter.sort = SourceFilterState.Sort(rawValue: key) ?? configuredSort
                     }
 
-                    if f.addons.count > 1 {
+                    if f.addons.count > 1 || groupByAddon {
                         filterSection(
                             sectionKey: "grouping",
                             label: PolarL10n.string("apple_detail.sourceGrouping", defaultValue: "Grouping"),
@@ -1458,7 +1873,7 @@ struct SourcesOverlayView: View {
                         }
                     }
 
-                    if allSources.contains(where: { $0.source.otherEpisode }) {
+                    if derived.hasOtherEpisodes {
                         filterSection(
                             sectionKey: "episode",
                             label: PolarL10n.string("apple_detail.episode", defaultValue: "Episode"),
@@ -1485,8 +1900,9 @@ struct SourcesOverlayView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.horizontal, isCompactHeight ? 16 : 20)
                 .padding(.top, 10)
-                .padding(.bottom, isCompactHeight ? 24 : 130)
+                .padding(.bottom, isCompactHeight ? 24 : 140)
             }
+            .polarImmediateScrollTouches()
         }
     }
 
@@ -1552,7 +1968,8 @@ struct SourcesOverlayView: View {
             .font(.polar(isCompactHeight ? 13 : 14, weight: active ? .bold : .semibold, relativeTo: .subheadline))
             .foregroundStyle(active ? PolarColors.pillInk : PolarColors.ink.opacity(count == 0 ? 0.38 : 0.85))
             .padding(.horizontal, 14)
-            .frame(height: isCompactHeight ? 36 : 40)
+            .padding(.vertical, isCompactHeight ? 7 : 9)
+            .frame(minHeight: isCompactHeight ? 36 : 40)
             .background(active ? PolarColors.pillLight : PolarColors.fill2, in: Capsule())
             .frame(minHeight: 44)
             .contentShape(Rectangle())
@@ -1567,17 +1984,18 @@ struct SourcesOverlayView: View {
         ScrollView(showsIndicators: false) {
             VStack(spacing: 0) {
                 ForEach(0..<5, id: \.self) { i in
+                    let base = i * 4
                     HStack(spacing: 12) {
-                        PolarSkeleton(cornerRadius: 9)
+                        PolarSkeleton(cornerRadius: 0, staggerIndex: base)
                             .frame(width: 18, height: 18)
                         VStack(alignment: .leading, spacing: 7) {
-                            PolarSkeleton(cornerRadius: 7)
+                            PolarSkeleton(cornerRadius: 0, staggerIndex: base + 1)
                                 .frame(width: i == 0 ? 170 : 130, height: i == 0 ? 16 : 14)
-                            PolarSkeleton(cornerRadius: 5)
+                            PolarSkeleton(cornerRadius: 0, staggerIndex: base + 2)
                                 .frame(width: i == 0 ? 240 : 200, height: 11)
                         }
                         Spacer()
-                        PolarSkeleton(cornerRadius: 6)
+                        PolarSkeleton(cornerRadius: 0, staggerIndex: base + 3)
                             .frame(width: 48, height: 13)
                     }
                     .frame(minHeight: 60)
@@ -1614,8 +2032,10 @@ struct SourcesOverlayView: View {
             .frame(maxWidth: contentMaxWidth)
             .frame(maxWidth: .infinity)
             .padding(.top, isCompactHeight ? 8 : 16)
-            .padding(.bottom, isCompactHeight ? 24 : 124)
+            .padding(.bottom, isCompactHeight ? 24 : 140)
         }
+        .scrollDisabled(true)
+        .accessibilityHidden(true)
     }
 
     private func sectionKicker(_ title: String, topPadding: CGFloat = 16) -> some View {
@@ -1626,6 +2046,7 @@ struct SourcesOverlayView: View {
             .foregroundStyle(PolarColors.inkTertiary)
             .padding(.top, isCompactHeight ? min(topPadding, 10) : topPadding)
             .padding(.bottom, 6)
+            .accessibilityAddTraits(.isHeader)
     }
 
     private var rowHairline: some View {
@@ -1650,6 +2071,7 @@ struct SourcesOverlayView: View {
 
     private func select(_ source: Source) {
         guard !blockedByViewingLimit else { return }
+        cancelReadinessProbes()
         PolarHaptics.impact(.light)
         if let onSelectSource {
             onSelectSource(source)
@@ -1668,19 +2090,22 @@ struct SourcesOverlayView: View {
                 resumeAt: effectiveResumeAt,
                 episodes: request.episodes,
                 isAnime: request.isAnime,
-                runtimeSec: request.runtimeSec
+                runtimeSec: request.runtimeSec,
+                fillerEpisodeIDs: request.fillerEpisodeIDs
             )
         }
     }
 
     private func playOffline(_ download: OfflineDownload) {
         guard !blockedByViewingLimit else { return }
+        cancelReadinessProbes()
         PolarHaptics.impact(.light)
         let playback = download.asPlaybackRequest(
             resumeAt: effectiveResumePosition(),
             episodes: request.episodes,
             isAnime: request.isAnime,
-            runtimeSec: request.runtimeSec
+            runtimeSec: request.runtimeSec,
+            fillerEpisodeIDs: request.fillerEpisodeIDs
         )
         if let onSelectSource {
             onSelectSource(playback.source)
@@ -1697,7 +2122,48 @@ struct SourcesOverlayView: View {
         dismiss()
     }
 
+    private static func isDownloadableURL(_ raw: String) -> Bool {
+        guard let url = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = url.host, !host.isEmpty else {
+            return false
+        }
+        return true
+    }
+
+    private func requestDownload(_ source: Source) {
+        guard Self.isDownloadableURL(source.url) else {
+            PolarHaptics.error()
+            downloadError = true
+            downloadOfflineReady = nil
+            downloadMessage = PolarL10n.string(
+                "apple_detail.sourceNotDownloadableMessage",
+                defaultValue: "Only direct HTTP/HTTPS streams can be downloaded for offline viewing."
+            )
+            return
+        }
+        if let existing = model.downloadForVideo(request.videoId),
+           existing.state == .done,
+           existing.url != source.url {
+            PolarHaptics.warning()
+            pendingOverwriteSource = source
+            return
+        }
+        startDownload(source)
+    }
+
     private func startDownload(_ source: Source) {
+        guard Self.isDownloadableURL(source.url) else {
+            PolarHaptics.error()
+            downloadError = true
+            downloadOfflineReady = nil
+            downloadMessage = PolarL10n.string(
+                "apple_detail.sourceNotDownloadableMessage",
+                defaultValue: "Only direct HTTP/HTTPS streams can be downloaded for offline viewing."
+            )
+            return
+        }
         do {
             _ = try model.startDownload(source: source, request: request)
             PolarHaptics.success()
@@ -1708,30 +2174,60 @@ struct SourcesOverlayView: View {
                 defaultValue: "Started download — check Library → Downloads."
             )
         } catch {
+            PolarHaptics.error()
             downloadError = true
             downloadOfflineReady = nil
             downloadMessage = CoreDiagnostics.redact(error.localizedDescription)
         }
     }
 
-    private func loadSavedSourceURL() {
-        guard let client = model.client else { return }
-        let items = client.progressFor(metaId: request.card.id)
-        guard let match = items.first(where: { $0.videoId == request.videoId }),
-              let data = match.streamJson.data(using: .utf8),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let url = json["url"] as? String, !url.isEmpty else {
-            savedSourceURL = nil
+    private func loadProgressEntries() {
+        progressTask?.cancel()
+        if progressSnapshot != nil { return }
+        guard let client = model.client else {
+            progressEntries = []
             return
         }
-        savedSourceURL = url
+        let metaId = request.card.id
+        progressTask = Task { @MainActor in
+            let entries = await Self.resolveProgressEntries(client: client, metaId: metaId)
+            guard !Task.isCancelled else { return }
+            progressEntries = entries
+        }
+    }
+
+    private func loadProgressEntriesAsync() async {
+        progressTask?.cancel()
+        progressTask = nil
+        if progressSnapshot != nil { return }
+        guard let client = model.client else {
+            progressEntries = []
+            return
+        }
+        let metaId = request.card.id
+        let entries = await Self.resolveProgressEntries(client: client, metaId: metaId)
+        guard !Task.isCancelled else { return }
+        progressEntries = entries
+    }
+
+    private nonisolated static func resolveProgressEntries(
+        client: PolarClient,
+        metaId: String
+    ) async -> [Resume] {
+        let work = Task.detached(priority: .userInitiated) { () -> [Resume] in
+            guard !Task.isCancelled else { return [] }
+            return client.progressFor(metaId: metaId)
+        }
+        return await withTaskCancellationHandler {
+            await work.value
+        } onCancel: {
+            work.cancel()
+        }
     }
 
     private func triggerReload(applyDefaultFilter: Bool) {
         loadTask?.cancel()
-        readinessTask?.cancel()
-        readinessTask = nil
-        probingURLs = []
+        cancelReadinessProbes()
         loadTask = Task { @MainActor in
             await loadSources(applyDefaultFilter: applyDefaultFilter)
         }
@@ -1739,9 +2235,7 @@ struct SourcesOverlayView: View {
 
     private func performLoad(applyDefaultFilter: Bool) async {
         loadTask?.cancel()
-        readinessTask?.cancel()
-        readinessTask = nil
-        probingURLs = []
+        cancelReadinessProbes()
         let task = Task { @MainActor in
             await loadSources(applyDefaultFilter: applyDefaultFilter)
         }
@@ -1762,10 +2256,8 @@ struct SourcesOverlayView: View {
         }
         let hadNoSources = response?.sources.isEmpty ?? true
         loading = true
-        readinessTask?.cancel()
-        readinessTask = nil
+        cancelReadinessProbes()
         readinessByURL = [:]
-        probingURLs = []
 
         // Always pass `animeNo4k: false` so Rust does not strip 4K anime streams before Swift's
         // `hideAnime4k` setting + "Show" toggle can control visibility (#18 P0.1).
@@ -1784,34 +2276,69 @@ struct SourcesOverlayView: View {
         let nextFilter = (applyDefaultFilter || hadNoSources)
             ? makeDefaultFilter(for: visible)
             : filter
+        let nextDerived = buildDerivedSources(
+            response: result,
+            generation: generation,
+            filter: nextFilter,
+            hideAnime4k: hideAnime4k
+        )
 
-        // Commit response, computed default filter, and `loading = false` together so there is no
-        // 1-frame unfiltered flash (#18 P1.8).
+        // Commit response, computed default filter, cached facets/lists, and `loading = false`
+        // together so there is no 1-frame unfiltered flash (#18 P1.8).
         response = result
         filter = nextFilter
+        derived = nextDerived
         loading = false
 
-        let filtered = nextFilter.apply(to: visible)
-        startReadinessProbes(for: filtered, generation: generation)
+        startReadinessProbes(for: nextDerived.filteredSources, generation: generation)
     }
 
-    /// Probes readiness concurrently for the top 6 unprobed *filtered* candidates (`READY_CHECKS`).
-    private func startReadinessProbes(for candidates: [ScoredSourceItem], generation: UInt64) {
-        guard let client = model.client else { return }
+    /// Selects the next unprobed candidate batch: the top 6 filtered non-`otherEpisode` sources,
+    /// or — if all top 6 already returned `.notReady` — the next unprobed fallback candidate (up to #12).
+    private func nextReadinessProbeBatch(from candidates: [ScoredSourceItem]) -> [ScoredSourceItem] {
         var seen = Set<String>()
-        var topSix: [ScoredSourceItem] = []
+        var ordered: [ScoredSourceItem] = []
+        ordered.reserveCapacity(min(candidates.count, 12))
         for item in candidates where !item.source.otherEpisode {
             let url = item.source.url
             guard !url.isEmpty, seen.insert(url).inserted else { continue }
-            topSix.append(item)
-            if topSix.count == 6 { break }
+            ordered.append(item)
+            if ordered.count == 12 { break }
         }
-        let toProbe = topSix.filter { readinessByURL[$0.source.url] == nil }
+        let topSix = Array(ordered.prefix(6))
+        let unprobedTopSix = topSix.filter { readinessByURL[$0.source.url] == nil }
+        if !unprobedTopSix.isEmpty {
+            return unprobedTopSix
+        }
+        guard !topSix.isEmpty, topSix.allSatisfy({ readinessByURL[$0.source.url] == .notReady }) else {
+            return []
+        }
+        if let fallback = ordered.dropFirst(6).first(where: { readinessByURL[$0.source.url] != .notReady }),
+           readinessByURL[fallback.source.url] == nil {
+            return [fallback]
+        }
+        return []
+    }
+
+    /// Probes readiness concurrently for the top 6 unprobed *filtered* candidates (`READY_CHECKS`)
+    /// (and falls through to the next unprobed candidate if all top 6 fail `.notReady`),
+    /// batching probe arrivals over a 90ms window so rapid bursts invalidate the list once.
+    private func startReadinessProbes(for candidates: [ScoredSourceItem], generation: UInt64) {
+        guard let client = model.client else { return }
+        // Flush any completed probe results buffered during the 90ms batch window before re-evaluating
+        // candidates (e.g., on filter changes) so completed probes are never discarded and re-fetched.
+        if generation == loadGeneration {
+            readinessBuffer.flushNow { batch in
+                for (batchURL, batchStatus) in batch {
+                    readinessByURL[batchURL] = batchStatus
+                    probingURLs.remove(batchURL)
+                }
+            }
+        }
+        let toProbe = nextReadinessProbeBatch(from: candidates)
         guard !toProbe.isEmpty else {
             if !probingURLs.isEmpty {
-                readinessTask?.cancel()
-                readinessTask = nil
-                probingURLs = []
+                cancelReadinessProbes()
             }
             return
         }
@@ -1839,15 +2366,30 @@ struct SourcesOverlayView: View {
                 for await (url, status) in group {
                     if Task.isCancelled { break }
                     await MainActor.run {
-                        guard generation == loadGeneration else { return }
-                        readinessByURL[url] = status
-                        probingURLs.remove(url)
+                        guard generation == loadGeneration, probeGen == readinessGeneration else { return }
+                        readinessBuffer.enqueue(url: url, status: status) { batch in
+                            guard generation == loadGeneration, probeGen == readinessGeneration else { return }
+                            for (batchURL, batchStatus) in batch {
+                                readinessByURL[batchURL] = batchStatus
+                                probingURLs.remove(batchURL)
+                            }
+                        }
                     }
                 }
             }
             await MainActor.run {
-                guard generation == loadGeneration, probeGen == readinessGeneration else { return }
+                guard !Task.isCancelled, generation == loadGeneration, probeGen == readinessGeneration else { return }
+                readinessBuffer.flushNow { batch in
+                    for (batchURL, batchStatus) in batch {
+                        readinessByURL[batchURL] = batchStatus
+                        probingURLs.remove(batchURL)
+                    }
+                }
                 probingURLs.subtract(probedURLs)
+                readinessTask = nil
+                if !nextReadinessProbeBatch(from: derived.filteredSources).isEmpty {
+                    startReadinessProbes(for: derived.filteredSources, generation: generation)
+                }
             }
         }
     }
@@ -1879,11 +2421,13 @@ private struct CardlessSourceRow: View {
     let item: ScoredSourceItem
     let featured: Bool
     let isCurrent: Bool
-    let isSaved: Bool
+    let lastUsed: LastUsedMatch?
+    let currentVideoId: String
     let readiness: StreamReadiness?
     let isProbing: Bool
     let runtimeSec: Double?
     let downloadOnly: Bool
+    let canDownload: Bool
     let isDownloaded: Bool
     let isDownloading: Bool
     let isPausedDownload: Bool
@@ -1893,6 +2437,10 @@ private struct CardlessSourceRow: View {
     let onPlayOffline: (() -> Void)?
     let onViewDownloads: () -> Void
     let onInspect: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.polarAccentHex) private var accentHex
+    @ScaledMetric(relativeTo: .footnote) private var lastUsedIconSize: CGFloat = 15
 
     /// Resolution title and ordered `SourceBadge`s from `SourceFilterState.badges` (#34).
     private var titleText: String {
@@ -1906,7 +2454,12 @@ private struct CardlessSourceRow: View {
     }
 
     private var badges: [SourceBadge] {
-        SourceFilterState.badges(for: item.quality, isSaved: isSaved, maxCount: 5)
+        SourceFilterState.badges(for: item.quality, maxCount: 5)
+    }
+
+    private var lastUsedLabel: String? {
+        guard !isCurrent, let lastUsed else { return nil }
+        return lastUsed.detailLabel(currentVideoId: currentVideoId, forTV: false)
     }
 
     private var sizeText: String? {
@@ -1936,10 +2489,65 @@ private struct CardlessSourceRow: View {
         }
     }
 
+    private func rowAccessibilityLabel(
+        lastUsedLabel: String?,
+        badges: [SourceBadge],
+        detailText: String,
+        sizeText: String?,
+        bitrateText: String?
+    ) -> String {
+        var parts: [String] = [titleText]
+        if let lastUsedLabel {
+            parts.append(lastUsedLabel)
+        }
+        if !badges.isEmpty {
+            parts.append(badges.map(\.label).joined(separator: ", "))
+        }
+        if !isCurrent {
+            if isProbing {
+                parts.append(
+                    PolarL10n.string(
+                        "apple_detail.checkingStreamReadiness",
+                        defaultValue: "Checking stream readiness…"
+                    )
+                )
+            } else if readiness == .ready {
+                parts.append(
+                    PolarL10n.string(
+                        "apple_detail.readinessReady",
+                        defaultValue: "Ready"
+                    )
+                )
+            }
+        }
+        if isDownloading && !isDownloaded {
+            parts.append(
+                isPausedDownload
+                    ? PolarL10n.string("apple_detail.downloadPaused", defaultValue: "Download paused")
+                    : PolarL10n.string("apple_detail.downloading", defaultValue: "Downloading")
+            )
+        }
+        if !detailText.isEmpty {
+            parts.append(detailText)
+        }
+        if let sizeText {
+            parts.append(sizeText)
+        }
+        if let bitrateText {
+            parts.append(bitrateText)
+        }
+        if featured && !item.reasons.isEmpty {
+            parts.append(item.reasons.prefix(3).joined(separator: ", "))
+        }
+        return parts.joined(separator: ", ")
+    }
+
     var body: some View {
         let sizeText = self.sizeText
         let bitrateText = self.estimatedBitrateText
         let rowBadges = self.badges
+        let lastUsedLabel = self.lastUsedLabel
+        let lastUsedColor = PolarColors.lastUsedAccent(forHex: accentHex, lightBackground: colorScheme == .light)
         let isNotReady = readiness == .notReady
         let isReady = readiness == .ready
         let isSlow = readiness == .slow
@@ -1952,6 +2560,8 @@ private struct CardlessSourceRow: View {
             }
             if isDownloaded {
                 parts.append(PolarL10n.string("apple_detail.downloaded", defaultValue: "Downloaded"))
+            } else if downloadOnly && !canDownload && !isDownloading {
+                parts.append(PolarL10n.string("apple_detail.streamOnly", defaultValue: "Stream only"))
             }
             if !item.source.addon.isEmpty {
                 parts.append(item.source.addon)
@@ -1988,18 +2598,33 @@ private struct CardlessSourceRow: View {
                             Image(systemName: "exclamationmark.circle")
                                 .font(.polar(12.5, weight: .semibold, relativeTo: .footnote))
                                 .foregroundStyle(PolarColors.warning)
+                        } else if lastUsedLabel != nil {
+                            PolarLastUsedGlyph(size: lastUsedIconSize)
+                                .foregroundStyle(lastUsedColor)
                         } else if isReady {
                             Image(systemName: "bolt.fill")
                                 .font(.polar(13, relativeTo: .footnote))
                                 .foregroundStyle(PolarColors.good)
                         } else if featured {
-                            Image(systemName: "bolt.fill")
-                                .font(.polar(13, relativeTo: .footnote))
+                            Image(systemName: "star.fill")
+                                .font(.polar(12, relativeTo: .footnote))
                                 .foregroundStyle(PolarColors.ink)
                         } else if downloadOnly {
-                            Image(systemName: isDownloaded ? "arrow.down.circle.fill" : "arrow.down.to.line")
-                                .font(.polar(13, weight: .semibold, relativeTo: .footnote))
-                                .foregroundStyle(isDownloaded ? PolarColors.good : PolarColors.inkSecondary)
+                            if isDownloaded {
+                                Image(systemName: "arrow.down.circle.fill")
+                                    .font(.polar(13, weight: .semibold, relativeTo: .footnote))
+                                    .foregroundStyle(PolarColors.good)
+                            } else if isDownloading {
+                                Image(systemName: isPausedDownload ? "pause.circle" : "arrow.down.circle")
+                                    .font(.polar(13, weight: .semibold, relativeTo: .footnote))
+                                    .foregroundStyle(PolarColors.inkSecondary)
+                            } else if canDownload {
+                                Image(systemName: "arrow.down.to.line")
+                                    .font(.polar(13, weight: .semibold, relativeTo: .footnote))
+                                    .foregroundStyle(PolarColors.inkSecondary)
+                            } else {
+                                Color.clear
+                            }
                         } else {
                             Color.clear
                         }
@@ -2009,11 +2634,19 @@ private struct CardlessSourceRow: View {
 
                     // Center text + crisp outlined micro-badges (wraps cleanly on narrow screens / AX Dynamic Type)
                     VStack(alignment: .leading, spacing: 4) {
+                        if let lastUsedLabel {
+                            Text(lastUsedLabel.uppercased())
+                                .font(.polar(10.5, weight: .bold, relativeTo: .caption2))
+                                .tracking(PolarL10n.isArabicScriptActive ? 0 : 0.7)
+                                .foregroundStyle(lastUsedColor)
+                                .lineLimit(1)
+                        }
+
                         FlowLayout(spacing: 6) {
                             Text(titleText)
                                 .font(.polar(featured ? 17 : 16, weight: (featured || isCurrent) ? .bold : .semibold, relativeTo: .headline).monospacedDigit())
                                 .tracking(-0.2)
-                                .foregroundStyle(featured || isCurrent ? PolarColors.ink : PolarColors.ink.opacity(isNotReady ? 0.5 : 0.9))
+                                .foregroundStyle(featured || isCurrent || isNotReady || lastUsedLabel != nil ? PolarColors.ink : PolarColors.ink.opacity(0.9))
                                 .lineLimit(1)
                                 .fixedSize()
 
@@ -2029,7 +2662,8 @@ private struct CardlessSourceRow: View {
                                     .lineLimit(1)
                                     .fixedSize()
                                     .padding(.horizontal, 5)
-                                    .frame(height: 18)
+                                    .padding(.vertical, 2)
+                                    .frame(minHeight: 18)
                                     .overlay(
                                         RoundedRectangle(cornerRadius: 5, style: .continuous)
                                             .strokeBorder(
@@ -2082,12 +2716,23 @@ private struct CardlessSourceRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(
+                rowAccessibilityLabel(
+                    lastUsedLabel: lastUsedLabel,
+                    badges: rowBadges,
+                    detailText: detailText,
+                    sizeText: sizeText,
+                    bitrateText: bitrateText
+                )
+            )
+            .accessibilityAddTraits(isCurrent ? .isSelected : [])
 
-            if showDownload || isDownloaded {
+            if showDownload || isDownloaded || isDownloading {
                 downloadAccessory
             }
         }
-        .opacity(isNotReady ? 0.62 : 1)
+        .opacity(isNotReady || (downloadOnly && !canDownload && !isDownloaded && !isDownloading) ? 0.68 : 1)
         .padding(.vertical, featured ? 12 : 10)
         .contextMenu {
             if let onPlayOffline, isDownloaded {
@@ -2109,7 +2754,7 @@ private struct CardlessSourceRow: View {
                     )
                 }
             } else {
-                if !(downloadOnly && isDownloading) {
+                if !downloadOnly || (canDownload && !isDownloading) {
                     Button(action: onPick) {
                         Label(
                             downloadOnly
@@ -2214,7 +2859,7 @@ private struct SourceInfoSheet: View {
     let request: SourceSheetRequest
     let filter: SourceFilterState
     let readiness: StreamReadiness?
-    let isSaved: Bool
+    let lastUsed: LastUsedMatch?
     var isDownloaded: Bool = false
 
     @Environment(\.dismiss) private var dismiss
@@ -2323,10 +2968,10 @@ private struct SourceInfoSheet: View {
                 PolarL10n.string("apple_detail.sourceInfoOfflineValue", defaultValue: "Downloaded and ready for offline playback")
             ))
         }
-        if isSaved {
+        if let lastUsed {
             parsed.append((
-                PolarL10n.string("apple_detail.sourceLastPlayed", defaultValue: "Last Played"),
-                PolarL10n.string("apple_detail.sourceInfoLastPlayedValue", defaultValue: "Last played source for this video")
+                PolarL10n.string("apple_detail.sourceLastUsed", defaultValue: "Last used"),
+                lastUsed.infoValue()
             ))
         }
         if let readiness {

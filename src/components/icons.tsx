@@ -433,3 +433,14 @@ const SCREEN = <rect x={2} y={4.5} width={20} height={15} rx={2.25} />;
 export const CropFit = /*#__PURE__*/ lined(<>{SCREEN}<rect x={5} y={9.5} width={14} height={5} rx={0.5} fill="currentColor" strokeWidth={0} /></>);
 export const CropBars = /*#__PURE__*/ lined(<>{SCREEN}<rect x={5} y={7.5} width={14} height={9} rx={0.75} fill="currentColor" strokeWidth={0} /></>);
 export const CropFill = /*#__PURE__*/ lined(<rect x={2} y={4.5} width={20} height={15} rx={2.25} fill="currentColor" />);
+
+export const LastUsed = /*#__PURE__*/ drawn({
+  grid: 16,
+  shape: (
+    <g fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round">
+      <path d="M3.2 8a4.8 4.8 0 1 0 1.4-3.4L3 6.2" />
+      <path d="M3 3.4v2.8h2.8" />
+      <path d="M7.1 6.1 10.1 8 7.1 9.9Z" fill="currentColor" stroke="none" />
+    </g>
+  ),
+});

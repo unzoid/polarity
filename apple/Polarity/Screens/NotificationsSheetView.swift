@@ -12,6 +12,7 @@ struct NotificationsSheetView: View {
     @Environment(\.titleDrawer) private var drawer
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.polarAccent) private var accent
+    @Environment(\.motionReduced) private var reduceMotion
 
     @State private var rawEntries: [CalendarEntryInfo] = []
     @State private var resolvedCertifications: [String: CertResolution] = [:]
@@ -19,6 +20,7 @@ struct NotificationsSheetView: View {
     @State private var loadError: String?
     @State private var filterUnreadOnly = false
     @State private var showingNotificationSettings = false
+    @State private var pendingRouteToNotificationSettings = false
     @State private var feedbackCount = 0
     @State private var referenceDate = Date()
 
@@ -160,9 +162,11 @@ struct NotificationsSheetView: View {
 
     var body: some View {
         NavigationStack {
+            let isInitialLoading = loading && allItems.isEmpty
             Group {
-                if loading && allItems.isEmpty {
+                if isInitialLoading {
                     loadingSkeleton
+                        .transition(.opacity)
                 } else if let loadError, allItems.isEmpty {
                     PolarErrorState(
                         title: PolarL10n.string("apple_settings.couldNotLoadNotificationsTitle", defaultValue: "Couldn't Load Notifications"),
@@ -172,6 +176,7 @@ struct NotificationsSheetView: View {
                         Task { await loadEntries() }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .transition(.opacity)
                 } else if allItems.isEmpty {
                     ScrollView {
                         PolarEmptyState(
@@ -181,11 +186,12 @@ struct NotificationsSheetView: View {
                             actionTitle: PolarL10n.string("apple_settings.notificationSettingsAction", defaultValue: "Notification Settings"),
                             actionIcon: "gearshape"
                         ) {
-                            showingNotificationSettings = true
+                            openNotificationSettings()
                         }
                         .containerRelativeFrame(.vertical)
                     }
                     .refreshable { await loadEntries() }
+                    .transition(.opacity)
                 } else if groupedSections.isEmpty && filterUnreadOnly {
                     PolarEmptyState(
                         icon: "checkmark.circle",
@@ -196,6 +202,7 @@ struct NotificationsSheetView: View {
                         filterUnreadOnly = false
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .transition(.opacity)
                 } else {
                     List {
                         if let loadError {
@@ -270,8 +277,10 @@ struct NotificationsSheetView: View {
                     .scrollContentBackground(.hidden)
                     .id(polarL10n.layoutDirection)
                     .refreshable { await loadEntries() }
+                    .transition(.opacity)
                 }
             }
+            .animation(PolarMotion.adaptive(PolarMotion.imageFade, reduced: reduceMotion), value: isInitialLoading)
             .background(PolarColors.sheet.ignoresSafeArea())
             .navigationTitle(L10n.Social.notifications)
             .navigationBarTitleDisplayMode(.inline)
@@ -282,27 +291,42 @@ struct NotificationsSheetView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     if !allItems.isEmpty {
-                        Button(L10n.Social.markAllRead) {
+                        Button {
                             markAllRead()
+                        } label: {
+                            Image(systemName: unreadCount == 0 ? "checkmark.circle" : "envelope.open")
+                                .foregroundStyle(unreadCount == 0 ? PolarColors.inkTertiary : PolarColors.ink)
                         }
-                        .polarText(.body)
-                        .foregroundStyle(unreadCount == 0 ? PolarColors.inkTertiary : PolarColors.ink)
                         .disabled(unreadCount == 0)
+                        .accessibilityLabel(L10n.Social.markAllRead)
+                        .accessibilityIdentifier("notifications.markAllRead")
+                        .help(L10n.Social.markAllRead)
                     }
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button {
-                        showingNotificationSettings = true
+                        openNotificationSettings()
                     } label: {
                         Image(systemName: "gearshape")
                             .foregroundStyle(PolarColors.ink)
                     }
                     .accessibilityLabel(PolarL10n.string("apple_settings.notificationSettingsAction", defaultValue: "Notification Settings"))
                     .accessibilityIdentifier("notifications.settings")
+                    .help(PolarL10n.string("apple_settings.notificationSettingsAction", defaultValue: "Notification Settings"))
 
                     Button(L10n.Common.done) { dismiss() }
                         .polarText(.headline)
                         .foregroundStyle(PolarColors.ink)
+                }
+            }
+            .onDisappear {
+                if pendingRouteToNotificationSettings {
+                    pendingRouteToNotificationSettings = false
+                    let appModel = model
+                    Task { @MainActor in
+                        await Task.yield()
+                        appModel.pendingSettingsRoute = "notifications"
+                    }
                 }
             }
         }
@@ -375,17 +399,18 @@ struct NotificationsSheetView: View {
     private var loadingSkeleton: some View {
         ScrollView {
             VStack(spacing: 14) {
-                ForEach(0..<5, id: \.self) { _ in
+                ForEach(0..<5, id: \.self) { idx in
+                    let base = idx * 4
                     HStack(spacing: 12) {
-                        PolarSkeleton(cornerRadius: PolarRadii.episodeStill)
+                        PolarSkeleton(cornerRadius: 0, staggerIndex: base)
                             .frame(width: 118, height: 68)
                         VStack(alignment: .leading, spacing: 8) {
-                            PolarSkeleton(cornerRadius: 4)
+                            PolarSkeleton(cornerRadius: 0, staggerIndex: base + 1)
                                 .frame(width: 96, height: 14)
-                            PolarSkeleton(cornerRadius: 4)
+                            PolarSkeleton(cornerRadius: 0, staggerIndex: base + 2)
                                 .frame(maxWidth: .infinity)
                                 .frame(height: 12)
-                            PolarSkeleton(cornerRadius: 4)
+                            PolarSkeleton(cornerRadius: 0, staggerIndex: base + 3)
                                 .frame(width: 72, height: 10)
                         }
                     }
@@ -394,6 +419,8 @@ struct NotificationsSheetView: View {
             }
             .padding(.top, PolarSpacing.md)
         }
+        .scrollDisabled(true)
+        .accessibilityHidden(true)
     }
 
     @ViewBuilder
@@ -762,6 +789,16 @@ struct NotificationsSheetView: View {
         model.pendingLibrarySection = "Downloads"
         model.selectedTab = .library
         dismiss()
+    }
+
+    private func openNotificationSettings() {
+        if let onOpenSettings {
+            pendingRouteToNotificationSettings = true
+            onOpenSettings()
+            dismiss()
+        } else {
+            showingNotificationSettings = true
+        }
     }
 
     private func markRead(_ id: String) {

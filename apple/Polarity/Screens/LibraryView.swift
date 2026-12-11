@@ -17,7 +17,9 @@ struct LibraryView: View {
     @Environment(\.motionReduced) private var reduceMotion
     @Environment(\.polarCardStyle) private var cardStyle
     @Environment(\.polarAccent) private var accent
+    @Environment(\.polarAccentHex) private var accentHex
     @Environment(\.polarToast) private var polarToast
+    @Environment(\.polarWatchedThreshold) private var watchedThreshold
     @Environment(\.titleDrawer) private var drawer
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
@@ -76,6 +78,10 @@ struct LibraryView: View {
 
     // Haptics
     @State private var feedbackCount = 0
+
+    // Cached filtered/sorted slices & watch stats (recomputed outside `body` via `.onChange`)
+    @State private var derived = LibraryDerivedState()
+    @State private var initialDerivedBootstrap = LibraryDerivedBootstrap()
 
     enum LibrarySection: String, CaseIterable, Identifiable {
         case saved = "My List"
@@ -298,32 +304,218 @@ struct LibraryView: View {
         return !limit.hideUnrated
     }
 
-    private var viewingAllowedLibrary: [SavedTitle] {
-        guard viewingLimit.isRestricted else { return model.library }
-        return model.library.filter { isAllowedByViewingLimit(metaId: $0.id) }
+    private struct ViewingGateKey: Equatable {
+        let cacheKey: String
+        let resolvedKey: String
+        let blockedIDs: Set<String>
     }
 
-    private var viewingAllowedWatching: [Resume] {
-        guard viewingLimit.isRestricted else { return model.continueWatching }
-        return model.continueWatching.filter { isAllowedByViewingLimit(metaId: $0.metaId) }
+    private struct SavedDerivedKey: Equatable {
+        let libraryRevision: Int
+        let gate: ViewingGateKey
+        let query: String
+        let kind: KindFilter
+        let sort: LibrarySort
     }
 
-    private var viewingAllowedHistory: [Resume] {
-        guard viewingLimit.isRestricted else { return model.watchHistory }
-        return model.watchHistory.filter { isAllowedByViewingLimit(metaId: $0.metaId) }
+    private struct ResumeDerivedKey: Equatable {
+        let revision: Int
+        let gate: ViewingGateKey
+        let query: String
+        let kind: KindFilter
+        let sort: LibrarySort
     }
 
-    private var viewingAllowedDownloads: [OfflineDownload] {
-        guard viewingLimit.isRestricted else { return model.downloads }
-        return model.downloads.filter { isAllowedByViewingLimit(metaId: $0.metaId) }
+    private struct DownloadsDerivedKey: Equatable {
+        let downloadsRevision: Int
+        let downloadProgressRevision: Int
+        let watchedThreshold: Int
+        let displayLanguage: String
+        let gate: ViewingGateKey
+        let query: String
+        let filter: DownloadFilter
+        let sort: LibrarySort
     }
 
-    private var viewingAllowedLocalFiles: [LocalMediaFile] {
-        if viewingLimit.isRestricted && viewingLimit.hideUnrated {
-            return []
+    private struct PlaylistsDerivedKey: Equatable {
+        let playlistsRevision: Int
+        let hydratedMetaRevision: Int
+        let libraryRevision: Int
+        let watchingRevision: Int
+        let historyRevision: Int
+        let gate: ViewingGateKey
+        let query: String
+        let sort: LibrarySort
+    }
+
+    private struct LocalFilesDerivedKey: Equatable {
+        let files: [LocalMediaFile]
+        let gate: ViewingGateKey
+        let query: String
+        let sort: LibrarySort
+    }
+
+    private struct WatchStatsDerivedKey: Equatable {
+        let historyRevision: Int
+        let watchingRevision: Int
+        let libraryRevision: Int
+        let downloadProgressRevision: Int
+        let downloadsRevision: Int
+        let watchedThreshold: Int
+        let displayLanguage: String
+        let gate: ViewingGateKey
+    }
+
+    private struct LibraryDerivedState {
+        var isReady = false
+        var viewingAllowedLibrary: [SavedTitle] = []
+        var viewingAllowedWatching: [Resume] = []
+        var viewingAllowedHistory: [Resume] = []
+        var viewingAllowedDownloads: [OfflineDownload] = []
+        var viewingAllowedLocalFiles: [LocalMediaFile] = []
+        var inProgressQueueDownloads: [OfflineDownload] = []
+        var watchedCompletedDownloads: [OfflineDownload] = []
+        var watchedDownloadReclaimableBytes: Int64 = 0
+        var filteredSaved: [SavedTitle] = []
+        var filteredWatching: [Resume] = []
+        var filteredHistory: [Resume] = []
+        var filteredPlaylists: [PlaylistRecord] = []
+        var filteredDownloads: [OfflineDownload] = []
+        var inProgressFilteredDownloads: [OfflineDownload] = []
+        var completedFilteredDownloads: [OfflineDownload] = []
+        var completedDownloadGroups: [DownloadTitleGroup] = []
+        var downloadStorageSegments: [DownloadStorageSegment] = []
+        var filteredLocalFiles: [LocalMediaFile] = []
+        var savedSelectableIDs: [String] = []
+        var watchingSelectableIDs: [String] = []
+        var historySelectableIDs: [String] = []
+        var playlistsSelectableIDs: [String] = []
+        var downloadsSelectableIDs: [String] = []
+        var localFilesSelectableIDs: [String] = []
+        var savedPrefetchKey = ""
+        var watchingPrefetchKey = ""
+        var historyPrefetchKey = ""
+        var playlistsPrefetchKey = ""
+        var downloadsPrefetchKey = ""
+        var watchStats: LibraryWatchStats = .empty
+        var watchStatsDurationText = "—"
+    }
+
+    @MainActor
+    private final class LibraryDerivedBootstrap {
+        var snapshot: LibraryDerivedState?
+
+        func getOrCompute(_ build: () -> LibraryDerivedState) -> LibraryDerivedState {
+            if let snapshot { return snapshot }
+            let computed = build()
+            snapshot = computed
+            return computed
         }
-        return model.localFiles.files
+
+        func take() -> LibraryDerivedState? {
+            defer { snapshot = nil }
+            return snapshot
+        }
     }
+
+    private var activeDerived: LibraryDerivedState {
+        if derived.isReady {
+            return derived
+        }
+        return initialDerivedBootstrap.getOrCompute { buildFullDerivedState() }
+    }
+
+    private var viewingGateKey: ViewingGateKey {
+        ViewingGateKey(
+            cacheKey: viewingLimit.cacheKey,
+            resolvedKey: resolvedViewingLimitKey,
+            blockedIDs: blockedTitleIDs
+        )
+    }
+
+    private var savedDerivedKey: SavedDerivedKey {
+        SavedDerivedKey(
+            libraryRevision: model.libraryRevision,
+            gate: viewingGateKey,
+            query: trimmedQuery,
+            kind: kindFilter,
+            sort: sortOrder
+        )
+    }
+
+    private var watchingDerivedKey: ResumeDerivedKey {
+        ResumeDerivedKey(
+            revision: model.continueWatchingRevision,
+            gate: viewingGateKey,
+            query: trimmedQuery,
+            kind: kindFilter,
+            sort: sortOrder
+        )
+    }
+
+    private var historyDerivedKey: ResumeDerivedKey {
+        ResumeDerivedKey(
+            revision: model.watchHistoryRevision,
+            gate: viewingGateKey,
+            query: trimmedQuery,
+            kind: kindFilter,
+            sort: sortOrder
+        )
+    }
+
+    private var downloadsDerivedKey: DownloadsDerivedKey {
+        DownloadsDerivedKey(
+            downloadsRevision: model.downloadsRevision,
+            downloadProgressRevision: model.downloadProgressRevision,
+            watchedThreshold: model.settings.watchedThreshold,
+            displayLanguage: model.settings.displayLanguage,
+            gate: viewingGateKey,
+            query: trimmedQuery,
+            filter: downloadFilter,
+            sort: sortOrder
+        )
+    }
+
+    private var playlistsDerivedKey: PlaylistsDerivedKey {
+        PlaylistsDerivedKey(
+            playlistsRevision: model.playlistsRevision,
+            hydratedMetaRevision: model.hydratedPlaylistMetaRevision,
+            libraryRevision: model.libraryRevision,
+            watchingRevision: model.continueWatchingRevision,
+            historyRevision: model.watchHistoryRevision,
+            gate: viewingGateKey,
+            query: trimmedQuery,
+            sort: sortOrder
+        )
+    }
+
+    private var localFilesDerivedKey: LocalFilesDerivedKey {
+        LocalFilesDerivedKey(
+            files: model.localFiles.files,
+            gate: viewingGateKey,
+            query: trimmedQuery,
+            sort: sortOrder
+        )
+    }
+
+    private var watchStatsDerivedKey: WatchStatsDerivedKey {
+        WatchStatsDerivedKey(
+            historyRevision: model.watchHistoryRevision,
+            watchingRevision: model.continueWatchingRevision,
+            libraryRevision: model.libraryRevision,
+            downloadProgressRevision: model.downloadProgressRevision,
+            downloadsRevision: model.downloadsRevision,
+            watchedThreshold: model.settings.watchedThreshold,
+            displayLanguage: model.settings.displayLanguage,
+            gate: viewingGateKey
+        )
+    }
+
+    private var viewingAllowedLibrary: [SavedTitle] { activeDerived.viewingAllowedLibrary }
+    private var viewingAllowedWatching: [Resume] { activeDerived.viewingAllowedWatching }
+    private var viewingAllowedHistory: [Resume] { activeDerived.viewingAllowedHistory }
+    private var viewingAllowedDownloads: [OfflineDownload] { activeDerived.viewingAllowedDownloads }
+    private var viewingAllowedLocalFiles: [LocalMediaFile] { activeDerived.viewingAllowedLocalFiles }
 
     private var hiddenCountForCurrentSection: Int {
         guard viewingLimit.isRestricted else { return 0 }
@@ -339,7 +531,7 @@ struct LibraryView: View {
 
     /// All non-completed downloads (downloading, paused, and failed) for active strip & badge.
     private var inProgressQueueDownloads: [OfflineDownload] {
-        viewingAllowedDownloads.filter { $0.state != .done }
+        activeDerived.inProgressQueueDownloads
     }
 
     private var trimmedQuery: String {
@@ -381,28 +573,47 @@ struct LibraryView: View {
     }
 
     private var watchStats: LibraryWatchStats {
-        LibraryWatchStats.compute(
-            history: viewingAllowedHistory,
-            watching: viewingAllowedWatching,
-            library: viewingAllowedLibrary,
-            downloadProgress: model.downloadProgressByVideo.values.filter { isAllowedByViewingLimit(metaId: $0.metaId) },
-            downloads: viewingAllowedDownloads
-        )
+        activeDerived.watchStats
     }
 
     private var watchedCompletedDownloads: [OfflineDownload] {
-        let watched = model.watchedDownloadVideoIDs
-        return viewingAllowedDownloads.filter { $0.state == .done && watched.contains($0.id) }
+        activeDerived.watchedCompletedDownloads
     }
 
     private var watchedDownloadReclaimableBytes: Int64 {
-        watchedCompletedDownloads.reduce(Int64(0)) { $0 + Int64($1.total ?? $1.received) }
+        activeDerived.watchedDownloadReclaimableBytes
     }
 
     // MARK: - Body
 
     var body: some View {
         libraryBody
+            .onChange(of: true, initial: true) { _, _ in
+                if !derived.isReady {
+                    derived = initialDerivedBootstrap.take() ?? buildFullDerivedState()
+                }
+            }
+            .onChange(of: savedDerivedKey) { _, _ in
+                recomputeSavedSlice()
+            }
+            .onChange(of: watchingDerivedKey) { _, _ in
+                recomputeWatchingSlice()
+            }
+            .onChange(of: historyDerivedKey) { _, _ in
+                recomputeHistorySlice()
+            }
+            .onChange(of: downloadsDerivedKey) { _, _ in
+                recomputeDownloadsSlice()
+            }
+            .onChange(of: playlistsDerivedKey) { _, _ in
+                recomputePlaylistsSlice()
+            }
+            .onChange(of: localFilesDerivedKey) { _, _ in
+                recomputeLocalFilesSlice()
+            }
+            .onChange(of: watchStatsDerivedKey) { _, _ in
+                recomputeWatchStatsSlice()
+            }
             .onChange(of: model.pendingLibrarySection, initial: true) { _, next in
                 guard let next, let wanted = LibrarySection.from(pendingValue: next) else { return }
                 section = wanted
@@ -448,6 +659,9 @@ struct LibraryView: View {
                     await refreshFreeDeviceBytes()
                 }
             }
+            .task(id: currentSectionPrefetchKey) {
+                await prefetchVisibleArtwork()
+            }
             .onAppear {
                 networkMonitor.start()
             }
@@ -471,9 +685,11 @@ struct LibraryView: View {
                         .transition(.polarSwap(from: sectionEdge, reduced: reduceMotion))
                 }
                 .frame(maxWidth: .infinity, alignment: .topLeading)
+                .animation(PolarMotion.adaptive(PolarMotion.tabs, reduced: reduceMotion), value: section)
             }
             .padding(.bottom, isSelecting ? 24 : PolarSpacing.lg)
         }
+        .polarImmediateScrollTouches()
         .background(keyboardShortcutsLayer)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if isSelecting {
@@ -863,7 +1079,7 @@ struct LibraryView: View {
                     PolarL10n.format(
                         "apple_library.clearFilesCount",
                         defaultValue: "Clear %1$lld Files",
-                        Int64(model.localFiles.files.count)
+                        Int64(viewingAllowedLocalFiles.count)
                     ),
                     role: .destructive
                 ) {
@@ -889,8 +1105,9 @@ struct LibraryView: View {
             .polarTrashPresenter(request: $trashRequest)
             .sheet(item: $playlistPickerTarget) { target in
                 PlaylistPickerSheet(card: target.card, model: model)
-                    .polarityPreferences(model.settings)
-                    .preferredColorScheme(model.settings.resolvedColorScheme)
+                    .polarPreferences(model.appearancePreferences)
+                    .preferredColorScheme(model.appearancePreferences.resolvedColorScheme)
+                    .environment(\.polarToast, polarToast)
                     .tint(PolarColors.ink)
             }
             .sheet(isPresented: $showingWatchStats) {
@@ -905,8 +1122,9 @@ struct LibraryView: View {
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
                 .presentationBackground(PolarColors.sheet)
-                .polarityPreferences(model.settings)
-                .preferredColorScheme(model.settings.resolvedColorScheme)
+                .polarPreferences(model.appearancePreferences)
+                .preferredColorScheme(model.appearancePreferences.resolvedColorScheme)
+                .environment(\.polarToast, polarToast)
                 .tint(PolarColors.ink)
             }
             .fileImporter(
@@ -921,7 +1139,8 @@ struct LibraryView: View {
                 activeSecurityStop = nil
             }) { playback in
                 PlayerView(request: playback, model: model)
-                    .polarityPreferences(model.settings)
+                    .polarPreferences(model.appearancePreferences)
+                    .environment(\.polarToast, polarToast)
             }
     }
 
@@ -1161,6 +1380,7 @@ struct LibraryView: View {
                     showBorder: false,
                     cornerRadius: 6
                 )
+                .polarProfileAvatarAnchor(for: .library)
                 if !displayName.isEmpty {
                     Text(displayName)
                         .font(.polar(.subheadline, weight: .semibold))
@@ -1251,7 +1471,7 @@ struct LibraryView: View {
     /// Compact editorial Watch Stats strip (Watched titles, Episodes watched, Watch time) opening full insights sheet.
     private var watchStatsStrip: some View {
         let stats = watchStats
-        let durationText = LibraryWatchStats.formatDuration(stats.totalWatchedSeconds)
+        let durationText = activeDerived.watchStatsDurationText
         return Button {
             PolarHaptics.selection()
             showingWatchStats = true
@@ -1598,7 +1818,7 @@ struct LibraryView: View {
                         systemImage: "folder.badge.plus"
                     )
                 }
-                if !model.localFiles.files.isEmpty {
+                if !viewingAllowedLocalFiles.isEmpty {
                     Button(role: .destructive) {
                         confirmingClearLocalFiles = true
                     } label: {
@@ -1663,14 +1883,15 @@ struct LibraryView: View {
         .accessibilityLabel(PolarL10n.string("apple_library.libraryOptionsA11y", defaultValue: "Library Options"))
     }
 
-    /// Horizontal section switcher built with shared `PolarChip` (r10, minHeight 44) + subtle scroll-edge fade cue.
+    /// Horizontal section switcher with high-contrast Light/Dark selection styling (r10, minHeight 44) + subtle scroll-edge fade cue.
     private var sectionChipBar: some View {
         let queueCount = inProgressQueueDownloads.count
         return ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(LibrarySection.allCases) { sec in
-                        PolarChip(selected: section == sec) {
+                        let isSelected = section == sec
+                        Button {
                             switchToSection(sec)
                         } label: {
                             HStack(spacing: 6) {
@@ -1682,24 +1903,28 @@ struct LibraryView: View {
                                         .padding(.horizontal, 6)
                                         .padding(.vertical, 2)
                                         .background(
-                                            section == sec ? accent.opacity(0.85) : PolarColors.fill4,
+                                            isSelected ? accent.opacity(0.90) : PolarColors.fill4,
                                             in: Capsule()
                                         )
                                         .foregroundStyle(
-                                            section == sec
-                                                ? PolarColors.accentForeground(forHex: model.settings.resolvedAccentHex)
+                                            isSelected
+                                                ? PolarColors.accentForeground(forHex: accentHex)
                                                 : PolarColors.ink
                                         )
                                 }
                             }
+                            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                         }
+                        .buttonStyle(LibrarySectionPillStyle(selected: isSelected))
+                        .accessibilityAddTraits(isSelected ? .isSelected : [])
                         .id(sec)
                     }
                 }
                 .padding(.horizontal, horizontalGutter)
                 .padding(.vertical, PolarSpacing.xxs)
             }
-            .mask(Rectangle())
+            .polarImmediateScrollTouches()
+            .clipped()
             .overlay(alignment: .trailing) {
                 if section != .localFiles {
                     LinearGradient(
@@ -1726,12 +1951,8 @@ struct LibraryView: View {
     private func switchToSection(_ target: LibrarySection) {
         guard target != section else { return }
         sectionEdge = PolarMotion.edge(from: section, to: target, in: LibrarySection.allCases)
-        if reduceMotion {
+        withAnimation(PolarMotion.adaptive(PolarMotion.tabs, reduced: reduceMotion)) {
             section = target
-        } else {
-            withAnimation(PolarMotion.snappy) {
-                section = target
-            }
         }
     }
 
@@ -1806,41 +2027,194 @@ struct LibraryView: View {
         }
     }
 
-    // MARK: - Filtered / Sorted Data
+    // MARK: - Filtered / Sorted Data (Cached Outside Body)
 
-    private var filteredSaved: [SavedTitle] {
-        let filtered = viewingAllowedLibrary.filter { item in
+    private var filteredSaved: [SavedTitle] { activeDerived.filteredSaved }
+    private var filteredWatching: [Resume] { activeDerived.filteredWatching }
+    private var filteredHistory: [Resume] { activeDerived.filteredHistory }
+    private var filteredPlaylists: [PlaylistRecord] { activeDerived.filteredPlaylists }
+    private var filteredDownloads: [OfflineDownload] { activeDerived.filteredDownloads }
+    private var filteredLocalFiles: [LocalMediaFile] { activeDerived.filteredLocalFiles }
+
+    private var currentSectionSelectableIDs: [String] {
+        switch section {
+        case .saved: activeDerived.savedSelectableIDs
+        case .watching: activeDerived.watchingSelectableIDs
+        case .history: activeDerived.historySelectableIDs
+        case .playlists: activeDerived.playlistsSelectableIDs
+        case .downloads: activeDerived.downloadsSelectableIDs
+        case .localFiles: activeDerived.localFilesSelectableIDs
+        }
+    }
+
+    private var currentSectionPrefetchKey: String {
+        switch section {
+        case .saved: "saved:\(activeDerived.savedPrefetchKey)"
+        case .watching: "watching:\(activeDerived.watchingPrefetchKey)"
+        case .history: "history:\(activeDerived.historyPrefetchKey)"
+        case .playlists: "playlists:\(activeDerived.playlistsPrefetchKey):\(model.hydratedPlaylistMeta.count)"
+        case .downloads: "downloads:\(activeDerived.downloadsPrefetchKey)"
+        case .localFiles: "local"
+        }
+    }
+
+    private func prefetchVisibleArtwork() async {
+        let urls: [String]
+        let maxPixelSize: Int
+        switch section {
+        case .saved:
+            urls = filteredSaved.prefix(18).compactMap(\.poster).filter { !$0.isEmpty }
+            maxPixelSize = 480
+        case .watching:
+            urls = filteredWatching.prefix(12).compactMap { $0.background ?? $0.poster }.filter { !$0.isEmpty }
+            maxPixelSize = 640
+        case .history:
+            urls = filteredHistory.prefix(12).compactMap { $0.background ?? $0.poster }.filter { !$0.isEmpty }
+            maxPixelSize = 640
+        case .playlists:
+            var list: [String] = []
+            list.reserveCapacity(24)
+            for playlist in filteredPlaylists.prefix(12) {
+                for entry in hydratedEntries(for: playlist).prefix(4) {
+                    if let poster = entry.poster, !poster.isEmpty {
+                        list.append(poster)
+                    }
+                }
+            }
+            urls = list
+            maxPixelSize = 320
+        case .downloads:
+            urls = filteredDownloads.prefix(12).compactMap { $0.background ?? $0.poster }.filter { !$0.isEmpty }
+            maxPixelSize = 320
+        case .localFiles:
+            return
+        }
+        guard !urls.isEmpty else { return }
+        await ImagePipeline.shared.prefetch(urls: urls, maxPixelSize: maxPixelSize)
+    }
+
+    private func buildFullDerivedState() -> LibraryDerivedState {
+        var state = LibraryDerivedState()
+        state.isReady = true
+        populateSavedSlice(into: &state)
+        populateWatchingSlice(into: &state)
+        populateHistorySlice(into: &state)
+        populateDownloadsSlice(into: &state)
+        populatePlaylistsSlice(into: &state)
+        populateLocalFilesSlice(into: &state)
+        populateWatchStatsSlice(into: &state)
+        return state
+    }
+
+    private func adoptBootstrapIfNeeded() {
+        if !derived.isReady {
+            derived = initialDerivedBootstrap.take() ?? buildFullDerivedState()
+        }
+    }
+
+    private func recomputeSavedSlice() {
+        adoptBootstrapIfNeeded()
+        populateSavedSlice(into: &derived)
+    }
+
+    private func recomputeWatchingSlice() {
+        adoptBootstrapIfNeeded()
+        populateWatchingSlice(into: &derived)
+    }
+
+    private func recomputeHistorySlice() {
+        adoptBootstrapIfNeeded()
+        populateHistorySlice(into: &derived)
+    }
+
+    private func recomputeDownloadsSlice() {
+        adoptBootstrapIfNeeded()
+        populateDownloadsSlice(into: &derived)
+    }
+
+    private func recomputePlaylistsSlice() {
+        adoptBootstrapIfNeeded()
+        populatePlaylistsSlice(into: &derived)
+    }
+
+    private func recomputeLocalFilesSlice() {
+        adoptBootstrapIfNeeded()
+        populateLocalFilesSlice(into: &derived)
+    }
+
+    private func recomputeWatchStatsSlice() {
+        adoptBootstrapIfNeeded()
+        populateWatchStatsSlice(into: &derived)
+    }
+
+    private func computeViewingAllowedLibrary() -> [SavedTitle] {
+        guard viewingLimit.isRestricted else { return model.library }
+        return model.library.filter { isAllowedByViewingLimit(metaId: $0.id) }
+    }
+
+    private func computeViewingAllowedWatching() -> [Resume] {
+        guard viewingLimit.isRestricted else { return model.continueWatching }
+        return model.continueWatching.filter { isAllowedByViewingLimit(metaId: $0.metaId) }
+    }
+
+    private func computeViewingAllowedHistory() -> [Resume] {
+        guard viewingLimit.isRestricted else { return model.watchHistory }
+        return model.watchHistory.filter { isAllowedByViewingLimit(metaId: $0.metaId) }
+    }
+
+    private func computeViewingAllowedDownloads() -> [OfflineDownload] {
+        guard viewingLimit.isRestricted else { return model.downloads }
+        return model.downloads.filter { isAllowedByViewingLimit(metaId: $0.metaId) }
+    }
+
+    private func computeViewingAllowedLocalFiles() -> [LocalMediaFile] {
+        if viewingLimit.isRestricted && viewingLimit.hideUnrated {
+            return []
+        }
+        return model.localFiles.files
+    }
+
+    private func populateSavedSlice(into state: inout LibraryDerivedState) {
+        let allowed = computeViewingAllowedLibrary()
+        let query = trimmedQuery
+        let filtered = allowed.filter { item in
             switch kindFilter {
             case .all: break
             case .movie: if item.kind != "movie" { return false }
             case .series: if item.kind != "series" { return false }
             }
-            if !trimmedQuery.isEmpty {
-                return item.name.localizedStandardContains(trimmedQuery)
+            if !query.isEmpty {
+                return item.name.localizedStandardContains(query)
             }
             return true
         }
+        let sorted: [SavedTitle]
         switch sortOrder {
         case .recent, .sizeDesc:
-            return filtered.sorted { $0.addedAt > $1.addedAt }
+            sorted = filtered.sorted { $0.addedAt > $1.addedAt }
         case .titleAsc:
-            return filtered.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+            sorted = filtered.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
         case .titleDesc:
-            return filtered.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedDescending }
+            sorted = filtered.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedDescending }
         }
+        state.viewingAllowedLibrary = allowed
+        state.filteredSaved = sorted
+        state.savedSelectableIDs = sorted.map(\.id)
+        state.savedPrefetchKey = sorted.prefix(18).map(\.id).joined(separator: ",")
     }
 
     private func filterResumes(_ items: [Resume]) -> [Resume] {
+        let query = trimmedQuery
         let filtered = items.filter { item in
             switch kindFilter {
             case .all: break
             case .movie: if item.kind != "movie" { return false }
             case .series: if item.kind != "series" { return false }
             }
-            if !trimmedQuery.isEmpty {
-                return item.name.localizedStandardContains(trimmedQuery)
-                    || (item.episodeTitle?.localizedStandardContains(trimmedQuery) ?? false)
-                    || (item.episodeSubtitle?.localizedStandardContains(trimmedQuery) ?? false)
+            if !query.isEmpty {
+                return item.name.localizedStandardContains(query)
+                    || (item.episodeTitle?.localizedStandardContains(query) ?? false)
+                    || (item.episodeSubtitle?.localizedStandardContains(query) ?? false)
             }
             return true
         }
@@ -1854,82 +2228,128 @@ struct LibraryView: View {
         }
     }
 
-    private var filteredWatching: [Resume] { filterResumes(viewingAllowedWatching) }
-    private var filteredHistory: [Resume] { filterResumes(viewingAllowedHistory) }
+    private func populateWatchingSlice(into state: inout LibraryDerivedState) {
+        let allowed = computeViewingAllowedWatching()
+        let sorted = filterResumes(allowed)
+        state.viewingAllowedWatching = allowed
+        state.filteredWatching = sorted
+        state.watchingSelectableIDs = sorted.map(\.videoId)
+        state.watchingPrefetchKey = sorted.prefix(12).map(\.videoId).joined(separator: ",")
+    }
 
-    private var filteredPlaylists: [PlaylistRecord] {
+    private func populateHistorySlice(into state: inout LibraryDerivedState) {
+        let allowed = computeViewingAllowedHistory()
+        let sorted = filterResumes(allowed)
+        state.viewingAllowedHistory = allowed
+        state.filteredHistory = sorted
+        state.historySelectableIDs = sorted.map(\.videoId)
+        state.historyPrefetchKey = sorted.prefix(12).map(\.videoId).joined(separator: ",")
+    }
+
+    private func populatePlaylistsSlice(into state: inout LibraryDerivedState) {
+        let query = trimmedQuery
         let filtered = model.playlists.filter { list in
-            guard !trimmedQuery.isEmpty else { return true }
-            if list.name.localizedStandardContains(trimmedQuery) {
+            guard !query.isEmpty else { return true }
+            if list.name.localizedStandardContains(query) {
                 return true
             }
             return list.items.contains { entry in
                 guard isAllowedByViewingLimit(metaId: entry.id) else { return false }
-                return model.resolvedPlaylistDisplay(for: entry).name.localizedStandardContains(trimmedQuery)
+                return model.resolvedPlaylistDisplay(for: entry).name.localizedStandardContains(query)
             }
         }
+        let sorted: [PlaylistRecord]
         switch sortOrder {
         case .recent, .sizeDesc:
-            return filtered.sorted { $0.updatedAt > $1.updatedAt }
+            sorted = filtered.sorted { $0.updatedAt > $1.updatedAt }
         case .titleAsc:
-            return filtered.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+            sorted = filtered.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
         case .titleDesc:
-            return filtered.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedDescending }
+            sorted = filtered.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedDescending }
         }
+        state.filteredPlaylists = sorted
+        state.playlistsSelectableIDs = sorted.map(\.id)
+        state.playlistsPrefetchKey = sorted.prefix(12).map(\.id).joined(separator: ",")
     }
 
-    private var filteredDownloads: [OfflineDownload] {
-        let filtered = viewingAllowedDownloads.filter { dl in
+    private func populateDownloadsSlice(into state: inout LibraryDerivedState) {
+        let allowed = computeViewingAllowedDownloads()
+        let watched = model.watchedDownloadVideoIDs
+        let query = trimmedQuery
+        let filtered = allowed.filter { dl in
             switch downloadFilter {
             case .all: break
             case .movies: if dl.kind == "series" { return false }
             case .series: if dl.kind != "series" { return false }
             case .active: if dl.state == .done { return false }
             }
-            guard !trimmedQuery.isEmpty else { return true }
-            return dl.name.localizedStandardContains(trimmedQuery)
-                || (dl.episodeTitle?.localizedStandardContains(trimmedQuery) ?? false)
-                || (dl.episodeSubtitle?.localizedStandardContains(trimmedQuery) ?? false)
-                || dl.quality.localizedStandardContains(trimmedQuery)
+            guard !query.isEmpty else { return true }
+            return dl.name.localizedStandardContains(query)
+                || (dl.episodeTitle?.localizedStandardContains(query) ?? false)
+                || (dl.episodeSubtitle?.localizedStandardContains(query) ?? false)
+                || dl.quality.localizedStandardContains(query)
         }
+        let sorted: [OfflineDownload]
         switch sortOrder {
         case .recent:
-            return filtered.sorted { $0.addedAt > $1.addedAt }
+            sorted = filtered.sorted { $0.addedAt > $1.addedAt }
         case .titleAsc:
-            return filtered.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+            sorted = filtered.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
         case .titleDesc:
-            return filtered.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedDescending }
+            sorted = filtered.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedDescending }
         case .sizeDesc:
-            return filtered.sorted { ($0.total ?? $0.received) > ($1.total ?? $1.received) }
+            sorted = filtered.sorted { ($0.total ?? $0.received) > ($1.total ?? $1.received) }
         }
+        let inProgress = sorted.filter { $0.state != .done }
+        let completed = sorted.filter { $0.state == .done }
+        let watchedCompleted = allowed.filter { $0.state == .done && watched.contains($0.id) }
+
+        state.viewingAllowedDownloads = allowed
+        state.inProgressQueueDownloads = allowed.filter { $0.state != .done }
+        state.watchedCompletedDownloads = watchedCompleted
+        state.watchedDownloadReclaimableBytes = watchedCompleted.reduce(Int64(0)) { $0 + Int64($1.total ?? $1.received) }
+        state.filteredDownloads = sorted
+        state.inProgressFilteredDownloads = inProgress
+        state.completedFilteredDownloads = completed
+        state.completedDownloadGroups = buildCompletedDownloadGroups(from: completed, watched: watched)
+        state.downloadStorageSegments = computeDownloadStorageSegments(from: allowed)
+        state.downloadsSelectableIDs = sorted.map(\.id)
+        state.downloadsPrefetchKey = sorted.prefix(12).map(\.id).joined(separator: ",")
     }
 
-    private var filteredLocalFiles: [LocalMediaFile] {
-        let filtered = viewingAllowedLocalFiles.filter { file in
-            guard !trimmedQuery.isEmpty else { return true }
-            return file.name.localizedStandardContains(trimmedQuery)
+    private func populateLocalFilesSlice(into state: inout LibraryDerivedState) {
+        let allowed = computeViewingAllowedLocalFiles()
+        let query = trimmedQuery
+        let filtered = allowed.filter { file in
+            guard !query.isEmpty else { return true }
+            return file.name.localizedStandardContains(query)
         }
+        let sorted: [LocalMediaFile]
         switch sortOrder {
         case .recent:
-            return filtered.sorted { $0.addedAt > $1.addedAt }
+            sorted = filtered.sorted { $0.addedAt > $1.addedAt }
         case .titleAsc:
-            return filtered.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+            sorted = filtered.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
         case .titleDesc:
-            return filtered.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedDescending }
+            sorted = filtered.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedDescending }
         case .sizeDesc:
-            return filtered.sorted { ($0.fileSize ?? 0) > ($1.fileSize ?? 0) }
+            sorted = filtered.sorted { ($0.fileSize ?? 0) > ($1.fileSize ?? 0) }
         }
+        state.viewingAllowedLocalFiles = allowed
+        state.filteredLocalFiles = sorted
+        state.localFilesSelectableIDs = sorted.map(\.id)
     }
 
-    private var currentSectionSelectableIDs: [String] {
-        switch section {
-        case .saved: filteredSaved.map(\.id)
-        case .watching: filteredWatching.map(\.videoId)
-        case .history: filteredHistory.map(\.videoId)
-        case .playlists: filteredPlaylists.map(\.id)
-        case .downloads: filteredDownloads.map(\.id)
-        case .localFiles: filteredLocalFiles.map(\.id)
-        }
+    private func populateWatchStatsSlice(into state: inout LibraryDerivedState) {
+        let stats = LibraryWatchStats.compute(
+            history: computeViewingAllowedHistory(),
+            watching: computeViewingAllowedWatching(),
+            library: computeViewingAllowedLibrary(),
+            downloadProgress: model.downloadProgressByVideo.values.filter { isAllowedByViewingLimit(metaId: $0.metaId) },
+            downloads: computeViewingAllowedDownloads()
+        )
+        state.watchStats = stats
+        state.watchStatsDurationText = LibraryWatchStats.formatDuration(stats.totalWatchedSeconds)
     }
 
     // MARK: - Section Router
@@ -1981,76 +2401,89 @@ struct LibraryView: View {
 
     @ViewBuilder
     private var savedContent: some View {
-        if (model.isSyncing && model.library.isEmpty) || (isAwaitingViewingFilter && !model.library.isEmpty) {
-            PolarCardGridSkeleton(
-                count: isRegularWidth ? 12 : 9,
-                minItemWidth: isRegularWidth ? 140 : 108
-            )
-            .padding(.horizontal, horizontalGutter)
-            .padding(.top, PolarSpacing.xs)
-        } else if viewingAllowedLibrary.isEmpty {
-            if hiddenCountForCurrentSection > 0 {
-                viewingLimitFilteredEmptyState(hiddenCount: hiddenCountForCurrentSection)
-            } else {
-                PolarEmptyState(
-                    art: .shelf,
-                    title: PolarL10n.string("apple_library.savedEmptyTitle", defaultValue: "Save what you want to watch"),
-                    message: PolarL10n.string(
-                        "apple_library.savedEmptyMessage",
-                        defaultValue: "Keep track of the shows and movies you want to watch next."
-                    ),
-                    actionTitle: PolarL10n.string(
-                        "apple_library.savedEmptyAction",
-                        defaultValue: "Browse to Add to My List"
-                    )
-                ) {
-                    model.selectedTab = .home
+        let isLoading = (model.isSyncing && model.library.isEmpty) || (isAwaitingViewingFilter && !model.library.isEmpty)
+        Group {
+            if isLoading {
+                PolarCardGridSkeleton(
+                    count: isRegularWidth ? 12 : 9,
+                    minItemWidth: isRegularWidth ? 140 : 108,
+                    showTitles: displayMode == .list || cardStyle.showTitles,
+                    staggerOffset: 0
+                )
+                .padding(.horizontal, horizontalGutter)
+                .padding(.top, PolarSpacing.xs)
+                .transition(.opacity)
+            } else if viewingAllowedLibrary.isEmpty {
+                Group {
+                    if hiddenCountForCurrentSection > 0 {
+                        viewingLimitFilteredEmptyState(hiddenCount: hiddenCountForCurrentSection)
+                    } else {
+                        PolarEmptyState(
+                            art: .shelf,
+                            title: PolarL10n.string("apple_library.savedEmptyTitle", defaultValue: "Save what you want to watch"),
+                            message: PolarL10n.string(
+                                "apple_library.savedEmptyMessage",
+                                defaultValue: "Keep track of the shows and movies you want to watch next."
+                            ),
+                            actionTitle: PolarL10n.string(
+                                "apple_library.savedEmptyAction",
+                                defaultValue: "Browse to Add to My List"
+                            )
+                        ) {
+                            model.selectedTab = .home
+                        }
+                        .padding(.top, 28)
+                    }
                 }
-                .padding(.top, 28)
-            }
-        } else if filteredSaved.isEmpty {
-            noMatchesView
-        } else if displayMode == .list {
-            centeredListContainer {
-                LazyVStack(spacing: 10) {
-                    ForEach(filteredSaved, id: \.id) { saved in
-                        savedListRow(saved)
+                .transition(.opacity)
+            } else if filteredSaved.isEmpty {
+                noMatchesView
+                    .transition(.opacity)
+            } else if displayMode == .list {
+                centeredListContainer {
+                    LazyVStack(spacing: 10) {
+                        ForEach(filteredSaved, id: \.id) { saved in
+                            savedListRow(saved)
+                        }
+                        if hiddenCountForCurrentSection > 0 {
+                            viewingLimitFootnote(hiddenCount: hiddenCountForCurrentSection)
+                        }
+                    }
+                }
+                .padding(.horizontal, horizontalGutter)
+                .padding(.vertical, PolarSpacing.sm)
+                .transition(.opacity)
+            } else {
+                VStack(alignment: .leading, spacing: PolarSpacing.md) {
+                    LazyVGrid(columns: posterColumns, spacing: isRegularWidth ? 18 : 14) {
+                        ForEach(filteredSaved, id: \.id) { saved in
+                            let card = saved.asCard
+                            if isSelecting {
+                                selectablePosterCard(id: saved.id, card: card)
+                            } else {
+                                TitleDrawerButton(
+                                    card: card,
+                                    imageURL: card.poster ?? card.background,
+                                    cornerRadius: PolarRadii.poster
+                                ) {
+                                    PosterCard(card: card, isSaved: false)
+                                }
+                                .contextMenu {
+                                    savedContextMenu(saved)
+                                }
+                            }
+                        }
                     }
                     if hiddenCountForCurrentSection > 0 {
                         viewingLimitFootnote(hiddenCount: hiddenCountForCurrentSection)
                     }
                 }
+                .padding(.horizontal, horizontalGutter)
+                .padding(.vertical, PolarSpacing.sm)
+                .transition(.opacity)
             }
-            .padding(.horizontal, horizontalGutter)
-            .padding(.vertical, PolarSpacing.sm)
-        } else {
-            VStack(alignment: .leading, spacing: PolarSpacing.md) {
-                LazyVGrid(columns: posterColumns, spacing: isRegularWidth ? 18 : 14) {
-                    ForEach(filteredSaved, id: \.id) { saved in
-                        let card = saved.asCard
-                        if isSelecting {
-                            selectablePosterCard(id: saved.id, card: card)
-                        } else {
-                            TitleDrawerButton(
-                                card: card,
-                                imageURL: card.poster ?? card.background,
-                                cornerRadius: PolarRadii.poster
-                            ) {
-                                PosterCard(card: card, isSaved: false)
-                            }
-                            .contextMenu {
-                                savedContextMenu(saved)
-                            }
-                        }
-                    }
-                }
-                if hiddenCountForCurrentSection > 0 {
-                    viewingLimitFootnote(hiddenCount: hiddenCountForCurrentSection)
-                }
-            }
-            .padding(.horizontal, horizontalGutter)
-            .padding(.vertical, PolarSpacing.sm)
         }
+        .animation(PolarMotion.adaptive(PolarMotion.imageFade, reduced: reduceMotion), value: isLoading)
     }
 
     /// Poster selection tile matching desktop `.selectable[data-selected]` (`scale 0.94`, 24pt top-right badge)
@@ -2236,70 +2669,83 @@ struct LibraryView: View {
         emptyMessage: String,
         emptyActionTitle: String
     ) -> some View {
-        if (model.isSyncing && totalRawCount == 0) || (isAwaitingViewingFilter && totalRawCount > 0) {
-            PolarCardGridSkeleton(
-                count: isRegularWidth ? 12 : 9,
-                minItemWidth: isRegularWidth ? 140 : 108
-            )
-            .padding(.horizontal, horizontalGutter)
-            .padding(.top, PolarSpacing.xs)
-        } else if totalAllowedCount == 0 {
-            if hiddenCountForCurrentSection > 0 {
-                viewingLimitFilteredEmptyState(hiddenCount: hiddenCountForCurrentSection)
-            } else {
-                PolarEmptyState(
-                    art: .tv,
-                    title: emptyTitle,
-                    message: emptyMessage,
-                    actionTitle: emptyActionTitle
-                ) {
-                    model.selectedTab = .home
+        let isLoading = (model.isSyncing && totalRawCount == 0) || (isAwaitingViewingFilter && totalRawCount > 0)
+        Group {
+            if isLoading {
+                PolarCardGridSkeleton(
+                    count: isRegularWidth ? 12 : 9,
+                    minItemWidth: isRegularWidth ? 140 : 108,
+                    showTitles: displayMode == .list,
+                    staggerOffset: 0
+                )
+                .padding(.horizontal, horizontalGutter)
+                .padding(.top, PolarSpacing.xs)
+                .transition(.opacity)
+            } else if totalAllowedCount == 0 {
+                Group {
+                    if hiddenCountForCurrentSection > 0 {
+                        viewingLimitFilteredEmptyState(hiddenCount: hiddenCountForCurrentSection)
+                    } else {
+                        PolarEmptyState(
+                            art: .tv,
+                            title: emptyTitle,
+                            message: emptyMessage,
+                            actionTitle: emptyActionTitle
+                        ) {
+                            model.selectedTab = .home
+                        }
+                        .padding(.top, 28)
+                    }
                 }
-                .padding(.top, 28)
-            }
-        } else if items.isEmpty {
-            noMatchesView
-        } else if displayMode == .list {
-            centeredListContainer {
-                LazyVStack(spacing: 10) {
-                    ForEach(items, id: \.videoId) { item in
-                        resumeListRow(item, isWatchingSection: isWatchingSection)
+                .transition(.opacity)
+            } else if items.isEmpty {
+                noMatchesView
+                    .transition(.opacity)
+            } else if displayMode == .list {
+                centeredListContainer {
+                    LazyVStack(spacing: 10) {
+                        ForEach(items, id: \.videoId) { item in
+                            resumeListRow(item, isWatchingSection: isWatchingSection)
+                        }
+                        if hiddenCountForCurrentSection > 0 {
+                            viewingLimitFootnote(hiddenCount: hiddenCountForCurrentSection)
+                        }
+                    }
+                }
+                .padding(.horizontal, horizontalGutter)
+                .padding(.vertical, PolarSpacing.sm)
+                .transition(.opacity)
+            } else {
+                VStack(alignment: .leading, spacing: PolarSpacing.md) {
+                    LazyVGrid(columns: landscapeColumns, spacing: isRegularWidth ? 18 : 16) {
+                        ForEach(items, id: \.videoId) { item in
+                            LibraryWatchingCard(
+                                item: item,
+                                model: model,
+                                isWatchingSection: isWatchingSection,
+                                isSelecting: isSelecting,
+                                isSelected: isSelecting && selectedIDs.contains(item.videoId),
+                                onToggleSelect: { toggleSelection(item.videoId) }
+                            ) {
+                                resumeContextMenu(item, isWatchingSection: isWatchingSection)
+                            }
+                            .polarTrashItemVisibility(
+                                id: item.videoId,
+                                flownIDs: trashHiddenFlownIDs,
+                                fadedIDs: trashFadedOtherIDs
+                            )
+                        }
                     }
                     if hiddenCountForCurrentSection > 0 {
                         viewingLimitFootnote(hiddenCount: hiddenCountForCurrentSection)
                     }
                 }
+                .padding(.horizontal, horizontalGutter)
+                .padding(.vertical, PolarSpacing.sm)
+                .transition(.opacity)
             }
-            .padding(.horizontal, horizontalGutter)
-            .padding(.vertical, PolarSpacing.sm)
-        } else {
-            VStack(alignment: .leading, spacing: PolarSpacing.md) {
-                LazyVGrid(columns: landscapeColumns, spacing: isRegularWidth ? 18 : 16) {
-                    ForEach(items, id: \.videoId) { item in
-                        LibraryWatchingCard(
-                            item: item,
-                            model: model,
-                            isWatchingSection: isWatchingSection,
-                            isSelecting: isSelecting,
-                            isSelected: isSelecting && selectedIDs.contains(item.videoId),
-                            onToggleSelect: { toggleSelection(item.videoId) }
-                        ) {
-                            resumeContextMenu(item, isWatchingSection: isWatchingSection)
-                        }
-                        .polarTrashItemVisibility(
-                            id: item.videoId,
-                            flownIDs: trashHiddenFlownIDs,
-                            fadedIDs: trashFadedOtherIDs
-                        )
-                    }
-                }
-                if hiddenCountForCurrentSection > 0 {
-                    viewingLimitFootnote(hiddenCount: hiddenCountForCurrentSection)
-                }
-            }
-            .padding(.horizontal, horizontalGutter)
-            .padding(.vertical, PolarSpacing.sm)
         }
+        .animation(PolarMotion.adaptive(PolarMotion.imageFade, reduced: reduceMotion), value: isLoading)
     }
 
     private func resumeListRow(_ item: Resume, isWatchingSection: Bool) -> some View {
@@ -2387,7 +2833,7 @@ struct LibraryView: View {
         let card = item.asCard
         let saved = model.isSaved(card.id)
         let isFinished = !isWatchingSection
-            && ((item.duration > 0 && item.progressFraction >= PolarWatched.threshold)
+            && ((item.duration > 0 && item.progressFraction >= watchedThreshold)
                 || (item.duration > 0 && item.position >= item.duration))
 
         if let drawer {
@@ -2493,7 +2939,7 @@ struct LibraryView: View {
                 parts.append(PolarL10n.string("apple_library.lessThanMinuteLeft", defaultValue: "<1m left"))
             }
         } else if !isWatchingSection {
-            let isDone = (item.duration > 0 && item.progressFraction >= PolarWatched.threshold)
+            let isDone = (item.duration > 0 && item.progressFraction >= watchedThreshold)
                 || (item.duration > 0 && item.position >= item.duration)
             if isDone {
                 parts.append(PolarL10n.string("apple_library.watched", defaultValue: "Watched"))
@@ -2518,85 +2964,93 @@ struct LibraryView: View {
     }
 
     private var playlistsContent: some View {
-        VStack(alignment: .leading, spacing: PolarSpacing.md) {
-            if model.isSyncing && model.playlists.isEmpty {
+        let isLoading = model.isSyncing && model.playlists.isEmpty
+        return VStack(alignment: .leading, spacing: PolarSpacing.md) {
+            if isLoading {
                 PolarCardGridSkeleton(
                     count: isRegularWidth ? 8 : 6,
-                    minItemWidth: isRegularWidth ? 140 : 108
+                    minItemWidth: isRegularWidth ? 140 : 108,
+                    showTitles: true,
+                    staggerOffset: 0
                 )
                 .padding(.horizontal, horizontalGutter)
                 .padding(.top, PolarSpacing.xs)
+                .transition(.opacity)
             } else {
-                if !model.playlists.isEmpty {
-                    centeredListContainer {
-                        HStack {
-                            Text(
-                                PolarL10n.format(
-                                    "apple_library.playlistCount",
-                                    defaultValue: "%1$lld Playlists",
-                                    Int64(model.playlists.count)
+                Group {
+                    if !model.playlists.isEmpty {
+                        centeredListContainer {
+                            HStack {
+                                Text(
+                                    PolarL10n.format(
+                                        "apple_library.playlistCount",
+                                        defaultValue: "%1$lld Playlists",
+                                        Int64(model.playlists.count)
+                                    )
                                 )
-                            )
-                            .font(.polar(.subheadline, weight: .medium).monospacedDigit())
-                            .foregroundStyle(PolarColors.inkSecondary)
-                            Spacer()
-                            Button {
-                                pendingBatchPlaylistCards = []
-                                showingNewPlaylist = true
-                            } label: {
-                                Label(L10n.Library.newPlaylist, systemImage: "plus")
+                                .font(.polar(.subheadline, weight: .medium).monospacedDigit())
+                                .foregroundStyle(PolarColors.inkSecondary)
+                                Spacer()
+                                Button {
+                                    pendingBatchPlaylistCards = []
+                                    showingNewPlaylist = true
+                                } label: {
+                                    Label(L10n.Library.newPlaylist, systemImage: "plus")
+                                }
+                                .buttonStyle(PolarPrimaryPillButtonStyle())
+                                .disabled(model.playlists.count >= 100)
                             }
-                            .buttonStyle(PolarPrimaryPillButtonStyle())
-                            .disabled(model.playlists.count >= 100)
                         }
+                        .padding(.horizontal, horizontalGutter)
+                        .padding(.top, PolarSpacing.xxs)
                     }
-                    .padding(.horizontal, horizontalGutter)
-                    .padding(.top, PolarSpacing.xxs)
-                }
 
-                if let playlistError {
-                    centeredListContainer {
-                        inlineErrorBanner(playlistError) { self.playlistError = nil }
-                    }
-                    .padding(.horizontal, horizontalGutter)
-                }
-
-                if model.playlists.isEmpty {
-                    PolarEmptyState(
-                        art: .cards,
-                        title: PolarL10n.string("apple_library.playlistsEmptyTitle", defaultValue: "Make your first playlist"),
-                        message: PolarL10n.string(
-                            "apple_library.playlistsEmptyMessage",
-                            defaultValue: "Put titles together in your own order, to watch or share."
-                        ),
-                        actionTitle: PolarL10n.string("apple_library.createPlaylist", defaultValue: "Create Playlist"),
-                        actionIcon: "plus"
-                    ) {
-                        pendingBatchPlaylistCards = []
-                        showingNewPlaylist = true
-                    }
-                    .padding(.top, 28)
-                } else if filteredPlaylists.isEmpty {
-                    noMatchesView
-                } else if displayMode == .grid {
-                    LazyVGrid(columns: playlistGridColumns, spacing: isRegularWidth ? 18 : 14) {
-                        ForEach(filteredPlaylists, id: \.id) { playlist in
-                            playlistGridTile(playlist)
+                    if let playlistError {
+                        centeredListContainer {
+                            inlineErrorBanner(playlistError) { self.playlistError = nil }
                         }
+                        .padding(.horizontal, horizontalGutter)
                     }
-                    .padding(.horizontal, horizontalGutter)
-                } else {
-                    centeredListContainer {
-                        LazyVStack(spacing: 10) {
+
+                    if model.playlists.isEmpty {
+                        PolarEmptyState(
+                            art: .cards,
+                            title: PolarL10n.string("apple_library.playlistsEmptyTitle", defaultValue: "Make your first playlist"),
+                            message: PolarL10n.string(
+                                "apple_library.playlistsEmptyMessage",
+                                defaultValue: "Put titles together in your own order, to watch or share."
+                            ),
+                            actionTitle: PolarL10n.string("apple_library.createPlaylist", defaultValue: "Create Playlist"),
+                            actionIcon: "plus"
+                        ) {
+                            pendingBatchPlaylistCards = []
+                            showingNewPlaylist = true
+                        }
+                        .padding(.top, 28)
+                    } else if filteredPlaylists.isEmpty {
+                        noMatchesView
+                    } else if displayMode == .grid {
+                        LazyVGrid(columns: playlistGridColumns, spacing: isRegularWidth ? 18 : 14) {
                             ForEach(filteredPlaylists, id: \.id) { playlist in
-                                playlistRow(playlist)
+                                playlistGridTile(playlist)
                             }
                         }
+                        .padding(.horizontal, horizontalGutter)
+                    } else {
+                        centeredListContainer {
+                            LazyVStack(spacing: 10) {
+                                ForEach(filteredPlaylists, id: \.id) { playlist in
+                                    playlistRow(playlist)
+                                }
+                            }
+                        }
+                        .padding(.horizontal, horizontalGutter)
                     }
-                    .padding(.horizontal, horizontalGutter)
                 }
+                .transition(.opacity)
             }
         }
+        .animation(PolarMotion.adaptive(PolarMotion.imageFade, reduced: reduceMotion), value: isLoading)
         .padding(.bottom, PolarSpacing.xl)
     }
 
@@ -2785,8 +3239,8 @@ struct LibraryView: View {
 
     // MARK: - Offline Downloads
 
-    private var downloadStorageSegments: [DownloadStorageSegment] {
-        let completed = viewingAllowedDownloads.filter { $0.state == .done }
+    private func computeDownloadStorageSegments(from allowedDownloads: [OfflineDownload]) -> [DownloadStorageSegment] {
+        let completed = allowedDownloads.filter { $0.state == .done }
         let grouped = Dictionary(grouping: completed, by: \.metaId)
         var totals: [(metaId: String, name: String, bytes: Int64, count: Int)] = []
         var grandTotal: Int64 = 0
@@ -2833,8 +3287,10 @@ struct LibraryView: View {
         return segments
     }
 
-    private func buildCompletedDownloadGroups(from completed: [OfflineDownload]) -> [DownloadTitleGroup] {
-        let watched = model.watchedDownloadVideoIDs
+    private func buildCompletedDownloadGroups(
+        from completed: [OfflineDownload],
+        watched: Set<String>
+    ) -> [DownloadTitleGroup] {
         let byMeta = Dictionary(grouping: completed, by: \.metaId)
         let groups: [DownloadTitleGroup] = byMeta.map { metaId, items in
             let first = items[0]
@@ -2879,35 +3335,42 @@ struct LibraryView: View {
     }
 
     private var downloadsContent: some View {
-        let inProgress = filteredDownloads.filter { $0.state != .done }
-        let completed = filteredDownloads.filter { $0.state == .done }
-        let completedGroups = buildCompletedDownloadGroups(from: completed)
-        let segments = downloadStorageSegments
+        let inProgress = activeDerived.inProgressFilteredDownloads
+        let completed = activeDerived.completedFilteredDownloads
+        let completedGroups = activeDerived.completedDownloadGroups
+        let segments = activeDerived.downloadStorageSegments
+        let isLoading = isAwaitingViewingFilter && !model.downloads.isEmpty
 
         return VStack(alignment: .leading, spacing: PolarSpacing.md) {
-            if isAwaitingViewingFilter && !model.downloads.isEmpty {
+            if isLoading {
                 PolarCardGridSkeleton(
                     count: isRegularWidth ? 8 : 6,
-                    minItemWidth: isRegularWidth ? 140 : 108
+                    minItemWidth: isRegularWidth ? 140 : 108,
+                    showTitles: true,
+                    staggerOffset: 0
                 )
                 .padding(.horizontal, horizontalGutter)
+                .transition(.opacity)
             } else if viewingAllowedDownloads.isEmpty {
-                if hiddenCountForCurrentSection > 0 {
-                    viewingLimitFilteredEmptyState(hiddenCount: hiddenCountForCurrentSection)
-                } else {
-                    PolarEmptyState(
-                        art: .box,
-                        title: PolarL10n.string("apple_library.downloadsEmptyTitle", defaultValue: "No Offline Downloads"),
-                        message: PolarL10n.string(
-                            "apple_library.downloadsEmptyMessage",
-                            defaultValue: "Download movies or episodes from any title's Sources sheet to watch offline in Airplane Mode."
-                        ),
-                        actionTitle: PolarL10n.string("apple_library.browseHome", defaultValue: "Browse Home")
-                    ) {
-                        model.selectedTab = .home
+                Group {
+                    if hiddenCountForCurrentSection > 0 {
+                        viewingLimitFilteredEmptyState(hiddenCount: hiddenCountForCurrentSection)
+                    } else {
+                        PolarEmptyState(
+                            art: .box,
+                            title: PolarL10n.string("apple_library.downloadsEmptyTitle", defaultValue: "No Offline Downloads"),
+                            message: PolarL10n.string(
+                                "apple_library.downloadsEmptyMessage",
+                                defaultValue: "Download movies or episodes from any title's Sources sheet to watch offline in Airplane Mode."
+                            ),
+                            actionTitle: PolarL10n.string("apple_library.browseHome", defaultValue: "Browse Home")
+                        ) {
+                            model.selectedTab = .home
+                        }
+                        .padding(.top, 28)
                     }
-                    .padding(.top, 28)
                 }
+                .transition(.opacity)
             } else {
                 centeredListContainer {
                     VStack(alignment: .leading, spacing: PolarSpacing.md) {
@@ -2955,8 +3418,10 @@ struct LibraryView: View {
                     }
                 }
                 .padding(.horizontal, horizontalGutter)
+                .transition(.opacity)
             }
         }
+        .animation(PolarMotion.adaptive(PolarMotion.imageFade, reduced: reduceMotion), value: isLoading)
         .padding(.bottom, PolarSpacing.xl)
     }
 
@@ -3153,6 +3618,7 @@ struct LibraryView: View {
                     }
                 }
             }
+            .polarImmediateScrollTouches()
         }
     }
 
@@ -3181,6 +3647,7 @@ struct LibraryView: View {
                         }
                     }
                 }
+                .polarImmediateScrollTouches()
             }
         }
     }
@@ -3258,6 +3725,7 @@ struct LibraryView: View {
                         }
                     }
                 }
+                .polarImmediateScrollTouches()
             }
 
             LazyVStack(spacing: 10) {
@@ -3876,7 +4344,7 @@ struct LibraryView: View {
             if fromCore > 5 {
                 resumeAt = fromCore
             } else if let match = model.continueWatching.first(where: { $0.videoId == localId }),
-                      match.position > 5 && match.progressFraction < PolarWatched.threshold {
+                      match.position > 5 && match.progressFraction < watchedThreshold {
                 resumeAt = match.position
             } else {
                 resumeAt = 0
@@ -4467,7 +4935,7 @@ struct LibraryView: View {
     private func isMovieMarkedWatched(_ metaId: String) -> Bool {
         model.watchHistory.contains { entry in
             entry.metaId == metaId
-                && ((entry.duration > 0 && entry.progressFraction >= PolarWatched.threshold)
+                && ((entry.duration > 0 && entry.progressFraction >= watchedThreshold)
                     || (entry.duration > 0 && entry.position >= entry.duration))
         }
     }
@@ -4814,6 +5282,19 @@ struct LibraryView: View {
 // MARK: - Watch Stats Model & Sheet
 
 private struct LibraryWatchStats: Equatable {
+    static let empty = LibraryWatchStats(
+        watchedTitlesCount: 0,
+        moviesWatchedCount: 0,
+        showsWatchedCount: 0,
+        episodesWatchedCount: 0,
+        totalWatchedSeconds: 0,
+        inProgressCount: 0,
+        savedCount: 0,
+        savedCompletedCount: 0,
+        offlineCount: 0,
+        offlineBytes: 0
+    )
+
     let watchedTitlesCount: Int
     let moviesWatchedCount: Int
     let showsWatchedCount: Int
@@ -5022,6 +5503,7 @@ private struct WatchStatsSheetView: View {
                 }
                 .padding(PolarSpacing.md)
             }
+            .polarImmediateScrollTouches()
             .background(PolarColors.sheet.ignoresSafeArea())
             .navigationTitle(
                 profileName.map {
@@ -5479,6 +5961,7 @@ private struct LibraryWatchingCard<MenuContent: View>: View {
     @Environment(\.titleDrawer) private var drawer
     @Environment(\.polarAccent) private var accent
     @Environment(\.motionReduced) private var reduceMotion
+    @Environment(\.polarWatchedThreshold) private var watchedThreshold
     @State private var box = ScreenFrameBox()
     @State private var resolvedLogoURL: String?
 
@@ -5488,7 +5971,7 @@ private struct LibraryWatchingCard<MenuContent: View>: View {
 
     private var metadata: String {
         if !isWatchingSection {
-            let isCompleted = (item.duration > 0 && item.progressFraction >= PolarWatched.threshold)
+            let isCompleted = (item.duration > 0 && item.progressFraction >= watchedThreshold)
                 || item.duration <= 0
                 || item.position >= item.duration
             if isCompleted {
@@ -5563,27 +6046,56 @@ private struct LibraryWatchingCard<MenuContent: View>: View {
                 .accessibilityLabel(item.name)
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
             } else {
-                AppleTVContinueWatchingCard(
-                    title: item.name,
-                    metadata: metadata,
-                    imageURL: item.background ?? item.poster,
-                    logoURL: effectiveLogoURL,
-                    progress: item.progressFraction,
-                    menuContent: menuContent
-                )
+                let cardShape = RoundedRectangle(cornerRadius: PolarRadii.card, style: .continuous)
+                ZStack(alignment: .topTrailing) {
+                    Button {
+                        openDrawer()
+                    } label: {
+                        AppleTVContinueWatchingCard(
+                            title: item.name,
+                            metadata: metadata,
+                            imageURL: item.background ?? item.poster,
+                            logoURL: effectiveLogoURL,
+                            progress: item.progressFraction
+                        )
+                    }
+                    .buttonStyle(PolarCardPressStyle())
+
+                    Menu {
+                        menuContent()
+                    } label: {
+                        ZStack(alignment: .topTrailing) {
+                            Color.clear
+                            Image(systemName: "ellipsis")
+                                .font(.polar(13, weight: .bold, relativeTo: .caption))
+                                .foregroundStyle(Color.white.opacity(0.92))
+                                .frame(width: 28, height: 28)
+                                .background(
+                                    Color(red: 18.0 / 255.0, green: 18.0 / 255.0, blue: 20.0 / 255.0).opacity(0.68),
+                                    in: Circle()
+                                )
+                                .overlay(
+                                    Circle().strokeBorder(Color.white.opacity(0.16), lineWidth: 1)
+                                )
+                                .padding(.top, 8)
+                                .padding(.trailing, 8)
+                        }
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+                    .accessibilityLabel(
+                        PolarL10n.format("apple_browse.a11yMoreOptionsFor", defaultValue: "More options for %1$@", item.name)
+                    )
+                    .accessibilityHint(
+                        PolarL10n.string("apple_browse.a11yCardMenuHint", defaultValue: "Shows playback and library actions")
+                    )
+                }
+                .contentShape(.contextMenuPreview, cardShape)
                 .trackScreenFrame(box)
                 .opacity(box.hidden ? 0 : 1)
-                .onTapGesture {
-                    openDrawer()
-                }
                 .contextMenu {
                     menuContent()
-                }
-                .accessibilityAddTraits(.isButton)
-                .accessibilityAction(
-                    named: PolarL10n.string("apple_library.openDetailsAction", defaultValue: "Open Details")
-                ) {
-                    openDrawer()
                 }
             }
         }
@@ -5599,5 +6111,64 @@ private struct LibraryWatchingCard<MenuContent: View>: View {
                 resolvedLogoURL = logo
             }
         }
+    }
+}
+
+/// High-contrast section switcher pill style: preserves Polarity's monochrome r10 bar in Dark Mode
+/// and uses solid `pillLight` (`#1D1D1F` + white text) vs crisp `surface` (`#FFFFFF`) in Light Mode
+/// so the selected Library section stands out unmistakably.
+private struct LibrarySectionPillStyle: ButtonStyle {
+    let selected: Bool
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.motionReduced) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        let isLight = colorScheme == .light
+
+        let foreground: Color = if isLight {
+            selected ? PolarColors.pillInk : PolarColors.ink
+        } else {
+            PolarColors.ink
+        }
+
+        let fill: Color = if isLight {
+            selected ? PolarColors.pillLight : PolarColors.surface
+        } else {
+            selected ? PolarColors.ink.opacity(0.24) : PolarColors.ink.opacity(0.16)
+        }
+
+        let borderColor: Color = if isLight {
+            selected ? Color.clear : PolarColors.hairlineStrong
+        } else {
+            selected ? PolarColors.ink.opacity(0.60) : PolarColors.ink.opacity(0.13)
+        }
+
+        let borderWidth: CGFloat = selected && !isLight ? 1.2 : 1
+
+        configuration.label
+            .polarText(.chip)
+            .foregroundStyle(foreground)
+            .padding(.horizontal, 15)
+            .frame(minHeight: 44)
+            .background(fill, in: shape)
+            .overlay {
+                if !isLight {
+                    shape.strokeBorder(
+                        LinearGradient(
+                            colors: [PolarColors.ink.opacity(selected ? 0.22 : 0.16), .clear],
+                            startPoint: .top,
+                            endPoint: UnitPoint(x: 0.5, y: 0.35)
+                        ),
+                        lineWidth: 0.75
+                    )
+                }
+            }
+            .overlay(
+                shape.strokeBorder(borderColor, lineWidth: borderWidth)
+            )
+            .scaleEffect(!reduceMotion && configuration.isPressed ? 0.96 : 1.0)
+            .opacity(configuration.isPressed ? 0.85 : 1.0)
+            .animation(reduceMotion ? nil : .spring(duration: 0.18, bounce: 0), value: configuration.isPressed)
     }
 }

@@ -48,6 +48,7 @@ struct AppShellView: View {
     @Bindable var model: AppModel
     @State private var drawer = TitleDrawerCoordinator()
     @State private var toastCenter = PolarToastCenter()
+    @State private var switchCoordinator = ProfileSwitchCoordinator()
 
     @State private var homePath = NavigationPath()
     @State private var discoverPath = NavigationPath()
@@ -77,6 +78,11 @@ struct AppShellView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.motionReduced) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var isCoreReady: Bool {
+        !model.isBootstrapping && model.client != nil
+    }
 
     private var usesNativeTabBottomAccessory: Bool {
         if #available(iOS 26.1, *) {
@@ -98,6 +104,9 @@ struct AppShellView: View {
     private var fallbackPartyPillBottomPadding: CGFloat {
         if verticalSizeClass == .compact { return 44 }
         guard horizontalSizeClass == .compact else { return 16 }
+        if #available(iOS 26.0, *) {
+            return 74
+        }
         return 58
     }
 
@@ -110,9 +119,7 @@ struct AppShellView: View {
                 } else {
                     model.suppressNextTabDrawerClose = false
                     cancelDeepLinkTitleResolution()
-                    if drawer.isPresented {
-                        drawer.finishClose()
-                    }
+                    dismissDrawerGracefullyForTabSwitch()
                     model.selectedTab = next
                 }
             }
@@ -130,6 +137,7 @@ struct AppShellView: View {
                     lastPresentedModal = current
                     isDismissingModal = true
                     presentedModal = nil
+                    setModelFlag(current, false)
                     scheduleDismissSafetyGuard(for: current)
                 }
             }
@@ -153,6 +161,7 @@ struct AppShellView: View {
                     lastPresentedModal = current
                     isDismissingModal = true
                     presentedModal = nil
+                    setModelFlag(current, false)
                     scheduleDismissSafetyGuard(for: current)
                 } else if localPlaybackRequest != nil {
                     isDismissingLocalPlayer = true
@@ -164,6 +173,7 @@ struct AppShellView: View {
     }
 
     var body: some View {
+        let isChoosingStartupProfile = model.launchProfileGate == .choosing
         applyPresentations(
             applyErrorAndPartyObservers(
                 applyRoutingObservers(
@@ -173,6 +183,34 @@ struct AppShellView: View {
                 )
             )
         )
+        .allowsHitTesting(!isChoosingStartupProfile)
+        .accessibilityHidden(isChoosingStartupProfile)
+        .overlay {
+            if isChoosingStartupProfile {
+                StartupProfilePickerView(
+                    model: model,
+                    coordinator: switchCoordinator,
+                    onDismissDrawer: {
+                        if drawer.isPresented {
+                            drawer.finishClose()
+                        }
+                    }
+                )
+                .transition(.identity)
+            }
+        }
+        .animation(reduceMotion ? PolarMotion.reduced : PolarMotion.imageFade, value: model.launchProfileGate == .none)
+        .environment(\.profileSwitchCoordinator, switchCoordinator)
+        .background(alignment: .topLeading) {
+            LaunchIntroInstaller(
+                gate: model.launchProfileGate,
+                reduced: reduceMotion,
+                resolvedAppScheme: model.appearancePreferences.resolvedColorScheme
+            )
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
     }
 
     private var shellStage: some View {
@@ -180,12 +218,19 @@ struct AppShellView: View {
             Group {
                 if let error = model.startError {
                     startupErrorView(error)
+                        .transition(.opacity)
+                } else if model.isBootstrapping {
+                    LaunchBootstrapSkeletonView()
+                        .transition(.opacity)
                 } else if #available(iOS 18.0, *) {
                     modernTabView
+                        .transition(.opacity)
                 } else {
                     legacyTabView
+                        .transition(.opacity)
                 }
             }
+            .animation(reduceMotion ? PolarMotion.reduced : PolarMotion.imageFade, value: model.isBootstrapping)
             .accessibilityHidden(drawer.isPresented || resolvingDeepLinkTitle != nil)
 
             if !usesNativeTabBottomAccessory, let party = activeWatchPartyPillSnapshot {
@@ -203,9 +248,13 @@ struct AppShellView: View {
                 TitleDrawerOverlay(drawer: drawer, model: model)
                     .zIndex(50)
 
-                // Hardware keyboard Escape dismisses the Title Drawer cleanly on iPadOS / Catalyst.
+                // Hardware keyboard Escape pops nested titles or dismisses the Title Drawer cleanly on iPadOS / Catalyst.
                 Button("") {
-                    drawer.requestClose()
+                    if drawer.canGoBack {
+                        drawer.pop()
+                    } else {
+                        drawer.requestClose()
+                    }
                 }
                 .keyboardShortcut(.escape, modifiers: [])
                 .frame(width: 0, height: 0)
@@ -225,16 +274,19 @@ struct AppShellView: View {
                 .accessibilityHidden(true)
             }
 
-            if presentedModal == nil && localPlaybackRequest == nil {
-                PolarToastOverlay(
-                    center: toastCenter,
-                    bottomClearance: (drawer.isPresented || resolvingDeepLinkTitle != nil) ? 16 : nil
-                )
+            if presentedModal == nil && localPlaybackRequest == nil, toastCenter.current != nil {
+                VStack {
+                    Spacer(minLength: 0)
+                    PolarToastOverlay(
+                        center: toastCenter,
+                        bottomClearance: (drawer.isPresented || resolvingDeepLinkTitle != nil) ? 16 : nil
+                    )
+                }
                 .zIndex(90)
             }
         }
         .animation(reduceMotion ? PolarMotion.reduced : PolarMotion.ui, value: model.watchParty.state?.code)
-        .animation(reduceMotion ? PolarMotion.reduced : PolarMotion.ui, value: resolvingDeepLinkTitle)
+        .animation(reduceMotion ? PolarMotion.reduced : PolarMotion.imageFade, value: resolvingDeepLinkTitle)
         .background(PolarColors.canvas.ignoresSafeArea())
         .environment(\.titleDrawer, drawer)
         .environment(\.polarToast, toastCenter)
@@ -243,7 +295,18 @@ struct AppShellView: View {
     private func applyLifecycle<V: View>(_ content: V) -> some View {
         content
             .onAppear(perform: handleShellAppear)
-            .task {
+            .onChange(of: isCoreReady) { wasReady, nowReady in
+                if !wasReady && nowReady {
+                    handleCoreBecameReady()
+                }
+            }
+            .onChange(of: model.launchProfileGate) { oldGate, newGate in
+                if oldGate == .choosing && newGate != .choosing {
+                    flushPendingRoutesAndModalsIfReady()
+                }
+            }
+            .task(id: isCoreReady) {
+                guard isCoreReady else { return }
                 await model.refreshNotificationInbox()
             }
             .onDisappear(perform: handleShellDisappear)
@@ -273,6 +336,9 @@ struct AppShellView: View {
     private func applyRoutingObservers<V: View>(_ content: V) -> some View {
         content
             .onChange(of: model.pendingNotificationRoute) { _, route in
+                if route != nil {
+                    PolarLaunchIntro.fastForwardIfRunning()
+                }
                 handleNotificationRoute(route)
             }
             .onChange(of: model.pendingOAuthCallbackURL) { _, url in
@@ -280,6 +346,9 @@ struct AppShellView: View {
             }
             .onChange(of: model.pendingFriendCode) { _, code in
                 handlePendingFriendCode(code)
+            }
+            .onChange(of: model.pendingTvCode) { _, code in
+                handlePendingTvCode(code)
             }
             .onChange(of: model.pendingSettingsRoute) { _, route in
                 handlePendingSettingsRoute(route)
@@ -321,7 +390,9 @@ struct AppShellView: View {
                 handleModalDismissed(lastPresentedModal)
             }) { modal in
                 modalContent(modal)
-                    .modifier(ShellModalStyle(settings: model.settings, toastCenter: toastCenter))
+                    .environment(\.profileSwitchCoordinator, switchCoordinator)
+                    .environment(\.titleDrawer, drawer)
+                    .modifier(ShellModalStyle(preferences: model.appearancePreferences, toastCenter: toastCenter))
                     .modifier(ShellSheetPresentationModifier(modal: modal))
             }
             .fullScreenCover(item: coverBinding, onDismiss: {
@@ -336,24 +407,36 @@ struct AppShellView: View {
         switch cover {
         case .signIn:
             SignInSheetView(model: model)
-                .modifier(ShellModalStyle(settings: model.settings, toastCenter: toastCenter))
+                .environment(\.profileSwitchCoordinator, switchCoordinator)
+                .environment(\.titleDrawer, drawer)
+                .modifier(ShellModalStyle(preferences: model.appearancePreferences, toastCenter: toastCenter))
                 .modifier(ShellSheetPresentationModifier(modal: .signIn))
         case let .localPlayer(request):
             PlayerView(request: request, model: model)
-                .modifier(ShellModalStyle(settings: model.settings, toastCenter: toastCenter, colorSchemeOverride: .dark))
+                .modifier(ShellModalStyle(preferences: model.appearancePreferences, toastCenter: toastCenter, colorSchemeOverride: .dark))
         }
     }
 
     private func handleShellAppear() {
+        _ = model.consumeSuppressTabDrawerClose()
+        flushPendingRoutesAndModalsIfReady()
+    }
+
+    private func handleCoreBecameReady() {
+        flushPendingRoutesAndModalsIfReady()
+    }
+
+    private func flushPendingRoutesAndModalsIfReady() {
+        guard isCoreReady, model.launchProfileGate != .choosing else { return }
         handlePendingOAuthCallback(model.pendingOAuthCallbackURL)
         handlePendingFriendCode(model.pendingFriendCode)
+        handlePendingTvCode(model.pendingTvCode)
         handlePendingSettingsRoute(model.pendingSettingsRoute)
         syncInitialModalState()
         handlePendingLocalFilePlayback(model.pendingLocalFilePlayback)
         if let route = model.pendingNotificationRoute {
             handleNotificationRoute(route)
         }
-        _ = model.consumeSuppressTabDrawerClose()
         surfaceStorageProblemIfNeeded()
         surfaceWatchPartyExitIfNeeded(model.watchParty.exitNotice)
     }
@@ -364,6 +447,17 @@ struct AppShellView: View {
         deepLinkDetailTask?.cancel()
     }
 
+    private func dismissDrawerGracefullyForTabSwitch() {
+        guard drawer.isPresented else { return }
+        // Detach the source-card origin on tab switch so an in-flight close immediately dissolves
+        // cleanly in place over the new tab instead of tracking the shifting outgoing tab, and an
+        // open drawer closes cleanly without flying back into the outgoing tab.
+        drawer.detachOriginForTabSwitch()
+        if !drawer.isClosing {
+            drawer.requestClose()
+        }
+    }
+
     private func handleSelectedTabChange() {
         if model.consumeSuppressTabDrawerClose() {
             return
@@ -372,9 +466,7 @@ struct AppShellView: View {
             return
         }
         cancelDeepLinkTitleResolution()
-        if drawer.isPresented {
-            drawer.finishClose()
-        }
+        dismissDrawerGracefullyForTabSwitch()
     }
 
     @ViewBuilder
@@ -536,12 +628,62 @@ struct AppShellView: View {
         }
     }
 
+    private static func activePresentedViewController() -> UIViewController? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let keyWindow = scenes
+            .flatMap(\.windows)
+            .first(where: \.isKeyWindow)
+            ?? scenes.first?.windows.first
+        return keyWindow?.rootViewController?.presentedViewController
+    }
+
+    private func waitForModalTeardownCompletion() async {
+        // If UIKit still holds a dismissing view controller with an active transition coordinator,
+        // wait for its exact dismissal completion instead of sleeping a fixed duration.
+        if let presented = Self.activePresentedViewController(),
+           let coordinator = presented.transitionCoordinator {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                var resumed = false
+                let accepted = coordinator.animate(alongsideTransition: nil) { _ in
+                    guard !resumed else { return }
+                    resumed = true
+                    continuation.resume()
+                }
+                if !accepted, !resumed {
+                    resumed = true
+                    continuation.resume()
+                }
+            }
+        }
+        // Yield to the immediate next MainActor runloop turn so SwiftUI finishes committing
+        // the `onDismiss` pass before presenting the queued modal/cover.
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            DispatchQueue.main.async {
+                continuation.resume()
+            }
+        }
+    }
+
     private func scheduleDismissSafetyGuard(for modal: RootModal?) {
         dismissSafetyTask?.cancel()
         dismissSafetyTask = Task { @MainActor in
-            // If UIKit dropped a colliding presentation, `onDismiss` never fires; recover cleanly so
-            // `isDismissingModal` / `isDismissingLocalPlayer` can never wedge presentations (`APPLE-9`).
-            try? await Task.sleep(for: .milliseconds(600))
+            // Recover only if UIKit dropped a colliding presentation and `onDismiss` will never fire
+            // (`APPLE-9`). Never fire prematurely while a real presentation or interactive swipe-down
+            // dismissal is still active on screen.
+            var consecutiveIdleChecks = 0
+            for _ in 0..<40 {
+                try? await Task.sleep(for: .milliseconds(250))
+                guard !Task.isCancelled else { return }
+                guard isDismissingModal || isDismissingLocalPlayer else { return }
+                if Self.activePresentedViewController() != nil {
+                    consecutiveIdleChecks = 0
+                    continue
+                }
+                consecutiveIdleChecks += 1
+                if consecutiveIdleChecks >= 2 {
+                    break
+                }
+            }
             guard !Task.isCancelled else { return }
             if isDismissingLocalPlayer && localPlaybackRequest == nil && presentedModal == nil {
                 handleCoverDismissed()
@@ -554,6 +696,8 @@ struct AppShellView: View {
     private func handleModelFlagChange(_ modal: RootModal, isPresented: Bool) {
         if isPresented {
             requestModal(modal)
+        } else if isDismissingModal && lastPresentedModal == modal && presentedModal == nil && queuedModal != modal {
+            return
         } else if presentedModal == modal {
             handoffTask?.cancel()
             handoffTask = nil
@@ -572,6 +716,7 @@ struct AppShellView: View {
     }
 
     private func requestModal(_ target: RootModal) {
+        guard isCoreReady else { return }
         handoffTask?.cancel()
         handoffTask = nil
         pendingHandoffModal = nil
@@ -633,6 +778,13 @@ struct AppShellView: View {
             if presentedModal == dismissed {
                 presentedModal = nil
             }
+            if dismissed == .settings,
+               queuedModal != .settings,
+               pendingHandoffModal != .settings,
+               !model.accountStatus.signedIn,
+               model.pendingTvCode != nil {
+                model.pendingTvCode = nil
+            }
         }
         drainQueuedPresentation()
     }
@@ -644,7 +796,7 @@ struct AppShellView: View {
             queuedLocalPlaybackStopAccess = nil
             handoffTask?.cancel()
             handoffTask = Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(80))
+                await waitForModalTeardownCompletion()
                 guard !Task.isCancelled else {
                     stopAccess?()
                     return
@@ -667,8 +819,7 @@ struct AppShellView: View {
         handoffTask?.cancel()
         pendingHandoffModal = next
         handoffTask = Task { @MainActor in
-            // Give UIKit one beat to complete modal presentation-controller teardown.
-            try? await Task.sleep(for: .milliseconds(80))
+            await waitForModalTeardownCompletion()
             guard !Task.isCancelled, pendingHandoffModal == next else { return }
             pendingHandoffModal = nil
             guard isModelFlagTrue(next) else { return }
@@ -787,17 +938,21 @@ struct AppShellView: View {
     }
 
     private func handlePendingOAuthCallback(_ url: URL?) {
-        guard let url else { return }
+        guard isCoreReady, let url else { return }
         if OAuthSessionRunner.shared.handleExternalCallback(url) {
             model.pendingOAuthCallbackURL = nil
-        } else if !model.showingSettings {
-            model.pendingSettingsRoute = "trackers"
-            model.showingSettings = true
+        } else {
+            if model.pendingSettingsRoute != "trackers" {
+                model.pendingSettingsRoute = "trackers"
+            }
+            if !model.showingSettings {
+                model.showingSettings = true
+            }
         }
     }
 
     private func handlePendingFriendCode(_ code: String?) {
-        guard let code, !code.isEmpty else { return }
+        guard isCoreReady, let code, !code.isEmpty else { return }
         if model.pendingSettingsRoute == nil {
             model.pendingSettingsRoute = "friends"
         }
@@ -806,15 +961,22 @@ struct AppShellView: View {
         }
     }
 
+    private func handlePendingTvCode(_ code: String?) {
+        guard isCoreReady, let code, !code.isEmpty else { return }
+        if !model.showingSettings {
+            model.showingSettings = true
+        }
+    }
+
     private func handlePendingSettingsRoute(_ route: String?) {
-        guard let route, !route.isEmpty else { return }
+        guard isCoreReady, let route, !route.isEmpty else { return }
         if !model.showingSettings {
             model.showingSettings = true
         }
     }
 
     private func handlePendingLocalFilePlayback(_ file: LocalMediaFile?) {
-        guard let file else { return }
+        guard isCoreReady, let file else { return }
         model.pendingLocalFilePlayback = nil
 
         guard let resolved = model.localFiles.resolvePlayableURL(for: file) else {
@@ -906,7 +1068,7 @@ struct AppShellView: View {
     }
 
     private func handleNotificationRoute(_ route: NotificationRouteInfo?) {
-        guard let route else { return }
+        guard isCoreReady, let route else { return }
         model.pendingNotificationRoute = nil
         switch route {
         case let .detail(kind, id):
@@ -1152,6 +1314,7 @@ private struct PushedTitleDetailDestination: View {
 
     @State private var resolvedCard: Card?
     @State private var resolutionFinished = false
+    @Environment(\.motionReduced) private var reduceMotion
 
     private var activeCard: Card {
         resolvedCard ?? card
@@ -1169,10 +1332,13 @@ private struct PushedTitleDetailDestination: View {
         Group {
             if isResolvingEmptyName {
                 TitleDetailLoadingSkeleton()
+                    .transition(.opacity)
             } else {
                 TitleDetailView(card: activeCard, model: model)
+                    .transition(.opacity)
             }
         }
+        .animation(reduceMotion ? PolarMotion.reduced : PolarMotion.imageFade, value: isResolvingEmptyName)
         .background(PolarColors.titlePage.ignoresSafeArea())
         .navigationTitle(trimmedName.isEmpty ? L10n.Detail.details : trimmedName)
         .navigationBarTitleDisplayMode(.inline)
@@ -1203,38 +1369,38 @@ private struct PushedTitleDetailDestination: View {
 }
 
 /// Full-bleed loading skeleton matching `TitleDetailView`'s 16:9 media header, title block,
-/// stacked pill CTAs, and overview rhythm while resolving an empty-name deep-link card.
+/// stacked CTA bars, and overview rhythm using staggered sharp solid-block placeholders.
 private struct TitleDetailLoadingSkeleton: View {
     @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                PolarSkeleton(cornerRadius: 0)
+                PolarSkeleton(cornerRadius: 0, staggerIndex: 0)
                     .aspectRatio(16.0 / 9.0, contentMode: .fill)
                     .frame(maxWidth: .infinity, maxHeight: verticalSizeClass == .compact ? 160 : nil)
                     .clipped()
 
                 VStack(alignment: .leading, spacing: 14) {
-                    PolarSkeleton(cornerRadius: 6)
+                    PolarSkeleton(cornerRadius: 0, staggerIndex: 1)
                         .frame(width: 220, height: 26)
-                    PolarSkeleton(cornerRadius: 5)
+                    PolarSkeleton(cornerRadius: 0, staggerIndex: 2)
                         .frame(width: 150, height: 14)
 
                     VStack(spacing: 10) {
-                        PolarSkeleton(cornerRadius: PolarRadii.pill)
+                        PolarSkeleton(cornerRadius: 0, staggerIndex: 3)
                             .frame(height: 42)
-                        PolarSkeleton(cornerRadius: PolarRadii.pill)
+                        PolarSkeleton(cornerRadius: 0, staggerIndex: 4)
                             .frame(height: 42)
                     }
                     .padding(.top, 4)
 
                     VStack(alignment: .leading, spacing: 8) {
-                        PolarSkeleton(cornerRadius: 4)
+                        PolarSkeleton(cornerRadius: 0, staggerIndex: 5)
                             .frame(height: 13)
-                        PolarSkeleton(cornerRadius: 4)
+                        PolarSkeleton(cornerRadius: 0, staggerIndex: 6)
                             .frame(height: 13)
-                        PolarSkeleton(cornerRadius: 4)
+                        PolarSkeleton(cornerRadius: 0, staggerIndex: 7)
                             .frame(width: 210, height: 13)
                     }
                     .padding(.top, 6)
@@ -1259,6 +1425,7 @@ private struct DeepLinkTitleSkeletonOverlay: View {
     let onClose: () -> Void
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.colorScheme) private var colorScheme
 
     private var isRegular: Bool {
         horizontalSizeClass == .regular && verticalSizeClass != .compact
@@ -1267,7 +1434,7 @@ private struct DeepLinkTitleSkeletonOverlay: View {
     var body: some View {
         ZStack {
             if isRegular {
-                Color.black.opacity(0.60)
+                Color.black.opacity(colorScheme == .light ? 0.32 : 0.60)
                     .ignoresSafeArea()
                     .onTapGesture(perform: onClose)
             }
@@ -1311,6 +1478,110 @@ private struct DeepLinkTitleSkeletonOverlay: View {
     }
 }
 
+// MARK: - Cold-Launch Bootstrap Skeleton
+
+/// Calm, phase-locked solid-block skeleton displayed during cold-start core bootstrap
+/// so launch never pauses on a blank dark canvas before crossfading into the live shell.
+private struct LaunchBootstrapSkeletonView: View {
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.polarCardStyle) private var cardStyle
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var isRegular: Bool {
+        horizontalSizeClass == .regular && verticalSizeClass != .compact
+    }
+
+    private var isCompactLandscape: Bool {
+        !isRegular && verticalSizeClass == .compact
+    }
+
+    var body: some View {
+        let surface = colorScheme == .dark ? PolarColors.surfaceSunk : PolarColors.canvas
+        GeometryReader { geo in
+            let pageWidth = max(geo.size.width, 320)
+            let pageHeight = max(geo.size.height, 480)
+            let heroHeight: CGFloat = {
+                if isRegular {
+                    return min(500, max(360, (pageHeight * 0.50).rounded()))
+                }
+                if isCompactLandscape {
+                    return min(240, max(160, (pageHeight * 0.56).rounded()))
+                }
+                let width = max(240, min(pageWidth, 560) - 48)
+                let portraitHeight = max(300, (width * 498.0 / 345.0).rounded())
+                return min(portraitHeight, max(280, (pageHeight * 0.62).rounded()))
+            }()
+
+            VStack(alignment: .leading, spacing: isRegular ? 24 : 16) {
+                if isRegular || isCompactLandscape {
+                    ZStack(alignment: .bottomLeading) {
+                        Color.clear
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        VStack(alignment: .leading, spacing: isCompactLandscape ? 8 : 14) {
+                            PolarSkeleton(cornerRadius: 0, staggerIndex: 0)
+                                .frame(maxWidth: isCompactLandscape ? 180 : 260)
+                                .frame(height: isCompactLandscape ? 48 : 88)
+                            PolarSkeleton(cornerRadius: 0, staggerIndex: 1)
+                                .frame(maxWidth: isCompactLandscape ? 210 : 290)
+                                .frame(height: isCompactLandscape ? 18 : 24)
+                            HStack(spacing: 10) {
+                                PolarSkeleton(cornerRadius: 0, staggerIndex: 2)
+                                    .frame(width: isCompactLandscape ? 132 : 196, height: isCompactLandscape ? 34 : 38)
+                                PolarSkeleton(cornerRadius: 0, staggerIndex: 2)
+                                    .frame(width: isCompactLandscape ? 132 : 196, height: isCompactLandscape ? 34 : 38)
+                            }
+                        }
+                        .padding(.horizontal, isRegular ? 26 : 16)
+                        .padding(.bottom, 16)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .frame(height: heroHeight)
+                } else {
+                    ZStack(alignment: .bottom) {
+                        Color.clear
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        VStack(spacing: 14) {
+                            PolarSkeleton(cornerRadius: 0, staggerIndex: 0)
+                                .frame(width: 235, height: 103)
+                            PolarSkeleton(cornerRadius: 0, staggerIndex: 1)
+                                .frame(width: 271, height: 26)
+                            PolarSkeleton(cornerRadius: 0, staggerIndex: 2)
+                                .frame(width: 88, height: 36)
+                                .padding(.top, 10)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 18)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .frame(height: heroHeight)
+                }
+
+                PolarPosterRowSkeleton(
+                    count: 5,
+                    showTitle: true,
+                    showTitles: cardStyle.showTitles,
+                    staggerOffset: 3
+                )
+
+                PolarPosterRowSkeleton(
+                    count: 5,
+                    showTitle: true,
+                    showTitles: cardStyle.showTitles,
+                    staggerOffset: 9
+                )
+
+                Spacer(minLength: 0)
+            }
+            .padding(.top, isRegular ? 24 : (isCompactLandscape ? 8 : 56))
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+        .background(surface.ignoresSafeArea())
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
 // MARK: - Root Modal Styling & Sheet Detents
 
 /// Applies spec-aligned detents, drag indicators, and sheet backgrounds to root modals while
@@ -1344,20 +1615,113 @@ private struct ShellSheetPresentationModifier: ViewModifier {
 }
 
 /// Ensures root modal sheets and fullScreenCovers inherit Polarity's dynamic color scheme,
-/// reactive preferences/accent/font environment, monochrome nav chrome tint, and modal-layer toast overlay.
+/// narrow visual/accent/font preferences, monochrome nav chrome tint, and modal-layer toast overlay
+/// without subscribing `AppShellView.body` to unrelated playback/source setting mutations.
 private struct ShellModalStyle: ViewModifier {
-    let settings: PolarSettingsDocument
+    let preferences: PolarAppearancePreferences
     let toastCenter: PolarToastCenter
     var colorSchemeOverride: ColorScheme? = nil
 
     func body(content: Content) -> some View {
         content
-            .polarityPreferences(settings)
-            .preferredColorScheme(colorSchemeOverride ?? settings.resolvedColorScheme)
+            .polarPreferences(preferences)
+            .preferredColorScheme(colorSchemeOverride ?? preferences.resolvedColorScheme)
             .tint(PolarColors.ink)
             .environment(\.polarToast, toastCenter)
-            .overlay {
+            .overlay(alignment: .bottom) {
                 PolarToastOverlay(center: toastCenter, bottomClearance: 12)
             }
+    }
+}
+
+// MARK: - Cold-Launch Intro Installer
+
+/// Zero-size UIKit bridge mounted inside `AppShellView`'s first render pass so Polarity's
+/// render-server cold-launch intro (`PolarStageView`) installs directly onto the host `UIWindow`
+/// on frame 1 before any bootstrap layout work begins.
+private struct LaunchIntroInstaller: UIViewRepresentable {
+    let gate: LaunchProfileGate
+    let reduced: Bool
+    let resolvedAppScheme: ColorScheme?
+
+    final class InstallerView: UIView {
+        var gate: LaunchProfileGate = .none
+        var reduced: Bool = false
+        var resolvedAppScheme: ColorScheme?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            guard let window, PolarLaunchIntro.claimLaunchSlot() else { return }
+
+            let systemStyle: UIUserInterfaceStyle = {
+                if let style = window.windowScene?.screen.traitCollection.userInterfaceStyle,
+                   style != .unspecified {
+                    return style
+                }
+                return traitCollection.userInterfaceStyle == .light ? .light : .dark
+            }()
+
+            let appStyle: UIUserInterfaceStyle = {
+                switch resolvedAppScheme {
+                case .light: return .light
+                case .dark: return .dark
+                case nil: return systemStyle
+                @unknown default: return systemStyle
+                }
+            }()
+
+            let stage = PolarStageView(frame: window.bounds)
+            stage.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            window.addSubview(stage)
+
+            let isRegularWidth = window.traitCollection.horizontalSizeClass == .regular
+            let branch: PolarStageView.LaunchBranch
+            let isPickerBranch = gate == .choosing
+            if isPickerBranch && StartupPickerMetrics.showsWordmark(in: window.bounds, isRegularWidth: isRegularWidth) {
+                let deltaCenter = StartupPickerMetrics.deltaGlyphCenter(
+                    in: window.bounds,
+                    safeArea: window.safeAreaInsets
+                )
+                branch = .picker(
+                    deltaTarget: deltaCenter,
+                    wordmarkHeight: StartupPickerMetrics.wordmarkHeight
+                )
+            } else {
+                branch = .main
+            }
+
+            stage.runLaunch(
+                branch: branch,
+                reduced: reduced,
+                launchStyle: systemStyle,
+                appStyle: appStyle,
+                hostWindow: window
+            ) {
+                if isPickerBranch {
+                    let title = PolarL10n.string("apple_settings.chooseProfileTitle", defaultValue: "Choose Your Profile")
+                    UIAccessibility.post(notification: .screenChanged, argument: title)
+                }
+            }
+        }
+    }
+
+    func makeUIView(context: Context) -> InstallerView {
+        let view = InstallerView(frame: .zero)
+        view.backgroundColor = .clear
+        view.isUserInteractionEnabled = false
+        view.gate = gate
+        view.reduced = reduced
+        view.resolvedAppScheme = resolvedAppScheme
+        return view
+    }
+
+    func updateUIView(_ uiView: InstallerView, context: Context) {
+        uiView.gate = gate
+        uiView.reduced = reduced
+        uiView.resolvedAppScheme = resolvedAppScheme
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: InstallerView, context: Context) -> CGSize? {
+        .zero
     }
 }

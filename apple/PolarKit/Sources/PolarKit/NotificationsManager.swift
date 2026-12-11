@@ -30,6 +30,7 @@ public final class NotificationsManager {
 
     public private(set) var permission: PermissionState = .notDetermined
     public private(set) var scheduledCount: Int = 0
+    public private(set) var activeSpace: String = "local"
     public private(set) var readIDs: Set<String> = []
     public var episodesEnabled: Bool {
         didSet { defaults.set(episodesEnabled, forKey: episodesKey) }
@@ -71,11 +72,11 @@ public final class NotificationsManager {
         self.seasonsEnabled = defaults.object(forKey: seasonsKey) as? Bool ?? true
         self.scope = defaults.string(forKey: scopeKey) ?? "library"
         self.pacing = defaults.string(forKey: pacingKey) ?? "balanced"
-        self.readIDs = Set(defaults.stringArray(forKey: readIDsKey) ?? [])
+        loadReadIDs(for: "local")
         #if os(iOS)
-        delegateProxy.onPayload = { [weak self] payload in
+        delegateProxy.onResponse = { [weak self] payload, requestIdentifier, readID in
             Task { @MainActor in
-                self?.handleTapPayload(payload)
+                self?.handleTapPayload(payload, requestIdentifier: requestIdentifier, readID: readID)
             }
         }
         UNUserNotificationCenter.current().delegate = delegateProxy
@@ -83,6 +84,49 @@ public final class NotificationsManager {
             await refreshStatus()
         }
         #endif
+    }
+
+    private func scopedReadIDsKey(for space: String) -> String {
+        "\(readIDsKey).\(space)"
+    }
+
+    private func loadReadIDs(for space: String) {
+        let scopedKey = scopedReadIDsKey(for: space)
+        if let scoped = defaults.stringArray(forKey: scopedKey) {
+            let next = Set(scoped)
+            if readIDs != next { readIDs = next }
+            return
+        }
+        if space == "local", let legacy = defaults.stringArray(forKey: readIDsKey) {
+            defaults.set(legacy, forKey: scopedKey)
+            defaults.removeObject(forKey: readIDsKey)
+            let next = Set(legacy)
+            if readIDs != next { readIDs = next }
+            return
+        }
+        if !readIDs.isEmpty { readIDs = [] }
+    }
+
+    /// Switches the active profile/account space used to scope persisted `readIDs`.
+    public func setActiveSpace(_ space: String) {
+        let normalized = space.trimmingCharacters(in: .whitespacesAndNewlines)
+        let target = normalized.isEmpty ? "local" : normalized
+        guard target != activeSpace else { return }
+        activeSpace = target
+        loadReadIDs(for: target)
+    }
+
+    /// Clears persisted read-notification IDs for a deleted or signed-out profile space.
+    public func clearReadIDs(for space: String) {
+        let normalized = space.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalized.isEmpty else { return }
+        defaults.removeObject(forKey: scopedReadIDsKey(for: normalized))
+        if normalized == "local" {
+            defaults.removeObject(forKey: readIDsKey)
+        }
+        if activeSpace == normalized, !readIDs.isEmpty {
+            readIDs = []
+        }
     }
 
     /// Pulls any external `@AppStorage` edits to `polarity.notifications.*` into `@Observable` state.
@@ -201,7 +245,7 @@ public final class NotificationsManager {
         if readIDs.count > 400 {
             readIDs = Set(readIDs.sorted().suffix(250))
         }
-        defaults.set(Array(readIDs), forKey: readIDsKey)
+        defaults.set(Array(readIDs), forKey: scopedReadIDsKey(for: activeSpace))
     }
 
     public func refreshStatus() async {
@@ -461,7 +505,10 @@ public final class NotificationsManager {
 
     /// Replaces all pending episode notifications with up to 60 upcoming airings from Rust,
     /// honoring `episodesEnabled`, `seasonsEnabled`, `scope`, and `pacing`.
-    public func refreshUpcomingSchedule(using client: PolarClient) async {
+    public func refreshUpcomingSchedule(
+        using client: PolarClient,
+        startedShowIDs providedStartedShowIDs: Set<String>? = nil
+    ) async {
         #if os(iOS)
         scheduleGeneration &+= 1
         let generation = scheduleGeneration
@@ -491,9 +538,13 @@ public final class NotificationsManager {
         let currentScope = scope
         let startedIDs: Set<String>
         if currentScope == "started" {
-            let cw = client.continueWatching().map(\.metaId)
-            let hist = client.watchHistory().map(\.metaId)
-            startedIDs = Set(cw + hist)
+            if let providedStartedShowIDs {
+                startedIDs = providedStartedShowIDs
+            } else {
+                let cw = client.continueWatching().map(\.metaId)
+                let hist = client.watchHistory().map(\.metaId)
+                startedIDs = Set(cw + hist)
+            }
         } else {
             startedIDs = []
         }
@@ -527,7 +578,7 @@ public final class NotificationsManager {
             scheduledCount = added
         }
         #else
-        _ = client
+        _ = (client, providedStartedShowIDs)
         scheduledCount = 0
         #endif
     }
@@ -545,7 +596,11 @@ public final class NotificationsManager {
         content.title = localized.title
         content.body = localized.body
         content.sound = .default
-        content.userInfo = ["payload": note.payload]
+        var userInfo: [AnyHashable: Any] = ["payload": note.payload]
+        if let download {
+            userInfo["readId"] = Self.downloadNotificationID(id: download.id, state: download.state)
+        }
+        content.userInfo = userInfo
         let req = UNNotificationRequest(identifier: note.id, content: content, trigger: nil)
         try? await UNUserNotificationCenter.current().add(req)
         #else
@@ -561,8 +616,19 @@ public final class NotificationsManager {
         scheduledCount = 0
     }
 
-    /// Validates a notification payload through Rust before dispatching navigation.
-    public func handleTapPayload(_ payload: String) {
+    /// Validates a notification payload through Rust before dispatching navigation, and marks the
+    /// tapped OS notification identifier (and optional in-app alert ID) as read in the active space.
+    public func handleTapPayload(
+        _ payload: String,
+        requestIdentifier: String? = nil,
+        readID: String? = nil
+    ) {
+        if let requestIdentifier, !requestIdentifier.isEmpty {
+            markRead(requestIdentifier)
+        }
+        if let readID, !readID.isEmpty {
+            markRead(readID)
+        }
         guard let route = validateNotificationRoute(payload: payload) else { return }
         onRouteTap?(route)
     }
@@ -580,7 +646,7 @@ public final class NotificationsManager {
 
 #if os(iOS)
 private final class NotificationCenterProxy: NSObject, UNUserNotificationCenterDelegate, @unchecked Sendable {
-    var onPayload: ((String) -> Void)?
+    var onResponse: ((String, String, String?) -> Void)?
 
     func userNotificationCenter(
         _ center: UNUserNotificationCenter,
@@ -595,7 +661,9 @@ private final class NotificationCenterProxy: NSObject, UNUserNotificationCenterD
     ) async {
         if response.actionIdentifier == UNNotificationDefaultActionIdentifier,
            let payload = response.notification.request.content.userInfo["payload"] as? String {
-            onPayload?(payload)
+            let requestIdentifier = response.notification.request.identifier
+            let readID = response.notification.request.content.userInfo["readId"] as? String
+            onResponse?(payload, requestIdentifier, readID)
         }
     }
 }

@@ -1,9 +1,11 @@
 import CoreText
+import Observation
+import os
 import SwiftUI
 import UIKit
 
 /// User-selected UI typeface preference (`Settings → Appearance → Font`).
-public enum PolarFontFamily: String, Sendable, Equatable {
+public enum PolarFontFamily: String, Hashable, Sendable {
     case polarity
     case system
 }
@@ -125,30 +127,388 @@ public enum PolarFont {
     public static let faces = ["Regular", "Medium", "SemiBold", "Bold", "ExtraBold"]
     public static let openDyslexicFaces = ["OpenDyslexic-Regular", "OpenDyslexic-Bold"]
 
-    private static let lock = NSLock()
-    nonisolated(unsafe) private static var activeFamilyStorage: PolarFontFamily = .polarity
-    nonisolated(unsafe) private static var registeredStorage: Set<String> = []
-    nonisolated(unsafe) private static var missingStorage: Set<String> = []
+    private enum FontWeightKey: UInt8, Hashable, Sendable {
+        case ultraLight, thin, light, regular, medium, semibold, bold, heavy, black
+
+        init(_ weight: Font.Weight) {
+            switch weight {
+            case .ultraLight: self = .ultraLight
+            case .thin: self = .thin
+            case .light: self = .light
+            case .regular: self = .regular
+            case .medium: self = .medium
+            case .semibold: self = .semibold
+            case .bold: self = .bold
+            case .heavy: self = .heavy
+            case .black: self = .black
+            default: self = .regular
+            }
+        }
+    }
+
+    private enum ContentSizeCategoryKey: UInt8, Hashable, Sendable {
+        case systemDefault = 0
+        case xSmall, small, medium, large, xLarge, xxLarge, xxxLarge
+        case accessibility1, accessibility2, accessibility3, accessibility4, accessibility5
+
+        init(_ dynamicTypeSize: DynamicTypeSize?) {
+            guard let dynamicTypeSize else {
+                self = .systemDefault
+                return
+            }
+            switch dynamicTypeSize {
+            case .xSmall: self = .xSmall
+            case .small: self = .small
+            case .medium: self = .medium
+            case .large: self = .large
+            case .xLarge: self = .xLarge
+            case .xxLarge: self = .xxLarge
+            case .xxxLarge: self = .xxxLarge
+            case .accessibility1: self = .accessibility1
+            case .accessibility2: self = .accessibility2
+            case .accessibility3: self = .accessibility3
+            case .accessibility4: self = .accessibility4
+            case .accessibility5: self = .accessibility5
+            @unknown default: self = .large
+            }
+        }
+    }
+
+    private struct FontCacheKey: Hashable, Sendable {
+        let family: PolarFontFamily
+        let sizeBits: UInt64
+        let weight: FontWeightKey
+        let style: Font.TextStyle
+        let category: ContentSizeCategoryKey
+    }
+
+    private struct TextStyleFontKey: Hashable, Sendable {
+        let family: PolarFontFamily
+        let style: Font.TextStyle
+        let weight: FontWeightKey
+    }
+
+    private struct OpenDyslexicFontKey: Hashable, Sendable {
+        let sizeBits: UInt64
+        let bold: Bool
+        let style: Font.TextStyle
+    }
+
+    private struct UIFontCacheKey: Hashable, Sendable {
+        let family: PolarFontFamily
+        let sizeBits: UInt64
+        let weightRawBits: UInt64
+        let style: UIFont.TextStyle
+        let maxPointSizeBits: UInt64?
+        let category: UIContentSizeCategory?
+    }
+
+    private struct LockedState: Sendable {
+        var activeFamily: PolarFontFamily = .polarity
+        var registered: Set<String> = []
+        var missing: Set<String> = []
+        var uiFontMetrics: [UIFont.TextStyle: UIFontMetrics] = [:]
+        var traitCollections: [UIContentSizeCategory: UITraitCollection] = [:]
+        var resolvedFonts: [FontCacheKey: Font] = [:]
+        var resolvedStyleFonts: [TextStyleFontKey: Font] = [:]
+        var resolvedOpenDyslexicFonts: [OpenDyslexicFontKey: Font] = [:]
+        var resolvedUIFonts: [UIFontCacheKey: UIFont] = [:]
+    }
+
+    private static let fontCacheLimit = 1024
+    private static let lockedState = OSAllocatedUnfairLock(initialState: LockedState())
+
+    /// Lightweight `@Observable` `@MainActor` box holding the active UI font family so every
+    /// `.font(.polar(...))` call site evaluated inside SwiftUI `body` automatically re-renders live
+    /// when `Settings → Appearance → Font` switches between Polarity Sans and System without
+    /// sacrificing 120Hz lock-free dictionary cache hits.
+    @Observable
+    @MainActor
+    public final class FontFamilyState {
+        public fileprivate(set) var activeFamily: PolarFontFamily = .polarity
+
+        fileprivate init() {}
+    }
+
+    @MainActor
+    public static let observableState = FontFamilyState()
+
+    /// Lock-free `@MainActor` cache serving SwiftUI `body` renders at 120Hz without lock contention
+    /// or per-render `UIFontMetrics` / `UITraitCollection` allocations.
+    @MainActor
+    private enum MainActorCache {
+        static var activeFamily: PolarFontFamily {
+            PolarFont.observableState.activeFamily
+        }
+        static var faceAvailability: [String: Bool] = [:]
+        static var uiFontMetrics: [UIFont.TextStyle: UIFontMetrics] = [:]
+        static var traitCollections: [UIContentSizeCategory: UITraitCollection] = [:]
+        static var resolvedFonts: [FontCacheKey: Font] = [:]
+        static var resolvedStyleFonts: [TextStyleFontKey: Font] = [:]
+        static var resolvedOpenDyslexicFonts: [OpenDyslexicFontKey: Font] = [:]
+        static var resolvedUIFonts: [UIFontCacheKey: UIFont] = [:]
+        static var didInstallCategoryObserver = false
+        static var categoryObserver: (any NSObjectProtocol)?
+
+        static func installObserverIfNeeded() {
+            guard !didInstallCategoryObserver else { return }
+            didInstallCategoryObserver = true
+            categoryObserver = NotificationCenter.default.addObserver(
+                forName: UIContentSizeCategory.didChangeNotification,
+                object: nil,
+                queue: .main
+            ) { _ in
+                MainActor.assumeIsolated {
+                    MainActorCache.invalidateDynamicTypeCaches()
+                }
+            }
+        }
+
+        static func invalidateDynamicTypeCaches() {
+            resolvedFonts.removeAll(keepingCapacity: true)
+            resolvedOpenDyslexicFonts.removeAll(keepingCapacity: true)
+            resolvedUIFonts.removeAll(keepingCapacity: true)
+            PolarFont.lockedState.withLock { state in
+                state.resolvedFonts.removeAll(keepingCapacity: true)
+                state.resolvedOpenDyslexicFonts.removeAll(keepingCapacity: true)
+                state.resolvedUIFonts.removeAll(keepingCapacity: true)
+            }
+        }
+
+        static func invalidateAllForRegistration() {
+            faceAvailability.removeAll(keepingCapacity: true)
+            resolvedFonts.removeAll(keepingCapacity: true)
+            resolvedStyleFonts.removeAll(keepingCapacity: true)
+            resolvedOpenDyslexicFonts.removeAll(keepingCapacity: true)
+            resolvedUIFonts.removeAll(keepingCapacity: true)
+        }
+
+        static func metrics(for style: UIFont.TextStyle) -> UIFontMetrics {
+            if let cached = uiFontMetrics[style] {
+                return cached
+            }
+            let created = UIFontMetrics(forTextStyle: style)
+            uiFontMetrics[style] = created
+            return created
+        }
+
+        static func traitCollection(for category: UIContentSizeCategory) -> UITraitCollection {
+            if let cached = traitCollections[category] {
+                return cached
+            }
+            let created = UITraitCollection(preferredContentSizeCategory: category)
+            traitCollections[category] = created
+            return created
+        }
+
+        static func isFaceAvailable(_ postScriptName: String) -> Bool {
+            if let cached = faceAvailability[postScriptName] {
+                return cached
+            }
+            let available = PolarFont.lockedIsFaceAvailable(postScriptName)
+            faceAvailability[postScriptName] = available
+            return available
+        }
+
+        static func scaledSystemFont(
+            size: CGFloat,
+            weight: Font.Weight,
+            relativeTo style: Font.TextStyle,
+            dynamicTypeSize: DynamicTypeSize?
+        ) -> Font {
+            let metricsObj = metrics(for: PolarFont.uiTextStyle(style))
+            let scaledSize: CGFloat
+            if let dynamicTypeSize {
+                let traits = traitCollection(for: PolarFont.contentSizeCategory(for: dynamicTypeSize))
+                scaledSize = metricsObj.scaledValue(for: size, compatibleWith: traits)
+            } else {
+                scaledSize = metricsObj.scaledValue(for: size)
+            }
+            return .system(size: scaledSize, weight: weight)
+        }
+
+        static func resolvedFont(
+            size: CGFloat,
+            weight: Font.Weight,
+            relativeTo style: Font.TextStyle,
+            family: PolarFontFamily?,
+            dynamicTypeSize: DynamicTypeSize?
+        ) -> Font {
+            installObserverIfNeeded()
+            let resolvedFamily = family ?? activeFamily
+            let key = FontCacheKey(
+                family: resolvedFamily,
+                sizeBits: Double(size).bitPattern,
+                weight: FontWeightKey(weight),
+                style: style,
+                category: ContentSizeCategoryKey(dynamicTypeSize)
+            )
+            if let cached = resolvedFonts[key] {
+                return cached
+            }
+            let font: Font
+            if resolvedFamily == .system {
+                font = scaledSystemFont(
+                    size: size,
+                    weight: weight,
+                    relativeTo: style,
+                    dynamicTypeSize: dynamicTypeSize
+                )
+            } else {
+                let face = PolarFont.faceName(for: weight)
+                if isFaceAvailable(face) {
+                    font = .custom(face, size: size, relativeTo: style)
+                } else {
+                    font = scaledSystemFont(
+                        size: size,
+                        weight: weight,
+                        relativeTo: style,
+                        dynamicTypeSize: dynamicTypeSize
+                    )
+                }
+            }
+            if resolvedFonts.count >= PolarFont.fontCacheLimit {
+                resolvedFonts.removeAll(keepingCapacity: true)
+            }
+            resolvedFonts[key] = font
+            return font
+        }
+
+        static func resolvedStyleFont(
+            style: Font.TextStyle,
+            weight: Font.Weight?,
+            family: PolarFontFamily?
+        ) -> Font {
+            let resolvedFamily = family ?? activeFamily
+            let m = PolarFont.metrics(style)
+            let resolvedWeight = weight ?? m.weight
+            let key = TextStyleFontKey(
+                family: resolvedFamily,
+                style: style,
+                weight: FontWeightKey(resolvedWeight)
+            )
+            if let cached = resolvedStyleFonts[key] {
+                return cached
+            }
+            let font: Font
+            if resolvedFamily == .system {
+                font = .system(style, weight: resolvedWeight)
+            } else {
+                let face = PolarFont.faceName(for: resolvedWeight)
+                if isFaceAvailable(face) {
+                    font = .custom(face, size: m.size, relativeTo: style)
+                } else {
+                    font = .system(style, weight: resolvedWeight)
+                }
+            }
+            if resolvedStyleFonts.count >= PolarFont.fontCacheLimit {
+                resolvedStyleFonts.removeAll(keepingCapacity: true)
+            }
+            resolvedStyleFonts[key] = font
+            return font
+        }
+
+        static func resolvedOpenDyslexicFont(
+            size: CGFloat,
+            bold: Bool,
+            relativeTo style: Font.TextStyle
+        ) -> Font {
+            installObserverIfNeeded()
+            let key = OpenDyslexicFontKey(
+                sizeBits: Double(size).bitPattern,
+                bold: bold,
+                style: style
+            )
+            if let cached = resolvedOpenDyslexicFonts[key] {
+                return cached
+            }
+            let face = PolarFont.openDyslexicFaceName(bold: bold)
+            let font: Font
+            if isFaceAvailable(face) {
+                font = .custom(face, size: size, relativeTo: style)
+            } else {
+                font = scaledSystemFont(
+                    size: size,
+                    weight: bold ? .bold : .regular,
+                    relativeTo: style,
+                    dynamicTypeSize: nil
+                )
+            }
+            if resolvedOpenDyslexicFonts.count >= PolarFont.fontCacheLimit {
+                resolvedOpenDyslexicFonts.removeAll(keepingCapacity: true)
+            }
+            resolvedOpenDyslexicFonts[key] = font
+            return font
+        }
+
+        static func resolvedUIFont(
+            size: CGFloat,
+            weight: UIFont.Weight,
+            relativeTo style: UIFont.TextStyle,
+            maximumPointSize: CGFloat?
+        ) -> UIFont {
+            installObserverIfNeeded()
+            let family = activeFamily
+            let key = UIFontCacheKey(
+                family: family,
+                sizeBits: Double(size).bitPattern,
+                weightRawBits: Double(weight.rawValue).bitPattern,
+                style: style,
+                maxPointSizeBits: maximumPointSize.map { Double($0).bitPattern },
+                category: nil
+            )
+            if let cached = resolvedUIFonts[key] {
+                return cached
+            }
+            let base: UIFont
+            if family == .system {
+                base = .systemFont(ofSize: size, weight: weight)
+            } else {
+                let face = PolarFont.faceName(for: weight)
+                base = (isFaceAvailable(face) ? UIFont(name: face, size: size) : nil)
+                    ?? .systemFont(ofSize: size, weight: weight)
+            }
+            let metricsObj = metrics(for: style)
+            let scaled: UIFont
+            if let maximumPointSize {
+                scaled = metricsObj.scaledFont(for: base, maximumPointSize: maximumPointSize)
+            } else {
+                scaled = metricsObj.scaledFont(for: base)
+            }
+            if resolvedUIFonts.count >= PolarFont.fontCacheLimit {
+                resolvedUIFonts.removeAll(keepingCapacity: true)
+            }
+            resolvedUIFonts[key] = scaled
+            return scaled
+        }
+    }
 
     public static var activeFamily: PolarFontFamily {
-        lock.lock()
-        defer { lock.unlock() }
-        return activeFamilyStorage
+        if Thread.isMainThread {
+            return MainActor.assumeIsolated {
+                MainActorCache.activeFamily
+            }
+        }
+        return lockedState.withLock { $0.activeFamily }
     }
 
     public static var registeredFaces: Set<String> {
-        lock.lock()
-        defer { lock.unlock() }
-        return registeredStorage
+        lockedState.withLock { $0.registered }
     }
 
     /// Registers the bundled Polarity Sans & OpenDyslexic faces for this process (idempotent, called at launch).
     /// Searches both bundle root and a `Fonts` subdirectory so flat Xcode resources and folder references both work.
     @MainActor
     public static func register(in bundle: Bundle = .main) {
-        lock.lock()
-        missingStorage.removeAll()
-        lock.unlock()
+        MainActorCache.installObserverIfNeeded()
+        lockedState.withLock { state in
+            state.missing.removeAll()
+            state.resolvedFonts.removeAll(keepingCapacity: true)
+            state.resolvedStyleFonts.removeAll(keepingCapacity: true)
+            state.resolvedOpenDyslexicFonts.removeAll(keepingCapacity: true)
+            state.resolvedUIFonts.removeAll(keepingCapacity: true)
+        }
+        MainActorCache.invalidateAllForRegistration()
 
         for face in faces {
             let name = "PolaritySans-\(face)"
@@ -169,6 +529,8 @@ public enum PolarFont {
         let url = bundle.url(forResource: resource, withExtension: ext)
             ?? bundle.url(forResource: resource, withExtension: ext, subdirectory: "Fonts")
             ?? bundle.url(forResource: resource, withExtension: ext, subdirectory: "Resources/Fonts")
+            ?? Bundle.module.url(forResource: resource, withExtension: ext)
+            ?? Bundle.module.url(forResource: resource, withExtension: ext, subdirectory: "Fonts")
         guard let url else { return }
         var error: Unmanaged<CFError>?
         let ok = CTFontManagerRegisterFontsForURL(url as CFURL, .process, &error)
@@ -177,54 +539,65 @@ public enum PolarFont {
         }
     }
 
+    @MainActor
     private static func markRegistered(_ postScriptName: String) {
-        lock.lock()
-        registeredStorage.insert(postScriptName)
-        missingStorage.remove(postScriptName)
-        lock.unlock()
+        lockedState.withLock { state in
+            state.registered.insert(postScriptName)
+            state.missing.remove(postScriptName)
+        }
+        MainActorCache.faceAvailability[postScriptName] = true
+    }
+
+    private static func lockedIsFaceAvailable(_ postScriptName: String) -> Bool {
+        let cached: Bool? = lockedState.withLock { state in
+            if state.registered.contains(postScriptName) { return true }
+            if state.missing.contains(postScriptName) { return false }
+            return nil
+        }
+        if let cached { return cached }
+
+        let available = UIFont(name: postScriptName, size: 12) != nil
+        lockedState.withLock { state in
+            if available {
+                _ = state.registered.insert(postScriptName)
+            } else {
+                _ = state.missing.insert(postScriptName)
+            }
+        }
+        return available
     }
 
     /// Thread-safe check for whether a bundled font face is registered in CoreText / UIKit.
-    /// Caches lookups so missing faces (e.g. tvOS or Xcode Previews) cleanly fall back to weighted system fonts.
+    /// Caches lookups so missing faces (e.g. Xcode Previews) cleanly fall back to weighted system fonts.
     public static func isFaceAvailable(_ postScriptName: String) -> Bool {
-        lock.lock()
-        if registeredStorage.contains(postScriptName) {
-            lock.unlock()
-            return true
+        if Thread.isMainThread {
+            return MainActor.assumeIsolated {
+                MainActorCache.isFaceAvailable(postScriptName)
+            }
         }
-        if missingStorage.contains(postScriptName) {
-            lock.unlock()
-            return false
-        }
-        lock.unlock()
-
-        let available = UIFont(name: postScriptName, size: 12) != nil
-        lock.lock()
-        if available {
-            registeredStorage.insert(postScriptName)
-        } else {
-            missingStorage.insert(postScriptName)
-        }
-        lock.unlock()
-        return available
+        return lockedIsFaceAvailable(postScriptName)
     }
 
     /// Returns whether a bundled font face is available to CoreText / UIKit in this process.
     @MainActor
     public static func isRegistered(_ postScriptName: String) -> Bool {
-        isFaceAvailable(postScriptName)
+        MainActorCache.isFaceAvailable(postScriptName)
     }
 
     /// Updates the active UI font family from `settings.uiFont` (`"polarity"`, `"system"`).
     @MainActor
     public static func applyFontPreference(_ preference: String) {
         let next: PolarFontFamily = preference.lowercased() == "system" ? .system : .polarity
-        lock.lock()
-        let changed = next != activeFamilyStorage
-        if changed {
-            activeFamilyStorage = next
+        let changed = lockedState.withLock { state -> Bool in
+            let diff = next != state.activeFamily
+            if diff {
+                state.activeFamily = next
+            }
+            return diff
         }
-        lock.unlock()
+        if observableState.activeFamily != next {
+            observableState.activeFamily = next
+        }
         guard changed else { return }
         applyUIKitAppearance()
     }
@@ -294,28 +667,220 @@ public enum PolarFont {
         }
     }
 
-    /// Builds a Dynamic-Type-scaled system `Font` using `UIFontMetrics`, preserving exact `Font.Weight`
-    /// and respecting both system Dynamic Type and SwiftUI `.dynamicTypeSize(...)` caps.
+    private static func lockedMetrics(for style: UIFont.TextStyle) -> UIFontMetrics {
+        lockedState.withLock { state in
+            if let cached = state.uiFontMetrics[style] {
+                return cached
+            }
+            let created = UIFontMetrics(forTextStyle: style)
+            state.uiFontMetrics[style] = created
+            return created
+        }
+    }
+
+    private static func lockedTraitCollection(for category: UIContentSizeCategory) -> UITraitCollection {
+        lockedState.withLock { state in
+            if let cached = state.traitCollections[category] {
+                return cached
+            }
+            let created = UITraitCollection(preferredContentSizeCategory: category)
+            state.traitCollections[category] = created
+            return created
+        }
+    }
+
+    /// Builds a Dynamic-Type-scaled system `Font` using cached `UIFontMetrics` and `UITraitCollection`,
+    /// preserving exact `Font.Weight` and respecting both system Dynamic Type and SwiftUI `.dynamicTypeSize(...)` caps.
     static func scaledSystemFont(
         size: CGFloat,
         weight: Font.Weight,
         relativeTo style: Font.TextStyle,
         dynamicTypeSize: DynamicTypeSize? = nil
     ) -> Font {
-        let metrics = UIFontMetrics(forTextStyle: uiTextStyle(style))
+        if Thread.isMainThread {
+            return MainActor.assumeIsolated {
+                MainActorCache.scaledSystemFont(
+                    size: size,
+                    weight: weight,
+                    relativeTo: style,
+                    dynamicTypeSize: dynamicTypeSize
+                )
+            }
+        }
+        let metricsObj = lockedMetrics(for: uiTextStyle(style))
         let scaledSize: CGFloat
         if let dynamicTypeSize {
-            let traits = UITraitCollection(preferredContentSizeCategory: contentSizeCategory(for: dynamicTypeSize))
-            scaledSize = metrics.scaledValue(for: size, compatibleWith: traits)
+            let traits = lockedTraitCollection(for: contentSizeCategory(for: dynamicTypeSize))
+            scaledSize = metricsObj.scaledValue(for: size, compatibleWith: traits)
         } else {
-            scaledSize = metrics.scaledValue(for: size)
+            scaledSize = metricsObj.scaledValue(for: size)
         }
         return .system(size: scaledSize, weight: weight)
+    }
+
+    static func resolvedFont(
+        size: CGFloat,
+        weight: Font.Weight,
+        relativeTo style: Font.TextStyle,
+        family: PolarFontFamily?,
+        dynamicTypeSize: DynamicTypeSize?
+    ) -> Font {
+        if Thread.isMainThread {
+            return MainActor.assumeIsolated {
+                MainActorCache.resolvedFont(
+                    size: size,
+                    weight: weight,
+                    relativeTo: style,
+                    family: family,
+                    dynamicTypeSize: dynamicTypeSize
+                )
+            }
+        }
+        let categoryKey = ContentSizeCategoryKey(dynamicTypeSize)
+        let weightKey = FontWeightKey(weight)
+        let sizeBits = Double(size).bitPattern
+        let (resolvedFamily, cached): (PolarFontFamily, Font?) = lockedState.withLock { state in
+            let fam = family ?? state.activeFamily
+            let key = FontCacheKey(
+                family: fam,
+                sizeBits: sizeBits,
+                weight: weightKey,
+                style: style,
+                category: categoryKey
+            )
+            return (fam, state.resolvedFonts[key])
+        }
+        if let cached { return cached }
+
+        let font: Font
+        if resolvedFamily == .system {
+            font = scaledSystemFont(
+                size: size,
+                weight: weight,
+                relativeTo: style,
+                dynamicTypeSize: dynamicTypeSize
+            )
+        } else {
+            let face = faceName(for: weight)
+            if lockedIsFaceAvailable(face) {
+                font = .custom(face, size: size, relativeTo: style)
+            } else {
+                font = scaledSystemFont(
+                    size: size,
+                    weight: weight,
+                    relativeTo: style,
+                    dynamicTypeSize: dynamicTypeSize
+                )
+            }
+        }
+
+        let key = FontCacheKey(
+            family: resolvedFamily,
+            sizeBits: sizeBits,
+            weight: weightKey,
+            style: style,
+            category: categoryKey
+        )
+        lockedState.withLock { state in
+            if state.resolvedFonts.count >= fontCacheLimit {
+                state.resolvedFonts.removeAll(keepingCapacity: true)
+            }
+            state.resolvedFonts[key] = font
+        }
+        return font
+    }
+
+    static func resolvedStyleFont(
+        style: Font.TextStyle,
+        weight: Font.Weight?,
+        family: PolarFontFamily?
+    ) -> Font {
+        if Thread.isMainThread {
+            return MainActor.assumeIsolated {
+                MainActorCache.resolvedStyleFont(style: style, weight: weight, family: family)
+            }
+        }
+        let m = metrics(style)
+        let resolvedWeight = weight ?? m.weight
+        let weightKey = FontWeightKey(resolvedWeight)
+        let (resolvedFamily, cached): (PolarFontFamily, Font?) = lockedState.withLock { state in
+            let fam = family ?? state.activeFamily
+            let key = TextStyleFontKey(family: fam, style: style, weight: weightKey)
+            return (fam, state.resolvedStyleFonts[key])
+        }
+        if let cached { return cached }
+
+        let font: Font
+        if resolvedFamily == .system {
+            font = .system(style, weight: resolvedWeight)
+        } else {
+            let face = faceName(for: resolvedWeight)
+            if lockedIsFaceAvailable(face) {
+                font = .custom(face, size: m.size, relativeTo: style)
+            } else {
+                font = .system(style, weight: resolvedWeight)
+            }
+        }
+
+        let key = TextStyleFontKey(family: resolvedFamily, style: style, weight: weightKey)
+        lockedState.withLock { state in
+            if state.resolvedStyleFonts.count >= fontCacheLimit {
+                state.resolvedStyleFonts.removeAll(keepingCapacity: true)
+            }
+            state.resolvedStyleFonts[key] = font
+        }
+        return font
+    }
+
+    static func resolvedOpenDyslexicFont(
+        size: CGFloat,
+        bold: Bool,
+        relativeTo style: Font.TextStyle
+    ) -> Font {
+        if Thread.isMainThread {
+            return MainActor.assumeIsolated {
+                MainActorCache.resolvedOpenDyslexicFont(size: size, bold: bold, relativeTo: style)
+            }
+        }
+        let key = OpenDyslexicFontKey(sizeBits: Double(size).bitPattern, bold: bold, style: style)
+        if let cached = lockedState.withLock({ $0.resolvedOpenDyslexicFonts[key] }) {
+            return cached
+        }
+        let face = openDyslexicFaceName(bold: bold)
+        let font: Font
+        if lockedIsFaceAvailable(face) {
+            font = .custom(face, size: size, relativeTo: style)
+        } else {
+            font = scaledSystemFont(size: size, weight: bold ? .bold : .regular, relativeTo: style)
+        }
+        lockedState.withLock { state in
+            if state.resolvedOpenDyslexicFonts.count >= fontCacheLimit {
+                state.resolvedOpenDyslexicFonts.removeAll(keepingCapacity: true)
+            }
+            state.resolvedOpenDyslexicFonts[key] = font
+        }
+        return font
     }
 
     /// The size and weight each text style has in the system font, so a style set in Polarity Sans keeps its
     /// place in the hierarchy (and scales with Dynamic Type from there).
     static func metrics(_ style: Font.TextStyle) -> (size: CGFloat, weight: Font.Weight) {
+        #if os(tvOS)
+        switch style {
+        case .largeTitle: return (76, .medium)
+        case .title: return (76, .medium)
+        case .title2: return (57, .medium)
+        case .title3: return (48, .medium)
+        case .headline: return (38, .medium)
+        case .subheadline: return (29, .medium)
+        case .body: return (29, .medium)
+        case .callout: return (31, .medium)
+        case .footnote: return (25, .regular)
+        case .caption: return (25, .regular)
+        case .caption2: return (23, .regular)
+        default: return (29, .medium)
+        }
+        #else
         switch style {
         case .largeTitle: return (34, .regular)
         case .title: return (28, .regular)
@@ -330,6 +895,7 @@ public enum PolarFont {
         case .caption2: return (11, .regular)
         default: return (17, .regular)
         }
+        #endif
     }
 
     /// A UIKit font in Polarity Sans (or SF Pro when System font is chosen) that scales with Dynamic Type,
@@ -340,17 +906,64 @@ public enum PolarFont {
         relativeTo style: UIFont.TextStyle = .body,
         maximumPointSize: CGFloat? = nil
     ) -> UIFont {
+        if Thread.isMainThread {
+            return MainActor.assumeIsolated {
+                MainActorCache.resolvedUIFont(
+                    size: size,
+                    weight: weight,
+                    relativeTo: style,
+                    maximumPointSize: maximumPointSize
+                )
+            }
+        }
+        let category = UITraitCollection.current.preferredContentSizeCategory
+        let sizeBits = Double(size).bitPattern
+        let weightRawBits = Double(weight.rawValue).bitPattern
+        let maxPointSizeBits = maximumPointSize.map { Double($0).bitPattern }
+        let (family, cached): (PolarFontFamily, UIFont?) = lockedState.withLock { state in
+            let fam = state.activeFamily
+            let key = UIFontCacheKey(
+                family: fam,
+                sizeBits: sizeBits,
+                weightRawBits: weightRawBits,
+                style: style,
+                maxPointSizeBits: maxPointSizeBits,
+                category: category
+            )
+            return (fam, state.resolvedUIFonts[key])
+        }
+        if let cached { return cached }
+
         let base: UIFont
-        if activeFamily == .system {
+        if family == .system {
             base = .systemFont(ofSize: size, weight: weight)
         } else {
-            base = UIFont(name: faceName(for: weight), size: size) ?? .systemFont(ofSize: size, weight: weight)
+            let face = faceName(for: weight)
+            base = (lockedIsFaceAvailable(face) ? UIFont(name: face, size: size) : nil)
+                ?? .systemFont(ofSize: size, weight: weight)
         }
-        let metrics = UIFontMetrics(forTextStyle: style)
+        let metricsObj = lockedMetrics(for: style)
+        let scaled: UIFont
         if let maximumPointSize {
-            return metrics.scaledFont(for: base, maximumPointSize: maximumPointSize)
+            scaled = metricsObj.scaledFont(for: base, maximumPointSize: maximumPointSize)
+        } else {
+            scaled = metricsObj.scaledFont(for: base)
         }
-        return metrics.scaledFont(for: base)
+        let key = UIFontCacheKey(
+            family: family,
+            sizeBits: sizeBits,
+            weightRawBits: weightRawBits,
+            style: style,
+            maxPointSizeBits: maxPointSizeBits,
+            category: category
+        )
+        lockedState.withLock { state in
+            if state.resolvedUIFonts.count >= fontCacheLimit {
+                state.resolvedUIFonts.removeAll(keepingCapacity: true)
+            }
+            state.resolvedUIFonts[key] = scaled
+        }
+        return scaled
     }
 
     /// The system bars and controls SwiftUI draws with UIKit: navigation titles, segmented controls, bar buttons.
@@ -388,27 +1001,97 @@ public enum PolarFont {
             UITabBarItem.appearance().setTitleTextAttributes([.font: tabFont], for: .selected)
         }
 
+        let segmentNormalAttrs: [NSAttributedString.Key: Any] = [
+            .font: uiFont(size: 13, weight: .medium, relativeTo: .subheadline, maximumPointSize: 17),
+        ]
+        let segmentSelectedAttrs: [NSAttributedString.Key: Any] = [
+            .font: uiFont(size: 13, weight: .semibold, relativeTo: .subheadline, maximumPointSize: 17),
+        ]
         let segment = UISegmentedControl.appearance()
-        segment.setTitleTextAttributes([.font: uiFont(size: 13, weight: .medium, relativeTo: .subheadline, maximumPointSize: 17)], for: .normal)
-        segment.setTitleTextAttributes([.font: uiFont(size: 13, weight: .semibold, relativeTo: .subheadline, maximumPointSize: 17)], for: .selected)
+        segment.setTitleTextAttributes(segmentNormalAttrs, for: .normal)
+        segment.setTitleTextAttributes(segmentSelectedAttrs, for: .selected)
 
         let barButtonFont = uiFont(size: 17, weight: .regular, relativeTo: .body, maximumPointSize: 22)
-        UIBarButtonItem.appearance().setTitleTextAttributes([.font: barButtonFont], for: .normal)
-        UIBarButtonItem.appearance().setTitleTextAttributes([.font: barButtonFont], for: .highlighted)
+        let barButtonAttrs: [NSAttributedString.Key: Any] = [.font: barButtonFont]
+        UIBarButtonItem.appearance().setTitleTextAttributes(barButtonAttrs, for: .normal)
+        UIBarButtonItem.appearance().setTitleTextAttributes(barButtonAttrs, for: .highlighted)
+
+        refreshMountedUIKitControls(
+            inlineAttrs: inlineAttrs,
+            largeAttrs: largeAttrs,
+            defaultScrollEdge: scrollEdge,
+            segmentNormalAttrs: segmentNormalAttrs,
+            segmentSelectedAttrs: segmentSelectedAttrs
+        )
         #endif
     }
+
+    #if os(iOS)
+    /// Refreshes already-mounted `UINavigationBar` and `UISegmentedControl` instances across active
+    /// windows so toggling `uiFont` updates visible UIKit chrome immediately without relaunch.
+    @MainActor
+    private static func refreshMountedUIKitControls(
+        inlineAttrs: [NSAttributedString.Key: Any],
+        largeAttrs: [NSAttributedString.Key: Any],
+        defaultScrollEdge: UINavigationBarAppearance,
+        segmentNormalAttrs: [NSAttributedString.Key: Any],
+        segmentSelectedAttrs: [NSAttributedString.Key: Any]
+    ) {
+        let windows = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows)
+        guard !windows.isEmpty else { return }
+
+        var stack: [UIView] = windows
+        while let view = stack.popLast() {
+            if let navBar = view as? UINavigationBar {
+                let updatedStandard = navBar.standardAppearance.copy()
+                updatedStandard.titleTextAttributes = inlineAttrs
+                updatedStandard.largeTitleTextAttributes = largeAttrs
+                navBar.standardAppearance = updatedStandard
+
+                if let existingScrollEdge = navBar.scrollEdgeAppearance {
+                    let updatedScrollEdge = existingScrollEdge.copy()
+                    updatedScrollEdge.titleTextAttributes = inlineAttrs
+                    updatedScrollEdge.largeTitleTextAttributes = largeAttrs
+                    navBar.scrollEdgeAppearance = updatedScrollEdge
+                } else {
+                    navBar.scrollEdgeAppearance = defaultScrollEdge
+                }
+
+                if let existingCompact = navBar.compactAppearance {
+                    let updatedCompact = existingCompact.copy()
+                    updatedCompact.titleTextAttributes = inlineAttrs
+                    updatedCompact.largeTitleTextAttributes = largeAttrs
+                    navBar.compactAppearance = updatedCompact
+                }
+
+                navBar.titleTextAttributes = inlineAttrs
+                navBar.largeTitleTextAttributes = largeAttrs
+                navBar.setNeedsLayout()
+            } else if let segmented = view as? UISegmentedControl {
+                segmented.setTitleTextAttributes(segmentNormalAttrs, for: .normal)
+                segmented.setTitleTextAttributes(segmentSelectedAttrs, for: .selected)
+                segmented.setNeedsLayout()
+            }
+            if !view.subviews.isEmpty {
+                stack.append(contentsOf: view.subviews)
+            }
+        }
+    }
+    #endif
 }
 
 public extension Font {
     /// Polarity Sans at `size` (points at the default text size), scaling with Dynamic Type like `style`.
     /// Falls back cleanly to a `UIFontMetrics`-scaled system font preserving `weight` when System font is selected
-    /// or when Polarity Sans is not registered in the current target (e.g. tvOS or Previews).
+    /// or when Polarity Sans is not registered in the current target (e.g. Xcode Previews).
     static func polar(
         _ size: CGFloat,
         weight: Font.Weight = .regular,
         relativeTo style: Font.TextStyle = .body
     ) -> Font {
-        polar(size, weight: weight, relativeTo: style, family: PolarFont.activeFamily, dynamicTypeSize: nil)
+        PolarFont.resolvedFont(size: size, weight: weight, relativeTo: style, family: nil, dynamicTypeSize: nil)
     }
 
     static func polar(
@@ -418,51 +1101,27 @@ public extension Font {
         family: PolarFontFamily,
         dynamicTypeSize: DynamicTypeSize? = nil
     ) -> Font {
-        if family == .system {
-            return PolarFont.scaledSystemFont(
-                size: size,
-                weight: weight,
-                relativeTo: style,
-                dynamicTypeSize: dynamicTypeSize
-            )
-        }
-        let face = PolarFont.faceName(for: weight)
-        guard PolarFont.isFaceAvailable(face) else {
-            return PolarFont.scaledSystemFont(
-                size: size,
-                weight: weight,
-                relativeTo: style,
-                dynamicTypeSize: dynamicTypeSize
-            )
-        }
-        return .custom(face, size: size, relativeTo: style)
+        PolarFont.resolvedFont(
+            size: size,
+            weight: weight,
+            relativeTo: style,
+            family: family,
+            dynamicTypeSize: dynamicTypeSize
+        )
     }
 
     /// Polarity Sans in a text style's size (and weight, unless one is given), scaling with Dynamic Type.
     static func polar(_ style: Font.TextStyle, weight: Font.Weight? = nil) -> Font {
-        polar(style, weight: weight, family: PolarFont.activeFamily)
+        PolarFont.resolvedStyleFont(style: style, weight: weight, family: nil)
     }
 
     static func polar(_ style: Font.TextStyle, weight: Font.Weight? = nil, family: PolarFontFamily) -> Font {
-        let m = PolarFont.metrics(style)
-        let resolvedWeight = weight ?? m.weight
-        if family == .system {
-            return .system(style, weight: resolvedWeight)
-        }
-        let face = PolarFont.faceName(for: resolvedWeight)
-        guard PolarFont.isFaceAvailable(face) else {
-            return .system(style, weight: resolvedWeight)
-        }
-        return .custom(face, size: m.size, relativeTo: style)
+        PolarFont.resolvedStyleFont(style: style, weight: weight, family: family)
     }
 
     /// Bundled OpenDyslexic typeface for accessible subtitle rendering and Settings previews.
     static func openDyslexic(_ size: CGFloat, bold: Bool = false, relativeTo style: Font.TextStyle = .body) -> Font {
-        let face = PolarFont.openDyslexicFaceName(bold: bold)
-        guard PolarFont.isFaceAvailable(face) else {
-            return PolarFont.scaledSystemFont(size: size, weight: bold ? .bold : .regular, relativeTo: style)
-        }
-        return .custom(face, size: size, relativeTo: style)
+        PolarFont.resolvedOpenDyslexicFont(size: size, bold: bold, relativeTo: style)
     }
 }
 

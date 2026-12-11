@@ -16,13 +16,17 @@ struct ProfileSwitcherSheet: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.displayScale) private var displayScale
     @Environment(\.motionReduced) private var reduceMotion
     @Environment(\.polarAccent) private var accent
     @Environment(\.polarL10n) private var polarL10n
+    @Environment(\.profileSwitchCoordinator) private var switchCoordinator
+    @Environment(\.titleDrawer) private var drawer
 
     @State private var managing = false
     @State private var editingProfile: AccountProfile?
     @State private var creatingProfile = false
+    @State private var showingWatchParty = false
     @State private var pinGate: PinGateRequest?
     @State private var deferredPinGate: VerifiedPinGate?
     @State private var profileToDelete: AccountProfile?
@@ -32,6 +36,7 @@ struct ProfileSwitcherSheet: View {
     @State private var errorMessage: String?
     @State private var feedbackCount = 0
     @State private var postSignInPinVerified = false
+    @State private var tileAvatarFrames: [String: CGRect] = [:]
 
     private struct VerifiedPinGate {
         let request: PinGateRequest
@@ -44,6 +49,7 @@ struct ProfileSwitcherSheet: View {
             case edit
             case delete
             case create
+            case signOut
         }
         /// The profile whose PIN must be verified (the target itself, or a PIN-locked guardian for restricted/new profiles).
         let guardProfile: AccountProfile
@@ -58,6 +64,7 @@ struct ProfileSwitcherSheet: View {
             case .edit: PolarL10n.string("apple_settings.verifyPinEditTitle", defaultValue: "Verify PIN to Edit")
             case .delete: PolarL10n.string("apple_settings.verifyPinDeleteTitle", defaultValue: "Verify PIN to Delete")
             case .create: PolarL10n.string("apple_settings.verifyPinCreateTitle", defaultValue: "Verify PIN to Add Profile")
+            case .signOut: PolarL10n.string("apple_settings.verifyPinSignOutTitle", defaultValue: "Verify PIN to Sign Out")
             }
         }
 
@@ -77,6 +84,8 @@ struct ProfileSwitcherSheet: View {
                     : PolarL10n.format("apple_settings.verifyPinDeleteSelf", defaultValue: "Enter %1$@'s PIN before deleting this profile.", targetName)
             case .create:
                 return PolarL10n.format("apple_settings.verifyPinCreateSubtitle", defaultValue: "Enter %1$@'s PIN before adding a new profile.", guardProfile.name)
+            case .signOut:
+                return PolarL10n.format("apple_settings.verifyPinSignOutSubtitle", defaultValue: "Enter %1$@'s PIN to sign out of this account.", guardProfile.name)
             }
         }
     }
@@ -174,6 +183,27 @@ struct ProfileSwitcherSheet: View {
                                 manageProfilesPill
                             }
 
+                            if managing && !needsPostSignInPinLock {
+                                Toggle(
+                                    PolarL10n.string("apple_settings.chooseProfileOnLaunch", defaultValue: "Choose Profile on Launch"),
+                                    isOn: Binding(
+                                        get: { model.chooseProfileOnLaunch },
+                                        set: { newValue in
+                                            PolarHaptics.selection()
+                                            model.chooseProfileOnLaunch = newValue
+                                        }
+                                    )
+                                )
+                                .tint(accent)
+                                .font(.polar(.subheadline))
+                                .foregroundStyle(PolarColors.ink)
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 12)
+                                .background(cardSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
+                                .accessibilityIdentifier("profiles.chooseOnLaunch")
+                            }
+
                             if !managing && !model.library.isEmpty && model.accountStatus.activeSpace == "local" {
                                 Toggle(
                                     PolarL10n.string("apple_settings.copyGuestLibraryToggle", defaultValue: "Copy guest library into selected profile"),
@@ -212,17 +242,35 @@ struct ProfileSwitcherSheet: View {
             .toolbar(.hidden, for: .navigationBar)
             .sensoryFeedback(.selection, trigger: feedbackCount)
             .interactiveDismissDisabled(needsPostSignInPinLock)
+            .task(id: "\(model.accountStatus.profiles.map { "\($0.id)|\($0.avatar)|\($0.name)" }.joined(separator: ","))|\(colorScheme == .light ? "L" : "D")|\(isRegularWidth)") {
+                switchCoordinator?.prewarm(
+                    profiles: model.accountStatus.profiles.map { (id: $0.id, name: $0.name, avatar: $0.avatar) },
+                    scheme: colorScheme,
+                    scale: displayScale,
+                    isRegularWidth: isRegularWidth
+                )
+            }
             .sheet(isPresented: $creatingProfile) {
                 ProfileEditorSheet(model: model, existing: nil)
-                    .polarityPreferences(model.settings)
-                    .preferredColorScheme(model.settings.resolvedColorScheme)
+                    .polarPreferences(model.appearancePreferences)
+                    .preferredColorScheme(model.appearancePreferences.resolvedColorScheme)
                     .tint(PolarColors.ink)
             }
             .sheet(item: $editingProfile) { profile in
                 ProfileEditorSheet(model: model, existing: profile)
-                    .polarityPreferences(model.settings)
-                    .preferredColorScheme(model.settings.resolvedColorScheme)
+                    .polarPreferences(model.appearancePreferences)
+                    .preferredColorScheme(model.appearancePreferences.resolvedColorScheme)
                     .tint(PolarColors.ink)
+            }
+            .sheet(isPresented: $showingWatchParty) {
+                WatchPartySheetView(
+                    model: model,
+                    onRequestShellModalDismiss: { finishDismiss() },
+                    embeddedInProfileSheet: true
+                )
+                .polarPreferences(model.appearancePreferences)
+                .preferredColorScheme(model.appearancePreferences.resolvedColorScheme)
+                .tint(PolarColors.ink)
             }
             .sheet(item: $pinGate, onDismiss: {
                 guard let verified = deferredPinGate else { return }
@@ -230,7 +278,7 @@ struct ProfileSwitcherSheet: View {
                 switch verified.request.purpose {
                 case .switchTo:
                     if let target = verified.request.targetProfile {
-                        Task { await choose(target, verifiedPin: verified.pin) }
+                        Task { await choose(target, verifiedPin: verified.pin, source: nil, dismissPinSheetUnderCover: false) }
                     }
                 case .edit:
                     editingProfile = verified.request.targetProfile
@@ -238,6 +286,8 @@ struct ProfileSwitcherSheet: View {
                     profileToDelete = verified.request.targetProfile
                 case .create:
                     creatingProfile = true
+                case .signOut:
+                    confirmingSignOut = true
                 }
             }) { request in
                 ProfilePinEntrySheet(
@@ -248,10 +298,33 @@ struct ProfileSwitcherSheet: View {
                     onVerified: { pin in
                         deferredPinGate = VerifiedPinGate(request: request, pin: pin)
                         pinGate = nil
-                    }
+                    },
+                    onVerifiedWithAnchor: request.purpose == .switchTo ? { pin, avatarFrame in
+                        guard let target = request.targetProfile else {
+                            deferredPinGate = VerifiedPinGate(request: request, pin: pin)
+                            pinGate = nil
+                            return
+                        }
+                        if switchCoordinator != nil {
+                            let source = avatarFrame.map {
+                                ProfileSwitchCoordinator.SourceAnchor(frame: $0, cornerRatio: 0.5)
+                            }
+                            Task {
+                                await choose(
+                                    target,
+                                    verifiedPin: pin,
+                                    source: source,
+                                    dismissPinSheetUnderCover: true
+                                )
+                            }
+                        } else {
+                            deferredPinGate = VerifiedPinGate(request: request, pin: pin)
+                            pinGate = nil
+                        }
+                    } : nil
                 )
-                .polarityPreferences(model.settings)
-                .preferredColorScheme(model.settings.resolvedColorScheme)
+                .polarPreferences(model.appearancePreferences)
+                .preferredColorScheme(model.appearancePreferences.resolvedColorScheme)
                 .tint(PolarColors.ink)
             }
             .confirmationDialog(
@@ -392,11 +465,14 @@ struct ProfileSwitcherSheet: View {
                                 )
                                 if managing {
                                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .fill(Color.black.opacity(0.40))
+                                        .fill(Color.black.opacity(0.32))
                                         .frame(width: 56, height: 56)
                                     Image(systemName: "pencil")
-                                        .font(.polar(18, weight: .semibold))
+                                        .font(.polar(16, weight: .semibold))
                                         .foregroundStyle(.white)
+                                        .frame(width: 30, height: 30)
+                                        .background(Color.black.opacity(0.62), in: Circle())
+                                        .overlay(Circle().strokeBorder(Color.white.opacity(0.22), lineWidth: 0.75))
                                 }
                             }
 
@@ -439,11 +515,14 @@ struct ProfileSwitcherSheet: View {
                                 )
                                 if managing {
                                     RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                        .fill(Color.black.opacity(0.40))
+                                        .fill(Color.black.opacity(0.32))
                                         .frame(width: 84, height: 84)
                                     Image(systemName: "pencil")
-                                        .font(.polar(22, weight: .semibold))
+                                        .font(.polar(18, weight: .semibold))
                                         .foregroundStyle(.white)
+                                        .frame(width: 38, height: 38)
+                                        .background(Color.black.opacity(0.62), in: Circle())
+                                        .overlay(Circle().strokeBorder(Color.white.opacity(0.22), lineWidth: 0.75))
                                 }
                             }
 
@@ -622,6 +701,7 @@ struct ProfileSwitcherSheet: View {
 
     private func otherProfileTile(_ profile: AccountProfile) -> some View {
         let mustVerifyPin = profile.hasPin
+        let isHandedOff = switchCoordinator?.handoffProfileID == profile.id
 
         return Button {
             if managing {
@@ -630,7 +710,10 @@ struct ProfileSwitcherSheet: View {
                 errorMessage = nil
                 pinGate = PinGateRequest(guardProfile: profile, targetProfile: profile, purpose: .switchTo)
             } else {
-                Task { await choose(profile, verifiedPin: nil) }
+                let source = tileAvatarFrames[profile.id].map {
+                    ProfileSwitchCoordinator.SourceAnchor(frame: $0, cornerRatio: 0.1875)
+                }
+                Task { await choose(profile, verifiedPin: nil, source: source, dismissPinSheetUnderCover: false) }
             }
         } label: {
             VStack(spacing: 8) {
@@ -642,17 +725,27 @@ struct ProfileSwitcherSheet: View {
                         showBorder: false,
                         cornerRadius: 12
                     )
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { rect in
+                        if rect.width > 4, rect.height > 4 {
+                            tileAvatarFrames[profile.id] = rect
+                        }
+                    }
+                    .opacity(isHandedOff ? 0 : 1)
+                    .animation(nil, value: isHandedOff)
 
                     if managing {
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(Color.black.opacity(0.45))
+                            .fill(Color.black.opacity(0.35))
                             .frame(width: 64, height: 64)
                             .overlay(
                                 Image(systemName: "pencil")
-                                    .font(.polar(18, weight: .semibold))
+                                    .font(.polar(16, weight: .semibold))
                                     .foregroundStyle(.white)
+                                    .frame(width: 32, height: 32)
+                                    .background(Color.black.opacity(0.62), in: Circle())
+                                    .overlay(Circle().strokeBorder(Color.white.opacity(0.22), lineWidth: 0.75))
                             )
-                    } else if profile.hasPin {
+                    } else if profile.hasPin && !isHandedOff {
                         Image(systemName: "lock.fill")
                             .font(.polar(10, weight: .bold))
                             .foregroundStyle(.white)
@@ -671,7 +764,11 @@ struct ProfileSwitcherSheet: View {
             .frame(minWidth: 68)
         }
         .buttonStyle(PolarIconPressStyle())
-        .disabled(busy)
+        .disabled(busy || (switchCoordinator?.isActive == true))
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { _ in PolarHaptics.prepareSelection() }
+        )
         .accessibilityLabel(tileAccessibilityLabel(profile, isActive: false))
         .contextMenu {
             Button {
@@ -740,8 +837,7 @@ struct ProfileSwitcherSheet: View {
                 title: L10n.Social.watchParty,
                 accessibilityID: "profiles.watchParty"
             ) {
-                finishDismiss()
-                model.showingWatchParty = true
+                showingWatchParty = true
             }
 
             if model.accountStatus.signedIn {
@@ -750,7 +846,7 @@ struct ProfileSwitcherSheet: View {
                     title: L10n.Account.signOut,
                     accessibilityID: "profiles.signOut"
                 ) {
-                    confirmingSignOut = true
+                    requestSignOut()
                 }
             } else {
                 profileMenuRow(
@@ -852,6 +948,26 @@ struct ProfileSwitcherSheet: View {
         }
     }
 
+    private func requestSignOut() {
+        errorMessage = nil
+        if ViewingLimit.active(for: model).isRestricted {
+            if let guardProf = ProfileGuardPolicy.guardProfileForAccountManage(
+                profiles: model.accountStatus.profiles,
+                activeProfile: model.activeProfile
+            ) {
+                pinGate = PinGateRequest(guardProfile: guardProf, targetProfile: model.activeProfile, purpose: .signOut)
+            } else {
+                PolarHaptics.error()
+                errorMessage = PolarL10n.string(
+                    "apple_settings.signOutRestrictedNoGuardianError",
+                    defaultValue: "Sign Out requires a Guardian PIN on an unrestricted profile. Switch to an unrestricted profile to sign out."
+                )
+            }
+        } else {
+            confirmingSignOut = true
+        }
+    }
+
     private func tileAccessibilityLabel(_ profile: AccountProfile, isActive: Bool) -> String {
         var parts = [
             managing
@@ -870,7 +986,12 @@ struct ProfileSwitcherSheet: View {
         return parts.joined(separator: ", ")
     }
 
-    private func choose(_ profile: AccountProfile, verifiedPin: String?) async {
+    private func choose(
+        _ profile: AccountProfile,
+        verifiedPin: String?,
+        source: ProfileSwitchCoordinator.SourceAnchor? = nil,
+        dismissPinSheetUnderCover: Bool = false
+    ) async {
         // Already active profile needs no switch unless post-sign-in handoff just verified PIN.
         if profile.id == model.accountStatus.activeProfileId {
             if postSignInSelection {
@@ -879,11 +1000,86 @@ struct ProfileSwitcherSheet: View {
                     return
                 }
                 postSignInPinVerified = true
+                if let switchCoordinator {
+                    busy = true
+                    errorMessage = nil
+                    switchCoordinator.begin(
+                        profileID: profile.id,
+                        profileName: profile.name,
+                        avatarID: profile.avatar,
+                        model: model,
+                        source: source,
+                        importLocal: importLocalOnSwitch,
+                        pin: verifiedPin,
+                        scheme: colorScheme,
+                        reduced: reduceMotion,
+                        displayScale: displayScale,
+                        isRegularWidth: isRegularWidth,
+                        targetTab: { model.selectedTab },
+                        underCover: {
+                            if dismissPinSheetUnderCover {
+                                pinGate = nil
+                            }
+                            if drawer?.isPresented == true {
+                                drawer?.finishClose()
+                            }
+                            finishDismiss()
+                            busy = false
+                        },
+                        failed: { message in
+                            if dismissPinSheetUnderCover {
+                                pinGate = nil
+                            }
+                            errorMessage = message
+                            busy = false
+                        }
+                    )
+                    return
+                }
                 PolarHaptics.success()
             }
             finishDismiss()
             return
         }
+
+        if let switchCoordinator {
+            busy = true
+            errorMessage = nil
+            switchCoordinator.begin(
+                profileID: profile.id,
+                profileName: profile.name,
+                avatarID: profile.avatar,
+                model: model,
+                source: source,
+                importLocal: importLocalOnSwitch,
+                pin: verifiedPin,
+                scheme: colorScheme,
+                reduced: reduceMotion,
+                displayScale: displayScale,
+                isRegularWidth: isRegularWidth,
+                targetTab: { model.selectedTab },
+                underCover: {
+                    if dismissPinSheetUnderCover {
+                        pinGate = nil
+                    }
+                    postSignInPinVerified = true
+                    if drawer?.isPresented == true {
+                        drawer?.finishClose()
+                    }
+                    finishDismiss()
+                    busy = false
+                },
+                failed: { message in
+                    if dismissPinSheetUnderCover {
+                        pinGate = nil
+                    }
+                    errorMessage = message
+                    busy = false
+                }
+            )
+            return
+        }
+
         busy = true
         errorMessage = nil
         do {
@@ -921,15 +1117,20 @@ struct ProfilePinEntrySheet: View {
     var title: String? = nil
     var subtitle: String? = nil
     let onVerified: (String) -> Void
+    /// Optional switch-curtain callback receiving both the verified PIN and the global frame of the
+    /// circular avatar in this PIN sheet so the switch stage can launch immediately without dismissal lag.
+    var onVerifiedWithAnchor: ((String, CGRect?) -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.motionReduced) private var reduceMotion
     @State private var digits = ""
     @State private var errorMessage: String?
     @State private var lockoutSecondsRemaining = 0
     @State private var hapticCount = 0
     @State private var verifying = false
     @State private var verifyTask: Task<Void, Never>?
+    @State private var headerAvatarFrame: CGRect?
 
     private var effectiveTitle: String {
         title ?? PolarL10n.string("apple_settings.profileLockTitle", defaultValue: "Profile Lock")
@@ -1040,6 +1241,11 @@ struct ProfilePinEntrySheet: View {
         let subtitleStyle: Font.TextStyle = compact ? .footnote : .subheadline
         return VStack(spacing: compact ? 8 : 12) {
             ProfileAvatarView(avatarID: profile.avatar, name: profile.name, size: avatarSize, showBorder: false)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { rect in
+                    if rect.width > 4, rect.height > 4 {
+                        headerAvatarFrame = rect
+                    }
+                }
             Text(L10n.Profile.Pin.enter(name: profile.name))
                 .font(.polar(titleStyle, weight: .bold))
                 .foregroundStyle(PolarColors.ink)
@@ -1081,8 +1287,8 @@ struct ProfilePinEntrySheet: View {
                                         lineWidth: 1.5
                                     )
                             )
-                            .scaleEffect(filled ? 1.08 : 1.0)
-                            .animation(.spring(duration: 0.16, bounce: 0.2), value: filled)
+                            .scaleEffect(filled && !reduceMotion ? 1.08 : 1.0)
+                            .animation(reduceMotion ? nil : .spring(duration: 0.16, bounce: 0.2), value: filled)
                     }
                 }
                 .environment(\.layoutDirection, .leftToRight)
@@ -1244,8 +1450,12 @@ struct ProfilePinEntrySheet: View {
                 verifying = false
                 if valid {
                     model.pinLimiter.clear(for: profileId)
-                    PolarHaptics.success()
-                    onVerified(candidate)
+                    if let onVerifiedWithAnchor {
+                        onVerifiedWithAnchor(candidate, headerAvatarFrame)
+                    } else {
+                        PolarHaptics.success()
+                        onVerified(candidate)
+                    }
                 } else {
                     let record = model.pinLimiter.recordFailure(for: profileId)
                     PolarHaptics.error()
@@ -1280,6 +1490,7 @@ private struct ProfilePinSetupSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.motionReduced) private var reduceMotion
     @State private var firstPin: String?
     @State private var digits = ""
     @State private var saving = false
@@ -1392,8 +1603,8 @@ private struct ProfilePinSetupSheet: View {
                                     lineWidth: 1.5
                                 )
                         )
-                        .scaleEffect(filled ? 1.08 : 1.0)
-                        .animation(.spring(duration: 0.16, bounce: 0.2), value: filled)
+                        .scaleEffect(filled && !reduceMotion ? 1.08 : 1.0)
+                        .animation(reduceMotion ? nil : .spring(duration: 0.16, bounce: 0.2), value: filled)
                 }
             }
             .environment(\.layoutDirection, .leftToRight)
@@ -1571,7 +1782,7 @@ private struct ProfilePinSetupSheet: View {
 
 // MARK: - Profile Editor Sheet (Netflix-inspired Native Layout)
 
-private struct ProfileEditorSheet: View {
+struct ProfileEditorSheet: View {
     @Bindable var model: AppModel
     let existing: AccountProfile?
 
@@ -1791,7 +2002,9 @@ private struct ProfileEditorSheet: View {
                     VStack(spacing: 20) {
                         avatarPickerTrigger
                         profileNameField
-                        editorSettingsCards
+                        if existing != nil {
+                            editorSettingsCards
+                        }
 
                         if let errorMessage {
                             HStack(spacing: 8) {
@@ -1868,8 +2081,8 @@ private struct ProfileEditorSheet: View {
                     takenAvatars: takenAvatars,
                     profileName: trimmedName.isEmpty ? "P" : trimmedName
                 )
-                .polarityPreferences(model.settings)
-                .preferredColorScheme(model.settings.resolvedColorScheme)
+                .polarPreferences(model.appearancePreferences)
+                .preferredColorScheme(model.appearancePreferences.resolvedColorScheme)
                 .tint(PolarColors.ink)
             }
             .confirmationDialog(
@@ -1957,8 +2170,8 @@ private struct ProfileEditorSheet: View {
                         pendingPinVerification = nil
                     }
                 )
-                .polarityPreferences(model.settings)
-                .preferredColorScheme(model.settings.resolvedColorScheme)
+                .polarPreferences(model.appearancePreferences)
+                .preferredColorScheme(model.appearancePreferences.resolvedColorScheme)
                 .tint(PolarColors.ink)
             }
             .sheet(item: $pinSetupTarget) { target in
@@ -1977,8 +2190,8 @@ private struct ProfileEditorSheet: View {
                         )
                     }
                 )
-                .polarityPreferences(model.settings)
-                .preferredColorScheme(model.settings.resolvedColorScheme)
+                .polarPreferences(model.appearancePreferences)
+                .preferredColorScheme(model.appearancePreferences.resolvedColorScheme)
                 .tint(PolarColors.ink)
             }
             .onAppear {
@@ -2157,7 +2370,7 @@ private struct ProfileEditorSheet: View {
                 }
             }
 
-            if isEditingActiveProfile || existing == nil {
+            if existing != nil && isEditingActiveProfile {
                 editorActionCard(
                     icon: "character.bubble",
                     title: L10n.Settings.DisplayLanguage.title,

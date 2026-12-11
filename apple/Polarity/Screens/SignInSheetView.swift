@@ -42,6 +42,7 @@ struct SignInSheetView: View {
     @State private var errorMessage: String?
     @State private var resendCountdown = 0
     @State private var countdownTask: Task<Void, Never>?
+    @State private var emailFocusTask: Task<Void, Never>?
 
     // Device-code sign-in state
     @State private var tvRequest: TvCodeRequest?
@@ -279,9 +280,15 @@ struct SignInSheetView: View {
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
                 .presentationBackground(PolarColors.sheet)
-                .polarityPreferences(model.settings)
-                .preferredColorScheme(model.settings.resolvedColorScheme)
+                .polarPreferences(model.appearancePreferences)
+                .preferredColorScheme(model.appearancePreferences.resolvedColorScheme)
                 .tint(PolarColors.ink)
+        }
+        .onChange(of: showingPostSignInProfiles) { _, showing in
+            if showing {
+                emailFocusTask?.cancel()
+                emailFocusTask = nil
+            }
         }
         .onDisappear {
             cleanup()
@@ -507,11 +514,18 @@ struct SignInSheetView: View {
             }
         }
         .onAppear {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            emailFocusTask?.cancel()
+            emailFocusTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(350))
+                guard !Task.isCancelled else { return }
                 if step == .email && !showingPostSignInProfiles {
                     emailFocused = true
                 }
             }
+        }
+        .onDisappear {
+            emailFocusTask?.cancel()
+            emailFocusTask = nil
         }
     }
 
@@ -852,6 +866,8 @@ struct SignInSheetView: View {
     // MARK: Actions
 
     private func go(to next: Step) {
+        emailFocusTask?.cancel()
+        emailFocusTask = nil
         pollTask?.cancel()
         deviceTimerTask?.cancel()
         errorMessage = nil
@@ -1040,6 +1056,8 @@ struct SignInSheetView: View {
     }
 
     private func cleanup() {
+        emailFocusTask?.cancel()
+        emailFocusTask = nil
         pollTask?.cancel()
         deviceTimerTask?.cancel()
         countdownTask?.cancel()
@@ -1156,6 +1174,7 @@ private struct PolarCodeInput: View {
     @FocusState private var isFocused: Bool
     @State private var shakePhase: CGFloat = 0
     @State private var previousLength: Int = 0
+    @State private var focusTask: Task<Void, Never>?
     @Namespace private var ringNamespace
     @Environment(\.motionReduced) private var reduceMotion
 
@@ -1290,9 +1309,11 @@ private struct PolarCodeInput: View {
             )
         )
         .onAppear {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                isFocused = true
-            }
+            scheduleFocus(delayMilliseconds: 250)
+        }
+        .onDisappear {
+            focusTask?.cancel()
+            focusTask = nil
         }
         .onChange(of: refusedNonce) { _, _ in
             if !reduceMotion {
@@ -1300,9 +1321,16 @@ private struct PolarCodeInput: View {
                     shakePhase += 1
                 }
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                isFocused = true
-            }
+            scheduleFocus(delayMilliseconds: 150)
+        }
+    }
+
+    private func scheduleFocus(delayMilliseconds: Int) {
+        focusTask?.cancel()
+        focusTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(delayMilliseconds))
+            guard !Task.isCancelled, !disabled else { return }
+            isFocused = true
         }
     }
 }

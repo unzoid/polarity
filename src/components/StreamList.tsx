@@ -11,11 +11,11 @@ import { Skeleton } from "./ui/Skeleton";
 
 export { streamKey };
 
-export function StreamList({ type, videoId, currentKey, onPick, tv = false }: { type: ContentType; videoId: string; currentKey?: string; onPick: (s: RankedStream) => void; tv?: boolean }) {
+export function StreamList({ type, metaId, videoId, currentKey, onPick, tv = false }: { type: ContentType; metaId?: string; videoId: string; currentKey?: string; onPick: (s: RankedStream) => void; tv?: boolean }) {
   const t = useT();
   const { tab } = useNavigation();
   const showSettings = (page: PageId) => (tv ? tab({ name: "settings", page }) : openSettings(page));
-  const ctrl = useSourcesController({ type, videoId, onPick, tv, includeBest: true });
+  const ctrl = useSourcesController({ type, metaId, videoId, onPick, tv, includeBest: true });
   const { data, isLoading, f } = ctrl;
   const [menu, setMenu] = useState<{ s: RankedStream; anchor: HTMLElement } | null>(null);
   const openMenu = useCallback((s: RankedStream, anchor: HTMLElement) => setMenu({ s, anchor }), []);

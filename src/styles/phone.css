@@ -220,7 +220,6 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main { visibility: v
   border: 1px solid rgb(var(--ink) / 0.22); border-radius: inherit;
   pointer-events: none;
 }
-.ph-hero.ph-skeleton { box-shadow: none; }
 .ph-hero-art {
   position: absolute; inset: 0;
   width: 100%; height: 100%;
@@ -342,7 +341,6 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main { visibility: v
   color: #fff;
   font-size: 13px; font-weight: 600; text-align: center;
 }
-.ph-skeleton { background: rgb(var(--ink) / 0.08) !important; animation: ph-pulse 1.4s ease-in-out infinite; }
 [data-offscreen] .ph-skeleton { animation: none; }
 .ph-progress {
   position: absolute; inset-inline: 0; bottom: 0;
@@ -1162,12 +1160,7 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main { visibility: v
   color: var(--ph-text-2);
   font-size: 15px;
 }
-.ps-sk {
-  display: block;
-  border-radius: 4px;
-  background: rgb(var(--ink) / 0.08);
-  animation: ph-pulse 1.4s ease-in-out infinite;
-}
+.ps-sk { display: block; }
 .ps-sk-title { width: 62%; height: 26px; margin-bottom: 10px; }
 .ps-sk-line { width: 46%; height: 16px; margin-bottom: 14px; }
 .ps-sk-btn { height: 42px; margin-bottom: 8px; border-radius: 21px; }
@@ -1435,9 +1428,6 @@ html[data-player="mpv"] .ph[data-player-leaving="true"] .ph-main { visibility: v
   padding: 48px 32px;
   color: var(--ph-text-2);
   text-align: center;
-}
-@keyframes ph-pulse {
-  50% { opacity: 0.55; }
 }
 @keyframes ph-spin {
   to { transform: rotate(1turn); }

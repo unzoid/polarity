@@ -649,8 +649,26 @@
   "player.sources.infoAria": {
     "desc": "Tooltip and accessible label on the info button beside each source row"
   },
+  "player.sources.infoLastUsed": {
+    "desc": "Source Info value explaining this stream was last used for this video"
+  },
+  "player.sources.infoSameGroup": {
+    "desc": "Source Info value explaining this stream belongs to the same add-on series group as a previous episode",
+    "params": {
+      "episode": "string"
+    }
+  },
+  "player.sources.infoSameRelease": {
+    "desc": "Source Info value explaining this stream belongs to the same release as a previous episode",
+    "params": {
+      "episode": "string"
+    }
+  },
   "player.sources.infoTitle": {
     "desc": "Dialog title for the detailed Source Info sheet/panel"
+  },
+  "player.sources.lastUsed": {
+    "desc": "Inline status label in a source row detail line marking the stream last used for this video"
   },
   "player.sources.loadFailed": {
     "desc": "Error message shown when fetching stream sources fails",
@@ -883,6 +901,12 @@
   },
   "player.sources.unknownQuality": {
     "desc": "Fallback source row title when stream quality cannot be parsed"
+  },
+  "player.sources.usedOn": {
+    "desc": "Inline status label in a source row detail line marking a stream matching the release or group used on a previous episode",
+    "params": {
+      "episode": "string"
+    }
   },
   "player.stats.aria": {
     "desc": "Accessible region label on the Playback Stats overlay panel"
