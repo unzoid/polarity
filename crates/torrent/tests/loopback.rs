@@ -565,7 +565,11 @@ async fn concurrent_same_pack_opens_never_delete_winning_episode() {
         let (winning_url, expected) = match (r1, r2) {
             (Ok(opened1), Ok(opened2)) => {
                 let (head2, _) = get(&opened2.url, None).await;
-                if head2.starts_with("HTTP/1.1 200") { (opened2.url, &ep2) } else { (opened1.url, &ep1) }
+                if head2.starts_with("HTTP/1.1 200") {
+                    (opened2.url, &ep2)
+                } else {
+                    (opened1.url, &ep1)
+                }
             }
             (Err(_), Ok(opened2)) => (opened2.url, &ep2),
             (Ok(opened1), Err(_)) => (opened1.url, &ep1),
