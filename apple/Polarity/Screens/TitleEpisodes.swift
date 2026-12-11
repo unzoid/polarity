@@ -1468,6 +1468,73 @@ struct TitleEpisodesSection: View {
             return pool.visibleRegularSeasons
         }()
 
+        let stack = episodesStack(
+            chunkCache: chunkCache,
+            pool: pool,
+            activeChunk: activeChunk,
+            shelfList: shelfList,
+            pageCount: pageCount,
+            activePage: activePage,
+            searchActive: searchActive,
+            visibleEpisodes: visibleEpisodes,
+            currentLayout: currentLayout,
+            currentSeasonLabel: currentSeasonLabel,
+            markUpTo: markUpTo,
+            hasActiveVisibilityFilters: hasActiveVisibilityFilters
+        )
+        let prefetched = stack
+            .task(id: "\(selectedSeason):\(activeChunk?.id ?? 0):\(selectedOrderGroupIdx):\(activePage):\(currentLayout.rawValue):\(visibleEpisodes.first?.id ?? ""):\(visibleEpisodes.count)") {
+                guard currentLayout != .grid, !visibleEpisodes.isEmpty else { return }
+                let startIdx: Int
+                if currentLayout == .row, let upNextId, let idx = visibleEpisodes.firstIndex(where: { $0.id == upNextId }) {
+                    startIdx = max(0, idx - 2)
+                } else {
+                    startIdx = 0
+                }
+                let endIdx = min(visibleEpisodes.count, startIdx + 12)
+                let urls = visibleEpisodes[startIdx..<endIdx].compactMap { $0.thumbnail ?? card.background }
+                guard !urls.isEmpty else { return }
+                let prefetchSize: Int = switch currentLayout {
+                case .row: 640
+                case .list: isRegularLayout ? 480 : 320
+                case .grid: 320
+                }
+                await ImagePipeline.shared.prefetch(urls: urls, maxPixelSize: prefetchSize)
+            }
+            .task(id: "\(isAnime)|\(useAbsoluteFlags)|\(neededFlagSeasons.map(String.init).joined(separator: ","))") {
+                guard isAnime, !useAbsoluteFlags, !neededFlagSeasons.isEmpty else { return }
+                onEnsureSeasonFlags?(neededFlagSeasons)
+            }
+        cacheObservers(prefetched, currentPoolKey: currentPoolKey)
+            .confirmationDialog(
+                confirmingSeasonAction == .markWatched
+                    ? PolarL10n.format("apple_detail.markSeasonWatchedConfirmTitle", defaultValue: "Mark %1$@ as Watched?", currentSeasonLabel)
+                    : PolarL10n.format("apple_detail.markSeasonUnwatchedConfirmTitle", defaultValue: "Mark %1$@ as Unwatched?", currentSeasonLabel),
+                isPresented: Binding(
+                    get: { confirmingSeasonAction != nil },
+                    set: { if !$0 { confirmingSeasonAction = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                seasonConfirmActions(pool: pool, chunkCache: chunkCache)
+            }
+    }
+
+    @ViewBuilder
+    private func episodesStack(
+        chunkCache: ChunkLayoutCache,
+        pool: PoolStatesCache,
+        activeChunk: EpisodeChunkGroup?,
+        shelfList: [Episode],
+        pageCount: Int,
+        activePage: Int,
+        searchActive: Bool,
+        visibleEpisodes: [Episode],
+        currentLayout: EpisodeLayoutChoice,
+        currentSeasonLabel: String,
+        markUpTo: @escaping (Episode) -> (label: String, perform: () -> Void)?,
+        hasActiveVisibilityFilters: Bool
+    ) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             headerRow(
                 chunkCache: chunkCache,
@@ -1547,116 +1614,92 @@ struct TitleEpisodesSection: View {
                 }
             }
         }
-        .task(id: "\(selectedSeason):\(activeChunk?.id ?? 0):\(selectedOrderGroupIdx):\(activePage):\(currentLayout.rawValue):\(visibleEpisodes.first?.id ?? ""):\(visibleEpisodes.count)") {
-            guard currentLayout != .grid, !visibleEpisodes.isEmpty else { return }
-            let startIdx: Int
-            if currentLayout == .row, let upNextId, let idx = visibleEpisodes.firstIndex(where: { $0.id == upNextId }) {
-                startIdx = max(0, idx - 2)
-            } else {
-                startIdx = 0
+    }
+
+    /// Cache rebuilds and preference sync, split out of `body` so the type-checker sees smaller expressions.
+    private func cacheObservers<Content: View>(_ content: Content, currentPoolKey: PoolCacheKey) -> some View {
+        content
+            .onAppear {
+                if !initializedAnimeFilterPrefs {
+                    initializedAnimeFilterPrefs = true
+                    if isAnime {
+                        if skipFillerPref { hideFiller = true }
+                        if hideRecapsPref { hideRecaps = true }
+                    }
+                }
+                rebuildAllCaches()
             }
-            let endIdx = min(visibleEpisodes.count, startIdx + 12)
-            let urls = visibleEpisodes[startIdx..<endIdx].compactMap { $0.thumbnail ?? card.background }
-            guard !urls.isEmpty else { return }
-            let prefetchSize: Int = switch currentLayout {
-            case .row: 640
-            case .list: isRegularLayout ? 480 : 320
-            case .grid: 320
-            }
-            await ImagePipeline.shared.prefetch(urls: urls, maxPixelSize: prefetchSize)
-        }
-        .task(id: "\(isAnime)|\(useAbsoluteFlags)|\(neededFlagSeasons.map(String.init).joined(separator: ","))") {
-            guard isAnime, !useAbsoluteFlags, !neededFlagSeasons.isEmpty else { return }
-            onEnsureSeasonFlags?(neededFlagSeasons)
-        }
-        .onAppear {
-            if !initializedAnimeFilterPrefs {
-                initializedAnimeFilterPrefs = true
-                if isAnime {
-                    if skipFillerPref { hideFiller = true }
-                    if hideRecapsPref { hideRecaps = true }
+            .onChange(of: isAnime) { _, nowAnime in
+                if nowAnime {
+                    hideFiller = skipFillerPref
+                    hideRecaps = hideRecapsPref
+                } else {
+                    hideFiller = false
+                    hideRecaps = false
                 }
             }
-            rebuildAllCaches()
-        }
-        .onChange(of: isAnime) { _, nowAnime in
-            if nowAnime {
-                hideFiller = skipFillerPref
-                hideRecaps = hideRecapsPref
-            } else {
-                hideFiller = false
-                hideRecaps = false
+            .onChange(of: skipFillerPref) { _, skip in
+                if isAnime {
+                    hideFiller = skip
+                }
             }
-        }
-        .onChange(of: skipFillerPref) { _, skip in
-            if isAnime {
-                hideFiller = skip
+            .onChange(of: hideRecapsPref) { _, hide in
+                if isAnime {
+                    hideRecaps = hide
+                }
             }
-        }
-        .onChange(of: hideRecapsPref) { _, hide in
-            if isAnime {
-                hideRecaps = hide
-            }
-        }
-        .onChange(of: EpisodesFingerprint(allSourceEpisodes)) { _, _ in
-            rebuildAllCaches()
-        }
-        .onChange(of: EpisodesFingerprint(episodes)) { _, _ in
-            if allEpisodes.isEmpty {
+            .onChange(of: EpisodesFingerprint(allSourceEpisodes)) { _, _ in
                 rebuildAllCaches()
-            } else {
+            }
+            .onChange(of: EpisodesFingerprint(episodes)) { _, _ in
+                if allEpisodes.isEmpty {
+                    rebuildAllCaches()
+                } else {
+                    rebuildPoolCaches()
+                }
+            }
+            .onChange(of: needsChunkLayout) { _, needed in
+                if needed {
+                    rebuildAllCaches()
+                }
+            }
+            .onChange(of: progress) { _, _ in
                 rebuildPoolCaches()
             }
-        }
-        .onChange(of: needsChunkLayout) { _, needed in
-            if needed {
-                rebuildAllCaches()
+            .onChange(of: currentPoolKey) { _, _ in
+                rebuildPoolCaches()
+            }
+            .onChange(of: selectedSeason) { _, _ in page = nil }
+            .onChange(of: order) { _, _ in page = nil }
+            .onChange(of: reversed) { _, _ in page = 0 }
+            .onChange(of: forceAiredSeasons) { _, _ in page = 0 }
+            .onChange(of: activeOrderResult?.id) { _, _ in
+                selectedOrderGroupIdx = 0
+                page = nil
+            }
+    }
+
+    @ViewBuilder
+    private func seasonConfirmActions(pool: PoolStatesCache, chunkCache: ChunkLayoutCache) -> some View {
+        if confirmingSeasonAction == .markWatched {
+            let targets = seasonMarkWatchedTargets(pool: pool, absNums: chunkCache.absoluteNumbers)
+            Button(
+                PolarL10n.format(
+                    "apple_detail.markEpisodesWatchedAction",
+                    defaultValue: "Mark %1$lld Episodes Watched",
+                    Int64(targets.count)
+                )
+            ) {
+                triggerSeasonMarkWatched(targets)
+            }
+        } else {
+            Button(PolarL10n.string("apple_detail.clearWatchProgress", defaultValue: "Clear Watch Progress"), role: .destructive) {
+                PolarHaptics.warning()
+                let targets = pool.progressEpisodes
+                triggerSeasonMarkUnwatched(targets.isEmpty ? pool.basePool : targets)
             }
         }
-        .onChange(of: progress) { _, _ in
-            rebuildPoolCaches()
-        }
-        .onChange(of: currentPoolKey) { _, _ in
-            rebuildPoolCaches()
-        }
-        .onChange(of: selectedSeason) { _, _ in page = nil }
-        .onChange(of: order) { _, _ in page = nil }
-        .onChange(of: reversed) { _, _ in page = 0 }
-        .onChange(of: forceAiredSeasons) { _, _ in page = 0 }
-        .onChange(of: activeOrderResult?.id) { _, _ in
-            selectedOrderGroupIdx = 0
-            page = nil
-        }
-        .confirmationDialog(
-            confirmingSeasonAction == .markWatched
-                ? PolarL10n.format("apple_detail.markSeasonWatchedConfirmTitle", defaultValue: "Mark %1$@ as Watched?", currentSeasonLabel)
-                : PolarL10n.format("apple_detail.markSeasonUnwatchedConfirmTitle", defaultValue: "Mark %1$@ as Unwatched?", currentSeasonLabel),
-            isPresented: Binding(
-                get: { confirmingSeasonAction != nil },
-                set: { if !$0 { confirmingSeasonAction = nil } }
-            ),
-            titleVisibility: .visible
-        ) {
-            if confirmingSeasonAction == .markWatched {
-                let targets = seasonMarkWatchedTargets(pool: pool, absNums: chunkCache.absoluteNumbers)
-                Button(
-                    PolarL10n.format(
-                        "apple_detail.markEpisodesWatchedAction",
-                        defaultValue: "Mark %1$lld Episodes Watched",
-                        Int64(targets.count)
-                    )
-                ) {
-                    triggerSeasonMarkWatched(targets)
-                }
-            } else {
-                Button(PolarL10n.string("apple_detail.clearWatchProgress", defaultValue: "Clear Watch Progress"), role: .destructive) {
-                    PolarHaptics.warning()
-                    let targets = pool.progressEpisodes
-                    triggerSeasonMarkUnwatched(targets.isEmpty ? pool.basePool : targets)
-                }
-            }
-            Button(L10n.Common.cancel, role: .cancel) {}
-        }
+        Button(L10n.Common.cancel, role: .cancel) {}
     }
 
     private func resolveSeasonLabel(activeChunk: EpisodeChunkGroup?) -> String {

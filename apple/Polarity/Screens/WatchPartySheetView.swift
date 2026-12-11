@@ -153,84 +153,158 @@ struct WatchPartySheetView: View {
         .padding(.bottom, 8)
     }
 
+    /// Exit, party and stream notices above the party controls; split out of `body` to keep type-checking fast.
+    @ViewBuilder
+    private var noticeSections: some View {
+        if let exit = model.watchParty.exitNotice {
+            noticeCardSection {
+                PolarNoticeCard(
+                    icon: "info.circle.fill",
+                    message: exit.text,
+                    tint: PolarColors.warning
+                ) {
+                    Button(L10n.Common.ok) {
+                        model.watchParty.dismissExit()
+                    }
+                    .font(.polar(.caption, weight: .semibold))
+                    .foregroundStyle(PolarColors.ink)
+                    .buttonStyle(.plain)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+            }
+        }
+
+        if let error = model.watchParty.errorMessage, !error.isEmpty {
+            noticeCardSection {
+                PolarNoticeCard(
+                    icon: "exclamationmark.triangle.fill",
+                    message: CoreDiagnostics.redact(error),
+                    tint: PolarColors.danger
+                ) {
+                    dismissNoticeButton(
+                        accessibilityLabel: PolarL10n.string("apple_player.a11yDismissError", defaultValue: "Dismiss Error")
+                    ) {
+                        model.watchParty.errorMessage = nil
+                    }
+                }
+            }
+        }
+
+        if let streamError, !streamError.isEmpty {
+            noticeCardSection {
+                PolarNoticeCard(
+                    icon: "exclamationmark.triangle.fill",
+                    message: CoreDiagnostics.redact(streamError),
+                    tint: PolarColors.danger
+                ) {
+                    dismissNoticeButton(
+                        accessibilityLabel: PolarL10n.string("apple_player.a11yDismissStreamError", defaultValue: "Dismiss Stream Error")
+                    ) {
+                        self.streamError = nil
+                    }
+                }
+            }
+        }
+
+    }
+
+    private var partyList: some View {
+        List {
+            noticeSections
+
+            if let party {
+                livePartySections(party)
+            } else if !isSignedIn {
+                signedOutGateSection
+            } else if !hasActiveProfile {
+                selectProfileGateSection
+            } else {
+                startOrJoinSections
+            }
+        }
+        .listStyle(.insetGrouped)
+        .listSectionSpacing(.compact)
+        .scrollContentBackground(.hidden)
+        .background((embeddedInProfileSheet ? sheetBackground : PolarColors.canvas).ignoresSafeArea())
+        .listRowBackground(embeddedInProfileSheet ? embeddedCardSurface : PolarColors.surface)
+        .listRowSeparatorTint(PolarColors.hairline)
+        .environment(\.defaultMinListRowHeight, 44)
+        .contentMargins(.bottom, 28, for: .scrollContent)
+        .scrollDismissesKeyboard(.interactively)
+    }
+
+    /// Party code hand-off, link-confirm resets and friend loading; split out of `body` to keep type-checking fast.
+    private func partyLifecycle<Content: View>(_ content: Content) -> some View {
+        content
+        .onAppear {
+            consumePendingPartyCode()
+        }
+        .onDisappear {
+            copiedNoticeTask?.cancel()
+            copiedNoticeTask = nil
+            copiedLogNoticeTask?.cancel()
+            copiedLogNoticeTask = nil
+            guard !hasPresentedChildCover else { return }
+            if model.watchParty.state?.knocking == true {
+                model.watchParty.leaveParty()
+            }
+            if let nextModal = pendingShellModal {
+                pendingShellModal = nil
+                if let onRequestShellModalDismiss {
+                    let appModel = model
+                    onRequestShellModalDismiss()
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(400))
+                        Self.triggerShellModal(nextModal, on: appModel)
+                    }
+                } else {
+                    Self.triggerShellModal(nextModal, on: model)
+                }
+            }
+        }
+        .onChange(of: model.pendingPartyCode) { _, _ in
+            consumePendingPartyCode()
+        }
+        .onChange(of: canUseWatchParty) { _, ready in
+            if ready {
+                consumePendingPartyCode()
+            }
+        }
+        .onChange(of: party?.playback?.media.videoId) { _, nextVideoId in
+            clearStaleLinkConfirmation(currentVideoId: nextVideoId)
+        }
+        .onChange(of: party?.knocking) { _, knocking in
+            if knocking == true || party == nil {
+                pendingLinkConfirm = nil
+            }
+        }
+        .onChange(of: party?.code) { _, _ in
+            pendingLinkConfirm = nil
+            linkError = nil
+        }
+        .task(id: friendsInviteTaskID) {
+            invitedFriendIDs = []
+            invitingFriendIDs = []
+            friendInviteError = nil
+            guard party != nil, canUseWatchParty else {
+                loadedFriends = false
+                acceptedFriends = []
+                return
+            }
+            loadedFriends = false
+            await loadFriendsForInvite()
+        }
+    }
+
     var body: some View {
-        NavigationStack {
+        partyLifecycle(NavigationStack {
             VStack(spacing: 0) {
                 if embeddedInProfileSheet {
                     embeddedTopBar
                 }
 
-                List {
-                if let exit = model.watchParty.exitNotice {
-                    noticeCardSection {
-                        PolarNoticeCard(
-                            icon: "info.circle.fill",
-                            message: exit.text,
-                            tint: PolarColors.warning
-                        ) {
-                            Button(L10n.Common.ok) {
-                                model.watchParty.dismissExit()
-                            }
-                            .font(.polar(.caption, weight: .semibold))
-                            .foregroundStyle(PolarColors.ink)
-                            .buttonStyle(.plain)
-                            .frame(minWidth: 44, minHeight: 44)
-                            .contentShape(Rectangle())
-                        }
-                    }
-                }
-
-                if let error = model.watchParty.errorMessage, !error.isEmpty {
-                    noticeCardSection {
-                        PolarNoticeCard(
-                            icon: "exclamationmark.triangle.fill",
-                            message: CoreDiagnostics.redact(error),
-                            tint: PolarColors.danger
-                        ) {
-                            dismissNoticeButton(
-                                accessibilityLabel: PolarL10n.string("apple_player.a11yDismissError", defaultValue: "Dismiss Error")
-                            ) {
-                                model.watchParty.errorMessage = nil
-                            }
-                        }
-                    }
-                }
-
-                if let streamError, !streamError.isEmpty {
-                    noticeCardSection {
-                        PolarNoticeCard(
-                            icon: "exclamationmark.triangle.fill",
-                            message: CoreDiagnostics.redact(streamError),
-                            tint: PolarColors.danger
-                        ) {
-                            dismissNoticeButton(
-                                accessibilityLabel: PolarL10n.string("apple_player.a11yDismissStreamError", defaultValue: "Dismiss Stream Error")
-                            ) {
-                                self.streamError = nil
-                            }
-                        }
-                    }
-                }
-
-                if let party {
-                    livePartySections(party)
-                } else if !isSignedIn {
-                    signedOutGateSection
-                } else if !hasActiveProfile {
-                    selectProfileGateSection
-                } else {
-                    startOrJoinSections
-                }
-            }
-            .listStyle(.insetGrouped)
-            .listSectionSpacing(.compact)
-            .scrollContentBackground(.hidden)
-            .background((embeddedInProfileSheet ? sheetBackground : PolarColors.canvas).ignoresSafeArea())
-            .listRowBackground(embeddedInProfileSheet ? embeddedCardSurface : PolarColors.surface)
-            .listRowSeparatorTint(PolarColors.hairline)
-            .environment(\.defaultMinListRowHeight, 44)
-            .contentMargins(.bottom, 28, for: .scrollContent)
-            .scrollDismissesKeyboard(.interactively)
+                partyList
             }
             .background((embeddedInProfileSheet ? sheetBackground : PolarColors.sheet).ignoresSafeArea())
             .navigationTitle(embeddedInProfileSheet ? "" : navTitleText)
@@ -244,64 +318,6 @@ struct WatchPartySheetView: View {
                             .foregroundStyle(PolarColors.ink)
                     }
                 }
-            }
-            .onAppear {
-                consumePendingPartyCode()
-            }
-            .onDisappear {
-                copiedNoticeTask?.cancel()
-                copiedNoticeTask = nil
-                copiedLogNoticeTask?.cancel()
-                copiedLogNoticeTask = nil
-                guard !hasPresentedChildCover else { return }
-                if model.watchParty.state?.knocking == true {
-                    model.watchParty.leaveParty()
-                }
-                if let nextModal = pendingShellModal {
-                    pendingShellModal = nil
-                    if let onRequestShellModalDismiss {
-                        let appModel = model
-                        onRequestShellModalDismiss()
-                        Task { @MainActor in
-                            try? await Task.sleep(for: .milliseconds(400))
-                            Self.triggerShellModal(nextModal, on: appModel)
-                        }
-                    } else {
-                        Self.triggerShellModal(nextModal, on: model)
-                    }
-                }
-            }
-            .onChange(of: model.pendingPartyCode) { _, _ in
-                consumePendingPartyCode()
-            }
-            .onChange(of: canUseWatchParty) { _, ready in
-                if ready {
-                    consumePendingPartyCode()
-                }
-            }
-            .onChange(of: party?.playback?.media.videoId) { _, nextVideoId in
-                clearStaleLinkConfirmation(currentVideoId: nextVideoId)
-            }
-            .onChange(of: party?.knocking) { _, knocking in
-                if knocking == true || party == nil {
-                    pendingLinkConfirm = nil
-                }
-            }
-            .onChange(of: party?.code) { _, _ in
-                pendingLinkConfirm = nil
-                linkError = nil
-            }
-            .task(id: friendsInviteTaskID) {
-                invitedFriendIDs = []
-                invitingFriendIDs = []
-                friendInviteError = nil
-                guard party != nil, canUseWatchParty else {
-                    loadedFriends = false
-                    acceptedFriends = []
-                    return
-                }
-                loadedFriends = false
-                await loadFriendsForInvite()
             }
             .alert(
                 linkConfirmTitle,
@@ -486,7 +502,7 @@ struct WatchPartySheetView: View {
             .fullScreenCover(item: $directPlaybackRequest) { playback in
                 PlayerView(request: playback, model: model)
             }
-        }
+        })
         .tint(PolarColors.ink)
         .presentationDetents(embeddedInProfileSheet ? [.large] : [.medium, .large])
         .presentationDragIndicator(embeddedInProfileSheet ? .hidden : .visible)
