@@ -482,6 +482,8 @@
   "apple_player.tvSimilarTo": "Similaires à {title}",
   "apple_player.tvSourceCouldntPlay": "Impossible de lire la source : {reason}.",
   "apple_player.tvSourceDidntPlay": "Cette source n’a pas pu être lue",
+  "apple_player.tvSourceLastUsed": "Dernier utilisé",
+  "apple_player.tvSourceUsedOn": "Utilisé sur {episode}",
   "apple_player.tvStarringLine": "Avec : {cast}",
   "apple_player.tvStorageProblemNotice": "Impossible de lire la progression ({reason}) ; elle ne sera pas enregistrée sur le disque durant cette session.",
   "apple_player.tvSyncFailed": "Impossible de synchroniser les paramètres de ce profil pour le moment. {reason}",

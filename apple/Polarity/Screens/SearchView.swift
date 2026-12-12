@@ -334,7 +334,6 @@ struct SearchView: View {
     @Environment(\.polarCardStyle) private var cardStyle
     @Environment(\.polarAccent) private var accent
     @Environment(\.motionReduced) private var reduceMotion
-    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @Environment(\.titleDrawer) private var drawer
     @Environment(\.polarToast) private var polarToast
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -350,6 +349,7 @@ struct SearchView: View {
     @State private var forceLiteralQuery: String?
     @State private var results: SearchResponse?
     @State private var resultsQuery = ""
+    @State private var loadedScopeKey = ""
     @State private var smartOutput: SmartSearchOutputFfi?
     @State private var hydratedById: [String: Card] = [:]
     @State private var animeResults: [AnimeCard] = []
@@ -428,6 +428,10 @@ struct SearchView: View {
 
     private var hasActiveSearch: Bool {
         activePivot != nil || cleanTrimmedQuery.count >= SmartSearchHelpers.minLength(for: cleanTrimmedQuery)
+    }
+
+    private var searchScopeKey: String {
+        "\(model.client != nil ? "1" : "0")|\(model.indexSource)|\(model.settings.language)|\(model.accountStatus.activeProfileId ?? "")|\(activeViewingLimit.cacheKey)"
     }
 
     private var activeViewingLimit: ViewingLimit {
@@ -1077,6 +1081,7 @@ struct SearchView: View {
             }
             .padding(.vertical, PolarSpacing.md)
         }
+        .polarImmediateScrollTouches()
         .background {
             SmartSearchBarShimmerAttachment(
                 isActive: hasActiveSearch,
@@ -1112,6 +1117,9 @@ struct SearchView: View {
                 PolarL10n.format("apple_browse.refineLikePrompt", defaultValue: "Refine like %1$@…", $0)
             } ?? PolarL10n.string("apple_browse.searchPrompt", defaultValue: "Titles, vibes, or describe a plot…")
         )
+        .onChange(of: searchScopeKey) { _, next in
+            resetScopedSearchStateIfNeeded(for: next)
+        }
         .onChange(of: isSearchPresented) { wasPresented, nowPresented in
             if wasPresented && !nowPresented {
                 clearPivotOnSearchCancel()
@@ -1138,11 +1146,16 @@ struct SearchView: View {
                     selectedPerson = nil
                 }
             )
+            .overlay {
+                if let polarToast {
+                    PolarToastOverlay(center: polarToast, bottomClearance: 12)
+                }
+            }
             .presentationDetents([.large])
             .presentationDragIndicator(.visible)
             .presentationBackground(PolarColors.sheet)
-            .preferredColorScheme(model.settings.resolvedColorScheme)
-            .polarityPreferences(model.settings)
+            .preferredColorScheme(model.appearancePreferences.resolvedColorScheme)
+            .polarPreferences(model.appearancePreferences)
             .environment(\.polarToast, polarToast)
         }
         .fullScreenCover(item: $quickPlayRequest, onDismiss: {
@@ -1156,7 +1169,7 @@ struct SearchView: View {
                 model: model,
                 onRequestSettings: { openSettingsAfterSourcesDismiss = true }
             )
-            .polarityPreferences(model.settings)
+            .polarPreferences(model.appearancePreferences)
             .environment(\.polarToast, polarToast)
         }
         .onSubmit(of: .search) {
@@ -1175,7 +1188,10 @@ struct SearchView: View {
             }
         }
         // Phase A: Instant local Rust `smartSearchV2` (65ms debounce) — paints results immediately without waiting for network.
-        .task(id: "\(trimmedQuery)|\(isForcedLiteral ? "lit" : "auto")|\(excludedSignalIDs.joined(separator: ","))|\(activePivot?.anchorId ?? "")|\(retryNonce)|\(model.accountStatus.activeProfileId ?? "")|\(activeViewingLimit.cacheKey)") {
+        .task(id: "\(trimmedQuery)|\(isForcedLiteral ? "lit" : "auto")|\(excludedSignalIDs.joined(separator: ","))|\(activePivot?.anchorId ?? "")|\(retryNonce)|\(searchScopeKey)") {
+            let scopeKey = searchScopeKey
+            resetScopedSearchStateIfNeeded(for: scopeKey)
+
             let trimmed = trimmedQuery
             let clean = cleanTrimmedQuery
             let forcedLiteral = isForcedLiteral
@@ -1204,7 +1220,12 @@ struct SearchView: View {
             if excludedSignalIDs.isEmpty && pivotSnapshot == nil && !forcedLiteral {
                 try? await Task.sleep(for: .milliseconds(65))
             }
-            guard !Task.isCancelled, let client = model.client else { return }
+            guard !Task.isCancelled, searchScopeKey == scopeKey else { return }
+            guard let client = model.client else {
+                searchingPhaseA = false
+                searchingPhaseB = false
+                return
+            }
 
             let smartQueryString = forcedLiteral && !clean.isEmpty ? "\"\(clean)\"" : trimmed
             let pivotReq = pivotSnapshot.map {
@@ -1220,7 +1241,7 @@ struct SearchView: View {
                 pivot: pivotReq
             )
             let out = await client.smartSearchV2(req: req)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, searchScopeKey == scopeKey else { return }
 
             let shouldFetchLive = (out.shouldFetchLiveText || forcedLiteral) && pivotSnapshot == nil && !clean.isEmpty
 
@@ -1239,6 +1260,9 @@ struct SearchView: View {
                 animeResults = []
                 animeResultsQuery = ""
             }
+
+            await prefetchSearchResultArtwork()
+            guard !Task.isCancelled else { return }
 
             // Phase B (non-blocking): intent-gated in-place hydration OR live text search.
             searchingPhaseB = true
@@ -1264,6 +1288,7 @@ struct SearchView: View {
                         var map = hydratedById
                         for c in upgraded { map[c.id] = c }
                         hydratedById = map
+                        await prefetchSearchResultArtwork()
                     }
                 }
                 if !Task.isCancelled { searchingPhaseB = false }
@@ -1296,14 +1321,14 @@ struct SearchView: View {
 
                 let mainOutcome = await mainSearch
                 let rawAnime = await animeSearch
-                guard !Task.isCancelled, committedQuery == clean, activePivot == nil else { return }
+                guard !Task.isCancelled, searchScopeKey == scopeKey, committedQuery == clean, activePivot == nil else { return }
 
                 let fetchedAnime = await ViewingLimitCertificationResolver.shared.filterAnime(
                     rawAnime,
                     limit: viewing,
                     client: client
                 )
-                guard !Task.isCancelled, committedQuery == clean, activePivot == nil else { return }
+                guard !Task.isCancelled, searchScopeKey == scopeKey, committedQuery == clean, activePivot == nil else { return }
 
                 switch mainOutcome {
                 case .success(let response):
@@ -1318,7 +1343,7 @@ struct SearchView: View {
                             limit: viewing,
                             client: client
                         )
-                        guard !Task.isCancelled, committedQuery == clean, activePivot == nil else { return }
+                        guard !Task.isCancelled, searchScopeKey == scopeKey, committedQuery == clean, activePivot == nil else { return }
                         results = SearchResponse(
                             movies: allowedMovies,
                             series: allowedSeries,
@@ -1342,9 +1367,10 @@ struct SearchView: View {
                 animeResults = fetchedAnime
                 animeResultsQuery = clean
                 searchingPhaseB = false
+                await prefetchSearchResultArtwork()
             }
         }
-        .task(id: "\(model.indexSource)|\(model.accountStatus.activeProfileId ?? "")|\(activeViewingLimit.cacheKey)") {
+        .task(id: searchScopeKey) {
             await loadTrendingPicks()
         }
         .onAppear {
@@ -1403,8 +1429,7 @@ struct SearchView: View {
                 return
             }
 
-            let effectiveReduced = reduceMotion || systemReduceMotion
-            let targetPulseSeconds: TimeInterval = effectiveReduced
+            let targetPulseSeconds: TimeInterval = reduceMotion
                 ? 0.24
                 : (glimmerStartedByJump ? 0.44 : 0.52)
             let elapsed = Date().timeIntervalSince(glimmerSearchStartDate ?? Date())
@@ -1473,6 +1498,7 @@ struct SearchView: View {
                     }
                     .padding(.horizontal, horizontalGutter)
                 }
+                .polarImmediateScrollTouches()
                 .id(polarL10n.layoutDirection)
             }
         }
@@ -1494,6 +1520,7 @@ struct SearchView: View {
                 }
                 .padding(.horizontal, horizontalGutter)
             }
+            .polarImmediateScrollTouches()
             .id(polarL10n.layoutDirection)
         }
 
@@ -1521,109 +1548,126 @@ struct SearchView: View {
                 }
                 .padding(.horizontal, horizontalGutter)
             }
+            .polarImmediateScrollTouches()
             .id(polarL10n.layoutDirection)
         }
 
         // Popular & Trending 16:9 r10 rows
+        let isTrendingLoading = loadingTrending && trendingPicks.isEmpty
         VStack(alignment: .leading, spacing: PolarSpacing.sm) {
             PolarSectionHeader(PolarL10n.string("apple_browse.popularAndTrending", defaultValue: "Popular & Trending"))
                 .padding(.horizontal, horizontalGutter)
 
-            if loadingTrending && trendingPicks.isEmpty {
-                if usesTwoColumnRows {
+            Group {
+                if isTrendingLoading {
+                    Group {
+                        if usesTwoColumnRows {
+                            LazyVGrid(
+                                columns: [GridItem(.flexible(), spacing: 20), GridItem(.flexible(), spacing: 20)],
+                                spacing: 14
+                            ) {
+                                ForEach(0..<6, id: \.self) { idx in
+                                    let base = idx * 3
+                                    HStack(spacing: 14) {
+                                        PolarSkeleton(cornerRadius: 0, staggerIndex: base)
+                                            .frame(width: isRegularWidth ? 160 : 128, height: isRegularWidth ? 90 : 72)
+                                        VStack(alignment: .leading, spacing: 6) {
+                                            PolarSkeleton(cornerRadius: 0, staggerIndex: base + 1)
+                                                .frame(width: 140, height: 15)
+                                            PolarSkeleton(cornerRadius: 0, staggerIndex: base + 2)
+                                                .frame(width: 84, height: 12)
+                                        }
+                                        Spacer()
+                                    }
+                                }
+                            }
+                            .padding(.horizontal, horizontalGutter)
+                        } else {
+                            VStack(spacing: 12) {
+                                ForEach(0..<6, id: \.self) { idx in
+                                    let base = idx * 3
+                                    HStack(spacing: 14) {
+                                        PolarSkeleton(cornerRadius: 0, staggerIndex: base)
+                                            .frame(width: 128, height: 72)
+                                        VStack(alignment: .leading, spacing: 6) {
+                                            PolarSkeleton(cornerRadius: 0, staggerIndex: base + 1)
+                                                .frame(width: 150, height: 15)
+                                            PolarSkeleton(cornerRadius: 0, staggerIndex: base + 2)
+                                                .frame(width: 84, height: 12)
+                                        }
+                                        Spacer()
+                                    }
+                                }
+                            }
+                            .padding(.horizontal, horizontalGutter)
+                        }
+                    }
+                    .accessibilityHidden(true)
+                    .transition(.opacity)
+                } else if let trendingError, trendingPicks.isEmpty {
+                    PolarErrorState(
+                        title: PolarL10n.string("apple_browse.loadTrendingFailed", defaultValue: "Couldn't Load Trending"),
+                        message: trendingError,
+                        icon: "wifi.exclamationmark",
+                        isRetrying: loadingTrending,
+                        onRetry: {
+                            Task { await loadTrendingPicks() }
+                        },
+                        compact: true
+                    )
+                    .padding(.horizontal, horizontalGutter)
+                    .transition(.opacity)
+                } else if trendingPicks.isEmpty {
+                    Group {
+                        if activeViewingLimit.isRestricted || trendingFilteredAllByLimit {
+                            PolarNoticeCard(
+                                icon: "hand.raised",
+                                title: PolarL10n.string("apple_browse.viewingLimitActiveTitle", defaultValue: "Viewing Limit Active"),
+                                message: PolarL10n.string(
+                                    "apple_browse.viewingLimitHiddenMessage",
+                                    defaultValue: "Some titles are hidden by this profile's viewing limit."
+                                )
+                            )
+                            .padding(.horizontal, horizontalGutter)
+                        } else {
+                            PolarEmptyState(
+                                icon: "sparkles.tv",
+                                title: PolarL10n.string("apple_browse.nothingTrendingTitle", defaultValue: "Nothing Trending Yet"),
+                                message: PolarL10n.string(
+                                    "apple_browse.nothingTrendingMessage",
+                                    defaultValue: "Check your connection or search for any show, movie, or anime above."
+                                ),
+                                compact: true,
+                                actionTitle: PolarL10n.string("apple_browse.tryAgain", defaultValue: "Try Again"),
+                                action: {
+                                    Task { await loadTrendingPicks() }
+                                }
+                            )
+                        }
+                    }
+                    .transition(.opacity)
+                } else if usesTwoColumnRows {
                     LazyVGrid(
                         columns: [GridItem(.flexible(), spacing: 20), GridItem(.flexible(), spacing: 20)],
                         spacing: 14
                     ) {
-                        ForEach(0..<6, id: \.self) { _ in
-                            HStack(spacing: 14) {
-                                PolarSkeleton(cornerRadius: PolarRadii.episodeStill)
-                                    .frame(width: isRegularWidth ? 160 : 128, height: isRegularWidth ? 90 : 72)
-                                VStack(alignment: .leading, spacing: 6) {
-                                    PolarSkeleton(cornerRadius: 4)
-                                        .frame(width: 140, height: 15)
-                                    PolarSkeleton(cornerRadius: 4)
-                                        .frame(width: 84, height: 12)
-                                }
-                                Spacer()
-                            }
+                        ForEach(trendingPicks, id: \.id) { card in
+                            trendingRow(card)
                         }
                     }
                     .padding(.horizontal, horizontalGutter)
+                    .transition(.opacity)
                 } else {
-                    VStack(spacing: 12) {
-                        ForEach(0..<6, id: \.self) { _ in
-                            HStack(spacing: 14) {
-                                PolarSkeleton(cornerRadius: PolarRadii.episodeStill)
-                                    .frame(width: 128, height: 72)
-                                VStack(alignment: .leading, spacing: 6) {
-                                    PolarSkeleton(cornerRadius: 4)
-                                        .frame(width: 150, height: 15)
-                                    PolarSkeleton(cornerRadius: 4)
-                                        .frame(width: 84, height: 12)
-                                }
-                                Spacer()
-                            }
+                    LazyVStack(spacing: 12) {
+                        ForEach(trendingPicks, id: \.id) { card in
+                            trendingRow(card)
                         }
                     }
                     .padding(.horizontal, horizontalGutter)
+                    .transition(.opacity)
                 }
-            } else if let trendingError, trendingPicks.isEmpty {
-                PolarErrorState(
-                    title: PolarL10n.string("apple_browse.loadTrendingFailed", defaultValue: "Couldn't Load Trending"),
-                    message: trendingError,
-                    icon: "wifi.exclamationmark",
-                    isRetrying: loadingTrending,
-                    onRetry: {
-                        Task { await loadTrendingPicks() }
-                    },
-                    compact: true
-                )
-                .padding(.horizontal, horizontalGutter)
-            } else if trendingPicks.isEmpty {
-                if activeViewingLimit.isRestricted || trendingFilteredAllByLimit {
-                    PolarNoticeCard(
-                        icon: "hand.raised",
-                        title: PolarL10n.string("apple_browse.viewingLimitActiveTitle", defaultValue: "Viewing Limit Active"),
-                        message: PolarL10n.string(
-                            "apple_browse.viewingLimitHiddenMessage",
-                            defaultValue: "Some titles are hidden by this profile's viewing limit."
-                        )
-                    )
-                    .padding(.horizontal, horizontalGutter)
-                } else {
-                    PolarEmptyState(
-                        icon: "sparkles.tv",
-                        title: PolarL10n.string("apple_browse.nothingTrendingTitle", defaultValue: "Nothing Trending Yet"),
-                        message: PolarL10n.string(
-                            "apple_browse.nothingTrendingMessage",
-                            defaultValue: "Check your connection or search for any show, movie, or anime above."
-                        ),
-                        compact: true,
-                        actionTitle: PolarL10n.string("apple_browse.tryAgain", defaultValue: "Try Again"),
-                        action: {
-                            Task { await loadTrendingPicks() }
-                        }
-                    )
-                }
-            } else if usesTwoColumnRows {
-                LazyVGrid(
-                    columns: [GridItem(.flexible(), spacing: 20), GridItem(.flexible(), spacing: 20)],
-                    spacing: 14
-                ) {
-                    ForEach(trendingPicks, id: \.id) { card in
-                        trendingRow(card)
-                    }
-                }
-                .padding(.horizontal, horizontalGutter)
-            } else {
-                LazyVStack(spacing: 12) {
-                    ForEach(trendingPicks, id: \.id) { card in
-                        trendingRow(card)
-                    }
-                }
-                .padding(.horizontal, horizontalGutter)
             }
+            .animation(PolarMotion.adaptive(PolarMotion.imageFade, reduced: reduceMotion), value: isTrendingLoading)
         }
     }
 
@@ -1710,7 +1754,8 @@ struct SearchView: View {
                 card: card,
                 imageURL: artURL,
                 cornerRadius: PolarRadii.episodeStill,
-                accessibilityLabel: trendingAccessibilityLabel(card)
+                accessibilityLabel: trendingAccessibilityLabel(card),
+                onOpen: { recordActiveSearchIfNeeded() }
             ) {
                 HStack(spacing: 14) {
                     PolarImage(url: artURL, maxPixelSize: 360)
@@ -1739,9 +1784,6 @@ struct SearchView: View {
                 }
                 .contentShape(Rectangle())
             }
-            .simultaneousGesture(TapGesture().onEnded {
-                dismissKeyboard()
-            })
 
             Button {
                 dismissKeyboard()
@@ -1769,7 +1811,8 @@ struct SearchView: View {
             CardContextMenu(
                 card: card,
                 model: model,
-                onQuickPlay: { Task { await quickPlay(card) } }
+                onQuickPlay: { Task { await quickPlay(card) } },
+                onAction: { recordActiveSearchIfNeeded() }
             )
         }
     }
@@ -1865,111 +1908,121 @@ struct SearchView: View {
                 }
                 .padding(.horizontal, horizontalGutter)
             }
+            .polarImmediateScrollTouches()
             .id(polarL10n.layoutDirection)
             .sensoryFeedback(.selection, trigger: scope)
         }
 
-        if let searchError, topInterleaved.isEmpty && filteredAnime.isEmpty && filteredPeople.isEmpty {
-            PolarErrorState(
-                title: PolarL10n.string("apple_browse.searchUnavailable", defaultValue: "Search Unavailable"),
-                message: searchError,
-                icon: "wifi.exclamationmark",
-                isRetrying: searching,
-                onRetry: {
-                    retryNonce += 1
-                }
-            )
-            .padding(.top, 28)
-        } else if searching && topInterleaved.isEmpty && filteredAnime.isEmpty && filteredPeople.isEmpty {
-            searchSkeletonView
-        } else {
-            if !hasAny && !searching {
-                emptyResultsView
+        let isSearchLoading = searching && topInterleaved.isEmpty && filteredAnime.isEmpty && filteredPeople.isEmpty
+        Group {
+            if let searchError, topInterleaved.isEmpty && filteredAnime.isEmpty && filteredPeople.isEmpty {
+                PolarErrorState(
+                    title: PolarL10n.string("apple_browse.searchUnavailable", defaultValue: "Search Unavailable"),
+                    message: searchError,
+                    icon: "wifi.exclamationmark",
+                    isRetrying: searching,
+                    onRetry: {
+                        retryNonce += 1
+                    }
+                )
+                .padding(.top, 28)
+                .transition(.opacity)
+            } else if isSearchLoading {
+                searchSkeletonView
+                    .transition(.opacity)
             } else {
-                VStack(alignment: .leading, spacing: PolarSpacing.lg) {
-                    switch effectiveScope {
-                    case .all:
-                        if !filteredPeople.isEmpty && smartOutput?.intentKind == "person" {
-                            peopleSection(filteredPeople)
-                        }
-                        if !topInterleaved.isEmpty {
-                            let topTitle = activePivot?.anchorTitle.map {
-                                PolarL10n.format("apple_browse.similarTo", defaultValue: "Similar to %1$@", $0)
-                            } ?? PolarL10n.string("apple_browse.topResults", defaultValue: "Top Results")
-                            if isSemanticMode {
-                                semanticGridSection(topTitle, cards: topInterleaved)
-                            } else {
-                                let singleScopeAction: (() -> Void)? = {
-                                    guard activeTitleCategoryCount == 1, topInterleaved.count > 6 else { return nil }
-                                    if !filteredSeries.isEmpty { return { scope = .series } }
-                                    if !filteredMovies.isEmpty { return { scope = .movies } }
-                                    if !filteredAnime.isEmpty { return { scope = .anime } }
-                                    return nil
-                                }()
-                                horizontalCardShelf(topTitle, cards: topInterleaved, count: nil, onSeeAll: singleScopeAction)
-                            }
-                        }
-                        if !isSemanticMode && activeTitleCategoryCount >= 2 {
-                            if !filteredSeries.isEmpty {
-                                horizontalCardShelf(
-                                    PolarL10n.string("apple_browse.shows", defaultValue: "Shows"),
-                                    cards: filteredSeries,
-                                    count: filteredSeries.count,
-                                    onSeeAll: filteredSeries.count > 6 ? { scope = .series } : nil
-                                )
-                            }
-                            if !filteredMovies.isEmpty {
-                                horizontalCardShelf(
-                                    L10n.Nav.movies,
-                                    cards: filteredMovies,
-                                    count: filteredMovies.count,
-                                    onSeeAll: filteredMovies.count > 6 ? { scope = .movies } : nil
-                                )
-                            }
-                            if !filteredAnime.isEmpty {
-                                animeShelf(
-                                    title: L10n.Nav.anime,
-                                    items: filteredAnime,
-                                    onSeeAll: filteredAnime.count > 6 ? { scope = .anime } : nil
-                                )
-                            }
-                        }
-                        if !filteredPeople.isEmpty && smartOutput?.intentKind != "person" {
-                            peopleSection(filteredPeople)
-                        }
-                        let neighbors = deduplicatedNeighbors
-                        if !neighbors.isEmpty,
-                           let anchorTitle = smartOutput?.anchorTitle ?? smartOutput?.correctedTitle {
-                            let anchorId = smartOutput?.anchorId
-                            horizontalCardShelf(
-                                PolarL10n.format("apple_browse.moreLikeTitle", defaultValue: "More Like %1$@", anchorTitle),
-                                cards: neighbors,
-                                count: nil,
-                                onSeeAll: anchorId.map { aid in
-                                    {
-                                        activePivot = SmartPivotInput(anchorId: aid, anchorTitle: anchorTitle, modifier: "")
-                                        forceLiteralQuery = nil
-                                        query = ""
+                Group {
+                    if !hasAny && !searching {
+                        emptyResultsView
+                    } else {
+                        VStack(alignment: .leading, spacing: PolarSpacing.lg) {
+                            switch effectiveScope {
+                            case .all:
+                                if !filteredPeople.isEmpty && smartOutput?.intentKind == "person" {
+                                    peopleSection(filteredPeople)
+                                }
+                                if !topInterleaved.isEmpty {
+                                    let topTitle = activePivot?.anchorTitle.map {
+                                        PolarL10n.format("apple_browse.similarTo", defaultValue: "Similar to %1$@", $0)
+                                    } ?? PolarL10n.string("apple_browse.topResults", defaultValue: "Top Results")
+                                    if isSemanticMode {
+                                        semanticGridSection(topTitle, cards: topInterleaved)
+                                    } else {
+                                        let singleScopeAction: (() -> Void)? = {
+                                            guard activeTitleCategoryCount == 1, topInterleaved.count > 6 else { return nil }
+                                            if !filteredSeries.isEmpty { return { scope = .series } }
+                                            if !filteredMovies.isEmpty { return { scope = .movies } }
+                                            if !filteredAnime.isEmpty { return { scope = .anime } }
+                                            return nil
+                                        }()
+                                        horizontalCardShelf(topTitle, cards: topInterleaved, count: nil, onSeeAll: singleScopeAction)
                                     }
                                 }
-                            )
+                                if !isSemanticMode && activeTitleCategoryCount >= 2 {
+                                    if !filteredSeries.isEmpty {
+                                        horizontalCardShelf(
+                                            PolarL10n.string("apple_browse.shows", defaultValue: "Shows"),
+                                            cards: filteredSeries,
+                                            count: filteredSeries.count,
+                                            onSeeAll: filteredSeries.count > 6 ? { scope = .series } : nil
+                                        )
+                                    }
+                                    if !filteredMovies.isEmpty {
+                                        horizontalCardShelf(
+                                            L10n.Nav.movies,
+                                            cards: filteredMovies,
+                                            count: filteredMovies.count,
+                                            onSeeAll: filteredMovies.count > 6 ? { scope = .movies } : nil
+                                        )
+                                    }
+                                    if !filteredAnime.isEmpty {
+                                        animeShelf(
+                                            title: L10n.Nav.anime,
+                                            items: filteredAnime,
+                                            onSeeAll: filteredAnime.count > 6 ? { scope = .anime } : nil
+                                        )
+                                    }
+                                }
+                                if !filteredPeople.isEmpty && smartOutput?.intentKind != "person" {
+                                    peopleSection(filteredPeople)
+                                }
+                                let neighbors = deduplicatedNeighbors
+                                if !neighbors.isEmpty,
+                                   let anchorTitle = smartOutput?.anchorTitle ?? smartOutput?.correctedTitle {
+                                    let anchorId = smartOutput?.anchorId
+                                    horizontalCardShelf(
+                                        PolarL10n.format("apple_browse.moreLikeTitle", defaultValue: "More Like %1$@", anchorTitle),
+                                        cards: neighbors,
+                                        count: nil,
+                                        onSeeAll: anchorId.map { aid in
+                                            {
+                                                activePivot = SmartPivotInput(anchorId: aid, anchorTitle: anchorTitle, modifier: "")
+                                                forceLiteralQuery = nil
+                                                query = ""
+                                            }
+                                        }
+                                    )
+                                }
+
+                            case .movies:
+                                gridCardSection(L10n.Nav.movies, cards: filteredMovies)
+
+                            case .series:
+                                gridCardSection(PolarL10n.string("apple_browse.shows", defaultValue: "Shows"), cards: filteredSeries)
+
+                            case .anime:
+                                animeGridSection(L10n.Nav.anime, items: filteredAnime)
+
+                            case .people:
+                                peopleGridSection(filteredPeople)
+                            }
                         }
-
-                    case .movies:
-                        gridCardSection(L10n.Nav.movies, cards: filteredMovies)
-
-                    case .series:
-                        gridCardSection(PolarL10n.string("apple_browse.shows", defaultValue: "Shows"), cards: filteredSeries)
-
-                    case .anime:
-                        animeGridSection(L10n.Nav.anime, items: filteredAnime)
-
-                    case .people:
-                        peopleGridSection(filteredPeople)
                     }
                 }
+                .transition(.opacity)
             }
         }
+        .animation(PolarMotion.adaptive(PolarMotion.imageFade, reduced: reduceMotion), value: isSearchLoading)
     }
 
     @ViewBuilder
@@ -2020,6 +2073,7 @@ struct SearchView: View {
                 chipsRow
                     .padding(5)
             }
+            .polarImmediateScrollTouches()
             .id(polarL10n.layoutDirection)
             .background(PolarColors.fill1, in: containerShape)
             .clipShape(containerShape)
@@ -2034,6 +2088,7 @@ struct SearchView: View {
                 chipsRow
                     .padding(.horizontal, horizontalGutter)
             }
+            .polarImmediateScrollTouches()
             .id(polarL10n.layoutDirection)
         }
     }
@@ -2112,6 +2167,7 @@ struct SearchView: View {
             }
             .padding(.horizontal, horizontalGutter)
         }
+        .polarImmediateScrollTouches()
         .id(polarL10n.layoutDirection)
     }
 
@@ -2198,7 +2254,8 @@ struct SearchView: View {
                         card: card,
                         anime: anime,
                         imageURL: artURL,
-                        cornerRadius: PolarRadii.poster
+                        cornerRadius: PolarRadii.poster,
+                        onOpen: { recordActiveSearchIfNeeded() }
                     ) {
                         VStack(alignment: .leading, spacing: 4) {
                             PosterCard(
@@ -2241,15 +2298,13 @@ struct SearchView: View {
                         }
                     }
                     .accessibilityValue(tags.isEmpty ? "" : tags.joined(separator: ", "))
-                    .simultaneousGesture(TapGesture().onEnded {
-                        dismissKeyboard()
-                        if !cleanTrimmedQuery.isEmpty { model.recordSearch(cleanTrimmedQuery) }
-                    })
                     .contextMenu {
                         CardContextMenu(
                             card: card,
                             model: model,
-                            onQuickPlay: { Task { await quickPlay(card) } }
+                            onQuickPlay: { Task { await quickPlay(card) } },
+                            anime: anime,
+                            onAction: { recordActiveSearchIfNeeded() }
                         )
                     }
                 }
@@ -2260,24 +2315,33 @@ struct SearchView: View {
 
     private var searchSkeletonView: some View {
         VStack(alignment: .leading, spacing: 20) {
-            ForEach(0..<2, id: \.self) { _ in
+            ForEach(0..<2, id: \.self) { shelfIndex in
+                let shelfBase = shelfIndex * 6
                 VStack(alignment: .leading, spacing: 10) {
-                    PolarSkeleton(cornerRadius: 6)
+                    PolarSkeleton(cornerRadius: 0, staggerIndex: shelfBase)
                         .frame(width: 110, height: 20)
                         .padding(.horizontal, horizontalGutter)
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: shelfSpacing) {
-                            ForEach(0..<5, id: \.self) { _ in
-                                PolarSkeleton(cornerRadius: PolarRadii.poster)
-                                    .frame(width: shelfPosterWidth, height: shelfPosterWidth * 1.5)
+                            ForEach(0..<5, id: \.self) { cardIndex in
+                                VStack(alignment: .leading, spacing: 6) {
+                                    PolarSkeleton(cornerRadius: 0, staggerIndex: shelfBase + 1 + cardIndex)
+                                        .frame(width: shelfPosterWidth, height: shelfPosterWidth * 1.5)
+                                    if cardStyle.showTitles {
+                                        PolarSkeleton(cornerRadius: 0, staggerIndex: shelfBase + 1 + cardIndex)
+                                            .frame(width: shelfPosterWidth * 0.78, height: 11)
+                                    }
+                                }
                             }
                         }
                         .padding(.horizontal, horizontalGutter)
                     }
+                    .scrollDisabled(true)
                     .id(polarL10n.layoutDirection)
                 }
             }
         }
+        .accessibilityHidden(true)
     }
 
     private func posterResultButton(for rawCard: Card, shelfWidth: CGFloat? = nil) -> some View {
@@ -2289,7 +2353,8 @@ struct SearchView: View {
             card: card,
             anime: anime,
             imageURL: artURL,
-            cornerRadius: PolarRadii.poster
+            cornerRadius: PolarRadii.poster,
+            onOpen: { recordActiveSearchIfNeeded() }
         ) {
             Group {
                 if let shelfWidth {
@@ -2312,15 +2377,13 @@ struct SearchView: View {
                 }
             }
         }
-        .simultaneousGesture(TapGesture().onEnded {
-            dismissKeyboard()
-            if !cleanTrimmedQuery.isEmpty { model.recordSearch(cleanTrimmedQuery) }
-        })
         .contextMenu {
             CardContextMenu(
                 card: card,
                 model: model,
-                onQuickPlay: { Task { await quickPlay(card) } }
+                onQuickPlay: { Task { await quickPlay(card) } },
+                anime: anime,
+                onAction: { recordActiveSearchIfNeeded() }
             )
         }
     }
@@ -2333,7 +2396,8 @@ struct SearchView: View {
             card: displayCard,
             anime: item,
             imageURL: artURL,
-            cornerRadius: PolarRadii.poster
+            cornerRadius: PolarRadii.poster,
+            onOpen: { recordActiveSearchIfNeeded() }
         ) {
             Group {
                 if let shelfWidth {
@@ -2356,15 +2420,13 @@ struct SearchView: View {
                 }
             }
         }
-        .simultaneousGesture(TapGesture().onEnded {
-            dismissKeyboard()
-            if !cleanTrimmedQuery.isEmpty { model.recordSearch(cleanTrimmedQuery) }
-        })
         .contextMenu {
             CardContextMenu(
                 card: displayCard,
                 model: model,
-                onQuickPlay: { Task { await quickPlay(displayCard) } }
+                onQuickPlay: { Task { await quickPlay(displayCard) } },
+                anime: item,
+                onAction: { recordActiveSearchIfNeeded() }
             )
         }
     }
@@ -2390,6 +2452,7 @@ struct SearchView: View {
                 }
                 .padding(.horizontal, horizontalGutter)
             }
+            .polarImmediateScrollTouches()
             .id(polarL10n.layoutDirection)
         }
     }
@@ -2429,6 +2492,7 @@ struct SearchView: View {
                 }
                 .padding(.horizontal, horizontalGutter)
             }
+            .polarImmediateScrollTouches()
             .id(polarL10n.layoutDirection)
         }
     }
@@ -2466,6 +2530,7 @@ struct SearchView: View {
                 }
                 .padding(.horizontal, horizontalGutter)
             }
+            .polarImmediateScrollTouches()
             .id(polarL10n.layoutDirection)
         }
     }
@@ -2547,7 +2612,33 @@ struct SearchView: View {
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 
+    private func recordActiveSearchIfNeeded() {
+        guard hasActiveSearch, !cleanTrimmedQuery.isEmpty else { return }
+        model.recordSearch(cleanTrimmedQuery)
+    }
+
+    private func resetScopedSearchStateIfNeeded(for scopeKey: String) {
+        guard loadedScopeKey != scopeKey else { return }
+        loadedScopeKey = scopeKey
+        committedQuery = ""
+        results = nil
+        resultsQuery = ""
+        smartOutput = nil
+        hydratedById = [:]
+        animeResults = []
+        animeResultsQuery = ""
+        searchError = nil
+        trendingPicks = []
+        trendingError = nil
+        trendingFilteredAllByLimit = false
+        if activePivot != nil {
+            activePivot = nil
+            excludedSignalIDs = []
+        }
+    }
+
     private func quickPlay(_ card: Card) async {
+        recordActiveSearchIfNeeded()
         guard quickPlayingId == nil else { return }
         quickPlayingId = card.id
         defer { quickPlayingId = nil }
@@ -2555,7 +2646,12 @@ struct SearchView: View {
     }
 
     private func loadTrendingPicks() async {
-        guard let client = model.client else { return }
+        let scopeKey = searchScopeKey
+        resetScopedSearchStateIfNeeded(for: scopeKey)
+        guard let client = model.client else {
+            loadingTrending = false
+            return
+        }
         let viewing = activeViewingLimit
         loadingTrending = trendingPicks.isEmpty
         trendingError = nil
@@ -2572,7 +2668,7 @@ struct SearchView: View {
 
         let sRes = await seriesOutcome
         let mRes = await movieOutcome
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, searchScopeKey == scopeKey else { return }
 
         var rawSeries: [Card] = []
         var rawMovies: [Card] = []
@@ -2603,7 +2699,7 @@ struct SearchView: View {
 
         let sFiltered = await ViewingLimitCertificationResolver.shared.filterCards(sRaw, limit: viewing, client: client)
         let mFiltered = await ViewingLimitCertificationResolver.shared.filterCards(mRaw, limit: viewing, client: client)
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, searchScopeKey == scopeKey else { return }
 
         let sArr = Array(sFiltered.prefix(6))
         let mArr = Array(mFiltered.prefix(6))
@@ -2618,6 +2714,38 @@ struct SearchView: View {
         trendingError = nil
         trendingFilteredAllByLimit = viewing.isRestricted && rawCount > 0 && out.isEmpty
         loadingTrending = false
+
+        let trendingURLs = out.compactMap { $0.background ?? $0.poster }.filter { !$0.isEmpty }
+        if !trendingURLs.isEmpty {
+            await ImagePipeline.shared.prefetch(urls: trendingURLs, maxPixelSize: 480)
+        }
+    }
+
+    private func prefetchSearchResultArtwork() async {
+        var posterURLs: [String] = []
+        posterURLs.reserveCapacity(24)
+        var seen = Set<String>()
+        func addPoster(_ url: String?) {
+            guard let url, !url.isEmpty, posterURLs.count < 24, seen.insert(url).inserted else { return }
+            posterURLs.append(url)
+        }
+        for card in topInterleaved.prefix(16) {
+            if let anime = animeById[card.id] {
+                addPoster(anime.poster ?? anime.posterFallback ?? anime.background)
+            } else {
+                addPoster(card.poster ?? card.background)
+            }
+        }
+        for item in filteredAnime.prefix(8) {
+            addPoster(item.poster ?? item.posterFallback ?? item.background)
+        }
+        if !posterURLs.isEmpty {
+            await ImagePipeline.shared.prefetch(urls: posterURLs, maxPixelSize: 480)
+        }
+        let peopleURLs = filteredPeople.prefix(10).compactMap(\.photo).filter { !$0.isEmpty }
+        if !peopleURLs.isEmpty {
+            await ImagePipeline.shared.prefetch(urls: peopleURLs, maxPixelSize: 320)
+        }
     }
 }
 
@@ -2870,11 +2998,6 @@ private struct SmartSearchBarShimmerAttachment: View {
     @Environment(\.polarAccentHex) private var accentHex
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.motionReduced) private var motionReduced
-    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
-
-    private var reduceMotion: Bool {
-        motionReduced || systemReduceMotion
-    }
 
     var body: some View {
         SmartSearchBarShimmerBridge(
@@ -2887,7 +3010,7 @@ private struct SmartSearchBarShimmerAttachment: View {
             accent: accent,
             accentHex: accentHex,
             colorScheme: colorScheme,
-            reduceMotion: reduceMotion
+            reduceMotion: motionReduced
         )
         .frame(width: 0, height: 0)
         .allowsHitTesting(false)
@@ -3762,6 +3885,7 @@ private struct PersonDetailSheet: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.polarL10n) private var polarL10n
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     @State private var details: PersonPageInfo?
     @State private var loading = true
@@ -3846,50 +3970,59 @@ private struct PersonDetailSheet: View {
                 VStack(alignment: .leading, spacing: PolarSpacing.lg) {
                     headerSection
 
-                    if loading {
-                        loadingSkeleton
-                    } else if let errorMessage {
-                        PolarErrorState(
-                            title: PolarL10n.string("apple_browse.loadPersonFailed", defaultValue: "Couldn't Load Profile"),
-                            message: errorMessage,
-                            icon: "wifi.exclamationmark",
-                            isRetrying: loading,
-                            onRetry: {
-                                Task { await loadPerson() }
-                            }
-                        )
-                        .padding(.top, 16)
-                    } else if let details {
-                        if let bio = details.biography, !bio.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            bioSection(bio)
-                        }
-
-                        factsCard(details)
-
-                        if !knownForCards.isEmpty {
-                            knownForSection
-                        }
-
-                        if !availableDepartments.isEmpty {
-                            creditsSection
-                        } else {
-                            PolarEmptyState(
-                                icon: "film.stack",
-                                title: PolarL10n.string("apple_browse.noCreditsFound", defaultValue: "No Credits Found"),
-                                message: PolarL10n.format(
-                                    "apple_browse.noCreditsForPerson",
-                                    defaultValue: "No titles to show for %1$@.",
-                                    details.name
-                                ),
-                                compact: true
+                    Group {
+                        if loading {
+                            loadingSkeleton
+                                .transition(.opacity)
+                        } else if let errorMessage {
+                            PolarErrorState(
+                                title: PolarL10n.string("apple_browse.loadPersonFailed", defaultValue: "Couldn't Load Profile"),
+                                message: errorMessage,
+                                icon: "wifi.exclamationmark",
+                                isRetrying: loading,
+                                onRetry: {
+                                    Task { await loadPerson() }
+                                }
                             )
-                            .padding(.top, 12)
+                            .padding(.top, 16)
+                            .transition(.opacity)
+                        } else if let details {
+                            Group {
+                                if let bio = details.biography, !bio.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                    bioSection(bio)
+                                }
+
+                                factsCard(details)
+
+                                if !knownForCards.isEmpty {
+                                    knownForSection
+                                }
+
+                                if !availableDepartments.isEmpty {
+                                    creditsSection
+                                } else {
+                                    PolarEmptyState(
+                                        icon: "film.stack",
+                                        title: PolarL10n.string("apple_browse.noCreditsFound", defaultValue: "No Credits Found"),
+                                        message: PolarL10n.format(
+                                            "apple_browse.noCreditsForPerson",
+                                            defaultValue: "No titles to show for %1$@.",
+                                            details.name
+                                        ),
+                                        compact: true
+                                    )
+                                    .padding(.top, 12)
+                                }
+                            }
+                            .transition(.opacity)
                         }
                     }
+                    .animation(PolarMotion.adaptive(PolarMotion.imageFade, reduced: reduceMotion), value: loading)
                 }
                 .padding(.vertical, PolarSpacing.md)
             }
-            .background(PolarColors.canvas.ignoresSafeArea())
+            .polarImmediateScrollTouches()
+            .background(PolarColors.sheet.ignoresSafeArea())
             .navigationTitle(details?.name ?? person.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -3971,19 +4104,35 @@ private struct PersonDetailSheet: View {
         ].compactMap { $0 }
 
         if !rows.isEmpty {
-            VStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: dynamicTypeSize.isAccessibilitySize ? 10 : 8) {
                 ForEach(rows, id: \.id) { row in
-                    HStack(alignment: .top) {
-                        Text(row.label)
-                            .polarText(.micro)
-                            .foregroundStyle(PolarColors.inkTertiary)
-                            .frame(width: 86, alignment: .leading)
-                        Text(row.value)
-                            .polarText(.caption)
-                            .foregroundStyle(PolarColors.ink)
-                            .monospacedDigit()
-                        Spacer()
+                    Group {
+                        if dynamicTypeSize.isAccessibilitySize {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(row.label)
+                                    .polarText(.micro)
+                                    .foregroundStyle(PolarColors.inkTertiary)
+                                Text(row.value)
+                                    .polarText(.caption)
+                                    .foregroundStyle(PolarColors.ink)
+                                    .monospacedDigit()
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        } else {
+                            HStack(alignment: .top) {
+                                Text(row.label)
+                                    .polarText(.micro)
+                                    .foregroundStyle(PolarColors.inkTertiary)
+                                    .frame(width: 86, alignment: .leading)
+                                Text(row.value)
+                                    .polarText(.caption)
+                                    .foregroundStyle(PolarColors.ink)
+                                    .monospacedDigit()
+                                Spacer()
+                            }
+                        }
                     }
+                    .accessibilityElement(children: .combine)
                 }
             }
             .padding(14)
@@ -4022,6 +4171,7 @@ private struct PersonDetailSheet: View {
                 }
                 .padding(.horizontal, horizontalGutter)
             }
+            .polarImmediateScrollTouches()
             .id(polarL10n.layoutDirection)
         }
     }
@@ -4059,6 +4209,7 @@ private struct PersonDetailSheet: View {
                     }
                     .padding(.horizontal, horizontalGutter)
                 }
+                .polarImmediateScrollTouches()
                 .id(polarL10n.layoutDirection)
             }
 
@@ -4169,23 +4320,31 @@ private struct PersonDetailSheet: View {
     private var loadingSkeleton: some View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 8) {
-                PolarSkeleton(cornerRadius: 6).frame(height: 14)
-                PolarSkeleton(cornerRadius: 6).frame(height: 14)
-                PolarSkeleton(cornerRadius: 6).frame(width: 210, height: 14)
+                PolarSkeleton(cornerRadius: 0, staggerIndex: 0).frame(height: 14)
+                PolarSkeleton(cornerRadius: 0, staggerIndex: 1).frame(height: 14)
+                PolarSkeleton(cornerRadius: 0, staggerIndex: 2).frame(width: 210, height: 14)
             }
             .padding(.horizontal, horizontalGutter)
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: isRegularWidth ? 16 : PolarSpacing.xs) {
-                    ForEach(0..<4, id: \.self) { _ in
-                        PolarSkeleton(cornerRadius: PolarRadii.poster)
-                            .frame(width: shelfPosterWidth, height: shelfPosterWidth * 1.5)
+                    ForEach(0..<4, id: \.self) { idx in
+                        VStack(alignment: .leading, spacing: 6) {
+                            PolarSkeleton(cornerRadius: 0, staggerIndex: 3 + idx)
+                                .frame(width: shelfPosterWidth, height: shelfPosterWidth * 1.5)
+                            if cardStyle.showTitles {
+                                PolarSkeleton(cornerRadius: 0, staggerIndex: 3 + idx)
+                                    .frame(width: shelfPosterWidth * 0.78, height: 11)
+                            }
+                        }
                     }
                 }
                 .padding(.horizontal, horizontalGutter)
             }
+            .scrollDisabled(true)
             .id(polarL10n.layoutDirection)
         }
+        .accessibilityHidden(true)
     }
 
     private func roleDetail(name: String, episodes: UInt32?) -> String {
@@ -4245,6 +4404,12 @@ private struct PersonDetailSheet: View {
             if resolved.acting.isEmpty {
                 if !resolved.directing.isEmpty { department = .directing }
                 else if !resolved.writing.isEmpty { department = .writing }
+            }
+            let prefetchURLs = Array(knownForCards.prefix(10) + activeCards.prefix(8))
+                .compactMap { $0.poster ?? $0.background }
+                .filter { !$0.isEmpty }
+            if !prefetchURLs.isEmpty {
+                await ImagePipeline.shared.prefetch(urls: prefetchURLs, maxPixelSize: 480)
             }
         } catch {
             if !Task.isCancelled {

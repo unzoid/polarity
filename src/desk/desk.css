@@ -223,7 +223,6 @@
     border: 1px solid rgb(255 255 255 / 0.14); border-radius: inherit;
     pointer-events: none;
   }
-  &.dk-skeleton { background: rgb(var(--ink) / 0.07); box-shadow: none; }
 }
 .dk-bb-window {
   position: absolute; inset: 0;
@@ -414,21 +413,13 @@
   &::before {
     content: "";
     position: absolute; inset: 0; z-index: 0;
-    background: linear-gradient(
-      105deg,
-      transparent 28%,
-      rgb(var(--ink) / 0.06) 50%,
-      transparent 72%
-    );
-    background-size: 240% 100%;
+    background: var(--skel-fill);
     opacity: 0;
     pointer-events: none;
     transition: opacity 140ms ease-out;
   }
-  &:has(> img[data-loaded="false"])::before {
-    opacity: 1;
-    animation: dk-poster-sheen 1.4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
-  }
+  &:has(> img[data-loaded="false"]) { background: none; }
+  &:has(> img[data-loaded="false"])::before { animation: var(--skel-pulse); animation-delay: var(--skel-d, 0ms); }
   &::after {
     content: "";
     position: absolute; inset: 0; z-index: 2;
@@ -438,10 +429,6 @@
     pointer-events: none;
     transition: opacity 0.16s ease;
   }
-}
-@keyframes dk-poster-sheen {
-  from { background-position: 120% 0; }
-  to { background-position: -120% 0; }
 }
 .dk-tab-page:not([data-active="true"]) .dk-poster::before,
 [data-offscreen] .dk-poster::before {
@@ -462,11 +449,7 @@
   padding: calc(10 * var(--pt));
   font-size: calc(15 * var(--pt)); font-weight: 700; line-height: 1.2; text-align: center;
 }
-.dk-skeleton { background: rgb(var(--ink) / 0.08) !important; animation: dk-pulse 1.4s ease-in-out infinite; }
 [data-offscreen] .dk-skeleton { animation: none; }
-@keyframes dk-pulse {
-  50% { opacity: 0.55; }
-}
 .dk-progress {
   position: absolute; inset-inline: 0; bottom: 0; z-index: 3;
   height: calc(3 * var(--pt)); min-height: 3px;
@@ -1480,12 +1463,7 @@ html[data-player="mpv"][data-desk-ui] body, html[data-player="mpv"] .dk {
   font-size: calc(10.5 * var(--pt)); font-weight: 600;
   vertical-align: middle;
 }
-.dk-sk {
-  display: block;
-  border-radius: calc(4 * var(--pt));
-  background: rgb(var(--ink) / 0.08);
-  animation: dk-pulse 1.4s ease-in-out infinite;
-}
+.dk-sk { display: block; }
 .dk-sk-title { width: 50%; height: calc(24 * var(--pt)); margin: calc(4 * var(--pt)) 0 calc(12 * var(--pt)); }
 .dk-sk-line { width: 36%; height: calc(14 * var(--pt)); margin-bottom: calc(16 * var(--pt)); }
 .dk-sk-btn {
@@ -2006,21 +1984,30 @@ html[data-player="mpv"][data-desk-ui] body, html[data-player="mpv"] .dk {
   background: linear-gradient(to bottom, rgb(0 0 0 / 0.52), transparent);
   pointer-events: none;
 }
-.dk-nav-blur {
-  position: absolute; inset: 0 0 auto 0;
-  height: calc(var(--dk-nav-h) + 28px);
+.dk-nav-blur.edge-blur {
+  inset: 0 0 auto 0;
+  height: calc(var(--dk-nav-h) + calc(56 * var(--pt)));
   z-index: 0;
-  pointer-events: none;
-  opacity: var(--c, 0);
-  background: linear-gradient( to top, transparent 0%, color-mix(in srgb, var(--bg) 56%, transparent) 55%, color-mix(in srgb, var(--bg) 84%, transparent) 100% );
-  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 66%, transparent 100%);
-  mask-image: linear-gradient(to bottom, #000 0%, #000 66%, transparent 100%);
-  -webkit-backdrop-filter: none; backdrop-filter: none;
-  transition: opacity 180ms var(--ease-std), -webkit-backdrop-filter 0s linear 180ms, backdrop-filter 0s linear 180ms;
-  &[data-scrolled="true"] {
-    -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px);
+  --edge-shown: var(--c, 0);
+  &::before {
+    background: color-mix(in srgb, var(--bg) 84%, transparent);
+    -webkit-mask-image: linear-gradient(to bottom, #000 0%, rgb(0 0 0 / 0.86) 18%, rgb(0 0 0 / 0.66) 36%, rgb(0 0 0 / 0.44) 54%, rgb(0 0 0 / 0.24) 70%, rgb(0 0 0 / 0.09) 85%, transparent 100%);
+    mask-image: linear-gradient(to bottom, #000 0%, rgb(0 0 0 / 0.86) 18%, rgb(0 0 0 / 0.66) 36%, rgb(0 0 0 / 0.44) 54%, rgb(0 0 0 / 0.24) 70%, rgb(0 0 0 / 0.09) 85%, transparent 100%);
     transition: opacity 180ms var(--ease-std);
   }
+  & i {
+    -webkit-backdrop-filter: none; backdrop-filter: none;
+    transition: opacity 180ms var(--ease-std), -webkit-backdrop-filter 0s linear 180ms, backdrop-filter 0s linear 180ms;
+  }
+  &[data-scrolled="true"] i {
+    -webkit-backdrop-filter: var(--edge-filter); backdrop-filter: var(--edge-filter);
+    transition: opacity 180ms var(--ease-std);
+  }
+}
+:root:not([data-engine="chromium"]) .dk-nav-blur.edge-blur[data-scrolled="true"] i {
+  background: rgb(0 0 0 / 0.001);
+  -webkit-transform: translateZ(0);
+  transform: translateZ(0);
 }
 :root[data-scheme="light"] .dk-nav-bg { background: none; }
 .dk-nav-logo {

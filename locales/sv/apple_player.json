@@ -479,6 +479,8 @@
   "apple_player.tvSimilarTo": "Liknande {title}",
   "apple_player.tvSourceCouldntPlay": "Källan kunde inte spelas upp: {reason}.",
   "apple_player.tvSourceDidntPlay": "Den här källan spelades inte upp",
+  "apple_player.tvSourceLastUsed": "Senast använd",
+  "apple_player.tvSourceUsedOn": "Använd på {episode}",
   "apple_player.tvStarringLine": "I huvudrollerna: {cast}",
   "apple_player.tvStorageProblemNotice": "Visningsförloppet kunde inte läsas ({reason}), så det sparas inte till disk under den här sessionen.",
   "apple_player.tvSyncFailed": "Den här profilens inställningar kunde inte synkroniseras just nu. {reason}",

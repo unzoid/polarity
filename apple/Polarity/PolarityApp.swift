@@ -38,13 +38,15 @@ struct PolarityApp: App {
         WindowGroup {
             if let model {
                 AppShellView(model: model)
-                    .polarityPreferences(model.settings)
-                    .preferredColorScheme(model.settings.resolvedColorScheme)
+                    .polarPreferences(model.appearancePreferences)
+                    .preferredColorScheme(model.appearancePreferences.resolvedColorScheme)
                     .onOpenURL { url in
+                        PolarLaunchIntro.fastForwardIfRunning()
                         model.handleDeepLink(url)
                     }
                     .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { userActivity in
                         if let url = userActivity.webpageURL {
+                            PolarLaunchIntro.fastForwardIfRunning()
                             model.handleDeepLink(url)
                         }
                     }
@@ -54,6 +56,7 @@ struct PolarityApp: App {
                             backgroundTask.end()
                             model.handleSceneDidBecomeActive()
                         case .inactive:
+                            PolarLaunchIntro.fastForwardIfRunning()
                             model.flushPendingSettingsWrite()
                         case .background:
                             backgroundTask.begin(name: "PolarityBackgroundFlush", maxDuration: .seconds(4))
@@ -67,6 +70,10 @@ struct PolarityApp: App {
             }
         }
         .commands {
+            CommandGroup(replacing: .appSettings) {
+                Button(L10n.Nav.settings) { model?.showingSettings = true }
+                    .keyboardShortcut(",", modifiers: .command)
+            }
             CommandMenu(PolarL10n.string("apple_browse.menuNavigate", defaultValue: "Navigate")) {
                 Button(L10n.Nav.home) { model?.selectedTab = .home }
                     .keyboardShortcut("1", modifiers: .command)
@@ -83,8 +90,6 @@ struct PolarityApp: App {
                     .keyboardShortcut("u", modifiers: [.command, .shift])
                 Button(L10n.Social.watchParty) { model?.showingWatchParty = true }
                     .keyboardShortcut("p", modifiers: [.command, .shift])
-                Button(L10n.Nav.settings) { model?.showingSettings = true }
-                    .keyboardShortcut(",", modifiers: .command)
             }
         }
     }

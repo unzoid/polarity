@@ -476,6 +476,8 @@
   "apple_player.tvSimilarTo": "Tương tự {title}",
   "apple_player.tvSourceCouldntPlay": "Không thể phát nguồn này: {reason}.",
   "apple_player.tvSourceDidntPlay": "Nguồn này không phát được",
+  "apple_player.tvSourceLastUsed": "Dùng gần nhất",
+  "apple_player.tvSourceUsedOn": "Đã dùng ở {episode}",
   "apple_player.tvStarringLine": "Diễn viên: {cast}",
   "apple_player.tvStorageProblemNotice": "Không thể đọc tiến độ xem ({reason}), vì vậy tiến độ sẽ không được lưu xuống đĩa trong phiên chạy này.",
   "apple_player.tvSyncFailed": "Hiện không thể đồng bộ cài đặt của hồ sơ này. {reason}",

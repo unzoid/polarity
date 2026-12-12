@@ -66,26 +66,50 @@ public struct ArtTint: Equatable, Sendable {
     }()
 }
 
+private final class ArtTintBox: Sendable {
+    let value: ArtTint
+
+    init(_ value: ArtTint) {
+        self.value = value
+    }
+}
+
 /// Computes and caches cinematic dominant ambient colours for artwork URLs,
 /// filtering out unflattering muddy browns, olives, chartreuses, beiges, and murky grays.
 public actor ArtTintExtractor {
     public static let shared = ArtTintExtractor()
 
-    private var cache: [String: ArtTint] = [:]
+    private nonisolated(unsafe) let cache: NSCache<NSString, ArtTintBox>
+
+    private init() {
+        let cache = NSCache<NSString, ArtTintBox>()
+        cache.countLimit = 256
+        self.cache = cache
+    }
 
     public func tint(for urlString: String?) async -> ArtTint? {
         guard let urlString, !urlString.isEmpty else { return nil }
-        if let hit = cache[urlString] {
-            return hit
+        if let hit = cache.object(forKey: urlString as NSString) {
+            return hit.value
         }
-        guard let image = await ImagePipeline.shared.load(urlString: urlString, maxPixelSize: 300),
-              let extracted = Self.extractTint(from: image) else {
-            return nil
+
+        let image: UIImage?
+        if let cached = ImagePipeline.shared.cachedImageNow(
+            for: urlString,
+            sizes: ImagePipeline.canonicalSizes
+        ) {
+            image = cached
+        } else {
+            image = await ImagePipeline.shared.load(urlString: urlString, maxPixelSize: 320)
         }
-        if cache.count > 256 {
-            cache.removeAll(keepingCapacity: true)
-        }
-        cache[urlString] = extracted
+        guard let image else { return nil }
+
+        let extracted = await Task.detached(priority: .utility) {
+            Self.extractTint(from: image)
+        }.value
+        guard let extracted else { return nil }
+
+        cache.setObject(ArtTintBox(extracted), forKey: urlString as NSString)
         return extracted
     }
 
@@ -93,7 +117,7 @@ public actor ArtTintExtractor {
     /// 48×48 RGB sampling into 36 hue bins (10° each) with pixel-level rejection of sickly yellows/olives/limes,
     /// muddy browns/skin/beiges, and murky dark reds, scored by vividness × cinematic hue appeal, falling back
     /// gracefully to `ArtTint.obsidianFallback` when no flattering cinematic hue survives.
-    public static func extractTint(from image: UIImage) -> ArtTint? {
+    public nonisolated static func extractTint(from image: UIImage) -> ArtTint? {
         guard let cgImage = image.cgImage else { return nil }
         let width = 48
         let height = 48
@@ -269,7 +293,7 @@ public actor ArtTintExtractor {
         )
     }
 
-    static func hslToRgb(h: Double, s: Double, l: Double) -> (Double, Double, Double) {
+    nonisolated static func hslToRgb(h: Double, s: Double, l: Double) -> (Double, Double, Double) {
         let hue = ((h.truncatingRemainder(dividingBy: 360.0)) + 360.0).truncatingRemainder(dividingBy: 360.0)
         let c = (1.0 - abs(2.0 * l - 1.0)) * s
         let hp = hue / 60.0
@@ -310,7 +334,15 @@ public struct ArtTintWashView: View {
         let resolved = tint ?? .obsidianFallback
         let isLight = colorScheme == .light
         let base = resolved.color(for: colorScheme)
-        let glow = isLight ? base : resolved.glowColor
+        // Algebraically pre-screen `glow` over `darkColor` (`1 - (1 - B)(1 - G)`) so standard
+        // source-over compositing reproduces `.blendMode(.screen)` without a full-screen offscreen pass.
+        let glow: Color = isLight
+            ? base
+            : Color(
+                red: 1.0 - (1.0 - resolved.darkRed) * (1.0 - resolved.glowRed),
+                green: 1.0 - (1.0 - resolved.darkGreen) * (1.0 - resolved.glowGreen),
+                blue: 1.0 - (1.0 - resolved.darkBlue) * (1.0 - resolved.glowBlue)
+            )
 
         Group {
             if let explicitReach = reach {
@@ -340,25 +372,25 @@ public struct ArtTintWashView: View {
             min(1.0, max(0.0, topFrac + t * span))
         }
 
-        return GeometryReader { geo in
-            ZStack {
-                PolarColors.canvas
+        return ZStack {
+            PolarColors.canvas
 
-                LinearGradient(
-                    stops: [
-                        .init(color: base, location: 0.0),
-                        .init(color: base, location: loc(0.14)),
-                        .init(color: base.opacity(0.88), location: loc(0.34)),
-                        .init(color: base.opacity(0.60), location: loc(0.56)),
-                        .init(color: base.opacity(0.35), location: loc(0.76)),
-                        .init(color: base.opacity(0.18), location: loc(0.88)),
-                        .init(color: base.opacity(0.0), location: 1.0),
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
+            LinearGradient(
+                stops: [
+                    .init(color: base, location: 0.0),
+                    .init(color: base, location: loc(0.14)),
+                    .init(color: base.opacity(0.88), location: loc(0.34)),
+                    .init(color: base.opacity(0.60), location: loc(0.56)),
+                    .init(color: base.opacity(0.35), location: loc(0.76)),
+                    .init(color: base.opacity(0.18), location: loc(0.88)),
+                    .init(color: base.opacity(0.0), location: 1.0),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
 
-                RadialGradient(
+            TopTrailingRadialGlowLayout(topFraction: CGFloat(topFrac)) {
+                EllipticalGradient(
                     stops: [
                         .init(color: glow.opacity(isLight ? 0.24 : 0.85), location: 0.00),
                         .init(color: glow.opacity(isLight ? 0.14 : 0.58), location: 0.28),
@@ -366,12 +398,37 @@ public struct ArtTintWashView: View {
                         .init(color: glow.opacity(isLight ? 0.02 : 0.10), location: 0.80),
                         .init(color: glow.opacity(0.0), location: 1.00),
                     ],
-                    center: UnitPoint(x: 1.0, y: topFrac),
-                    startRadius: 0,
-                    endRadius: min(geo.size.width * 0.88, max(380, geo.size.width * 0.56))
+                    center: .center,
+                    startRadiusFraction: 0.0,
+                    endRadiusFraction: 0.5
                 )
-                .blendMode(isLight ? .normal : .screen)
             }
+            .clipped()
         }
+    }
+}
+
+/// Positions a circular radial glow square centered at the top-right `(maxX, minY + height * topFraction)`
+/// with radius `min(width * 0.88, max(380, width * 0.56))`, avoiding nested `GeometryReader`s.
+private struct TopTrailingRadialGlowLayout: Layout {
+    let topFraction: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        proposal.replacingUnspecifiedDimensions(by: .zero)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let subview = subviews.first else { return }
+        let radius = min(bounds.width * 0.88, max(380, bounds.width * 0.56))
+        let diameter = max(1, radius * 2)
+        let center = CGPoint(
+            x: bounds.maxX,
+            y: bounds.minY + bounds.height * topFraction
+        )
+        subview.place(
+            at: center,
+            anchor: .center,
+            proposal: ProposedViewSize(width: diameter, height: diameter)
+        )
     }
 }

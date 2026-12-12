@@ -76,6 +76,7 @@ public struct AirPlayRoutePicker: UIViewRepresentable {
 public enum PlayerSceneUtilities {
     #if os(iOS)
     private static var hiddenVolumeView: MPVolumeView?
+    private static var volumeControlAttachCount: Int = 0
     #endif
 
     public static var activeWindowScene: UIWindowScene? {
@@ -84,6 +85,13 @@ public enum PlayerSceneUtilities {
             .first { $0.activationState == .foregroundActive }
             ?? UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
     }
+
+    #if os(iOS)
+    private static var keyWindow: UIWindow? {
+        activeWindowScene?.windows.first(where: \.isKeyWindow)
+            ?? activeWindowScene?.windows.first
+    }
+    #endif
 
     public static var isPhone: Bool {
         UIDevice.current.userInterfaceIdiom == .phone
@@ -135,28 +143,69 @@ public enum PlayerSceneUtilities {
         #endif
     }
 
-    /// Drives the iOS hardware volume slider via an off-screen `MPVolumeView` so right-edge volume swipes
-    /// adjust real device output volume instead of trapping software gain below hardware volume.
-    public static func setSystemVolume(_ value: Double) {
+    /// Attaches an in-bounds `1×1` (`alpha = 0.01`) `MPVolumeView` strictly scoped to `PlayerView`'s lifecycle
+    /// so volume swipes adjust hardware output cleanly without leaking global HUD suppression across the app.
+    public static func attachVolumeControl() {
         #if os(iOS)
-        let clamped = Float(min(max(value, 0.0), 1.0))
+        volumeControlAttachCount += 1
+        _ = ensureVolumeViewAttached()
+        #endif
+    }
+
+    /// Detaches and releases the player-scoped `MPVolumeView` when `PlayerView` exits or backgrounds.
+    public static func detachVolumeControl() {
+        #if os(iOS)
+        volumeControlAttachCount = max(0, volumeControlAttachCount - 1)
+        if volumeControlAttachCount == 0 {
+            hiddenVolumeView?.removeFromSuperview()
+            hiddenVolumeView = nil
+        }
+        #endif
+    }
+
+    #if os(iOS)
+    @discardableResult
+    private static func ensureVolumeViewAttached() -> MPVolumeView? {
+        guard let window = keyWindow else { return hiddenVolumeView }
         let volumeView: MPVolumeView
         if let existing = hiddenVolumeView {
             volumeView = existing
         } else {
-            let created = MPVolumeView(frame: CGRect(x: -1000, y: -1000, width: 1, height: 1))
-            created.alpha = 0.0001
+            let created = MPVolumeView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+            created.alpha = 0.01
             created.isUserInteractionEnabled = false
+            created.isAccessibilityElement = false
+            created.accessibilityElementsHidden = true
             hiddenVolumeView = created
             volumeView = created
         }
-        if volumeView.superview == nil,
-           let window = activeWindowScene?.windows.first(where: \.isKeyWindow) ?? activeWindowScene?.windows.first {
+        if volumeView.superview !== window {
+            volumeView.removeFromSuperview()
             window.addSubview(volumeView)
         }
+        return volumeView
+    }
+    #endif
+
+    /// Drives the iOS hardware volume slider via the player-scoped `MPVolumeView` so right-edge volume swipes
+    /// adjust real device output volume instead of trapping software gain below hardware volume.
+    public static func setSystemVolume(_ value: Double) {
+        #if os(iOS)
+        let clamped = Float(min(max(value, 0.0), 1.0))
+        let shouldAutoDetach = (volumeControlAttachCount == 0)
+        guard let volumeView = ensureVolumeViewAttached() else { return }
         if let slider = volumeView.subviews.compactMap({ $0 as? UISlider }).first {
-            slider.value = clamped
-            slider.sendActions(for: .touchUpInside)
+            slider.setValue(clamped, animated: false)
+            slider.sendActions(for: .valueChanged)
+        }
+        if shouldAutoDetach {
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(150))
+                if volumeControlAttachCount == 0 {
+                    hiddenVolumeView?.removeFromSuperview()
+                    hiddenVolumeView = nil
+                }
+            }
         }
         #else
         _ = value

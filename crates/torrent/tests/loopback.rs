@@ -559,9 +559,19 @@ async fn concurrent_same_pack_opens_never_delete_winning_episode() {
         let (r1, r2) = tokio::join!(t1, t2);
         let r1 = r1.unwrap();
         let r2 = r2.unwrap();
-        // Whichever call won last MUST remain live and serve exact bytes!
+        // Whichever call won last MUST remain live and serve exact bytes! When both succeed, either may
+        // have finished last (t2 starts later but can complete first), so the live one is the winner:
+        // the other was retired by the switch and answers 404.
         let (winning_url, expected) = match (r1, r2) {
-            (_, Ok(opened2)) => (opened2.url, &ep2),
+            (Ok(opened1), Ok(opened2)) => {
+                let (head2, _) = get(&opened2.url, None).await;
+                if head2.starts_with("HTTP/1.1 200") {
+                    (opened2.url, &ep2)
+                } else {
+                    (opened1.url, &ep1)
+                }
+            }
+            (Err(_), Ok(opened2)) => (opened2.url, &ep2),
             (Ok(opened1), Err(_)) => (opened1.url, &ep1),
             (Err(e1), Err(e2)) => panic!("both concurrent opens failed: e1={e1}, e2={e2}"),
         };

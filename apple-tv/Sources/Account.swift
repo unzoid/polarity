@@ -35,6 +35,10 @@ final class Account: ObservableObject {
     @Published private(set) var busy = false
     /// True when "Who's watching?" was opened via Switch Profile and Menu can return to the prior profile.
     @Published private(set) var canCancelProfileChoice = false
+    /// Monotonically incremented whenever installed add-ons mutate so Settings rows refresh reactively.
+    @Published private(set) var addonsRevision: Int = 0
+    /// Monotonically incremented whenever the account's profile roster mutates.
+    @Published private(set) var profilesRevision: Int = 0
 
     private let library: Library
     private var waiting: Task<Void, Never>?
@@ -56,6 +60,95 @@ final class Account: ObservableObject {
     /// Whether a session is kept on this Apple TV.
     var signedIn: Bool {
         client?.accountStatus().signedIn ?? false
+    }
+
+    /// Reads the configured Supabase endpoint and publishable key from `Info.plist`
+    /// (`PolaritySupabaseURL` & `PolaritySupabaseKey`), rejecting blank or unexpanded `$(...)` tokens.
+    nonisolated static func bundleConfiguration(in bundle: Bundle = .main) -> (url: String, key: String)? {
+        let info = bundle.infoDictionary ?? [:]
+        func clean(_ key: String) -> String {
+            let value = (info[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if value.isEmpty || value.hasPrefix("$(") {
+                return ""
+            }
+            return value
+        }
+        let url = clean("PolaritySupabaseURL")
+        let key = clean("PolaritySupabaseKey")
+        guard !url.isEmpty, !key.isEmpty, URL(string: url)?.scheme?.hasPrefix("http") == true else {
+            return nil
+        }
+        return (url, key)
+    }
+
+    /// Whether `Bundle.main` carries a valid Supabase URL and publishable key.
+    nonisolated static var isBundleConfigured: Bool {
+        bundleConfiguration() != nil
+    }
+
+    /// Whether this build has an account server configured (`PolaritySupabaseURL` & key).
+    var isConfigured: Bool {
+        if let client {
+            return client.accountStatus().configured
+        }
+        return Self.isBundleConfigured
+    }
+
+    /// The currently active viewer profile, if signed in and selected.
+    var activeProfile: AccountProfile? {
+        if case let .watching(profile?) = state {
+            return profile
+        }
+        guard let status = client?.accountStatus(),
+              let activeId = status.activeProfileId else { return nil }
+        return status.profiles.first(where: { $0.id == activeId })
+    }
+
+    /// All cached profiles on the signed-in account.
+    var profiles: [AccountProfile] {
+        client?.accountStatus().profiles ?? []
+    }
+
+    /// Signed-in account email address, if available.
+    var accountEmail: String? {
+        client?.accountStatus().email
+    }
+
+    /// Timestamp of the last completed cloud sync, if recorded.
+    var lastSyncedAt: Date? {
+        guard let ms = client?.accountStatus().lastSyncedAtMs, ms > 0 else { return nil }
+        return Date(timeIntervalSince1970: Double(ms) / 1000.0)
+    }
+
+    /// Current encryption/sync mode for synced API keys and add-ons.
+    var secretsMode: SecretsSyncMode {
+        client?.accountStatus().secretsMode ?? .plain
+    }
+
+    /// Add-ons currently available to the active profile on this Apple TV.
+    var installedAddons: [InstalledAddonInfo] {
+        _ = addonsRevision
+        return client?.addons() ?? []
+    }
+
+    /// All cached profiles on the signed-in account, reactive to profile edits.
+    var latestProfiles: [AccountProfile] {
+        _ = profilesRevision
+        return client?.accountStatus().profiles ?? []
+    }
+
+    /// Normalizes a formatted TV pairing code (`HJKM-NPQR` → `HJKMNPQR`) to match `src/lib/account/tvSignIn.ts`.
+    static func normalizeTvCode(_ code: String) -> String {
+        let scalars = code.uppercased().unicodeScalars.filter { scalar in
+            (scalar.value >= 0x30 && scalar.value <= 0x39)
+                || (scalar.value >= 0x41 && scalar.value <= 0x5A)
+        }
+        return String(String.UnicodeScalarView(scalars))
+    }
+
+    /// Deep link encoded in the living-room sign-in QR code (`polarity://tv-sign-in/<code>`).
+    static func tvSignInDeepLink(for code: String) -> String {
+        "polarity://tv-sign-in/\(normalizeTvCode(code))"
     }
 
     private func setPreviousProfile(_ profile: AccountProfile?) {
@@ -252,7 +345,134 @@ final class Account: ObservableObject {
         notice = nil
         secretsLocked = false
         state = .signedOut(problem: nil)
+        addonsRevision &+= 1
+        profilesRevision &+= 1
         await library.reloadHome()
+    }
+
+    // MARK: - Add-on Management (TV Settings → Add-ons)
+
+    /// Installs a third-party add-on from its manifest URL, flushes local storage, syncs if signed in,
+    /// and reloads Home shelves so newly added catalogs and sources take effect immediately.
+    @discardableResult
+    func installAddon(url: String) async throws -> InstalledAddonInfo {
+        guard let client else {
+            throw CoreError.Unsupported(
+                message: PolarL10n.string("apple_player.coreUnavailable", defaultValue: "Core is unavailable.")
+            )
+        }
+        let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        let installed = try await client.addonInstall(url: trimmed)
+        try? client.flush()
+        addonsRevision &+= 1
+        updateNotice(from: client.accountStatus())
+        Task {
+            await library.syncIfSignedIn()
+            await library.reloadHome()
+        }
+        return installed
+    }
+
+    /// Enables or disables an installed add-on on this Apple TV.
+    func setAddonEnabled(manifestUrl: String, enabled: Bool) throws {
+        guard let client else {
+            throw CoreError.Unsupported(
+                message: PolarL10n.string("apple_player.coreUnavailable", defaultValue: "Core is unavailable.")
+            )
+        }
+        _ = try client.addonSetDisabled(manifestUrl: manifestUrl, disabled: !enabled)
+        try? client.flush()
+        addonsRevision &+= 1
+        updateNotice(from: client.accountStatus())
+        Task {
+            await library.syncIfSignedIn()
+            await library.reloadHome()
+        }
+    }
+
+    /// Removes an installed add-on from this Apple TV.
+    func removeAddon(manifestUrl: String) throws {
+        guard let client else {
+            throw CoreError.Unsupported(
+                message: PolarL10n.string("apple_player.coreUnavailable", defaultValue: "Core is unavailable.")
+            )
+        }
+        _ = try client.addonRemove(manifestUrl: manifestUrl)
+        try? client.flush()
+        addonsRevision &+= 1
+        updateNotice(from: client.accountStatus())
+        Task {
+            await library.syncIfSignedIn()
+            await library.reloadHome()
+        }
+    }
+
+    // MARK: - Profile Creation & Editing (Who's Watching)
+
+    /// Refreshes the cached profile list from the server without interrupting the current screen.
+    func refreshProfilesSilently() async {
+        guard let client, client.accountStatus().signedIn else { return }
+        if let refreshed = try? await client.accountRefreshProfiles() {
+            profilesRevision &+= 1
+            if case .choosing = state {
+                state = .choosing(refreshed)
+            }
+        }
+    }
+
+    /// Creates a new viewer profile on the signed-in account and refreshes the local roster.
+    @discardableResult
+    func createProfile(name: String, avatar: String?) async throws -> AccountProfile {
+        guard let client else {
+            throw CoreError.Unsupported(
+                message: PolarL10n.string("apple_player.coreUnavailable", defaultValue: "Core is unavailable.")
+            )
+        }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let created = try await client.accountCreateProfile(name: trimmed, avatar: avatar)
+        let refreshed = (try? await client.accountRefreshProfiles()) ?? client.accountStatus().profiles
+        profilesRevision &+= 1
+        if case .choosing = state {
+            state = .choosing(refreshed)
+        }
+        return created
+    }
+
+    /// Updates a viewer profile's display name and/or avatar and refreshes the local roster.
+    @discardableResult
+    func updateProfile(profileId: String, name: String?, avatar: String?) async throws -> AccountProfile {
+        guard let client else {
+            throw CoreError.Unsupported(
+                message: PolarL10n.string("apple_player.coreUnavailable", defaultValue: "Core is unavailable.")
+            )
+        }
+        let updated = try await client.accountUpdateProfile(profileId: profileId, name: name, avatar: avatar)
+        let refreshed = (try? await client.accountRefreshProfiles()) ?? client.accountStatus().profiles
+        profilesRevision &+= 1
+        switch state {
+        case .choosing:
+            state = .choosing(refreshed)
+        case let .watching(active?) where active.id == updated.id:
+            state = .watching(updated)
+        default:
+            break
+        }
+        return updated
+    }
+
+    /// Deletes a viewer profile on the signed-in account and refreshes the local roster.
+    func deleteProfile(profileId: String) async throws {
+        guard let client else {
+            throw CoreError.Unsupported(
+                message: PolarL10n.string("apple_player.coreUnavailable", defaultValue: "Core is unavailable.")
+            )
+        }
+        _ = try await client.accountDeleteProfile(profileId: profileId)
+        let refreshed = (try? await client.accountRefreshProfiles()) ?? client.accountStatus().profiles
+        profilesRevision &+= 1
+        if case .choosing = state {
+            state = .choosing(refreshed)
+        }
     }
 
     // MARK: - Signing in
@@ -427,6 +647,8 @@ final class Account: ObservableObject {
         setPreviousProfile(nil)
         notice = nil
         state = .watching(profile)
+        addonsRevision &+= 1
+        profilesRevision &+= 1
         library.refreshSettings()
         await syncAndApply(generation: generation)
     }
@@ -438,6 +660,7 @@ final class Account: ObservableObject {
         do {
             _ = try await client.accountSyncNow()
             guard isCurrent(generation) else { return }
+            addonsRevision &+= 1
             updateNotice(from: client.accountStatus())
         } catch {
             guard isCurrent(generation) else { return }
@@ -484,6 +707,13 @@ final class Account: ObservableObject {
         }
         let raw = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
         if !raw.isEmpty {
+            let lower = raw.lowercased()
+            if lower.contains("on conflict") || lower.contains("sqlstate") || lower.contains("pgrst") {
+                return PolarL10n.string(
+                    "apple_player.tvSyncConflictFriendly",
+                    defaultValue: "Some sync changes couldn't be uploaded right now. Try syncing again later."
+                )
+            }
             return raw
         }
         return PolarL10n.string("apple_player.tvGenericTryAgain", defaultValue: "Something went wrong. Try again.")

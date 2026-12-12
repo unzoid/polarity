@@ -476,6 +476,8 @@
   "apple_player.tvSimilarTo": "類似《{title}》",
   "apple_player.tvSourceCouldntPlay": "無法播放此來源：{reason}。",
   "apple_player.tvSourceDidntPlay": "此來源無法播放",
+  "apple_player.tvSourceLastUsed": "上次使用",
+  "apple_player.tvSourceUsedOn": "曾用於 {episode}",
   "apple_player.tvStarringLine": "主演：{cast}",
   "apple_player.tvStorageProblemNotice": "無法讀取觀看進度（{reason}），因此本次執行期間的進度將不會儲存至磁碟。",
   "apple_player.tvSyncFailed": "目前無法同步此使用者的設定。{reason}",

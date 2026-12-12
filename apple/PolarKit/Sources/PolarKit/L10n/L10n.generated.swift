@@ -3489,9 +3489,9 @@ public enum L10n: Sendable {
         public static var sourceInfoLabel: String {
             PolarL10n.string("apple_detail.sourceInfoLabel", defaultValue: "Label")
         }
-        /// Source Info value explaining this was the last played source for this video
-        public static var sourceInfoLastPlayedValue: String {
-            PolarL10n.string("apple_detail.sourceInfoLastPlayedValue", defaultValue: "Last played source for this video")
+        /// Source Info value explaining this was the last used source for this video
+        public static var sourceInfoLastUsedValue: String {
+            PolarL10n.string("apple_detail.sourceInfoLastUsedValue", defaultValue: "Last used source for this video")
         }
         /// Source Info field label for ranker match reasons
         public static var sourceInfoMatchReasons: String {
@@ -3529,6 +3529,14 @@ public enum L10n: Sendable {
         public static var sourceInfoResolution: String {
             PolarL10n.string("apple_detail.sourceInfoResolution", defaultValue: "Resolution")
         }
+        /// Source Info value explaining this source belongs to the same add-on series group as a previous episode
+        public static func sourceInfoSameGroup(episode: String) -> String {
+            PolarL10n.format("apple_detail.sourceInfoSameGroup", defaultValue: "Same add-on series group as %1$@", episode)
+        }
+        /// Source Info value explaining this source belongs to the same release as a previous episode
+        public static func sourceInfoSameRelease(episode: String) -> String {
+            PolarL10n.format("apple_detail.sourceInfoSameRelease", defaultValue: "Same release as %1$@", episode)
+        }
         /// Source Info field label for numeric ranker score
         public static var sourceInfoScore: String {
             PolarL10n.string("apple_detail.sourceInfoScore", defaultValue: "Score")
@@ -3537,9 +3545,9 @@ public enum L10n: Sendable {
         public static var sourceInfoWhatPolarityRead: String {
             PolarL10n.string("apple_detail.sourceInfoWhatPolarityRead", defaultValue: "What Polarity Read")
         }
-        /// Badge and field label marking the last played source for a video
-        public static var sourceLastPlayed: String {
-            PolarL10n.string("apple_detail.sourceLastPlayed", defaultValue: "Last Played")
+        /// Inline status and Source Info field label marking the last used source for a video
+        public static var sourceLastUsed: String {
+            PolarL10n.string("apple_detail.sourceLastUsed", defaultValue: "Last used")
         }
         /// Language filter label for multi-audio stream tracks
         public static var sourceMultiAudio: String {
@@ -3592,6 +3600,10 @@ public enum L10n: Sendable {
         /// Source sort mode ordering by smallest file size first
         public static var sourceSortSmallestFile: String {
             PolarL10n.string("apple_detail.sourceSortSmallestFile", defaultValue: "Smallest File")
+        }
+        /// Inline status label on a source row matching a previous episode's release or series group
+        public static func sourceUsedOn(episode: String) -> String {
+            PolarL10n.format("apple_detail.sourceUsedOn", defaultValue: "Used on %1$@", episode)
         }
         /// Error state message when the media engine is not ready to load sources
         public static var sourcesUnavailableMessage: String {
@@ -7686,6 +7698,14 @@ public enum L10n: Sendable {
         /// Apple TV UI text "This source didn't play" in Apple TV player screen
         public static var tvSourceDidntPlay: String {
             PolarL10n.string("apple_player.tvSourceDidntPlay", defaultValue: "This source didn't play")
+        }
+        /// Inline status label on an Apple TV source row marking the last used source
+        public static var tvSourceLastUsed: String {
+            PolarL10n.string("apple_player.tvSourceLastUsed", defaultValue: "Last used")
+        }
+        /// Inline status label on an Apple TV source row matching a previous episode's release or series group
+        public static func tvSourceUsedOn(episode: String) -> String {
+            PolarL10n.format("apple_player.tvSourceUsedOn", defaultValue: "Used on %1$@", episode)
         }
         /// Apple TV title details cast credit line
         public static func tvStarringLine(cast: String) -> String {
@@ -17249,9 +17269,25 @@ public enum L10n: Sendable {
             public static var infoAria: String {
                 PolarL10n.string("player.sources.infoAria", defaultValue: "Source info")
             }
+            /// Source Info value explaining this stream was last used for this video
+            public static var infoLastUsed: String {
+                PolarL10n.string("player.sources.infoLastUsed", defaultValue: "Last used source for this video")
+            }
+            /// Source Info value explaining this stream belongs to the same add-on series group as a previous episode
+            public static func infoSameGroup(episode: String) -> String {
+                PolarL10n.format("player.sources.infoSameGroup", defaultValue: "Same add-on series group as %1$@", episode)
+            }
+            /// Source Info value explaining this stream belongs to the same release as a previous episode
+            public static func infoSameRelease(episode: String) -> String {
+                PolarL10n.format("player.sources.infoSameRelease", defaultValue: "Same release as %1$@", episode)
+            }
             /// Dialog title for the detailed Source Info sheet/panel
             public static var infoTitle: String {
                 PolarL10n.string("player.sources.infoTitle", defaultValue: "Source Info")
+            }
+            /// Inline status label in a source row detail line marking the stream last used for this video
+            public static var lastUsed: String {
+                PolarL10n.string("player.sources.lastUsed", defaultValue: "Last used")
             }
             /// Error message shown when fetching stream sources fails
             public static func loadFailed(error: String) -> String {
@@ -17488,6 +17524,10 @@ public enum L10n: Sendable {
             /// Fallback source row title when stream quality cannot be parsed
             public static var unknownQuality: String {
                 PolarL10n.string("player.sources.unknownQuality", defaultValue: "Unknown quality")
+            }
+            /// Inline status label in a source row detail line marking a stream matching the release or group used on a previous episode
+            public static func usedOn(episode: String) -> String {
+                PolarL10n.format("player.sources.usedOn", defaultValue: "Used on %1$@", episode)
             }
         }
 

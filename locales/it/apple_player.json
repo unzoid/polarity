@@ -482,6 +482,8 @@
   "apple_player.tvSimilarTo": "Simili a {title}",
   "apple_player.tvSourceCouldntPlay": "Impossibile riprodurre la sorgente: {reason}.",
   "apple_player.tvSourceDidntPlay": "Impossibile riprodurre questa sorgente",
+  "apple_player.tvSourceLastUsed": "Ultimo usato",
+  "apple_player.tvSourceUsedOn": "Usato su {episode}",
   "apple_player.tvStarringLine": "Con: {cast}",
   "apple_player.tvStorageProblemNotice": "Impossibile leggere l'avanzamento di visione ({reason}), quindi non verrà salvato su disco in questa sessione.",
   "apple_player.tvSyncFailed": "Impossibile sincronizzare le impostazioni di questo profilo al momento. {reason}",

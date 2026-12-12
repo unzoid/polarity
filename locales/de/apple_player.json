@@ -479,6 +479,8 @@
   "apple_player.tvSimilarTo": "Ähnlich wie {title}",
   "apple_player.tvSourceCouldntPlay": "Die Quelle konnte nicht abgespielt werden: {reason}.",
   "apple_player.tvSourceDidntPlay": "Diese Quelle konnte nicht abgespielt werden",
+  "apple_player.tvSourceLastUsed": "Zuletzt verwendet",
+  "apple_player.tvSourceUsedOn": "Verwendet bei {episode}",
   "apple_player.tvStarringLine": "Mit: {cast}",
   "apple_player.tvStorageProblemNotice": "Der Wiedergabefortschritt konnte nicht gelesen werden ({reason}) und wird in dieser Sitzung nicht gespeichert.",
   "apple_player.tvSyncFailed": "Die Einstellungen dieses Profils konnten gerade nicht synchronisiert werden. {reason}",

@@ -20,23 +20,210 @@ public struct PolarTrashFramesPreferenceKey: PreferenceKey {
     }
 }
 
-/// Non-observable frame cache so updating card coordinates during scroll triggers zero SwiftUI body invalidations.
+#if os(iOS)
+/// Zero-overhead lazy registry mapping active selectable item IDs to weak anchor `UIView`s.
+/// Runs zero layout/geometry callbacks during 120Hz scrolling; rects are converted to `.global`
+/// window coordinates lazily ONLY when `PolarTrashFrameStore.frames` or `.rect(for:)` is read.
+@MainActor
+private final class PolarTrashSourceRegistry {
+    static let shared = PolarTrashSourceRegistry()
+
+    private struct Entry {
+        let token: ObjectIdentifier
+        weak var view: UIView?
+    }
+
+    private var entriesByID: [String: [Entry]] = [:]
+
+    func register(id: String, view: UIView) {
+        let token = ObjectIdentifier(view)
+        var list = entriesByID[id] ?? []
+        list.removeAll { $0.view == nil || $0.token == token }
+        list.append(Entry(token: token, view: view))
+        entriesByID[id] = list
+    }
+
+    func unregister(id: String, token: ObjectIdentifier) {
+        guard var list = entriesByID[id] else { return }
+        list.removeAll { $0.view == nil || $0.token == token }
+        if list.isEmpty {
+            entriesByID.removeValue(forKey: id)
+        } else {
+            entriesByID[id] = list
+        }
+    }
+
+    func rect(for id: String) -> CGRect? {
+        guard var list = entriesByID[id] else { return nil }
+        list.removeAll { $0.view == nil }
+        if list.isEmpty {
+            entriesByID.removeValue(forKey: id)
+            return nil
+        }
+        entriesByID[id] = list
+        return bestRect(in: list)
+    }
+
+    func liveFrames() -> [String: CGRect] {
+        var result: [String: CGRect] = [:]
+        var pruned: [(String, [Entry])] = []
+        var emptyKeys: [String] = []
+        for (id, list) in entriesByID {
+            let liveList = list.filter { $0.view != nil }
+            if liveList.isEmpty {
+                emptyKeys.append(id)
+            } else {
+                if liveList.count != list.count {
+                    pruned.append((id, liveList))
+                }
+                if let rect = bestRect(in: liveList) {
+                    result[id] = rect
+                }
+            }
+        }
+        for (id, liveList) in pruned {
+            entriesByID[id] = liveList
+        }
+        for key in emptyKeys {
+            entriesByID.removeValue(forKey: key)
+        }
+        return result
+    }
+
+    private func bestRect(in list: [Entry]) -> CGRect? {
+        var fallback: CGRect?
+        for entry in list.reversed() {
+            guard let view = entry.view,
+                  let window = view.window,
+                  !view.isHidden,
+                  view.bounds.width > 1,
+                  view.bounds.height > 1
+            else {
+                continue
+            }
+
+            var hasHiddenAncestor = false
+            var current = view.superview
+            while let ancestor = current {
+                if ancestor.isHidden {
+                    hasHiddenAncestor = true
+                    break
+                }
+                if ancestor === window {
+                    break
+                }
+                current = ancestor.superview
+            }
+            if hasHiddenAncestor { continue }
+
+            let globalRect = view.convert(view.bounds, to: nil)
+            guard globalRect.width > 1, globalRect.height > 1 else { continue }
+            if globalRect.intersects(window.bounds) {
+                return globalRect
+            }
+            if fallback == nil {
+                fallback = globalRect
+            }
+        }
+        return fallback
+    }
+}
+
+private struct PolarTrashSourceAnchor: UIViewRepresentable {
+    let id: String
+
+    final class SourceAnchorView: UIView {
+        var registeredID: String?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            guard let registeredID else { return }
+            if window != nil {
+                PolarTrashSourceRegistry.shared.register(id: registeredID, view: self)
+            } else {
+                PolarTrashSourceRegistry.shared.unregister(id: registeredID, token: ObjectIdentifier(self))
+            }
+        }
+    }
+
+    func makeUIView(context: Context) -> SourceAnchorView {
+        let view = SourceAnchorView(frame: .zero)
+        view.backgroundColor = .clear
+        view.isOpaque = false
+        view.isUserInteractionEnabled = false
+        view.registeredID = id
+        PolarTrashSourceRegistry.shared.register(id: id, view: view)
+        return view
+    }
+
+    func updateUIView(_ uiView: SourceAnchorView, context: Context) {
+        if uiView.registeredID != id {
+            if let oldID = uiView.registeredID {
+                PolarTrashSourceRegistry.shared.unregister(id: oldID, token: ObjectIdentifier(uiView))
+            }
+            uiView.registeredID = id
+        }
+        if uiView.window != nil {
+            PolarTrashSourceRegistry.shared.register(id: id, view: uiView)
+        }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: SourceAnchorView, context: Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions(by: .zero)
+    }
+
+    static func dismantleUIView(_ uiView: SourceAnchorView, coordinator: ()) {
+        if let oldID = uiView.registeredID {
+            PolarTrashSourceRegistry.shared.unregister(id: oldID, token: ObjectIdentifier(uiView))
+            uiView.registeredID = nil
+        }
+    }
+}
+#endif
+
+/// Non-observable frame cache so reading card coordinates triggers zero SwiftUI body invalidations
+/// and zero scroll-time layout callbacks at 120Hz.
 @MainActor
 public final class PolarTrashFrameStore {
-    public var frames: [String: CGRect] = [:]
+    private var storedFrames: [String: CGRect] = [:]
+
+    /// Lazily resolves live `.global` frames for mounted selectable cards on iOS, merged over any
+    /// explicitly stored fallback frames.
+    public var frames: [String: CGRect] {
+        get {
+            #if os(iOS)
+            let live = PolarTrashSourceRegistry.shared.liveFrames()
+            if storedFrames.isEmpty {
+                return live
+            }
+            return storedFrames.merging(live, uniquingKeysWith: { _, latest in latest })
+            #else
+            return storedFrames
+            #endif
+        }
+        set {
+            storedFrames = newValue
+        }
+    }
 
     public init() {}
 
     public func update(_ next: [String: CGRect]) {
-        frames = next
+        storedFrames = next
     }
 
     public func rect(for id: String) -> CGRect {
-        frames[id] ?? .zero
+        #if os(iOS)
+        if let live = PolarTrashSourceRegistry.shared.rect(for: id) {
+            return live
+        }
+        #endif
+        return storedFrames[id] ?? .zero
     }
 }
 
-/// Records a selectable card or thumbnail's live `CGRect` in `.global` screen coordinates.
+/// Records a selectable card or thumbnail's live `CGRect` in `.global` screen coordinates via a
+/// zero-overhead weak `UIView` anchor on iOS (evaluated lazily on trash trigger).
 public struct PolarTrashSourceModifier: ViewModifier {
     public let id: String
     public let active: Bool
@@ -48,6 +235,13 @@ public struct PolarTrashSourceModifier: ViewModifier {
 
     public func body(content: Content) -> some View {
         if active {
+            #if os(iOS)
+            content.background(
+                PolarTrashSourceAnchor(id: id)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            )
+            #else
             content.background {
                 GeometryReader { proxy in
                     Color.clear.preference(
@@ -57,6 +251,7 @@ public struct PolarTrashSourceModifier: ViewModifier {
                 }
                 .allowsHitTesting(false)
             }
+            #endif
         } else {
             content
         }
@@ -220,9 +415,12 @@ public struct PolarTrashSelectBar: View {
                     Text(L10n.Common.back)
                         .font(.polar(13, weight: .medium, relativeTo: .caption))
                         .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                 }
                 .foregroundStyle(PolarColors.inkSecondary)
-                .frame(minWidth: 88, maxWidth: 118, minHeight: 62, maxHeight: 62)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 8)
+                .frame(minWidth: 88, maxWidth: 118, minHeight: 62)
                 .background(PolarColors.fill2, in: keyShape)
                 .contentShape(keyShape)
             }
@@ -240,10 +438,12 @@ public struct PolarTrashSelectBar: View {
                     )
                         .font(.polar(13, weight: .medium, relativeTo: .caption))
                         .lineLimit(1)
-                        .minimumScaleFactor(0.85)
+                        .minimumScaleFactor(0.8)
                 }
                 .foregroundStyle(allSelected ? PolarColors.ink : PolarColors.inkSecondary)
-                .frame(minWidth: 96, maxWidth: 128, minHeight: 62, maxHeight: 62)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 8)
+                .frame(minWidth: 96, maxWidth: 128, minHeight: 62)
                 .background(PolarColors.fill2, in: keyShape)
                 .contentShape(keyShape)
             }
@@ -274,6 +474,7 @@ public struct PolarTrashSelectBar: View {
                                     Capsule()
                                         .strokeBorder(PolarColors.canvas.opacity(0.90), lineWidth: 1.5)
                                 )
+                                .dynamicTypeSize(...DynamicTypeSize.accessibility2)
                                 .offset(x: badgeOffsetX, y: -5)
                                 .id(selectedCount)
                                 .transition(
@@ -286,9 +487,12 @@ public struct PolarTrashSelectBar: View {
                     Text(verb)
                         .font(.polar(13, weight: .medium, relativeTo: .caption))
                         .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                 }
                 .foregroundStyle(disabled ? PolarColors.inkTertiary : PolarColors.ink)
-                .frame(minWidth: 88, maxWidth: 118, minHeight: 62, maxHeight: 62)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 8)
+                .frame(minWidth: 88, maxWidth: 118, minHeight: 62)
                 .background(PolarColors.fill2, in: keyShape)
                 .contentShape(keyShape)
             }
@@ -1017,7 +1221,6 @@ public struct PolarTrashConfirmOverlay: View {
     public let onFinished: @MainActor (_ confirmed: Bool) -> Void
 
     @Environment(\.motionReduced) private var reduceMotion
-    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
 
     @State private var phase: Phase = .open
     @State private var openStartTime: CFTimeInterval?
@@ -1112,7 +1315,7 @@ public struct PolarTrashConfirmOverlay: View {
     }
 
     private var quiet: Bool {
-        reduceMotion || systemReduceMotion
+        reduceMotion
     }
 
     public var body: some View {
@@ -1302,35 +1505,43 @@ public struct PolarTrashConfirmOverlay: View {
                     .padding(.top, cardOverhangTop)
                     .padding(.horizontal, 14)
 
-                VStack(alignment: .center, spacing: 12) {
-                    VStack(spacing: 6) {
-                        HStack(spacing: 8) {
-                            Image(systemName: "trash")
-                                .font(.system(size: 18, weight: .medium))
-                                .foregroundStyle(PolarColors.danger)
-                                .accessibilityHidden(true)
+                ViewThatFits(in: .vertical) {
+                    landscapeDetailsColumn(chrome: chrome)
 
-                            Text(title)
-                                .font(.polar(20, weight: .bold, relativeTo: .title3))
-                                .tracking(PolarL10n.isArabicScriptActive ? 0 : -0.3)
-                                .foregroundStyle(PolarColors.ink)
-                                .multilineTextAlignment(.center)
-                        }
-
-                        Text(bodyText)
-                            .font(.polar(14, weight: .regular, relativeTo: .subheadline))
-                            .lineSpacing(2)
-                            .foregroundStyle(PolarColors.inkSecondary)
-                            .multilineTextAlignment(.center)
-                            .fixedSize(horizontal: false, vertical: true)
+                    ScrollView(.vertical, showsIndicators: false) {
+                        landscapeDetailsColumn(chrome: chrome)
+                            .padding(.vertical, 4)
                     }
-                    .frame(maxWidth: 340)
-                    .opacity(chrome.head.opacity)
-                    .offset(y: chrome.head.offsetY)
-                    .blur(radius: chrome.head.blur)
+                }
+            }
+            .padding(.leading, leadingPad)
+            .padding(.trailing, trailingPad)
+            .padding(.top, topPad)
+            .padding(.bottom, bottomPad)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            let stageTopSpacing: CGFloat = isCompactHeight ? 72 : 92
+            let stageBottomSpacing: CGFloat = isCompactHeight ? 18 : 36
+            let bottomPad: CGFloat = max(isCompactHeight ? 44 : 76, safeAreaInsets.bottom + 42)
+            let topPad: CGFloat = max(24, safeAreaInsets.top + 12)
+            let noteBottomPad: CGFloat = max(24, safeAreaInsets.bottom + 12)
 
-                    actionButtons(chrome: chrome, primaryHeight: 44, cancelHeight: 44)
-                        .frame(maxWidth: 320)
+            ViewThatFits(in: .vertical) {
+                VStack(spacing: 0) {
+                    Spacer(minLength: 0)
+
+                    VStack(spacing: 0) {
+                        portraitHeader(chrome: chrome)
+
+                        binStagePlaceholder(size: PolarTrashBinGeometry.viewBox)
+                            .padding(.top, stageTopSpacing)
+                            .padding(.bottom, stageBottomSpacing)
+
+                        actionButtons(chrome: chrome, primaryHeight: 48, cancelHeight: 44)
+                            .frame(maxWidth: 320)
+                    }
+
+                    Spacer(minLength: note?.isEmpty == false ? 16 : 0)
 
                     if let note, !note.isEmpty {
                         Text(note)
@@ -1346,74 +1557,121 @@ public struct PolarTrashConfirmOverlay: View {
                             .allowsHitTesting(false)
                     }
                 }
-            }
-            .padding(.leading, leadingPad)
-            .padding(.trailing, trailingPad)
-            .padding(.top, topPad)
-            .padding(.bottom, bottomPad)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else {
-            let stageTopSpacing: CGFloat = isCompactHeight ? 72 : 92
-            let stageBottomSpacing: CGFloat = isCompactHeight ? 18 : 36
-            let bottomPad: CGFloat = max(isCompactHeight ? 44 : 76, safeAreaInsets.bottom + 42)
-            let topPad: CGFloat = max(24, safeAreaInsets.top + 12)
-
-            ZStack {
-                VStack(spacing: 0) {
-                    VStack(spacing: 8) {
-                        Image(systemName: "trash")
-                            .font(.system(size: 22, weight: .medium))
-                            .foregroundStyle(PolarColors.danger)
-                            .padding(.bottom, 4)
-                            .accessibilityHidden(true)
-
-                        Text(title)
-                            .font(.polar(22, weight: .bold, relativeTo: .title2))
-                            .tracking(PolarL10n.isArabicScriptActive ? 0 : -0.33)
-                            .foregroundStyle(PolarColors.ink)
-                            .multilineTextAlignment(.center)
-
-                        Text(bodyText)
-                            .font(.polar(15, weight: .regular, relativeTo: .subheadline))
-                            .lineSpacing(3)
-                            .foregroundStyle(PolarColors.inkSecondary)
-                            .multilineTextAlignment(.center)
-                    }
-                    .frame(maxWidth: 340)
-                    .opacity(chrome.head.opacity)
-                    .offset(y: chrome.head.offsetY)
-                    .blur(radius: chrome.head.blur)
-
-                    binStagePlaceholder(size: PolarTrashBinGeometry.viewBox)
-                        .padding(.top, stageTopSpacing)
-                        .padding(.bottom, stageBottomSpacing)
-
-                    actionButtons(chrome: chrome, primaryHeight: 48, cancelHeight: 44)
-                        .frame(maxWidth: 320)
-                }
                 .padding(.horizontal, 16)
                 .padding(.top, topPad)
-                .padding(.bottom, bottomPad)
+                .padding(.bottom, noteBottomPad)
+                .frame(maxWidth: .infinity)
 
-                if let note, !note.isEmpty {
-                    VStack {
-                        Spacer(minLength: 0)
-                        Text(note)
-                            .font(.polar(12, weight: .regular, relativeTo: .caption))
-                            .lineSpacing(2)
-                            .foregroundStyle(PolarColors.inkTertiary)
-                            .multilineTextAlignment(.center)
-                            .frame(maxWidth: 340)
-                            .padding(.horizontal, 16)
-                            .padding(.bottom, max(24, safeAreaInsets.bottom + 12))
-                            .opacity(chrome.note.opacity)
-                            .offset(y: chrome.note.offsetY)
-                            .blur(radius: chrome.note.blur)
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(spacing: 0) {
+                        portraitHeader(chrome: chrome)
+
+                        binStagePlaceholder(size: PolarTrashBinGeometry.viewBox)
+                            .padding(.top, stageTopSpacing)
+                            .padding(.bottom, stageBottomSpacing)
+
+                        actionButtons(chrome: chrome, primaryHeight: 48, cancelHeight: 44)
+                            .frame(maxWidth: 320)
+
+                        if let note, !note.isEmpty {
+                            Text(note)
+                                .font(.polar(12, weight: .regular, relativeTo: .caption))
+                                .lineSpacing(2)
+                                .foregroundStyle(PolarColors.inkTertiary)
+                                .multilineTextAlignment(.center)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: 340)
+                                .padding(.top, 20)
+                                .opacity(chrome.note.opacity)
+                                .offset(y: chrome.note.offsetY)
+                                .blur(radius: chrome.note.blur)
+                                .allowsHitTesting(false)
+                        }
                     }
-                    .allowsHitTesting(false)
+                    .padding(.horizontal, 16)
+                    .padding(.top, topPad)
+                    .padding(.bottom, max(bottomPad, noteBottomPad + 16))
+                    .frame(maxWidth: .infinity, minHeight: containerSize.height)
                 }
             }
+            .frame(width: containerSize.width, height: containerSize.height)
         }
+    }
+
+    private func landscapeDetailsColumn(chrome: ChromeState) -> some View {
+        VStack(alignment: .center, spacing: 12) {
+            VStack(spacing: 6) {
+                HStack(spacing: 8) {
+                    Image(systemName: "trash")
+                        .font(.system(size: 18, weight: .medium))
+                        .foregroundStyle(PolarColors.danger)
+                        .accessibilityHidden(true)
+
+                    Text(title)
+                        .font(.polar(20, weight: .bold, relativeTo: .title3))
+                        .tracking(PolarL10n.isArabicScriptActive ? 0 : -0.3)
+                        .foregroundStyle(PolarColors.ink)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Text(bodyText)
+                    .font(.polar(14, weight: .regular, relativeTo: .subheadline))
+                    .lineSpacing(2)
+                    .foregroundStyle(PolarColors.inkSecondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: 340)
+            .opacity(chrome.head.opacity)
+            .offset(y: chrome.head.offsetY)
+            .blur(radius: chrome.head.blur)
+
+            actionButtons(chrome: chrome, primaryHeight: 44, cancelHeight: 44)
+                .frame(maxWidth: 320)
+
+            if let note, !note.isEmpty {
+                Text(note)
+                    .font(.polar(12, weight: .regular, relativeTo: .caption))
+                    .lineSpacing(2)
+                    .foregroundStyle(PolarColors.inkTertiary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: 340)
+                    .opacity(chrome.note.opacity)
+                    .offset(y: chrome.note.offsetY)
+                    .blur(radius: chrome.note.blur)
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+
+    private func portraitHeader(chrome: ChromeState) -> some View {
+        VStack(spacing: 8) {
+            Image(systemName: "trash")
+                .font(.system(size: 22, weight: .medium))
+                .foregroundStyle(PolarColors.danger)
+                .padding(.bottom, 4)
+                .accessibilityHidden(true)
+
+            Text(title)
+                .font(.polar(22, weight: .bold, relativeTo: .title2))
+                .tracking(PolarL10n.isArabicScriptActive ? 0 : -0.33)
+                .foregroundStyle(PolarColors.ink)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Text(bodyText)
+                .font(.polar(15, weight: .regular, relativeTo: .subheadline))
+                .lineSpacing(3)
+                .foregroundStyle(PolarColors.inkSecondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: 340)
+        .opacity(chrome.head.opacity)
+        .offset(y: chrome.head.offsetY)
+        .blur(radius: chrome.head.blur)
     }
 
     private func binStagePlaceholder(size: CGSize) -> some View {
@@ -1448,8 +1706,11 @@ public struct PolarTrashConfirmOverlay: View {
                 Text(actionTitle)
                     .font(.polar(16, weight: .semibold, relativeTo: .body))
                     .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: primaryHeight)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 10)
+                    .frame(maxWidth: .infinity, minHeight: primaryHeight)
                     .background(PolarColors.danger, in: Capsule())
                     .contentShape(Capsule())
             }
@@ -1461,8 +1722,11 @@ public struct PolarTrashConfirmOverlay: View {
                 Text(L10n.Common.cancel)
                     .font(.polar(15, weight: .semibold, relativeTo: .subheadline))
                     .foregroundStyle(PolarColors.inkSecondary)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: cancelHeight)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 10)
+                    .frame(maxWidth: .infinity, minHeight: cancelHeight)
                     .contentShape(Capsule())
             }
             .buttonStyle(PolarPressStyle(scale: 0.97, pressedOpacity: 0.72))

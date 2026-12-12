@@ -9,7 +9,7 @@ import { keys, queryClient } from "./lib/net";
 import { AccountProvider, startAccountBackend } from "./lib/account";
 import { preloadLocale } from "./lib/i18n";
 import type { Settings } from "./lib/types";
-import { installKeepFieldInView, mirrorFormFactor, whenIdle } from "./lib/ui";
+import { installKeepFieldInView, installSkeletonSync, mirrorFormFactor, whenIdle } from "./lib/ui";
 import { inShell, os } from "./lib/platform";
 
 // Critical first-paint stylesheets only; off-boot modal/overlay/font stylesheets load lazily in App.tsx.
@@ -75,6 +75,7 @@ if ("userAgentData" in navigator) document.documentElement.dataset.engine = "chr
 mirrorFormFactor(document.documentElement);
 // Phones and tablets: the on-screen keyboard never covers the field it types into.
 installKeepFieldInView();
+installSkeletonSync();
 
 const root = createRoot(document.getElementById("root")!);
 

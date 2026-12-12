@@ -476,6 +476,8 @@
   "apple_player.tvSimilarTo": "'{title}' 비슷한 작품",
   "apple_player.tvSourceCouldntPlay": "소스를 재생할 수 없습니다: {reason}.",
   "apple_player.tvSourceDidntPlay": "이 소스를 재생할 수 없습니다",
+  "apple_player.tvSourceLastUsed": "최근 사용",
+  "apple_player.tvSourceUsedOn": "{episode}에서 사용됨",
   "apple_player.tvStarringLine": "주연: {cast}",
   "apple_player.tvStorageProblemNotice": "시청 기록을 읽을 수 없어({reason}) 이번 세션에서는 디스크에 저장되지 않습니다.",
   "apple_player.tvSyncFailed": "지금은 이 프로필의 설정을 동기화할 수 없습니다. {reason}",

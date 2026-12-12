@@ -479,6 +479,8 @@
   "apple_player.tvSimilarTo": "Vergelijkbaar met {title}",
   "apple_player.tvSourceCouldntPlay": "De bron kon niet worden afgespeeld: {reason}.",
   "apple_player.tvSourceDidntPlay": "Deze bron kon niet worden afgespeeld",
+  "apple_player.tvSourceLastUsed": "Laatst gebruikt",
+  "apple_player.tvSourceUsedOn": "Gebruikt bij {episode}",
   "apple_player.tvStarringLine": "Met: {cast}",
   "apple_player.tvStorageProblemNotice": "De kijkvoortgang kon niet worden gelezen ({reason}) en wordt tijdens deze sessie niet opgeslagen.",
   "apple_player.tvSyncFailed": "De instellingen van dit profiel konden nu niet worden gesynchroniseerd. {reason}",

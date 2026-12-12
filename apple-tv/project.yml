@@ -19,15 +19,27 @@ settings:
     CURRENT_PROJECT_VERSION: "1"
     # Signing is the owner's: set DEVELOPMENT_TEAM in Xcode, or pass it to xcodebuild.
     CODE_SIGN_STYLE: Automatic
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
 targets:
   PolarityTV:
     type: application
     platform: tvOS
+    configFiles:
+      Debug: Config.xcconfig
+      Release: Config.xcconfig
     # A shared scheme, so xcodebuild builds through it (CI): a scheme build also builds the local
     # PolarKit package dependency, which a -target build leaves out.
     scheme: {}
     sources:
       - path: Sources
+      # Polarity Sans & OpenDyslexic font faces plus SIL OFL 1.1 licence texts and FONTLOG.
+      - path: ../apple/Polarity/Resources/Fonts
+        group: Resources/Fonts
+        buildPhase: resources
+      # Full Polarity template wordmark asset for PolarWordmark.
+      - path: ../apple/Polarity/Resources/polarity-white.png
+        group: Resources
+        buildPhase: resources
       # libmpv's and its libraries' licence texts and BUNDLED.txt, read in Account → Licences.
       - path: Vendor/licenses
         type: folder
@@ -53,6 +65,74 @@ targets:
       - framework: Vendor/frameworks/Libplacebo.xcframework
       - framework: Vendor/frameworks/Libswresample.xcframework
       - framework: Vendor/frameworks/Libswscale.xcframework
+    postBuildScripts:
+      - name: Inject local .env backend configuration
+        script: |
+          set -eu
+          PLIST="${TARGET_BUILD_DIR}/${INFOPLIST_PATH}"
+          [ -f "$PLIST" ] || exit 0
+
+          ENV_FILE="${SRCROOT}/../.env"
+          ENV_POLAR_SUPABASE_URL=""
+          ENV_VITE_SUPABASE_URL=""
+          ENV_POLAR_SUPABASE_KEY=""
+          ENV_VITE_SUPABASE_PUBLISHABLE_KEY=""
+
+          CR=$(printf '\r')
+          if [ -f "$ENV_FILE" ]; then
+            while IFS= read -r line || [ -n "$line" ]; do
+              line="${line%"$CR"}"
+              trimmed="${line#"${line%%[![:space:]]*}"}"
+              case "$trimmed" in
+                ""|\#*) continue ;;
+                export[[:space:]]*)
+                  trimmed="${trimmed#export}"
+                  trimmed="${trimmed#"${trimmed%%[![:space:]]*}"}"
+                  ;;
+              esac
+              case "$trimmed" in
+                *=*)
+                  key="${trimmed%%=*}"
+                  val="${trimmed#*=}"
+                  key="${key%"${key##*[![:space:]]}"}"
+                  val="${val#"${val%%[![:space:]]*}"}"
+                  val="${val%"${val##*[![:space:]]}"}"
+                  case "$val" in
+                    \"*\") val="${val#\"}"; val="${val%\"}" ;;
+                    \'*\') val="${val#\'}"; val="${val%\'}" ;;
+                  esac
+                  case "$key" in
+                    POLAR_SUPABASE_URL) ENV_POLAR_SUPABASE_URL="$val" ;;
+                    VITE_SUPABASE_URL) ENV_VITE_SUPABASE_URL="$val" ;;
+                    POLAR_SUPABASE_KEY) ENV_POLAR_SUPABASE_KEY="$val" ;;
+                    VITE_SUPABASE_PUBLISHABLE_KEY) ENV_VITE_SUPABASE_PUBLISHABLE_KEY="$val" ;;
+                  esac
+                  ;;
+              esac
+            done < "$ENV_FILE"
+          fi
+
+          write_plist_key() {
+            plist_key="$1"
+            plist_val="$2"
+            [ -n "$plist_val" ] || return 0
+            /usr/libexec/PlistBuddy -c "Set :${plist_key} ${plist_val}" "$PLIST" >/dev/null 2>&1 \
+              || /usr/libexec/PlistBuddy -c "Add :${plist_key} string ${plist_val}" "$PLIST" >/dev/null 2>&1
+          }
+
+          SUPABASE_URL="${POLAR_SUPABASE_URL:-}"
+          [ -n "$SUPABASE_URL" ] || SUPABASE_URL="$ENV_POLAR_SUPABASE_URL"
+          [ -n "$SUPABASE_URL" ] || SUPABASE_URL="$ENV_VITE_SUPABASE_URL"
+
+          SUPABASE_KEY="${POLAR_SUPABASE_KEY:-}"
+          [ -n "$SUPABASE_KEY" ] || SUPABASE_KEY="$ENV_POLAR_SUPABASE_KEY"
+          [ -n "$SUPABASE_KEY" ] || SUPABASE_KEY="$ENV_VITE_SUPABASE_PUBLISHABLE_KEY"
+
+          write_plist_key "PolaritySupabaseURL" "$SUPABASE_URL"
+          write_plist_key "PolaritySupabaseKey" "$SUPABASE_KEY"
+        inputFiles:
+          - "$(TARGET_BUILD_DIR)/$(INFOPLIST_PATH)"
+        basedOnDependencyAnalysis: false
     info:
       path: Generated/Info.plist
       properties:
@@ -87,8 +167,17 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
+        UIAppFonts:
+          - PolaritySans-Regular.ttf
+          - PolaritySans-Medium.ttf
+          - PolaritySans-SemiBold.ttf
+          - PolaritySans-Bold.ttf
+          - PolaritySans-ExtraBold.ttf
+          - OpenDyslexic-Regular.otf
+          - OpenDyslexic-Bold.otf
         UIRequiredDeviceCapabilities: [arm64]
-        # The account server, from the build settings below; empty: no sign-in, Home with the index's rows.
+        # The account server, populated via Config.xcconfig (+ optional gitignored Local.xcconfig)
+        # or injected from root .env at build time; empty leaves the app in local-only mode.
         PolaritySupabaseURL: $(POLAR_SUPABASE_URL)
         PolaritySupabaseKey: $(POLAR_SUPABASE_KEY)
     settings:
@@ -98,8 +187,3 @@ targets:
         PRODUCT_NAME: Polarity
         TARGETED_DEVICE_FAMILY: "3"
         GENERATE_INFOPLIST_FILE: NO
-        # The account server's URL and publishable key, as VITE_SUPABASE_URL and
-        # VITE_SUPABASE_PUBLISHABLE_KEY are for the other apps: set them in Xcode or pass them to
-        # xcodebuild (`POLAR_SUPABASE_URL=https://…`). CI's simulator build leaves them empty.
-        POLAR_SUPABASE_URL: ""
-        POLAR_SUPABASE_KEY: ""

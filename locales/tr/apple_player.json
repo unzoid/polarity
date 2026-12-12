@@ -479,6 +479,8 @@
   "apple_player.tvSimilarTo": "{title} ile Benzer",
   "apple_player.tvSourceCouldntPlay": "Kaynak oynatılamadı: {reason}.",
   "apple_player.tvSourceDidntPlay": "Bu kaynak oynatılamadı",
+  "apple_player.tvSourceLastUsed": "Son kullanılan",
+  "apple_player.tvSourceUsedOn": "{episode} bölümünde kullanıldı",
   "apple_player.tvStarringLine": "Başrollerde: {cast}",
   "apple_player.tvStorageProblemNotice": "İzleme ilerlemesi okunamadı ({reason}), bu nedenle bu oturumda diske kaydedilmeyecek.",
   "apple_player.tvSyncFailed": "Bu profilin ayarları şu anda eşitlenemedi. {reason}",

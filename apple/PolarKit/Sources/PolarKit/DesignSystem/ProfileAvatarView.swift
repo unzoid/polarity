@@ -3,15 +3,70 @@ import SwiftUI
 import UIKit
 
 public extension Color {
-    /// Parses a `#RRGGBB` hex string (used by Rust's `avatarOptions()` palette).
+    /// Parses `#RGB`, `#RRGGBB`, or `#RRGGBBAA` hex strings (with or without leading `#`)
+    /// using a zero-allocation UTF-8 bit-shift parser.
     init(polarHex hex: String) {
-        let cleaned = hex.trimmingCharacters(in: CharacterSet(charactersIn: "# "))
+        let utf8 = hex.utf8
+        var start = utf8.startIndex
+        var end = utf8.endIndex
+
+        @inline(__always)
+        func isTrimmed(_ byte: UInt8) -> Bool {
+            byte == 0x23 /* '#' */ || byte == 0x20 /* ' ' */ || byte == 0x09 /* '\t' */ || byte == 0x0A /* '\n' */ || byte == 0x0D /* '\r' */
+        }
+
+        while start < end, isTrimmed(utf8[start]) {
+            utf8.formIndex(after: &start)
+        }
+        while end > start {
+            let prev = utf8.index(before: end)
+            if isTrimmed(utf8[prev]) {
+                end = prev
+            } else {
+                break
+            }
+        }
+
         var value: UInt64 = 0
-        Scanner(string: cleaned).scanHexInt64(&value)
-        let r = Double((value >> 16) & 0xFF) / 255.0
-        let g = Double((value >> 8) & 0xFF) / 255.0
-        let b = Double(value & 0xFF) / 255.0
-        self.init(red: r, green: g, blue: b)
+        var digits = 0
+        var index = start
+        while index < end {
+            let byte = utf8[index]
+            let nibble: UInt64
+            if byte >= 0x30 && byte <= 0x39 {        // '0'...'9'
+                nibble = UInt64(byte - 0x30)
+            } else if byte >= 0x41 && byte <= 0x46 { // 'A'...'F'
+                nibble = UInt64(byte - 0x41 + 10)
+            } else if byte >= 0x61 && byte <= 0x66 { // 'a'...'f'
+                nibble = UInt64(byte - 0x61 + 10)
+            } else {
+                break
+            }
+            if digits < 16 {
+                value = (value << 4) | nibble
+            }
+            digits += 1
+            utf8.formIndex(after: &index)
+        }
+
+        switch digits {
+        case 3:
+            let r = Double(((value >> 8) & 0xF) * 17) / 255.0
+            let g = Double(((value >> 4) & 0xF) * 17) / 255.0
+            let b = Double((value & 0xF) * 17) / 255.0
+            self.init(red: r, green: g, blue: b)
+        case 8:
+            let r = Double((value >> 24) & 0xFF) / 255.0
+            let g = Double((value >> 16) & 0xFF) / 255.0
+            let b = Double((value >> 8) & 0xFF) / 255.0
+            let a = Double(value & 0xFF) / 255.0
+            self.init(red: r, green: g, blue: b, opacity: a)
+        default:
+            let r = Double((value >> 16) & 0xFF) / 255.0
+            let g = Double((value >> 8) & 0xFF) / 255.0
+            let b = Double(value & 0xFF) / 255.0
+            self.init(red: r, green: g, blue: b)
+        }
     }
 }
 
@@ -32,9 +87,58 @@ public struct ProfileAvatarView: View {
 
     @Environment(\.colorScheme) private var colorScheme
 
+    private let isGuestAvatar: Bool
+    private let resolvedAvatarID: String
+
+    private struct ResolvedAvatarStyle: Sendable {
+        let fromColor: Color
+        let toColor: Color
+        let isGlass: Bool
+        let usesDarkInitials: Bool
+    }
+
+    private static let boldInitialsFaceName = PolarFont.faceName(for: Font.Weight.bold)
+
     private static let catalog: [String: AvatarOption] = Dictionary(
         uniqueKeysWithValues: avatarOptions().map { ($0.id, $0) }
     )
+
+    private static let defaultStyle = makeResolvedStyle(
+        fromHex: "#1d4ed8",
+        toHex: "#22d3ee",
+        style: "glass"
+    )
+
+    private static let resolvedStyles: [String: ResolvedAvatarStyle] = Dictionary(
+        uniqueKeysWithValues: catalog.map { id, option in
+            (
+                id,
+                makeResolvedStyle(
+                    fromHex: option.fromHex,
+                    toHex: option.toHex,
+                    style: option.style
+                )
+            )
+        }
+    )
+
+    private static func makeResolvedStyle(fromHex: String, toHex: String, style: String) -> ResolvedAvatarStyle {
+        let usesDarkInitials: Bool
+        if let a = PolarColors.rgbChannels(fromHex),
+           let b = PolarColors.rgbChannels(toHex) {
+            let lumaA = (0.299 * Double(a.0) + 0.587 * Double(a.1) + 0.114 * Double(a.2)) / 255.0
+            let lumaB = (0.299 * Double(b.0) + 0.587 * Double(b.1) + 0.114 * Double(b.2)) / 255.0
+            usesDarkInitials = (lumaA + lumaB) * 0.5 > 0.68
+        } else {
+            usesDarkInitials = false
+        }
+        return ResolvedAvatarStyle(
+            fromColor: Color(polarHex: fromHex),
+            toColor: Color(polarHex: toHex),
+            isGlass: style == "glass",
+            usesDarkInitials: usesDarkInitials
+        )
+    }
 
     /// Legacy avatar ID aliases matching `LEGACY` in `src/lib/account/avatars.ts` and `crates/account/src/avatars.rs`.
     private static let legacyAliases: [String: String] = [
@@ -79,7 +183,17 @@ public struct ProfileAvatarView: View {
         showBorder: Bool = false,
         cornerRadius: CGFloat? = nil
     ) {
-        self.avatarID = avatarID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let trimmed = avatarID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        self.avatarID = trimmed
+        let lower = trimmed.lowercased()
+        let guest = lower.isEmpty || lower == "guest"
+        self.isGuestAvatar = guest
+        if guest {
+            self.resolvedAvatarID = "aurora"
+        } else {
+            let canonical = Self.legacyAliases[lower] ?? lower
+            self.resolvedAvatarID = Self.catalog[canonical] != nil ? canonical : "aurora"
+        }
         self.name = name
         self.size = size
         self.showBorder = showBorder
@@ -87,12 +201,7 @@ public struct ProfileAvatarView: View {
     }
 
     private var isGuest: Bool {
-        let lower = avatarID.lowercased()
-        return lower.isEmpty || lower == "guest"
-    }
-
-    private var resolvedID: String {
-        Self.resolveAvatarID(avatarID)
+        isGuestAvatar
     }
 
     /// Normalizes a profile avatar ID (including legacy aliases like `"panda"` → `"milo"`),
@@ -106,17 +215,19 @@ public struct ProfileAvatarView: View {
         return "aurora"
     }
 
+    /// Returns the primary gradient palette `(from, to)` for a profile avatar ID.
+    public static func palette(for avatarID: String) -> (from: Color, to: Color) {
+        let resolved = resolveAvatarID(avatarID)
+        let style = resolvedStyles[resolved] ?? defaultStyle
+        return (style.fromColor, style.toColor)
+    }
+
     /// Returns the bundled transparent character illustration (`notionists` / `thumbs`) for an avatar ID,
     /// or `nil` for `glass` abstract tiles (which render via native SwiftUI radial glows).
     public static func bundledArtwork(for rawID: String) -> UIImage? {
         let id = resolveAvatarID(rawID)
         guard catalog[id]?.style != "glass" else { return nil }
         return UIImage(named: "avatar-\(id)", in: .module, with: nil)
-    }
-
-    private var option: AvatarOption? {
-        guard !isGuest else { return nil }
-        return Self.catalog[resolvedID] ?? Self.catalog["aurora"]
     }
 
     private var initials: String {
@@ -132,25 +243,10 @@ public struct ProfileAvatarView: View {
 
     private var initialsFont: Font {
         let pt = max(10, size * 0.40)
-        if PolarFont.activeFamily == .polarity {
-            let boldName = PolarFont.faceName(for: Font.Weight.bold)
-            if UIFont(name: boldName, size: pt) != nil {
-                return .custom(boldName, fixedSize: pt)
-            }
+        if PolarFont.activeFamily == .polarity, PolarFont.isFaceAvailable(Self.boldInitialsFaceName) {
+            return .custom(Self.boldInitialsFaceName, fixedSize: pt)
         }
         return .system(size: pt, weight: .bold)
-    }
-
-    private var usesDarkInitials: Bool {
-        let fromHex = option?.fromHex ?? "#1d4ed8"
-        let toHex = option?.toHex ?? "#22d3ee"
-        guard let a = PolarColors.rgbChannels(fromHex),
-              let b = PolarColors.rgbChannels(toHex) else {
-            return false
-        }
-        let lumaA = (0.299 * Double(a.0) + 0.587 * Double(a.1) + 0.114 * Double(a.2)) / 255.0
-        let lumaB = (0.299 * Double(b.0) + 0.587 * Double(b.1) + 0.114 * Double(b.2)) / 255.0
-        return (lumaA + lumaB) * 0.5 > 0.68
     }
 
     public var body: some View {
@@ -164,14 +260,14 @@ public struct ProfileAvatarView: View {
                     .frame(width: size, height: size)
             } else {
                 let borderWidth: CGFloat = size <= 32 ? 1.25 : 2.0
-                let strokeColor: Color = if showBorder && !isGuest {
+                let strokeColor: Color = if showBorder {
                     PolarColors.ink.opacity(0.85)
                 } else if isGuest {
-                    PolarColors.hairlineStrong
+                    .clear
                 } else {
                     PolarColors.ink.opacity(0.12)
                 }
-                let strokeWidth: CGFloat = (showBorder && !isGuest) ? borderWidth : (isGuest ? 1.0 : 0.75)
+                let strokeWidth: CGFloat = showBorder ? borderWidth : (isGuest ? 0 : 0.75)
 
                 avatarContent
                     .frame(width: size, height: size)
@@ -201,32 +297,15 @@ public struct ProfileAvatarView: View {
 
     private var guestTile: some View {
         let isLight = colorScheme == .light
-        let topColor = isLight
-            ? Color(red: 0.875, green: 0.878, blue: 0.902) // #DFE0E6
-            : Color(red: 0.188, green: 0.192, blue: 0.216) // #303137
-        let bottomColor = isLight
-            ? Color(red: 0.808, green: 0.812, blue: 0.843) // #CECFD7
-            : Color(red: 0.118, green: 0.122, blue: 0.141) // #1E1F24
+        let fillColor = isLight
+            ? Color(white: 0.90)
+            : Color(white: 0.14)
         let glyphColor = isLight
             ? Color(red: 0.114, green: 0.114, blue: 0.122).opacity(0.76)
             : Color.white.opacity(0.86)
 
         return ZStack {
-            LinearGradient(
-                colors: [topColor, bottomColor],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-
-            RadialGradient(
-                stops: [
-                    .init(color: Color.white.opacity(isLight ? 0.32 : 0.12), location: 0),
-                    .init(color: .clear, location: 1),
-                ],
-                center: UnitPoint(x: 0.28, y: 0.22),
-                startRadius: 0,
-                endRadius: size * 0.72
-            )
+            fillColor
 
             Image(systemName: "person.fill")
                 .font(.system(size: max(11, size * 0.48), weight: .semibold))
@@ -235,20 +314,18 @@ public struct ProfileAvatarView: View {
     }
 
     private var profileTile: some View {
-        let fromColor = Color(polarHex: option?.fromHex ?? "#1d4ed8")
-        let toColor = Color(polarHex: option?.toHex ?? "#22d3ee")
-        let id = resolvedID
-        let style = option?.style ?? "glass"
+        let id = resolvedAvatarID
+        let resolvedStyle = Self.resolvedStyles[id] ?? Self.resolvedStyles["aurora"] ?? Self.defaultStyle
 
         return ZStack {
             // Mirrors Desktop `.avatar` CSS `linear-gradient(160deg, var(--avatar-from), var(--avatar-to))`.
             LinearGradient(
-                colors: [fromColor, toColor],
+                colors: [resolvedStyle.fromColor, resolvedStyle.toColor],
                 startPoint: UnitPoint(x: 0.33, y: 0.03),
                 endPoint: UnitPoint(x: 0.67, y: 0.97)
             )
 
-            if style == "glass" {
+            if resolvedStyle.isGlass {
                 let spec = Self.glassHighlights[id] ?? (UnitPoint(x: 0.28, y: 0.26), 0.60, UnitPoint(x: 0.78, y: 0.72), 0.54)
                 RadialGradient(
                     stops: [
@@ -277,7 +354,7 @@ public struct ProfileAvatarView: View {
                     .antialiased(true)
                     .scaledToFill()
             } else {
-                let darkInk = usesDarkInitials
+                let darkInk = resolvedStyle.usesDarkInitials
                 Text(initials)
                     .font(initialsFont)
                     .foregroundStyle(darkInk ? Color(red: 0.08, green: 0.08, blue: 0.10) : Color.white)
@@ -301,13 +378,23 @@ private struct AvatarClipAndStrokeModifier: ViewModifier {
     func body(content: Content) -> some View {
         if let cornerRadius {
             let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-            content
-                .clipShape(shape)
-                .overlay(shape.strokeBorder(strokeColor, lineWidth: strokeWidth))
+            if strokeWidth > 0 {
+                content
+                    .clipShape(shape)
+                    .overlay(shape.strokeBorder(strokeColor, lineWidth: strokeWidth))
+            } else {
+                content
+                    .clipShape(shape)
+            }
         } else {
-            content
-                .clipShape(Circle())
-                .overlay(Circle().strokeBorder(strokeColor, lineWidth: strokeWidth))
+            if strokeWidth > 0 {
+                content
+                    .clipShape(Circle())
+                    .overlay(Circle().strokeBorder(strokeColor, lineWidth: strokeWidth))
+            } else {
+                content
+                    .clipShape(Circle())
+            }
         }
     }
 }

@@ -67,6 +67,7 @@ export interface PlayingReport {
 
 export interface SourceInfoContext {
   filter?: SourceFilter; sort?: SourceSort; match?: Match; wrongTitle?: string; best?: Match; playing?: PlayingReport;
+  lastUsed?: { label: string; value: string };
 }
 
 const rowsOf = (entries: [string, unknown][]): InfoRow[] =>
@@ -183,6 +184,7 @@ export function sourceInfo(r: RankedStream, ctx: SourceInfoContext = {}): InfoSe
         ["Tags", q.tags?.join(", ")],
         ["Release group", q.source],
         ["Link", q.direct ? "Direct, the player opens it as is" : null],
+        [ctx.lastUsed?.label ?? "Last used", ctx.lastUsed?.value ?? null],
         ["CAM or telesync", q.lowQualitySource ? "Yes, never picked by itself" : null],
         ["File says", r.fileEpisode],
         ["Another episode", r.otherEpisode ? "Yes, listed last and never picked by itself" : null],

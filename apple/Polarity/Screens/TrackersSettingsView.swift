@@ -53,7 +53,13 @@ struct TrackersSettingsView: View {
     }
 
     private var hasRatingTrackerLinked: Bool {
-        model.trackers.contains { $0.linked && ($0.service == .trakt || $0.service == .simkl) }
+        model.trackers.contains {
+            $0.linked && ($0.service == .trakt || $0.service == .simkl || $0.service == .anilist || $0.service == .mal)
+        }
+    }
+
+    private var pendingOAuthReadyKey: String {
+        "\(model.pendingOAuthCallbackURL?.absoluteString ?? "")|\(model.client != nil)|\(model.isBootstrapping)|\(busyService == nil)"
     }
 
     private var anySignInActive: Bool {
@@ -142,7 +148,7 @@ struct TrackersSettingsView: View {
                                 .foregroundStyle(PolarColors.ink)
                         }
                     }
-                    .tint(model.settings.resolvedAccentColor)
+                    .tint(accent)
                     .polarGroupedRow()
 
                     if hasRatingTrackerLinked {
@@ -154,7 +160,7 @@ struct TrackersSettingsView: View {
                                     .foregroundStyle(PolarColors.ink)
                             }
                         }
-                        .tint(model.settings.resolvedAccentColor)
+                        .tint(accent)
                         .polarGroupedRow()
                     }
                 } header: {
@@ -187,8 +193,8 @@ struct TrackersSettingsView: View {
         .onChange(of: model.accountStatus.activeProfileId) { _, _ in
             refreshLastSyncedTimestamps()
         }
-        .onChange(of: model.pendingOAuthCallbackURL, initial: true) { _, callbackURL in
-            handlePendingOAuthCallback(callbackURL)
+        .onChange(of: pendingOAuthReadyKey, initial: true) { _, _ in
+            handlePendingOAuthCallback(model.pendingOAuthCallbackURL)
         }
         .onDisappear {
             cancelDeviceFlow()
@@ -221,8 +227,8 @@ struct TrackersSettingsView: View {
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
                 .presentationBackground(PolarColors.sheet)
-                .polarityPreferences(model.settings)
-                .preferredColorScheme(model.settings.resolvedColorScheme)
+                .polarPreferences(model.appearancePreferences)
+                .preferredColorScheme(model.appearancePreferences.resolvedColorScheme)
         }
     }
 
@@ -807,6 +813,9 @@ struct TrackersSettingsView: View {
         default: manualPasteTarget?.service
         }
         guard let service = resolvedService else { return }
+        // Defer consuming the cold-start OAuth callback until bootstrap finishes and `model.client`
+        // is ready (and no other tracker mutation is active) so callbacks are never dropped.
+        guard model.client != nil, !model.isBootstrapping, busyService == nil else { return }
 
         model.pendingOAuthCallbackURL = nil
         lastHandledOAuthCallback = rawURL

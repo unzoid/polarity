@@ -1759,7 +1759,11 @@ export type TranslationKey =
   | "player.sources.filtersTitle"
   | "player.sources.info"
   | "player.sources.infoAria"
+  | "player.sources.infoLastUsed"
+  | "player.sources.infoSameGroup"
+  | "player.sources.infoSameRelease"
   | "player.sources.infoTitle"
+  | "player.sources.lastUsed"
   | "player.sources.loadFailed"
   | "player.sources.loadingAria"
   | "player.sources.manageAddons"
@@ -1819,6 +1823,7 @@ export type TranslationKey =
   | "player.sources.summaryReliable"
   | "player.sources.torrentBadge"
   | "player.sources.unknownQuality"
+  | "player.sources.usedOn"
   | "player.speed"
   | "player.stats.aria"
   | "player.stats.bitrate"
@@ -3672,6 +3677,8 @@ export interface TranslationParams {
   "player.sources.allHidden": { count: number };
   "player.sources.askingAddons": { addons: string };
   "player.sources.filtersActiveAria": { count: number };
+  "player.sources.infoSameGroup": { episode: string };
+  "player.sources.infoSameRelease": { episode: string };
   "player.sources.loadFailed": { error: string };
   "player.sources.matchingCount": { count: number };
   "player.sources.moreCount": { count: number };
@@ -3690,6 +3697,7 @@ export interface TranslationParams {
   "player.sources.summaryHardwareDecode": { codec: string };
   "player.sources.summaryLanguageAudio": { language: string };
   "player.sources.summaryPreferred": { label: string };
+  "player.sources.usedOn": { episode: string };
   "player.stats.peakValue": { value: string };
   "player.stepper.lessAria": { label: string };
   "player.stepper.moreAria": { label: string };

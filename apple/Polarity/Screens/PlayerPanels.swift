@@ -169,6 +169,7 @@ struct PlayerPanelShell<Content: View>: View {
                 }
             }
         }
+        .environment(\.colorScheme, .dark)
         .preferredColorScheme(.dark)
         .onAppear {
             if reduceMotion {
@@ -214,6 +215,8 @@ struct PlayerSpeedSheet: View {
         GeometryReader { geo in
             let wide = geo.size.width > 600
             let trackWidth = wide ? min(geo.size.width * 0.72, 680) : max(240, geo.size.width - 72)
+            let maxSheetHeight = max(136, min(176, geo.size.height * 0.48))
+            let minSheetHeight = min(158, maxSheetHeight)
             VStack(spacing: 0) {
                 Spacer(minLength: 0)
                 ZStack(alignment: .top) {
@@ -270,9 +273,10 @@ struct PlayerSpeedSheet: View {
                     }
                     .padding(.bottom, 12)
                 }
-                .frame(minHeight: 158, maxHeight: min(176, geo.size.height * 0.44))
+                .frame(minHeight: minSheetHeight, maxHeight: maxSheetHeight)
             }
         }
+        .environment(\.colorScheme, .dark)
         .preferredColorScheme(.dark)
     }
 }
@@ -285,6 +289,8 @@ struct SpeedTrack: View {
     let onChange: (Double) -> Void
 
     @Environment(\.motionReduced) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+    @GestureState private var isGestureActive = false
     @State private var dragging = false
 
     private var index: Int {
@@ -359,6 +365,9 @@ struct SpeedTrack: View {
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 0)
+                    .updating($isGestureActive) { _, state, _ in
+                        state = true
+                    }
                     .onChanged { g in
                         dragging = true
                         let p = min(1, max(0, (g.location.x - inset) / run))
@@ -367,6 +376,16 @@ struct SpeedTrack: View {
                     }
                     .onEnded { _ in dragging = false }
             )
+            .onChange(of: isGestureActive) { _, active in
+                if !active && dragging {
+                    dragging = false
+                }
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase != .active && dragging {
+                    dragging = false
+                }
+            }
             .animation(reduceMotion ? nil : .spring(duration: 0.28, bounce: 0.05), value: index)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: dragging)
         }
@@ -411,7 +430,18 @@ struct PlayerTracksPanel: View {
     @State private var shown = false
 
     private var audioTracks: [PlaybackTrack] { controller.tracks.filter { $0.kind == "audio" } }
-    private var subtitleTracks: [PlaybackTrack] { controller.tracks.filter { $0.kind == "sub" } }
+    private var onlineSubtitleURLs: Set<String> { Set(controller.externalSubtitles.map(\.url)) }
+    private var subtitleTracks: [PlaybackTrack] {
+        let online = onlineSubtitleURLs
+        return controller.tracks.filter { track in
+            guard track.kind == "sub" else { return false }
+            // Avoid duplicating online add-on subtitles in both embedded tracks and "Online Subtitles".
+            if track.isExternal, let ext = track.externalFilename, online.contains(ext) {
+                return false
+            }
+            return true
+        }
+    }
 
     /// The active interface language, device language, and English: what goes above the rule.
     private var preferred: Set<String> {
@@ -480,6 +510,7 @@ struct PlayerTracksPanel: View {
                 .accessibilityLabel(L10n.Common.close)
             }
         }
+        .environment(\.colorScheme, .dark)
         .preferredColorScheme(.dark)
         .onAppear {
             if reduceMotion {
@@ -527,7 +558,16 @@ struct PlayerTracksPanel: View {
             VStack(alignment: .leading, spacing: 0) { rows() }
                 .padding(.bottom, 40)
         }
-        .mask(LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: 0.86), .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom))
+        .polarImmediateScrollTouches()
+        .overlay(alignment: .bottom) {
+            LinearGradient(
+                colors: [.clear, Color.black.opacity(0.84)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .frame(height: 44)
+            .allowsHitTesting(false)
+        }
     }
 
     @ViewBuilder
@@ -580,7 +620,10 @@ struct PlayerTracksPanel: View {
         } else {
             let first = subtitleTracks.filter { $0.selected || isPreferred($0.lang) }
             let rest = subtitleTracks.filter { !($0.selected || isPreferred($0.lang)) }
-            let noneSelected = subtitleTracks.allSatisfy { !$0.selected } && controller.selectedExternalSubtitleURL == nil
+            let anyOnlineSelected = controller.selectedExternalSubtitleURL.map { url in
+                controller.externalSubtitles.contains(where: { $0.url == url })
+            } ?? false
+            let noneSelected = subtitleTracks.allSatisfy { !$0.selected } && !anyOnlineSelected
             TrackRow(label: L10n.Player.subtitlesOff, selected: noneSelected) {
                 controller.selectSubtitleTrack(nil)
             }
@@ -633,26 +676,27 @@ struct PlayerTracksPanel: View {
                     }
                 }
             }
-            if controller.engineKind == .libmpv {
-                TrackDivider()
-                let delayDetail: String? = abs(controller.subtitleAppearance.delaySeconds) > 0.01
-                    ? PolarL10n.format(
-                        "apple_player.subtitleDelayBadge",
-                        defaultValue: "Delay %1$@",
-                        String(format: "%+.1fs", controller.subtitleAppearance.delaySeconds)
-                    )
-                    : nil
-                TrackRow(
-                    label: PolarL10n.string("apple_player.subtitleStyleAndSync", defaultValue: "Subtitle Style & Sync"),
-                    detail: delayDetail,
-                    icon: "textformat.size",
-                    selected: false
-                ) {
-                    if reduceMotion {
-                        styling = true
-                    } else {
-                        withAnimation(.easeOut(duration: 0.2)) { styling = true }
-                    }
+            TrackDivider()
+            let delayDetail: String? = (controller.engineKind == .libmpv && abs(controller.subtitleAppearance.delaySeconds) > 0.01)
+                ? PolarL10n.format(
+                    "apple_player.subtitleDelayBadge",
+                    defaultValue: "Delay %1$@",
+                    String(format: "%+.1fs", controller.subtitleAppearance.delaySeconds)
+                )
+                : nil
+            let styleRowLabel = controller.engineKind == .libmpv
+                ? PolarL10n.string("apple_player.subtitleStyleAndSync", defaultValue: "Subtitle Style & Sync")
+                : PolarL10n.string("apple_player.subtitleStyle", defaultValue: "Subtitle Style")
+            TrackRow(
+                label: styleRowLabel,
+                detail: delayDetail,
+                icon: "textformat.size",
+                selected: false
+            ) {
+                if reduceMotion {
+                    styling = true
+                } else {
+                    withAnimation(.easeOut(duration: 0.2)) { styling = true }
                 }
             }
         }
@@ -831,7 +875,8 @@ private struct SubtitleStyleControls: View {
             SubtitlePreview(style: style)
                 .padding(.bottom, 10)
 
-            // Delay slider (-30s ... +30s) + fine ±0.1s steppers
+            // Delay slider (-30s ... +30s) + fine ±0.1s steppers + line step (libmpv only)
+            if controller.engineKind == .libmpv {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 8) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -932,6 +977,7 @@ private struct SubtitleStyleControls: View {
                 }
             }
             .padding(.bottom, 4)
+            }
 
             row(PolarL10n.string("apple_player.subtitleFont", defaultValue: "Font")) {
                 Menu {
@@ -1372,17 +1418,16 @@ struct PlayerOptionsPanel: View {
                     .padding(.bottom, max(44, geo.safeAreaInsets.bottom + 32))
                     .frame(maxWidth: .infinity)
                 }
-                .mask(
+                .polarImmediateScrollTouches()
+                .overlay(alignment: .bottom) {
                     LinearGradient(
-                        stops: [
-                            .init(color: .black, location: 0),
-                            .init(color: .black, location: 0.90),
-                            .init(color: .clear, location: 1),
-                        ],
+                        colors: [.clear, Color.black.opacity(0.84)],
                         startPoint: .top,
                         endPoint: .bottom
                     )
-                )
+                    .frame(height: 48)
+                    .allowsHitTesting(false)
+                }
                 .frame(width: geo.size.width, height: geo.size.height)
             }
         }
@@ -1501,15 +1546,22 @@ struct PlayerOptionsPanel: View {
     }
 
     private var aspectRatioRow: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let effectiveAspectMode: VideoAspectMode = {
+            guard controller.engineKind == .avPlayer else { return controller.tune.aspectMode }
+            switch controller.tune.aspectMode {
+            case .fill, .stretch: return controller.tune.aspectMode
+            default: return .fit
+            }
+        }()
+        return VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text(PolarL10n.string("apple_player.aspectAndZoom", defaultValue: "Aspect & Zoom"))
                     .font(.polar(16, weight: .medium, relativeTo: .body))
                     .foregroundStyle(.white)
                 Spacer()
-                Text(controller.tune.aspectMode.label)
+                Text(effectiveAspectMode.label)
                     .font(.polar(13, weight: .semibold, relativeTo: .caption).monospacedDigit())
-                    .foregroundStyle(.white.opacity(controller.tune.aspectMode == .auto ? 0.50 : 0.85))
+                    .foregroundStyle(.white.opacity(effectiveAspectMode == .auto ? 0.50 : 0.85))
             }
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
@@ -1517,7 +1569,7 @@ struct PlayerOptionsPanel: View {
                         ? VideoAspectMode.allCases
                         : [.fit, .fill, .stretch]
                     ForEach(modes) { mode in
-                        let selected = controller.tune.aspectMode == mode || (mode == .fit && controller.tune.aspectMode == .auto && controller.engineKind == .avPlayer)
+                        let selected = effectiveAspectMode == mode
                         Button {
                             var next = controller.tune
                             next.aspectMode = mode
@@ -1544,6 +1596,7 @@ struct PlayerOptionsPanel: View {
                 }
                 .padding(.trailing, 4)
             }
+            .polarImmediateScrollTouches()
         }
         .padding(.vertical, 8)
     }
@@ -1666,6 +1719,7 @@ struct PlayerOptionsPanel: View {
                 }
                 .padding(.trailing, 4)
             }
+            .polarImmediateScrollTouches()
         }
         .padding(.vertical, 8)
     }
@@ -1925,6 +1979,7 @@ struct PlayerStatsHudView: View {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(Color.white.opacity(0.16), lineWidth: 0.75)
         )
+        .environment(\.colorScheme, .dark)
         .preferredColorScheme(.dark)
         .sensoryFeedback(.selection, trigger: copiedCount)
         .task(id: controller.map(ObjectIdentifier.init)) {
@@ -2037,6 +2092,14 @@ struct PlayerStatsHudView: View {
 /// Netflix-styled ultra-slim vertical brightness / volume indicator (`IMG_3003.PNG`):
 /// an outlined icon directly above a 4.5pt white-filled rounded track with zero borders or percent bubble.
 /// Supports direct dragging inside an invisible 44pt touch rail when `onDrag` is provided.
+private struct LevelBarTrackFrameKey: PreferenceKey {
+    static let defaultValue: CGRect = .zero
+    static func reduce(value: inout CGRect, nextValue: () -> CGRect) {
+        let next = nextValue()
+        if next.height > 0 { value = next }
+    }
+}
+
 struct NetflixVerticalLevelBar: View {
     enum Side { case left, right }
     let side: Side
@@ -2047,7 +2110,10 @@ struct NetflixVerticalLevelBar: View {
     var onDragStateChanged: ((Bool) -> Void)? = nil
 
     @Environment(\.motionReduced) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+    @GestureState private var isGestureActive = false
     @State private var isDragging = false
+    @State private var measuredTrackFrame: CGRect = .zero
 
     private var clampedLevel: Double {
         min(max(level, 0.0), 1.0)
@@ -2070,21 +2136,38 @@ struct NetflixVerticalLevelBar: View {
             .frame(width: 4.5, height: trackHeight)
             .clipShape(Capsule())
             .shadow(color: Color.black.opacity(0.35), radius: 3, y: 1)
+            .background {
+                GeometryReader { trackGeo in
+                    Color.clear.preference(
+                        key: LevelBarTrackFrameKey.self,
+                        value: trackGeo.frame(in: .named("NetflixLevelBarSpace"))
+                    )
+                }
+            }
             .animation(reduceMotion || isDragging ? nil : .easeOut(duration: 0.14), value: clampedLevel)
         }
         .frame(width: 44)
+        .coordinateSpace(name: "NetflixLevelBarSpace")
+        .onPreferenceChange(LevelBarTrackFrameKey.self) { frame in
+            if abs(frame.minY - measuredTrackFrame.minY) > 0.5 || abs(frame.height - measuredTrackFrame.height) > 0.5 {
+                measuredTrackFrame = frame
+            }
+        }
         .contentShape(Rectangle())
         .gesture(
-            DragGesture(minimumDistance: 0)
+            DragGesture(minimumDistance: 0, coordinateSpace: .named("NetflixLevelBarSpace"))
+                .updating($isGestureActive) { _, state, _ in
+                    state = true
+                }
                 .onChanged { value in
                     guard let onDrag else { return }
                     if !isDragging {
                         isDragging = true
                         onDragStateChanged?(true)
                     }
-                    // Icon (~22pt) + spacing (11pt) = 33pt above track start.
-                    let trackTop: CGFloat = 33
-                    let normalized = 1.0 - Double((value.location.y - trackTop) / max(trackHeight, 1))
+                    let trackTop = measuredTrackFrame.height > 1 ? measuredTrackFrame.minY : 33
+                    let effectiveHeight = measuredTrackFrame.height > 1 ? measuredTrackFrame.height : max(trackHeight, 1)
+                    let normalized = 1.0 - Double((value.location.y - trackTop) / max(effectiveHeight, 1))
                     onDrag(min(max(normalized, side == .left ? 0.02 : 0.0), 1.0))
                 }
                 .onEnded { _ in
@@ -2095,6 +2178,18 @@ struct NetflixVerticalLevelBar: View {
                 },
             including: onDrag != nil ? .all : .none
         )
+        .onChange(of: isGestureActive) { _, active in
+            if !active && isDragging {
+                isDragging = false
+                onDragStateChanged?(false)
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active && isDragging {
+                isDragging = false
+                onDragStateChanged?(false)
+            }
+        }
         .accessibilityElement()
         .accessibilityLabel(
             side == .left
@@ -2198,9 +2293,33 @@ struct OutplayerSeekHud: View {
 /// room errors, live chat (240-char limit), and quick reactions off the video & left brightness rail.
 struct PlayerWatchPartyPanel: View {
     @Bindable var model: AppModel
-    let currentPosition: Double
+    private let currentPositionProvider: () -> Double
     let onOpenSettings: () -> Void
     let onClose: () -> Void
+
+    init(
+        model: AppModel,
+        currentPosition: Double,
+        onOpenSettings: @escaping () -> Void,
+        onClose: @escaping () -> Void
+    ) {
+        self._model = Bindable(wrappedValue: model)
+        self.currentPositionProvider = { currentPosition }
+        self.onOpenSettings = onOpenSettings
+        self.onClose = onClose
+    }
+
+    init(
+        model: AppModel,
+        currentPositionProvider: @escaping () -> Double,
+        onOpenSettings: @escaping () -> Void,
+        onClose: @escaping () -> Void
+    ) {
+        self._model = Bindable(wrappedValue: model)
+        self.currentPositionProvider = currentPositionProvider
+        self.onOpenSettings = onOpenSettings
+        self.onClose = onClose
+    }
 
     private static let maxChatLength = 240
 
@@ -2234,7 +2353,7 @@ struct PlayerWatchPartyPanel: View {
                     }
 
                 if let party {
-                    drawerContent(party)
+                    drawerContent(party, collapseAuxForKeyboard: composerFocused)
                         .frame(width: drawerWidth)
                         .frame(maxHeight: .infinity)
                         .background {
@@ -2252,6 +2371,7 @@ struct PlayerWatchPartyPanel: View {
                 }
             }
         }
+        .environment(\.colorScheme, .dark)
         .preferredColorScheme(.dark)
         .sensoryFeedback(.impact(flexibility: .soft), trigger: hapticCount)
         .onChange(of: model.watchParty.isInParty) { _, active in
@@ -2347,7 +2467,7 @@ struct PlayerWatchPartyPanel: View {
             .caseInsensitiveCompare("Disconnected") == .orderedSame
     }
 
-    private func drawerContent(_ party: PartySnapshot) -> some View {
+    private func drawerContent(_ party: PartySnapshot, collapseAuxForKeyboard: Bool) -> some View {
         VStack(spacing: 0) {
             // Header
             HStack(spacing: 2) {
@@ -2488,8 +2608,10 @@ struct PlayerWatchPartyPanel: View {
                 .padding(.bottom, 8)
             }
 
-            // Compact participant & sync strip
-            participantsStrip(party)
+            // Compact participant & sync strip (collapses while typing so keyboard never crushes chat in landscape)
+            if !collapseAuxForKeyboard {
+                participantsStrip(party)
+            }
 
             // Pending join requests for host
             if party.isHost && !party.knockers.isEmpty {
@@ -2615,6 +2737,7 @@ struct PlayerWatchPartyPanel: View {
                     .padding(.horizontal, 14)
                     .padding(.vertical, 12)
                 }
+                .polarImmediateScrollTouches()
                 .scrollDismissesKeyboard(.interactively)
                 .onAppear {
                     scrollToBottom(proxy, animated: false)
@@ -2641,20 +2764,22 @@ struct PlayerWatchPartyPanel: View {
 
             // Quick emoji reactions + 240-char bounded message composer
             VStack(spacing: 6) {
-                HStack(spacing: 0) {
-                    ForEach(partyReactions(), id: \.self) { emoji in
-                        Button {
-                            model.watchParty.sendReaction(emoji)
-                            hapticCount += 1
-                        } label: {
-                            Text(emoji)
-                                .font(.polar(18, relativeTo: .title3))
-                                .frame(maxWidth: .infinity, minHeight: 44)
-                                .background(PolarColors.onArtworkInk.opacity(0.06), in: Circle())
-                                .contentShape(Rectangle())
+                if !collapseAuxForKeyboard {
+                    HStack(spacing: 0) {
+                        ForEach(partyReactions(), id: \.self) { emoji in
+                            Button {
+                                model.watchParty.sendReaction(emoji)
+                                hapticCount += 1
+                            } label: {
+                                Text(emoji)
+                                    .font(.polar(18, relativeTo: .title3))
+                                    .frame(maxWidth: .infinity, minHeight: 44)
+                                    .background(PolarColors.onArtworkInk.opacity(0.06), in: Circle())
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(PolarL10n.format("apple_player.a11yReactEmoji", defaultValue: "React %1$@", emoji))
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(PolarL10n.format("apple_player.a11yReactEmoji", defaultValue: "React %1$@", emoji))
                     }
                 }
 
@@ -2850,7 +2975,7 @@ struct PlayerWatchPartyPanel: View {
                         .buttonStyle(.plain)
                     } else if party.isHost {
                         Button {
-                            model.watchParty.syncEveryone(position: currentPosition)
+                            model.watchParty.syncEveryone(position: currentPositionProvider())
                             hapticCount += 1
                         } label: {
                             Label(PolarL10n.string("apple_player.syncAll", defaultValue: "Sync All"), systemImage: "arrow.triangle.2.circlepath")
@@ -2868,6 +2993,7 @@ struct PlayerWatchPartyPanel: View {
                 }
                 .padding(.horizontal, 14)
             }
+            .polarImmediateScrollTouches()
 
             if let pb = party.playback, pb.held {
                 Label(

@@ -28,6 +28,35 @@ final class AVFallbackSurfaceView: UIView {
     }
 }
 
+#if os(iOS)
+/// Thread-safe token wrapping a UIKit background task for flushing SQLite progress saves on dismiss/background.
+private final class ProgressFlushBackgroundTask: @unchecked Sendable {
+    private let lock = NSLock()
+    private var id: UIBackgroundTaskIdentifier = .invalid
+
+    @MainActor
+    func begin() {
+        let taskId = UIApplication.shared.beginBackgroundTask(withName: "PolarProgressFlush") {
+            self.end()
+        }
+        lock.lock()
+        id = taskId
+        lock.unlock()
+    }
+
+    func end() {
+        lock.lock()
+        let taskId = id
+        id = .invalid
+        lock.unlock()
+        guard taskId != .invalid else { return }
+        Task { @MainActor in
+            UIApplication.shared.endBackgroundTask(taskId)
+        }
+    }
+}
+#endif
+
 /// Bridges `PolarMpvEngineDelegate` Objective-C callbacks onto `@MainActor` cleanly under Swift 6.
 private final class MpvDelegateProxy: NSObject, PolarMpvEngineDelegate, @unchecked Sendable {
     private let lock = NSLock()
@@ -90,6 +119,14 @@ private final class MpvDelegateProxy: NSObject, PolarMpvEngineDelegate, @uncheck
 
     func mpvEngine(_ engine: PolarMpvEngine, didUpdateSeeking seeking: Bool) {
         withOwner { $0.handleSeeking(seeking) }
+    }
+
+    func mpvEngine(_ engine: PolarMpvEngine, didUpdateSubtitleDelay delaySeconds: Double) {
+        withOwner { $0.handleSubtitleDelay(delaySeconds) }
+    }
+
+    func mpvEngine(_ engine: PolarMpvEngine, didFailToAddSubtitleURL url: String, message: String) {
+        withOwner { $0.handleAddSubtitleFailure(url: url, message: message) }
     }
 
     func mpvEngineDidLoadFile(_ engine: PolarMpvEngine) {
@@ -277,6 +314,18 @@ private final class ControllerTeardownState: @unchecked Sendable {
     }
 }
 
+/// Isolated high-frequency playback clock state read only by timeline and timecode leaf views
+/// so continuous playhead and buffer ticks never invalidate the full player view hierarchy.
+@Observable
+@MainActor
+public final class PlayerClockState {
+    public internal(set) var position: Double = 0
+    public internal(set) var duration: Double = 0
+    public internal(set) var bufferedPosition: Double = 0
+
+    public init() {}
+}
+
 /// Unified `@Observable` player controller driving `PolarMpvEngine` (LGPL `libmpv` loaded via `dlopen`)
 /// with automatic `AVPlayer` fallback, Rust stream probing, skip segments, seek preview sprites,
 /// subtitle add-ons, `crates/player::Tune` presets, Apple media session & PiP controls,
@@ -285,9 +334,19 @@ private final class ControllerTeardownState: @unchecked Sendable {
 @MainActor
 public final class PolarPlayerController {
     public private(set) var engineKind: PlaybackEngineKind = .avPlayer
-    public private(set) var position: Double = 0
-    public private(set) var duration: Double = 0
-    public private(set) var bufferedPosition: Double = 0
+    /// High-frequency playhead, duration, and buffer state isolated from root player views.
+    public let clock = PlayerClockState()
+    /// Backwards-compatible playhead accessor forwarding to `clock.position`.
+    public var position: Double { clock.position }
+    /// Backwards-compatible duration accessor forwarding to `clock.duration`.
+    public var duration: Double { clock.duration }
+    /// Backwards-compatible buffer accessor forwarding to `clock.bufferedPosition`.
+    public var bufferedPosition: Double { clock.bufferedPosition }
+    /// Discrete threshold flag flipped only when entering or leaving the post-credits window so
+    /// root player views never observe continuous `clock.position` ticks.
+    public private(set) var inPostCreditsWindow: Bool = false
+    /// Discrete readiness flag flipped once when the active stream's duration becomes known (`> 0`).
+    public private(set) var hasKnownDuration: Bool = false
     public private(set) var paused: Bool = false
     public private(set) var buffering: Bool = true
     public private(set) var isSeeking: Bool = false
@@ -347,6 +406,8 @@ public final class PolarPlayerController {
     public var tune = PlayerTuneState.loadSaved()
     /// What Settings asks of playback (set before `start`).
     public var preferences = PlayerPreferences()
+    /// Suppresses autonomous intro/recap auto-skip (e.g. while inside a Watch Party room).
+    public var suppressAutoSkip: Bool = false
     /// Called when Lock Screen / Control Center requests the next episode.
     public var onRequestNextEpisode: (() -> Void)?
     /// Called when Lock Screen / Control Center requests the previous episode.
@@ -368,6 +429,17 @@ public final class PolarPlayerController {
     private var seekIssuedAt: ContinuousClock.Instant?
     private let seekStaleWindow: Duration = .milliseconds(1200)
     private let seekLandingTolerance: Double = 1.2
+
+    private struct HandoffTrackSnapshot {
+        let audioTrackID: Int?
+        let subtitleTrackID: Int?
+        let externalSubtitleURL: String?
+    }
+    /// Position & track selection snapshotted right before handing off `libmpv` -> `AVPlayer` so
+    /// failed or cancelled AirPlay/PiP handoffs never reset playback to `0:00` or lose tracks/external subs.
+    private var handoffResumePosition: Double?
+    private var handoffTrackSnapshot: HandoffTrackSnapshot?
+    private var pendingRollbackTracks: HandoffTrackSnapshot?
 
     public private(set) var activeRequest: PlaybackSessionRequest?
     public private(set) var videoSurfaceView: UIView
@@ -446,6 +518,9 @@ public final class PolarPlayerController {
     private var pipStartTask: Task<Void, Never>? {
         didSet { teardownState.setTask("pipStart", pipStartTask) }
     }
+    private var avHandoffWatchdogTask: Task<Void, Never>? {
+        didSet { teardownState.setTask("avHandoffWatchdog", avHandoffWatchdogTask) }
+    }
     private var handoffNoticeTask: Task<Void, Never>? {
         didSet { teardownState.setTask("handoffNotice", handoffNoticeTask) }
     }
@@ -458,6 +533,12 @@ public final class PolarPlayerController {
     private var sleepDeadline: Date?
     private var sleepOriginalVolume: Double?
     private var closed = false
+    private static let progressSaveQueue = DispatchQueue(
+        label: "app.getpolar.player.progress-save",
+        qos: .utility
+    )
+    private var lastAutoSavedVideoId: String?
+    private var lastAutoSavedPosition: Double = -1
 
     // Candidate failover & startup safeguard state
     private var loadGeneration: UInt64 = 0
@@ -560,6 +641,12 @@ public final class PolarPlayerController {
         temporarySpeed = nil
         seekTarget = nil
         seekIssuedAt = nil
+        handoffResumePosition = nil
+        handoffTrackSnapshot = nil
+        pendingRollbackTracks = nil
+        avHandoffWatchdogTask?.cancel()
+        avHandoffWatchdogTask = nil
+        restoreSleepVolumeIfNeeded()
         upNextTask?.cancel()
         upNextTask = nil
         previewTask?.cancel()
@@ -601,9 +688,13 @@ public final class PolarPlayerController {
         self.paused = false
         self.buffering = true
         self.isSeeking = false
-        self.position = startAt
-        self.duration = 0
-        self.bufferedPosition = 0
+        self.clock.position = startAt
+        self.clock.duration = 0
+        self.clock.bufferedPosition = 0
+        self.inPostCreditsWindow = false
+        self.hasKnownDuration = false
+        self.lastAutoSavedVideoId = nil
+        self.lastAutoSavedPosition = -1
         self.tracks = []
         self.chapters = []
         self.externalSubtitles = []
@@ -655,6 +746,11 @@ public final class PolarPlayerController {
         stallWatchdogTask = nil
         pipStartTask?.cancel()
         pipStartTask = nil
+        avHandoffWatchdogTask?.cancel()
+        avHandoffWatchdogTask = nil
+        handoffResumePosition = nil
+        handoffTrackSnapshot = nil
+        pendingRollbackTracks = nil
         pendingStartPiPOnAVReady = false
         isUsingAVHandoff = false
         isExternalPlaybackActive = false
@@ -677,9 +773,13 @@ public final class PolarPlayerController {
         self.loaded = false
         self.paused = false
         self.buffering = true
-        self.position = startAt
-        self.duration = 0
-        self.bufferedPosition = 0
+        self.clock.position = startAt
+        self.clock.duration = 0
+        self.clock.bufferedPosition = 0
+        self.inPostCreditsWindow = false
+        self.hasKnownDuration = false
+        self.lastAutoSavedVideoId = nil
+        self.lastAutoSavedPosition = -1
         self.tracks = []
         self.chapters = []
         self.tracksChosen = false
@@ -720,7 +820,7 @@ public final class PolarPlayerController {
             self.armStartupWatchdog(generation: gen, isLocalFile: isLocalFile)
             self.openStream(url: finalURL, headers: source.headers, startSeconds: startAt, generation: gen)
             self.applySubtitlePreferences()
-            if abs(self.speed - 1) > 0.001 { self.setSpeed(self.speed) }
+            self.applyPlaybackRate(self.effectiveSpeed)
 
             // Hydrate skip segments & external subtitles once per video in a dedicated task
             // that survives candidate failover.
@@ -862,7 +962,8 @@ public final class PolarPlayerController {
             resumeAt: max(0, position),
             episodes: current.episodes,
             isAnime: current.isAnime,
-            runtimeSec: current.runtimeSec
+            runtimeSec: current.runtimeSec,
+            fillerEpisodeIDs: current.fillerEpisodeIDs
         )
         start(request: updated, client: client, fresh: false)
     }
@@ -880,7 +981,8 @@ public final class PolarPlayerController {
             resumeAt: max(0, position),
             episodes: current.episodes,
             isAnime: current.isAnime,
-            runtimeSec: current.runtimeSec
+            runtimeSec: current.runtimeSec,
+            fillerEpisodeIDs: current.fillerEpisodeIDs
         )
         start(request: retryReq, client: client, fresh: false)
     }
@@ -911,6 +1013,7 @@ public final class PolarPlayerController {
                 if shouldPause {
                     avPlayer.pause()
                 } else {
+                    avPlayer.defaultRate = Float(effectiveSpeed)
                     avPlayer.play()
                     avPlayer.rate = Float(effectiveSpeed)
                 }
@@ -937,7 +1040,7 @@ public final class PolarPlayerController {
         }
         seekTarget = clamped
         seekIssuedAt = ContinuousClock.now
-        position = clamped
+        clock.position = clamped
         if let mpvEngine = activeMpvEngine {
             mpvEngine.seekAbsolute(clamped)
         } else if let avPlayer {
@@ -996,8 +1099,12 @@ public final class PolarPlayerController {
     private func applyPlaybackRate(_ rate: Double) {
         if let mpvEngine = activeMpvEngine {
             mpvEngine.setSpeed(rate)
-        } else if let avPlayer, !paused {
-            avPlayer.rate = Float(rate)
+        } else if let avPlayer {
+            let target = Float(rate)
+            avPlayer.defaultRate = target
+            if !paused {
+                avPlayer.rate = target
+            }
         }
     }
 
@@ -1090,15 +1197,23 @@ public final class PolarPlayerController {
 
     public func selectExternalSubtitle(_ sub: SubtitleTrack) {
         selectedExternalSubtitleURL = sub.url
-        activeMpvEngine?.addSubtitleURL(sub.url)
+        guard let mpvEngine = activeMpvEngine else { return }
+        if let existing = tracks.first(where: { $0.kind == "sub" && $0.externalFilename == sub.url }) {
+            mpvEngine.selectSubtitleTrack(existing.id)
+        } else {
+            mpvEngine.addSubtitleURL(sub.url)
+        }
     }
 
     public func applySubtitleAppearance(_ appearance: SubtitleAppearance) {
         subtitleAppearance = appearance
-        guard let mpvEngine = activeMpvEngine else { return }
-        mpvEngine.setProperty("sub-scale", value: String(format: "%.2f", appearance.scale))
-        mpvEngine.setProperty("sub-delay", value: String(format: "%.2f", appearance.delaySeconds))
-        mpvEngine.setProperty("sub-pos", value: "\(appearance.verticalPosition)")
+        if let mpvEngine = activeMpvEngine {
+            mpvEngine.setProperty("sub-scale", value: String(format: "%.2f", appearance.scale))
+            mpvEngine.setProperty("sub-delay", value: String(format: "%.2f", appearance.delaySeconds))
+            mpvEngine.setProperty("sub-pos", value: "\(appearance.verticalPosition)")
+        } else if let item = avPlayer?.currentItem {
+            applyAVSubtitleStyleRules(to: item)
+        }
     }
 
     /// Shifts subtitle timing by `delta` dialogue lines (`-1` previous line, `+1` next line) via mpv `sub-step`.
@@ -1121,7 +1236,11 @@ public final class PolarPlayerController {
         appliedAudioChannels = activeChannels
         if let mpvEngine = activeMpvEngine {
             for opt in tuneOptions(tune: resolved.asRustTune(audioChannels: activeChannels)) {
-                mpvEngine.setProperty(opt.name, value: opt.value)
+                if opt.name == "deband" {
+                    mpvEngine.setProperty("deband", value: effectiveMpvDebandValue(for: resolved.deband))
+                } else {
+                    mpvEngine.setProperty(opt.name, value: opt.value)
+                }
             }
             applyMpvAspectMode(resolved.aspectMode, engine: mpvEngine)
             mpvEngine.setProperty("deinterlace", value: resolved.deinterlace ? "yes" : "no")
@@ -1141,11 +1260,23 @@ public final class PolarPlayerController {
         }
     }
 
+    private func effectiveMpvDebandValue(for mode: PlayerDebandMode) -> String {
+        switch mode {
+        case .on: return "yes"
+        case .off: return "no"
+        case .auto: return (activeRequest?.isAnime == true) ? "yes" : "no"
+        }
+    }
+
     private func reapplyAudioTuneFilters(channels: UInt8) {
         appliedAudioChannels = channels
         guard let mpvEngine = activeMpvEngine else { return }
         for opt in tuneOptions(tune: tune.asRustTune(audioChannels: channels)) {
-            mpvEngine.setProperty(opt.name, value: opt.value)
+            if opt.name == "deband" {
+                mpvEngine.setProperty("deband", value: effectiveMpvDebandValue(for: tune.deband))
+            } else {
+                mpvEngine.setProperty(opt.name, value: opt.value)
+            }
         }
     }
 
@@ -1185,17 +1316,17 @@ public final class PolarPlayerController {
     }
 
     private func applyMpvHdrMode(_ mode: VideoHdrMode, engine: PolarMpvEngine) {
+        // `PolarMpvSurfaceView` uses an 8-bit `CAEAGLLayer` (`kEAGLColorFormatRGBA8`), which cannot
+        // output 10-bit EDR; keep `target-colorspace-hint=no` so HDR streams always tone-map safely.
+        engine.setProperty("target-colorspace-hint", value: "no")
         switch mode {
         case .auto:
-            engine.setProperty("target-colorspace-hint", value: "auto")
             engine.setProperty("hdr-compute-peak", value: "no")
             engine.setProperty("tone-mapping", value: "auto")
         case .hdr:
-            engine.setProperty("target-colorspace-hint", value: "yes")
-            engine.setProperty("hdr-compute-peak", value: "no")
-            engine.setProperty("tone-mapping", value: "auto")
+            engine.setProperty("hdr-compute-peak", value: "auto")
+            engine.setProperty("tone-mapping", value: "bt.2446a")
         case .sdr:
-            engine.setProperty("target-colorspace-hint", value: "no")
             engine.setProperty("hdr-compute-peak", value: "auto")
             engine.setProperty("tone-mapping", value: "spline")
         }
@@ -1249,6 +1380,16 @@ public final class PolarPlayerController {
 
         let resumeAt = max(0, position)
         let wasPaused = paused
+        let selectedAudioID = tracks.first(where: { $0.kind == "audio" && $0.selected })?.id
+        let selectedSub = tracks.first(where: { $0.kind == "sub" && $0.selected })
+        let selectedExtURL = selectedExternalSubtitleURL ?? (selectedSub?.isExternal == true ? selectedSub?.externalFilename : nil)
+        handoffResumePosition = resumeAt
+        handoffTrackSnapshot = HandoffTrackSnapshot(
+            audioTrackID: selectedAudioID,
+            subtitleTrackID: selectedSub?.isExternal == true ? nil : selectedSub?.id,
+            externalSubtitleURL: selectedExtURL
+        )
+        pendingRollbackTracks = nil
 
         loadGeneration &+= 1
         let gen = loadGeneration
@@ -1256,6 +1397,9 @@ public final class PolarPlayerController {
 
         // Switch engineKind BEFORE stopping mpv so any late mpv stop/EOF events are ignored.
         isUsingAVHandoff = true
+        loaded = false
+        buffering = true
+        isStalled = false
         engineKind = .avPlayer
         videoSurfaceView = avSurface
         pendingStartPiPOnAVReady = startPiP
@@ -1268,17 +1412,39 @@ public final class PolarPlayerController {
             generation: gen,
             startPaused: wasPaused
         )
+        armAVHandoffWatchdog(generation: gen)
         return true
+    }
+
+    private func armAVHandoffWatchdog(generation: UInt64) {
+        avHandoffWatchdogTask?.cancel()
+        avHandoffWatchdogTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(12))
+            guard let self,
+                  !Task.isCancelled,
+                  !self.closed,
+                  self.isUsingAVHandoff,
+                  self.loadGeneration == generation,
+                  self.activeEngineGeneration == generation,
+                  !self.loaded
+            else { return }
+            self.recoverFromAVHandoffFailure(reason: "AVPlayer handoff timed out")
+        }
     }
 
     /// Returns a handed-off `AVPlayer` AirPlay/PiP session back to `libmpv` at the current position.
     public func returnFromAVHandoffToLibmpv() {
         guard !closed, isUsingAVHandoff, let mpvEngine else { return }
-        let resumeAt = max(0, position)
+        let resumeAt = max(0, (loaded && seekTarget == nil) ? position : (handoffResumePosition ?? position))
         let wasPaused = paused
         let url = resolvedStreamURL ?? activeSource?.url
         let headers = activeSource?.headers ?? []
+        pendingRollbackTracks = handoffTrackSnapshot
+        handoffResumePosition = nil
+        handoffTrackSnapshot = nil
 
+        avHandoffWatchdogTask?.cancel()
+        avHandoffWatchdogTask = nil
         pipStartTask?.cancel()
         pipStartTask = nil
         pendingStartPiPOnAVReady = false
@@ -1292,21 +1458,29 @@ public final class PolarPlayerController {
         engineKind = .libmpv
         videoSurfaceView = mpvEngine.surfaceView
         isPiPSupported = AVPictureInPictureController.isPictureInPictureSupported()
+        loaded = false
+        buffering = true
+        isStalled = false
+        seekTarget = nil
+        seekIssuedAt = nil
+        clock.position = resumeAt
+        tracks = []
+        tracksChosen = false
 
         guard let url else { return }
         let keptAppearance = subtitleAppearance
         let fields = headerFields(headers: headers)
+        armStartupWatchdog(generation: gen, isLocalFile: isCurrentSourceLocal)
         mpvEngine.loadURL(url, headers: fields, startSeconds: resumeAt)
         applyTune(tune)
         applySubtitlePreferences()
         applySubtitleAppearance(keptAppearance)
         applyEngineVolume(volume)
-        if abs(effectiveSpeed - 1.0) > 0.001 {
-            mpvEngine.setSpeed(effectiveSpeed)
-        }
+        mpvEngine.setSpeed(effectiveSpeed)
         if wasPaused {
             mpvEngine.setPaused(true)
         }
+        updateNowPlaying()
     }
 
     private func attemptPendingPiPStart(generation: UInt64) {
@@ -1443,7 +1617,10 @@ public final class PolarPlayerController {
                     remaining = nil
                 }
                 guard let rem = remaining, rem.isFinite else { continue }
-                self.sleepTimerRemainingSeconds = Self.safeInt(ceil(rem))
+                let nextRemaining = Self.safeInt(ceil(rem))
+                if self.sleepTimerRemainingSeconds != nextRemaining {
+                    self.sleepTimerRemainingSeconds = nextRemaining
+                }
 
                 // Smooth audio fade-out over the final 30 seconds.
                 if rem <= 30, rem > 0 {
@@ -1452,6 +1629,8 @@ public final class PolarPlayerController {
                     }
                     let baseVol = self.sleepOriginalVolume ?? self.volume
                     self.applyEngineVolume(baseVol * max(0, min(1, rem / 30.0)))
+                } else if rem > 30 {
+                    self.restoreSleepVolumeIfNeeded()
                 }
 
                 if rem <= 0.2 {
@@ -1867,16 +2046,18 @@ public final class PolarPlayerController {
         return CoreDiagnostics.redact(lines.joined(separator: "\n"))
     }
 
-    public func saveProgressNow() {
+    private func makeProgressResume() -> (client: PolarClient, entry: Resume)? {
+        let pos = clock.position
+        let dur = clock.duration
         guard let client,
               let req = activeRequest,
               !req.card.id.hasPrefix("local:"),
               !req.videoId.hasPrefix("local:"),
-              duration.isFinite,
-              position.isFinite,
-              duration > 30,
-              position > 5
-        else { return }
+              dur.isFinite,
+              pos.isFinite,
+              dur > 30,
+              pos > 5
+        else { return nil }
         let entry = Resume(
             metaId: req.card.id,
             videoId: req.videoId,
@@ -1887,12 +2068,63 @@ public final class PolarPlayerController {
             season: req.season,
             episode: req.episode,
             episodeTitle: req.episodeTitle,
-            position: position,
-            duration: duration,
+            position: pos,
+            duration: dur,
             streamJson: req.source.streamJson,
             updatedAt: 0
         )
-        try? client.saveProgress(resume: entry)
+        return (client, entry)
+    }
+
+    public func saveProgressNow(flush: Bool = false) {
+        guard let payload = makeProgressResume() else { return }
+        lastAutoSavedVideoId = payload.entry.videoId
+        lastAutoSavedPosition = payload.entry.position
+        let client = payload.client
+        let entry = payload.entry
+        #if os(iOS)
+        let bgTask: ProgressFlushBackgroundTask? = flush ? ProgressFlushBackgroundTask() : nil
+        bgTask?.begin()
+        #endif
+        // Persist progress off MainActor on a serial FIFO queue so periodic 5-second saves,
+        // pauses, and dismissals never drop playback or UI frames.
+        Self.progressSaveQueue.async {
+            try? client.saveProgress(resume: entry)
+            if flush {
+                try? client.flush()
+            }
+            #if os(iOS)
+            bgTask?.end()
+            #endif
+        }
+    }
+
+    /// Builds a completed `Resume` snapshot (`position == duration`) for the currently playing item,
+    /// used when auto-advancing from credits so the finished episode is recorded as watched.
+    public func makeCompletedResume() -> Resume? {
+        guard let req = activeRequest,
+              !req.card.id.hasPrefix("local:"),
+              !req.videoId.hasPrefix("local:")
+        else { return nil }
+        let dur = (clock.duration.isFinite && clock.duration > 30)
+            ? clock.duration
+            : max(clock.position, req.runtimeSec ?? 0)
+        guard dur.isFinite, dur > 30 else { return nil }
+        return Resume(
+            metaId: req.card.id,
+            videoId: req.videoId,
+            kind: req.card.kind,
+            name: req.card.name,
+            poster: req.card.poster,
+            background: req.card.background,
+            season: req.season,
+            episode: req.episode,
+            episodeTitle: req.episodeTitle,
+            position: dur,
+            duration: dur,
+            streamJson: req.source.streamJson,
+            updatedAt: 0
+        )
     }
 
     public func close() {
@@ -1900,7 +2132,7 @@ public final class PolarPlayerController {
         loadGeneration &+= 1
         activeEngineGeneration = 0
         closed = true
-        saveProgressNow()
+        saveProgressNow(flush: true)
         loadTask?.cancel()
         hydrationTask?.cancel()
         startupWatchdogTask?.cancel()
@@ -1911,6 +2143,7 @@ public final class PolarPlayerController {
         avTrackLoadTask?.cancel()
         avMetadataLoadTask?.cancel()
         pipStartTask?.cancel()
+        avHandoffWatchdogTask?.cancel()
         handoffNoticeTask?.cancel()
         autoSkipNoticeTask?.cancel()
         sleepTask?.cancel()
@@ -1925,6 +2158,10 @@ public final class PolarPlayerController {
         avTrackLoadTask = nil
         avMetadataLoadTask = nil
         pipStartTask = nil
+        avHandoffWatchdogTask = nil
+        handoffResumePosition = nil
+        handoffTrackSnapshot = nil
+        pendingRollbackTracks = nil
         handoffNoticeTask = nil
         autoSkipNoticeTask = nil
         sleepTask = nil
@@ -1950,6 +2187,9 @@ public final class PolarPlayerController {
         mediaSession.clearHandlers()
         onRequestNextEpisode = nil
         onRequestPreviousEpisode = nil
+        Task {
+            await ImagePipeline.shared.cancelFullResolutionPrefetches()
+        }
     }
 
     // MARK: Engine Setup & Events
@@ -2003,17 +2243,24 @@ public final class PolarPlayerController {
             return
         }
         var headerMap: [String: String] = [:]
-        for h in headers {
-            headerMap[h.name] = h.value
+        for field in headerFields(headers: headers) {
+            guard let sep = field.firstIndex(of: ":") else { continue }
+            let name = field[..<sep].trimmingCharacters(in: .whitespacesAndNewlines)
+            let value = field[field.index(after: sep)...].trimmingCharacters(in: .whitespacesAndNewlines)
+            if !name.isEmpty {
+                headerMap[name] = value
+            }
         }
         let asset = AVURLAsset(
             url: parsed,
             options: headerMap.isEmpty ? nil : ["AVURLAssetHTTPHeaderFieldsKey": headerMap]
         )
         let item = AVPlayerItem(asset: asset)
+        applyAVSubtitleStyleRules(to: item)
         let player = AVPlayer(playerItem: item)
         player.allowsExternalPlayback = true
         player.usesExternalPlaybackWhileExternalScreenIsActive = true
+        player.defaultRate = Float(effectiveSpeed)
         avPlayer = player
         avSurface.playerLayer.player = player
         applyTune(tune)
@@ -2024,7 +2271,23 @@ public final class PolarPlayerController {
         }
 
         if startSeconds > 0.5 {
-            player.seek(to: CMTime(seconds: startSeconds, preferredTimescale: 600))
+            seekTarget = startSeconds
+            seekIssuedAt = ContinuousClock.now
+            clock.position = startSeconds
+            let targetTime = CMTime(seconds: startSeconds, preferredTimescale: 600)
+            Self.seekAVPlayer(player, to: targetTime) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self,
+                          self.activeEngineGeneration == generation,
+                          self.seekTarget == startSeconds
+                    else { return }
+                    self.seekTarget = nil
+                    self.seekIssuedAt = nil
+                    if self.loaded {
+                        self.handoffResumePosition = nil
+                    }
+                }
+            }
         }
         if startPaused {
             player.pause()
@@ -2052,6 +2315,14 @@ public final class PolarPlayerController {
                         )
                     }
                 } else if status == .readyToPlay, let currentItem = self.avPlayer?.currentItem {
+                    let dur = currentItem.duration.seconds
+                    if dur.isFinite, dur > 0 {
+                        self.handleDuration(dur)
+                        if !self.loaded {
+                            self.handleLoaded()
+                        }
+                    }
+                    self.applyAVSubtitleStyleRules(to: currentItem)
                     self.scheduleAVTrackLoad(for: currentItem, generation: generation)
                     self.scheduleAVMetadataLoad(for: currentItem, generation: generation)
                     if self.pendingStartPiPOnAVReady {
@@ -2424,7 +2695,13 @@ public final class PolarPlayerController {
                 try? await Task.sleep(for: .seconds(5))
                 guard let self, !self.closed else { break }
                 if !self.paused {
-                    self.saveProgressNow()
+                    let videoId = self.activeRequest?.videoId
+                    let currentPos = self.clock.position
+                    let movedEnough = videoId != self.lastAutoSavedVideoId
+                        || abs(currentPos - self.lastAutoSavedPosition) >= 1.0
+                    if movedEnough {
+                        self.saveProgressNow()
+                    }
                 }
             }
         }
@@ -2477,11 +2754,13 @@ public final class PolarPlayerController {
             self.seekPreviews = track
             var seen = Set<String>()
             let firstSheets = track.cues.map(\.sheet).filter { seen.insert($0).inserted }.prefix(2)
-            await ImagePipeline.shared.prefetch(urls: Array(firstSheets), maxPixelSize: 4096)
+            await ImagePipeline.shared.prefetchFullResolution(urls: Array(firstSheets))
         }
     }
 
     private func refreshDynamicOverlays() {
+        let pos = clock.position
+        let dur = clock.duration
         let segments = mergedSkipSegments ?? skipSegments
         let canOfferUpNext = preferences.autoplayNext
             && activeRequest?.nextEpisode != nil
@@ -2490,8 +2769,16 @@ public final class PolarPlayerController {
             && !sleepTimerEnded
         let includeCredits = !canOfferUpNext
 
-        activeSkip = SkipSegmentHit.active(at: position, in: segments, includeCredits: includeCredits)
-        if let hit = activeSkip,
+        let nextSkip = SkipSegmentHit.active(at: pos, in: segments, includeCredits: includeCredits)
+        if activeSkip != nextSkip {
+            activeSkip = nextSkip
+        }
+        let inPostCredits = segments?.postCredits.map { pos >= $0.start && pos < $0.end } ?? false
+        if inPostCreditsWindow != inPostCredits {
+            inPostCreditsWindow = inPostCredits
+        }
+        if !suppressAutoSkip,
+           let hit = nextSkip,
            (hit.kind == .intro || hit.kind == .recap),
            !autoSkipped.contains(hit.startSeconds) {
             let wanted = hit.kind == .intro ? preferences.autoSkipIntro : preferences.autoSkipRecap
@@ -2506,18 +2793,20 @@ public final class PolarPlayerController {
                 return
             }
         }
-        let inPostCredits = segments?.postCredits.map { position >= $0.start && position < $0.end } ?? false
         let hasPostCredits = segments?.postCredits != nil
-        let nearOutro = !hasPostCredits && (segments?.outro.map { position >= $0.start } ?? false)
-        let nearEnd = !inPostCredits && duration > 120 && (duration - position) <= 15
-        if nearOutro || nearEnd {
+        let beforePostCreditsEnd = segments?.postCredits.map { pos < $0.end } ?? false
+        let nearOutro = !hasPostCredits && (segments?.outro.map { pos >= $0.start } ?? false)
+        let nearEnd = !inPostCredits && !beforePostCreditsEnd && dur > 120 && (dur - pos) <= 15
+        if (nearOutro || nearEnd) && activeSkip == nil {
             if canOfferUpNext, preferences.nextUpAtCredits, upNextRemaining == nil {
                 startUpNextCountdown()
             }
         } else if !ended, upNextTask != nil || upNextRemaining != nil {
             upNextTask?.cancel()
             upNextTask = nil
-            upNextRemaining = nil
+            if upNextRemaining != nil {
+                upNextRemaining = nil
+            }
         }
     }
 
@@ -2568,7 +2857,9 @@ public final class PolarPlayerController {
             seekTarget = nil
             seekIssuedAt = nil
         }
-        position = value
+        if abs(clock.position - value) > 0.0005 || (value == 0 && clock.position != 0) {
+            clock.position = value
+        }
         refreshDynamicOverlays()
     }
 
@@ -2581,27 +2872,56 @@ public final class PolarPlayerController {
                 return
             }
         }
-        let changed = abs(duration - value) > 0.5
-        duration = value
+        let changed = abs(clock.duration - value) > 0.5
+        if abs(clock.duration - value) > 0.01 || (clock.duration == 0 && value > 0) {
+            clock.duration = value
+        }
+        let known = value > 0
+        if hasKnownDuration != known {
+            hasKnownDuration = known
+        }
         if value >= 45, let src = activeSource {
             SourceReliabilityTracker.shared.recordSuccess(source: src)
         }
         if changed {
             rebuildMergedSkipSegments()
             fetchSeekPreviewsIfNeeded()
+            updateNowPlaying()
         }
-        updateNowPlaying()
     }
 
     fileprivate func handleBufferedPosition(_ value: Double) {
         guard isAcceptingEngineEvents else { return }
         guard value.isFinite, value >= 0 else { return }
-        bufferedPosition = value
+        if abs(clock.bufferedPosition - value) > 0.05 || (value == 0 && clock.bufferedPosition != 0) {
+            clock.bufferedPosition = value
+        }
     }
 
     fileprivate func handleSeeking(_ value: Bool) {
         guard isAcceptingEngineEvents else { return }
-        isSeeking = value
+        if isSeeking != value {
+            isSeeking = value
+        }
+    }
+
+    fileprivate func handleSubtitleDelay(_ delaySeconds: Double) {
+        guard isAcceptingEngineEvents, delaySeconds.isFinite else { return }
+        let clamped = min(max(delaySeconds, -30.0), 30.0)
+        if abs(subtitleAppearance.delaySeconds - clamped) > 0.005 {
+            subtitleAppearance.delaySeconds = clamped
+        }
+    }
+
+    fileprivate func handleAddSubtitleFailure(url: String, message: String) {
+        _ = message
+        guard isAcceptingEngineEvents else { return }
+        if selectedExternalSubtitleURL == url {
+            selectedExternalSubtitleURL = nil
+        }
+        showHandoffNotice(
+            PolarL10n.string("apple_player.subtitleLoadFailed", defaultValue: "Couldn't load online subtitle.")
+        )
     }
 
     fileprivate func handlePaused(_ value: Bool) {
@@ -2609,16 +2929,23 @@ public final class PolarPlayerController {
         if value {
             stallWatchdogTask?.cancel()
             stallWatchdogTask = nil
-            isStalled = false
+            if isStalled {
+                isStalled = false
+            }
         }
-        paused = value
-        updateNowPlaying()
+        let changed = paused != value
+        if changed {
+            paused = value
+            updateNowPlaying()
+        }
     }
 
     fileprivate func handleBuffering(_ value: Bool) {
         guard isAcceptingEngineEvents else { return }
         let changed = buffering != value
-        buffering = value
+        if changed {
+            buffering = value
+        }
         if value && loaded && !paused && !ended && !isCurrentSourceLocal {
             if stallWatchdogTask == nil {
                 let gen = activeEngineGeneration
@@ -2640,7 +2967,9 @@ public final class PolarPlayerController {
         } else {
             stallWatchdogTask?.cancel()
             stallWatchdogTask = nil
-            isStalled = false
+            if isStalled {
+                isStalled = false
+            }
         }
         if changed {
             updateNowPlaying()
@@ -2650,10 +2979,38 @@ public final class PolarPlayerController {
     fileprivate func handleTrackListJSON(_ json: String) {
         guard isAcceptingEngineEvents else { return }
         tracks = PlaybackTrack.parseMpvTrackList(json: json)
-        if let selectedExt = tracks.first(where: { $0.kind == "sub" && $0.selected && $0.isExternal })?.externalFilename {
-            selectedExternalSubtitleURL = selectedExt
+        if let selectedSub = tracks.first(where: { $0.kind == "sub" && $0.selected }) {
+            if selectedSub.isExternal {
+                selectedExternalSubtitleURL = selectedSub.externalFilename
+            } else if pendingRollbackTracks == nil {
+                selectedExternalSubtitleURL = nil
+            }
         }
-        chooseTracksIfNeeded()
+        if let rollback = pendingRollbackTracks,
+           let mpvEngine = activeMpvEngine,
+           tracks.contains(where: { $0.kind == "audio" }) {
+            pendingRollbackTracks = nil
+            tracksChosen = true
+            if let aid = rollback.audioTrackID, tracks.contains(where: { $0.kind == "audio" && $0.id == aid }) {
+                mpvEngine.selectAudioTrack(aid)
+            }
+            if let extURL = rollback.externalSubtitleURL {
+                selectedExternalSubtitleURL = extURL
+                if let existing = tracks.first(where: { $0.kind == "sub" && $0.externalFilename == extURL }) {
+                    mpvEngine.selectSubtitleTrack(existing.id)
+                } else {
+                    mpvEngine.addSubtitleURL(extURL)
+                }
+            } else if let sid = rollback.subtitleTrackID, tracks.contains(where: { $0.kind == "sub" && $0.id == sid }) {
+                selectedExternalSubtitleURL = nil
+                mpvEngine.selectSubtitleTrack(sid)
+            } else {
+                selectedExternalSubtitleURL = nil
+                mpvEngine.selectSubtitleTrack(0)
+            }
+        } else {
+            chooseTracksIfNeeded()
+        }
         if tune.dialogueBoost {
             let currentChannels = UInt8(min(max(tracks.first(where: { $0.kind == "audio" && $0.selected })?.channels ?? 2, 1), 8))
             if currentChannels != appliedAudioChannels {
@@ -2704,12 +3061,19 @@ public final class PolarPlayerController {
     private func handleAirPlayRouteChanged(_ hasAirPlay: Bool) {
         guard !closed, loaded else { return }
         if hasAirPlay {
-            if engineKind == .libmpv,
-               !isUsingAVHandoff,
-               canHandoffToAVPlayer,
-               let url = resolvedStreamURL ?? activeSource?.url,
-               Self.isAVPlayerFriendlyForAutoAirPlay(urlString: url, headers: activeSource?.headers ?? []) {
-                handoffToAVPlayerForExternalPlaybackOrPiP(startPiP: false)
+            if engineKind == .libmpv, !isUsingAVHandoff {
+                if canHandoffToAVPlayer,
+                   let url = resolvedStreamURL ?? activeSource?.url,
+                   Self.isAVPlayerFriendlyForAutoAirPlay(urlString: url, headers: activeSource?.headers ?? []) {
+                    handoffToAVPlayerForExternalPlaybackOrPiP(startPiP: false)
+                } else {
+                    showHandoffNotice(
+                        PolarL10n.string(
+                            "apple_player.airPlayAudioOnlyNotice",
+                            defaultValue: "AirPlay is streaming audio only for this format."
+                        )
+                    )
+                }
             }
         } else if isUsingAVHandoff, !isExternalPlaybackActive, !isPiPActive, !pendingStartPiPOnAVReady {
             returnFromAVHandoffToLibmpv()
@@ -2785,7 +3149,11 @@ public final class PolarPlayerController {
         if p.subtitlesForeignOnly && audioLang == p.subtitleLanguage { return }
         if let ext = externalSubtitles.first(where: { PlayerPreferences.base($0.lang) == p.subtitleLanguage }) {
             selectedExternalSubtitleURL = ext.url
-            mpvEngine.addSubtitleURL(ext.url)
+            if let existing = tracks.first(where: { $0.kind == "sub" && $0.externalFilename == ext.url }) {
+                mpvEngine.selectSubtitleTrack(existing.id)
+            } else {
+                mpvEngine.addSubtitleURL(ext.url)
+            }
         }
     }
 
@@ -2817,7 +3185,12 @@ public final class PolarPlayerController {
             delaySeconds: min(max(p.subtitleDelay, -30.0), 30.0),
             verticalPosition: max(60, 95 - min(max(p.subtitleRaise, 0), 40))
         )
-        guard let mpvEngine = activeMpvEngine else { return }
+        guard let mpvEngine = activeMpvEngine else {
+            if let item = avPlayer?.currentItem {
+                applyAVSubtitleStyleRules(to: item)
+            }
+            return
+        }
         applySubtitleAppearance(subtitleAppearance)
 
         func color(_ hex: String, alpha: Int) -> String {
@@ -2842,10 +3215,63 @@ public final class PolarPlayerController {
         mpvEngine.setProperty("sub-ass-override", value: p.subtitleFontFromSubtitles ? "scale" : "force")
     }
 
+    private func applyAVSubtitleStyleRules(to item: AVPlayerItem) {
+        let p = preferences
+        func argbComponents(hex: String, alpha: Double) -> [NSNumber] {
+            let clean = hex.trimmingCharacters(in: CharacterSet(charactersIn: "#")).uppercased()
+            var rgb: UInt64 = 0xFFFFFF
+            if clean.count == 6, let parsed = UInt64(clean, radix: 16) {
+                rgb = parsed
+            }
+            let r = Double((rgb >> 16) & 0xFF) / 255.0
+            let g = Double((rgb >> 8) & 0xFF) / 255.0
+            let b = Double(rgb & 0xFF) / 255.0
+            let a = min(max(alpha, 0.0), 1.0)
+            return [NSNumber(value: a), NSNumber(value: r), NSNumber(value: g), NSNumber(value: b)]
+        }
+
+        var attrs: [String: Any] = [:]
+        let fgAlpha = Double(min(max(p.subtitleOpacity, 20), 100)) / 100.0
+        attrs[kCMTextMarkupAttribute_ForegroundColorARGB as String] = argbComponents(hex: p.subtitleColor, alpha: fgAlpha)
+
+        let bgAlpha = Double(min(max(p.subtitleBackground, 0), 100)) / 100.0
+        if bgAlpha > 0 {
+            attrs[kCMTextMarkupAttribute_BackgroundColorARGB as String] = argbComponents(hex: "#000000", alpha: bgAlpha)
+        } else {
+            attrs[kCMTextMarkupAttribute_BackgroundColorARGB as String] = [
+                NSNumber(value: 0.0), NSNumber(value: 0.0), NSNumber(value: 0.0), NSNumber(value: 0.0),
+            ]
+        }
+
+        let sizePct = min(max(p.subtitleSize, 50), 200)
+        attrs[kCMTextMarkupAttribute_RelativeFontSize as String] = NSNumber(value: sizePct)
+
+        let edgeStyle: CFString = p.subtitleOutline == "none"
+            ? kCMTextMarkupCharacterEdgeStyle_None
+            : kCMTextMarkupCharacterEdgeStyle_Uniform
+        attrs[kCMTextMarkupAttribute_CharacterEdgeStyle as String] = edgeStyle as String
+
+        if !p.subtitleFontFromSubtitles {
+            attrs[kCMTextMarkupAttribute_FontFamilyName as String] = p.subtitleFontFace
+        }
+
+        let raisePct = min(max(p.subtitleRaise, 0), 40)
+        if raisePct > 0 {
+            let linePos = max(55, 95 - raisePct)
+            attrs[kCMTextMarkupAttribute_OrthogonalLinePositionPercentageRelativeToWritingDirection as String] = NSNumber(value: linePos)
+        }
+
+        if let rule = AVTextStyleRule(textMarkupAttributes: attrs) {
+            item.textStyleRules = [rule]
+        }
+    }
+
     fileprivate func handleLoaded() {
         guard isAcceptingEngineEvents else { return }
         startupWatchdogTask?.cancel()
         startupWatchdogTask = nil
+        avHandoffWatchdogTask?.cancel()
+        avHandoffWatchdogTask = nil
         stallWatchdogTask?.cancel()
         stallWatchdogTask = nil
         isStalled = false
@@ -2860,6 +3286,22 @@ public final class PolarPlayerController {
         buffering = false
         startupStage = ""
         failoverStatus = nil
+        if seekTarget == nil {
+            handoffResumePosition = nil
+        }
+        if let rollback = pendingRollbackTracks, let mpvEngine = activeMpvEngine {
+            pendingRollbackTracks = nil
+            if let extURL = rollback.externalSubtitleURL {
+                selectedExternalSubtitleURL = extURL
+                if let existing = tracks.first(where: { $0.kind == "sub" && $0.externalFilename == extURL }) {
+                    mpvEngine.selectSubtitleTrack(existing.id)
+                } else {
+                    mpvEngine.addSubtitleURL(extURL)
+                }
+            } else if let sid = rollback.subtitleTrackID, tracks.contains(where: { $0.kind == "sub" && $0.id == sid }) {
+                mpvEngine.selectSubtitleTrack(sid)
+            }
+        }
         if let src = activeSource, (duration <= 0 || duration >= 45) {
             SourceReliabilityTracker.shared.recordSuccess(source: src)
         }
@@ -2878,9 +3320,12 @@ public final class PolarPlayerController {
                 return
             }
         }
+        if clock.duration.isFinite, clock.duration > 0 {
+            clock.position = clock.duration
+        }
         ended = true
         buffering = false
-        saveProgressNow()
+        saveProgressNow(flush: true)
         updateNowPlaying()
         if sleepTimerChoice == .endOfEpisode {
             triggerSleepTimerExpired()

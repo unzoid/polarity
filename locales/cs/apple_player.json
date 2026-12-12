@@ -485,6 +485,8 @@
   "apple_player.tvSimilarTo": "Podobné jako {title}",
   "apple_player.tvSourceCouldntPlay": "Zdroj se nepodařilo přehrát: {reason}.",
   "apple_player.tvSourceDidntPlay": "Tento zdroj se nepřehrál",
+  "apple_player.tvSourceLastUsed": "Naposledy použito",
+  "apple_player.tvSourceUsedOn": "Použito u {episode}",
   "apple_player.tvStarringLine": "Hrají: {cast}",
   "apple_player.tvStorageProblemNotice": "Průběh sledování se nepodařilo přečíst ({reason}), takže se během tohoto spuštění neuloží na disk.",
   "apple_player.tvSyncFailed": "Nastavení tohoto profilu se teď nepodařilo synchronizovat. {reason}",

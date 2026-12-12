@@ -187,18 +187,38 @@ final class SettingsManageSession {
     private(set) var unlockedProfileId: String?
     private(set) var unlockedByName: String?
     private(set) var unlockedUntil: Date = .distantPast
+    @ObservationIgnored private var revokeObserver: NSObjectProtocol?
 
-    private init() {}
+    private init() {
+        revokeObserver = NotificationCenter.default.addObserver(
+            forName: AppModel.didRevokeManageSessionNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    self?.revoke()
+                }
+            } else {
+                Task { @MainActor [weak self] in
+                    self?.revoke()
+                }
+            }
+        }
+    }
 
     /// `true` when the active signed-in profile carries a viewing limit and requires Guardian authorization.
     func isRestricted(model: AppModel) -> Bool {
         model.accountStatus.signedIn && model.activeProfile?.viewingLimit != nil
     }
 
-    /// Unrestricted PIN-locked guardian profile able to authorize management on a restricted profile.
+    /// Guardian profile able to authorize management on a restricted profile (`ProfileGuardPolicy`).
     func guardianProfile(for model: AppModel) -> AccountProfile? {
         guard isRestricted(model: model) else { return nil }
-        return model.accountStatus.profiles.first(where: { $0.hasPin && $0.viewingLimit == nil })
+        return ProfileGuardPolicy.guardProfileForAccountManage(
+            profiles: model.accountStatus.profiles,
+            activeProfile: model.activeProfile
+        )
     }
 
     /// `true` when management mutations are currently permitted for the active profile.
@@ -297,6 +317,17 @@ private struct SettingsSearchEntry: Identifiable {
         }
     }
 
+    private static func audioSubtitlesBreadcrumb(fromLocalized raw: String, fallbackLeaf: String) -> String {
+        let section = L10n.Settings.Section.subtitles
+        for separator in [" › ", " ‹ ", " ← ", " → "] {
+            if let range = raw.range(of: separator) {
+                let leaf = String(raw[range.upperBound...])
+                return "\(section)\(separator)\(leaf)"
+            }
+        }
+        return "\(section) › \(fallbackLeaf)"
+    }
+
     static var catalog: [SettingsSearchEntry] {
         [
             // Account & Profiles
@@ -379,14 +410,20 @@ private struct SettingsSearchEntry: Identifiable {
             SettingsSearchEntry(
                 id: "subtitles.style",
                 title: PolarL10n.string("apple_settings.searchTitleSubtitlesStyle", defaultValue: "Subtitle Font, Size & Color"),
-                breadcrumb: PolarL10n.string("apple_settings.searchBreadcrumbSubtitlesStyle", defaultValue: "Subtitles & Audio › Subtitle Style"),
+                breadcrumb: audioSubtitlesBreadcrumb(
+                    fromLocalized: PolarL10n.string("apple_settings.searchBreadcrumbSubtitlesStyle", defaultValue: "Audio & Subtitles › Subtitle Style"),
+                    fallbackLeaf: "Subtitle Style"
+                ),
                 systemImage: "textformat.size", target: .route(.subtitles), isPageRoot: false,
                 keywords: ["subtitle", "subtitles", "font", "opendyslexic", "size", "color", "outline", "opacity", "delay", "lift"]
             ),
             SettingsSearchEntry(
                 id: "subtitles.sound",
                 title: PolarL10n.string("apple_settings.searchTitleSubtitlesSound", defaultValue: "Dialogue Boost & Dynamic Range"),
-                breadcrumb: PolarL10n.string("apple_settings.searchBreadcrumbSubtitlesSound", defaultValue: "Subtitles & Audio › Sound Defaults"),
+                breadcrumb: audioSubtitlesBreadcrumb(
+                    fromLocalized: PolarL10n.string("apple_settings.searchBreadcrumbSubtitlesSound", defaultValue: "Audio & Subtitles › Sound Defaults"),
+                    fallbackLeaf: "Sound Defaults"
+                ),
                 systemImage: "speaker.wave.3", target: .route(.subtitles), isPageRoot: false,
                 keywords: ["audio", "sound", "dialogue", "volume", "leveling", "drc", "late night", "living room"]
             ),
@@ -608,7 +645,6 @@ struct SettingsView: View {
             }
             .listStyle(.insetGrouped)
             .polarGroupedList()
-            .id(polarL10n.layoutDirection)
             .scrollDismissesKeyboard(.interactively)
             .contentMargins(.bottom, verticalSizeClass == .compact ? 24 : 76, for: .scrollContent)
             .searchable(
@@ -641,8 +677,8 @@ struct SettingsView: View {
                 consumePendingRoutes()
             }
         }
-        .id(polarL10n.layoutDirection)
-        .preferredColorScheme(model.settings.resolvedColorScheme)
+        .environment(\.layoutDirection, polarL10n.layoutDirection)
+        .preferredColorScheme(model.appearancePreferences.resolvedColorScheme)
         .tint(PolarColors.ink)
     }
 
@@ -815,13 +851,19 @@ struct SettingsView: View {
                 model.showingWatchParty = true
             } label: {
                 LabeledContent {
-                    Text(
-                        model.watchParty.state.map {
-                            PolarL10n.format("apple_settings.watchPartyLiveCode", defaultValue: "Live · %1$@", $0.code)
-                        } ?? L10n.Common.off
-                    )
-                        .font(.polar(.subheadline).monospacedDigit())
-                        .foregroundStyle(model.watchParty.isInParty ? PolarColors.good : PolarColors.inkSecondary)
+                    HStack(spacing: 8) {
+                        Text(
+                            model.watchParty.state.map {
+                                PolarL10n.format("apple_settings.watchPartyLiveCode", defaultValue: "Live · %1$@", $0.code)
+                            } ?? L10n.Common.off
+                        )
+                            .font(.polar(.subheadline).monospacedDigit())
+                            .foregroundStyle(model.watchParty.isInParty ? PolarColors.good : PolarColors.inkSecondary)
+                        Image(systemName: "chevron.forward")
+                            .font(.polar(12, weight: .semibold, relativeTo: .caption))
+                            .foregroundStyle(PolarColors.inkTertiary)
+                            .accessibilityHidden(true)
+                    }
                 } label: {
                     SettingsRowLabel(title: L10n.Social.watchParty, systemImage: "person.2.wave.2")
                 }
@@ -998,7 +1040,7 @@ struct SettingsView: View {
         case .advanced:
             AdvancedSettingsView(model: model)
         case .about:
-            AboutCreditsView(colorScheme: model.settings.resolvedColorScheme)
+            AboutCreditsView(appearancePreferences: model.appearancePreferences)
         }
     }
 
@@ -1276,7 +1318,7 @@ struct AddonsSettingsView: View {
                                 Label(PolarL10n.string("apple_settings.previewAddonAction", defaultValue: "Preview Add-on"), systemImage: "magnifyingglass")
                                     .font(.polar(.caption, weight: .semibold))
                             }
-                            .buttonStyle(PolarPrimaryPillButtonStyle())
+                            .buttonStyle(AddonPrimaryPillButtonStyle())
                             .disabled(busy || isHardBlockedByLimit)
 
                             Button(PolarL10n.string("apple_settings.dismissAction", defaultValue: "Dismiss"), role: .cancel) {
@@ -1371,15 +1413,14 @@ struct AddonsSettingsView: View {
                         Spacer()
                         if busy && preview == nil {
                             ProgressView()
-                                .tint(PolarColors.pillInk)
+                                .tint(previewDisabled ? PolarColors.inkTertiary : PolarColors.pillInk)
                         } else {
                             Text(PolarL10n.string("apple_settings.previewAddonAction", defaultValue: "Preview Add-on"))
                         }
                         Spacer()
                     }
                 }
-                .buttonStyle(PolarPrimaryPillButtonStyle())
-                .opacity(previewDisabled ? 0.42 : 1.0)
+                .buttonStyle(AddonPrimaryPillButtonStyle())
                 .disabled(previewDisabled)
                 .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
                 .listRowSeparator(.hidden)
@@ -1451,7 +1492,7 @@ struct AddonsSettingsView: View {
                             Spacer()
                         }
                     }
-                    .buttonStyle(PolarPrimaryPillButtonStyle())
+                    .buttonStyle(AddonPrimaryPillButtonStyle())
                     .disabled(busy || isHardBlockedByLimit)
                     .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
 
@@ -1548,7 +1589,7 @@ struct AddonsSettingsView: View {
             Button(PolarL10n.string("apple_settings.removeAddonAction", defaultValue: "Remove Add-on"), role: .destructive) {
                 if let target = pendingRemove {
                     pendingRemove = nil
-                    removeAddon(target)
+                    Task { await removeAddon(target) }
                 }
             }
             Button(L10n.Common.cancel, role: .cancel) { pendingRemove = nil }
@@ -1569,8 +1610,8 @@ struct AddonsSettingsView: View {
                 guardianPrompt = nil
                 action()
             }
-            .polarityPreferences(model.settings)
-            .preferredColorScheme(model.settings.resolvedColorScheme)
+            .polarPreferences(model.appearancePreferences)
+            .preferredColorScheme(model.appearancePreferences.resolvedColorScheme)
             .tint(PolarColors.ink)
         }
         .onAppear {
@@ -1864,7 +1905,7 @@ struct AddonsSettingsView: View {
                     get: { !addon.disabled },
                     set: { enabled in
                         guardMutation(reason: enabled ? .enable(name: addon.name) : .disable(name: addon.name)) {
-                            setAddonEnabled(addon, enabled: enabled)
+                            Task { await setAddonEnabled(addon, enabled: enabled) }
                         }
                     }
                 ))
@@ -2054,22 +2095,20 @@ struct AddonsSettingsView: View {
         busy = false
     }
 
-    private func setAddonEnabled(_ addon: InstalledAddonInfo, enabled: Bool) {
+    private func setAddonEnabled(_ addon: InstalledAddonInfo, enabled: Bool) async {
         errorMessage = nil
-        model.setAddonDisabled(manifestUrl: addon.manifestUrl, disabled: !enabled)
-        if let err = model.lastError {
+        if let err = await model.setAddonDisabledAsync(addon.manifestUrl, disabled: !enabled) {
             errorMessage = err
         }
     }
 
-    private func removeAddon(_ addon: InstalledAddonInfo) {
+    private func removeAddon(_ addon: InstalledAddonInfo) async {
         errorMessage = nil
         statusMessage = nil
-        expandedURLs.remove(addon.manifestUrl)
-        model.removeAddon(manifestUrl: addon.manifestUrl)
-        if let err = model.lastError {
+        if let err = await model.removeAddonAsync(addon.manifestUrl) {
             errorMessage = err
         } else {
+            expandedURLs.remove(addon.manifestUrl)
             statusMessage = PolarL10n.format("apple_settings.removedAddonNotice", defaultValue: "Removed %1$@.", addon.name)
         }
     }
@@ -2323,6 +2362,25 @@ private struct AddonLogoTile: View {
         }
         origin.path = "/favicon.ico"
         return origin.url?.absoluteString
+    }
+}
+
+/// Primary pill button style for Add-ons with clean disabled surface contrast (`PolarColors.fill3` + `PolarColors.inkTertiary`).
+private struct AddonPrimaryPillButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.motionReduced) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.polar(.subheadline, weight: .semibold))
+            .foregroundStyle(isEnabled ? PolarColors.pillInk : PolarColors.inkTertiary)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 12)
+            .frame(minHeight: 44)
+            .background(isEnabled ? PolarColors.pillLight : PolarColors.fill3, in: Capsule())
+            .scaleEffect(isEnabled && !reduceMotion && configuration.isPressed ? 0.97 : 1.0)
+            .opacity(isEnabled && configuration.isPressed ? 0.88 : 1.0)
+            .animation(reduceMotion ? nil : .spring(duration: 0.18, bounce: 0), value: configuration.isPressed)
     }
 }
 

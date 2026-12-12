@@ -482,6 +482,8 @@
   "apple_player.tvSimilarTo": "Similar a {title}",
   "apple_player.tvSourceCouldntPlay": "No se pudo reproducir la fuente: {reason}.",
   "apple_player.tvSourceDidntPlay": "No se pudo reproducir esta fuente",
+  "apple_player.tvSourceLastUsed": "Último usado",
+  "apple_player.tvSourceUsedOn": "Usado en {episode}",
   "apple_player.tvStarringLine": "Reparto: {cast}",
   "apple_player.tvStorageProblemNotice": "No se pudo leer el progreso de reproducción ({reason}), por lo que no se guardará en el disco durante esta sesión.",
   "apple_player.tvSyncFailed": "No se pudieron sincronizar los ajustes de este perfil en este momento. {reason}",

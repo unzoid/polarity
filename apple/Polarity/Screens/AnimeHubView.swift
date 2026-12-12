@@ -78,6 +78,8 @@ struct AnimeHubView: View {
     @Environment(\.polarToast) private var polarToast
     @Environment(\.polarAccent) private var accent
     @Environment(\.polarAccentHex) private var accentHex
+    @Environment(\.polarL10n) private var polarL10n
+    @Environment(\.layoutDirection) private var layoutDirection
 
     @AppStorage("polarity.prefs.animeTitles") private var animeTitles = "english"
     @AppStorage("polarity.prefs.animeScoreFormat") private var animeScoreFormat = "ten"
@@ -100,20 +102,57 @@ struct AnimeHubView: View {
     @State private var pageWidth: CGFloat = 393
     @State private var pageHeight: CGFloat = 852
     @State private var topInset: CGFloat = 177
-    @State private var washScrollY: CGFloat = 0
-    @State private var headerFill: Double = 0
+    @State private var scrollChrome = BrowseScrollChromeState()
     @State private var isHeaderCollapsed = false
     @State private var scrollToTopNonce = 0
 
     // Hero carousel + ambient tint + lazy title logos + quick play
     @State private var selectedHeroIndex = 0
+    @State private var selectedHeroID: String?
+    @State private var isHeroDragging = false
+    @State private var isHeroOnScreen = true
+    @State private var isHeroScrolledOffScreen = false
+    @State private var autoplayTargetID: String?
     @State private var heroSwipeHapticNonce = 0
     @State private var suppressNextHeroHaptic = false
     @State private var activeTint: ArtTint?
     @State private var heroLogos: [String: String] = [:]
+    @State private var logoCheckedIds: Set<String> = []
+    @State private var tintRefreshNonce = 0
+    @State private var prefetchedHeroRatings: [String: TitleRatings] = [:]
+    @State private var heroRatingsPrefetchTask: Task<Void, Never>?
     @State private var quickPlayingId: String?
     @State private var quickPlayRequest: SourceSheetRequest?
     @State private var openSettingsAfterSourcesDismiss = false
+
+    // Cached deduplicated & mature-filtered feed slices (computed outside `body` for 120Hz scroll)
+    private struct CachedAnimeFeedSlices {
+        var portraitHero: [AnimeCard] = []
+        var billboardHero: [AnimeCard] = []
+        var season: [AnimeCard] = []
+        var trendingPortraitShelf: [AnimeCard] = []
+        var trendingBillboardShelf: [AnimeCard] = []
+        var upcoming: [AnimeCard] = []
+        var top: [AnimeCard] = []
+        var popular: [AnimeCard] = []
+        var movies: [AnimeCard] = []
+    }
+
+    private struct CachedCategoryShowcaseSlices {
+        var portraitHero: AnimeCard? = nil
+        var billboardHero: AnimeCard? = nil
+        var popularPortraitShelf: [AnimeCard] = []
+        var popularBillboardShelf: [AnimeCard] = []
+        var topRated: [AnimeCard] = []
+        var airing: [AnimeCard] = []
+        var gridPortraitHero: AnimeCard? = nil
+        var gridBillboardHero: AnimeCard? = nil
+    }
+
+    @State private var cachedFeedSlices = CachedAnimeFeedSlices()
+    @State private var cachedCategorySlices = CachedCategoryShowcaseSlices()
+    @State private var cachedTodaySchedule: [AnimeCard] = []
+    @State private var cachedArchiveItems: [AnimeCard] = []
 
     // Inline Category mode (Home-style Categories + inline Search & Filters)
     @State private var activeCategory: AnimeCategory?
@@ -138,6 +177,7 @@ struct AnimeHubView: View {
     @State private var categoryShowcaseLoading = false
     @State private var categoryShowcaseError: String?
     @State private var categoryShowcaseToken = 0
+    @State private var loadedCategoryShowcaseScopeKey = ""
 
     @State private var categoryGridItems: [AnimeCard] = []
     @State private var categoryGridPage: UInt32 = 1
@@ -147,6 +187,7 @@ struct AnimeHubView: View {
     @State private var categoryGridError: String?
     @State private var categoryGridPaginationError: String?
     @State private var categoryGridToken = 0
+    @State private var loadedCategoryGridScopeKey = ""
 
     // Navigation & sheets
     @State private var showingSchedule = false
@@ -163,6 +204,7 @@ struct AnimeHubView: View {
     @State private var archiveLoading = false
     @State private var archiveError: String?
     @State private var archiveRequestToken = 0
+    @State private var loadedArchiveScopeKey = ""
 
     init(model: AppModel) {
         self.model = model
@@ -170,6 +212,41 @@ struct AnimeHubView: View {
         let prev = AnimeSeasonOption.previous(from: now.season, year: now.year)
         _archiveSeason = State(initialValue: prev.season)
         _archiveYear = State(initialValue: prev.year)
+
+        let dayStart = Calendar.current.startOfDay(for: .now)
+        let tzID = TimeZone.current.identifier
+        _currentDayStart = State(initialValue: dayStart)
+        _timeZoneID = State(initialValue: tzID)
+
+        let storedMature = UserDefaults.standard.string(forKey: AnimeCatalogHelpers.matureContentStorageKey) ?? "show"
+        let initialMatureMode = AnimeCatalogHelpers.effectiveMatureMode(
+            stored: storedMature,
+            viewingLimit: ViewingLimit.active(for: model)
+        )
+        let cacheKey = AnimeHubSessionCache.key(
+            model: model,
+            dayStart: dayStart,
+            timeZoneID: tzID,
+            effectiveMatureMode: initialMatureMode
+        )
+        if let cached = AnimeHubSessionCache.entry(for: cacheKey) {
+            let slices = Self.buildFeedSlices(feed: cached.feed, mode: initialMatureMode)
+            let todayFiltered = AnimeCatalogHelpers.filterMature(cached.todaySchedule, mode: initialMatureMode)
+            let scope = "\(BrowseSessionScope.browseScopeKey(model: model))|\(model.settings.tmdbAnimeCatalogs)"
+            let dayEpoch = Int(dayStart.timeIntervalSince1970)
+            let taskKey = "\(model.client != nil)|\(scope)|\(dayEpoch)|\(tzID)"
+
+            _feed = State(initialValue: cached.feed)
+            _todaySchedule = State(initialValue: cached.todaySchedule)
+            _cachedFeedSlices = State(initialValue: slices)
+            _cachedTodaySchedule = State(initialValue: todayFiltered)
+            _loading = State(initialValue: false)
+            _activeTint = State(initialValue: cached.tint)
+            _heroLogos = State(initialValue: cached.logos)
+            _loadedScopeKey = State(initialValue: scope)
+            _loadedTaskKey = State(initialValue: taskKey)
+            _selectedHeroID = State(initialValue: slices.portraitHero.first?.id ?? slices.billboardHero.first?.id)
+        }
     }
 
     private var isRegular: Bool {
@@ -243,12 +320,29 @@ struct AnimeHubView: View {
     }
 
     private var profileScopeKey: String {
-        "\(model.accountStatus.activeProfileId ?? "")|\(ViewingLimit.active(for: model).cacheKey)"
+        "\(BrowseSessionScope.browseScopeKey(model: model))|\(model.settings.tmdbAnimeCatalogs)"
+    }
+
+    private var currentSessionCacheKey: String {
+        AnimeHubSessionCache.key(
+            model: model,
+            dayStart: currentDayStart,
+            timeZoneID: timeZoneID,
+            effectiveMatureMode: effectiveMatureMode
+        )
+    }
+
+    private var categoryProfileScopeKey: String {
+        "\(profileScopeKey)|\(activeCategory?.queryKey ?? "")|\(effectiveMatureMode)"
+    }
+
+    private var currentArchiveScopeKey: String {
+        "\(profileScopeKey)|\(archiveSeason.rawValue)|\(archiveYear)"
     }
 
     private var homeLoadTaskKey: String {
         let dayEpoch = Int(currentDayStart.timeIntervalSince1970)
-        return "\(profileScopeKey)|\(dayEpoch)|\(timeZoneID)"
+        return "\(model.client != nil)|\(profileScopeKey)|\(dayEpoch)|\(timeZoneID)"
     }
 
     private var currentSeasonInfo: (season: AnimeSeasonOption, year: Int) {
@@ -260,27 +354,124 @@ struct AnimeHubView: View {
     }
 
     private var filteredTodaySchedule: [AnimeCard] {
-        AnimeCatalogHelpers.filterMature(todaySchedule, mode: effectiveMatureMode)
+        cachedTodaySchedule
     }
 
     private var heroItems: [AnimeCard] {
-        guard let feed else { return [] }
-        let pool = AnimeCatalogHelpers.filterMature(
-            AnimeCatalogHelpers.deduplicated(feed.trending + feed.season),
-            mode: effectiveMatureMode
-        )
-        let withArt = pool.filter {
-            usesBillboardHero
-                ? ($0.background != nil || $0.posterFallback != nil || $0.poster != nil)
-                : ($0.posterFallback != nil || $0.poster != nil)
-        }
-        return Array((withArt.isEmpty ? pool : withArt).prefix(6))
+        usesBillboardHero ? cachedFeedSlices.billboardHero : cachedFeedSlices.portraitHero
     }
 
     private var currentHeroItem: AnimeCard? {
         let list = heroItems
         guard !list.isEmpty else { return nil }
+        if let selectedHeroID, let match = list.first(where: { $0.id == selectedHeroID }) {
+            return match
+        }
         return list[min(selectedHeroIndex, list.count - 1)]
+    }
+
+    private static func buildFeedSlices(feed: AnimeHomeFeed, mode: String) -> CachedAnimeFeedSlices {
+        let seasonDedup = AnimeCatalogHelpers.filterMature(AnimeCatalogHelpers.deduplicated(feed.season), mode: mode)
+        let trendingDedup = AnimeCatalogHelpers.filterMature(AnimeCatalogHelpers.deduplicated(feed.trending), mode: mode)
+        let upcomingDedup = AnimeCatalogHelpers.filterMature(AnimeCatalogHelpers.deduplicated(feed.upcoming), mode: mode)
+        let topDedup = AnimeCatalogHelpers.filterMature(AnimeCatalogHelpers.deduplicated(feed.top), mode: mode)
+        let popularDedup = AnimeCatalogHelpers.filterMature(AnimeCatalogHelpers.deduplicated(feed.popular), mode: mode)
+        let moviesDedup = AnimeCatalogHelpers.filterMature(AnimeCatalogHelpers.deduplicated(feed.movies), mode: mode)
+
+        let heroPool = AnimeCatalogHelpers.filterMature(
+            AnimeCatalogHelpers.deduplicated(feed.trending + feed.season),
+            mode: mode
+        )
+        let portraitArt = heroPool.filter { $0.posterFallback != nil || $0.poster != nil }
+        let billboardArt = heroPool.filter { $0.background != nil || $0.posterFallback != nil || $0.poster != nil }
+        let portraitHero = Array((portraitArt.isEmpty ? heroPool : portraitArt).prefix(6))
+        let billboardHero = Array((billboardArt.isEmpty ? heroPool : billboardArt).prefix(6))
+
+        let portraitFeaturedIDs = Set(portraitHero.map(\.id))
+        let trendingPortraitUnique = trendingDedup.filter { !portraitFeaturedIDs.contains($0.id) }
+        let trendingPortraitShelf = trendingPortraitUnique.count >= 6 ? trendingPortraitUnique : trendingDedup
+
+        let billboardFeaturedIDs = Set(billboardHero.map(\.id))
+        let trendingBillboardUnique = trendingDedup.filter { !billboardFeaturedIDs.contains($0.id) }
+        let trendingBillboardShelf = trendingBillboardUnique.count >= 6 ? trendingBillboardUnique : trendingDedup
+
+        return CachedAnimeFeedSlices(
+            portraitHero: portraitHero,
+            billboardHero: billboardHero,
+            season: seasonDedup,
+            trendingPortraitShelf: trendingPortraitShelf,
+            trendingBillboardShelf: trendingBillboardShelf,
+            upcoming: upcomingDedup,
+            top: topDedup,
+            popular: popularDedup,
+            movies: moviesDedup
+        )
+    }
+
+    private func rebuildFeedCaches() {
+        guard let feed else {
+            cachedFeedSlices = CachedAnimeFeedSlices()
+            return
+        }
+        cachedFeedSlices = Self.buildFeedSlices(feed: feed, mode: effectiveMatureMode)
+    }
+
+    private func rebuildTodayScheduleCache() {
+        cachedTodaySchedule = AnimeCatalogHelpers.filterMature(todaySchedule, mode: effectiveMatureMode)
+    }
+
+    private func rebuildArchiveCache() {
+        cachedArchiveItems = AnimeCatalogHelpers.filterMature(archiveItems, mode: effectiveMatureMode)
+    }
+
+    private func rebuildCategoryShowcaseCaches() {
+        let mode = effectiveMatureMode
+        let popularFiltered = AnimeCatalogHelpers.filterMature(categoryPopularItems, mode: mode)
+        let portraitHero = popularFiltered.first { $0.posterFallback != nil || $0.poster != nil } ?? popularFiltered.first
+        let billboardHero = popularFiltered.first { $0.background != nil || $0.posterFallback != nil || $0.poster != nil } ?? popularFiltered.first
+
+        let popularWithoutPortrait = portraitHero.map { hero in popularFiltered.filter { $0.id != hero.id } } ?? popularFiltered
+        let popularPortraitShelf = popularWithoutPortrait.count >= 6 ? popularWithoutPortrait : popularFiltered
+
+        let popularWithoutBillboard = billboardHero.map { hero in popularFiltered.filter { $0.id != hero.id } } ?? popularFiltered
+        let popularBillboardShelf = popularWithoutBillboard.count >= 6 ? popularWithoutBillboard : popularFiltered
+
+        cachedCategorySlices.portraitHero = portraitHero
+        cachedCategorySlices.billboardHero = billboardHero
+        cachedCategorySlices.popularPortraitShelf = popularPortraitShelf
+        cachedCategorySlices.popularBillboardShelf = popularBillboardShelf
+        cachedCategorySlices.topRated = AnimeCatalogHelpers.filterMature(categoryTopRatedItems, mode: mode)
+        cachedCategorySlices.airing = AnimeCatalogHelpers.filterMature(categoryAiringItems, mode: mode)
+    }
+
+    private func rebuildCategoryGridHeroCache() {
+        let pool = AnimeCatalogHelpers.filterMature(categoryGridItems, mode: effectiveMatureMode)
+        cachedCategorySlices.gridPortraitHero = pool.first { $0.posterFallback != nil || $0.poster != nil } ?? pool.first
+        cachedCategorySlices.gridBillboardHero = pool.first { $0.background != nil || $0.posterFallback != nil || $0.poster != nil } ?? pool.first
+    }
+
+    private func rebuildAllMatureCaches() {
+        rebuildFeedCaches()
+        rebuildTodayScheduleCache()
+        rebuildArchiveCache()
+        rebuildCategoryShowcaseCaches()
+        rebuildCategoryGridHeroCache()
+    }
+
+    private func syncHeroSelection(to items: [AnimeCard]) {
+        guard !items.isEmpty else {
+            selectedHeroID = nil
+            selectedHeroIndex = 0
+            return
+        }
+        if let currentID = selectedHeroID,
+           let idx = items.firstIndex(where: { $0.id == currentID }) {
+            selectedHeroIndex = idx
+        } else {
+            suppressNextHeroHaptic = true
+            selectedHeroIndex = 0
+            selectedHeroID = items[0].id
+        }
     }
 
     private var trimmedCategorySearch: String {
@@ -348,36 +539,28 @@ struct AnimeHubView: View {
     }
 
     private var categoryShowcaseTaskKey: String {
-        "\(activeCategory?.queryKey ?? "")|\(profileScopeKey)|\(effectiveMatureMode)"
+        "\(model.client != nil)|\(activeCategory?.queryKey ?? "")|\(profileScopeKey)|\(effectiveMatureMode)"
     }
 
     private var categoryGridTaskKey: String {
-        "\(activeCategory?.queryKey ?? "")|\(trimmedCategorySearch)|\(effectiveCategoryGenre)|\(effectiveCategoryTag)|\(categoryFormat)|\(categoryStatus)|\(categorySeason)|\(categoryYear)|\(categorySort)|\(profileScopeKey)|\(effectiveMatureMode)"
+        "\(model.client != nil)|\(activeCategory?.queryKey ?? "")|\(trimmedCategorySearch)|\(effectiveCategoryGenre)|\(effectiveCategoryTag)|\(categoryFormat)|\(categoryStatus)|\(categorySeason)|\(categoryYear)|\(categorySort)|\(profileScopeKey)|\(effectiveMatureMode)"
     }
 
     private var categoryHeroItem: AnimeCard? {
-        let pool = AnimeCatalogHelpers.filterMature(categoryPopularItems, mode: effectiveMatureMode)
-        let withArt = pool.filter {
-            usesBillboardHero
-                ? ($0.background != nil || $0.posterFallback != nil || $0.poster != nil)
-                : ($0.posterFallback != nil || $0.poster != nil)
-        }
-        return withArt.first ?? pool.first
+        usesBillboardHero ? cachedCategorySlices.billboardHero : cachedCategorySlices.portraitHero
     }
 
     private var activeTintHeroItem: AnimeCard? {
         if activeCategory != nil {
             if isCategoryNarrowedToGrid {
-                let pool = AnimeCatalogHelpers.filterMature(categoryGridItems, mode: effectiveMatureMode)
-                let withArt = pool.first {
-                    usesBillboardHero
-                        ? ($0.background != nil || $0.posterFallback != nil || $0.poster != nil)
-                        : ($0.posterFallback != nil || $0.poster != nil)
-                }
-                return withArt ?? pool.first ?? categoryHeroItem
+                guard loadedCategoryGridScopeKey == categoryProfileScopeKey else { return nil }
+                let gridHero = usesBillboardHero ? cachedCategorySlices.gridBillboardHero : cachedCategorySlices.gridPortraitHero
+                return gridHero ?? (loadedCategoryShowcaseScopeKey == categoryShowcaseTaskKey ? categoryHeroItem : nil)
             }
+            guard loadedCategoryShowcaseScopeKey == categoryShowcaseTaskKey else { return nil }
             return categoryHeroItem
         }
+        guard loadedScopeKey == profileScopeKey else { return nil }
         return currentHeroItem
     }
 
@@ -396,6 +579,9 @@ struct AnimeHubView: View {
             && heroItems.count > 1
             && model.selectedTab == .anime
             && scenePhase == .active
+            && isHeroOnScreen
+            && !isHeroScrolledOffScreen
+            && !isHeroDragging
             && !showingSchedule
             && !showingBrowse
             && selectedBrowse == nil
@@ -480,13 +666,14 @@ struct AnimeHubView: View {
                     BrowseHeaderScrollOffsetProbe()
                 }
             }
+            .polarImmediateScrollTouches()
             .contentMargins(.top, browseHeaderHeight, for: .scrollContent)
             .contentMargins(.top, browseHeaderIndicatorInset, for: .scrollIndicators)
             .modifier(
                 AnimeScrollChromeModifier(
                     headerExpandedHeight: browseHeaderHeight,
                     disableCollapse: isRegular || isPhoneLandscape,
-                    backdropFill: $headerFill,
+                    scrollChrome: scrollChrome,
                     isCollapsed: $isHeaderCollapsed,
                     contentTopInset: $topInset,
                     scrollToTopNonce: scrollToTopNonce,
@@ -494,8 +681,12 @@ struct AnimeHubView: View {
                     onScrollYChange: { scrollY in
                         let maxReach = max(heroHeight + 260, pageHeight * 0.78) + 64
                         let clampedWash = max(-240, min(maxReach, scrollY))
-                        if abs(clampedWash - washScrollY) > 0.5 {
-                            washScrollY = clampedWash
+                        if abs(clampedWash - scrollChrome.washScrollY) > 0.5 {
+                            scrollChrome.washScrollY = clampedWash
+                        }
+                        let offScreen = scrollY > heroHeight * 0.85
+                        if offScreen != isHeroScrolledOffScreen {
+                            isHeroScrolledOffScreen = offScreen
                         }
                     }
                 )
@@ -503,13 +694,12 @@ struct AnimeHubView: View {
             .scrollDismissesKeyboard(.interactively)
             .scrollContentBackground(.hidden)
             .background(alignment: .top) {
-                ArtTintWashView(
+                ArtTintWashBackdrop(
+                    scrollChrome: scrollChrome,
                     tint: activeTint,
                     reach: max(heroHeight + 260, pageHeight * 0.78),
                     overscroll: 240
                 )
-                .offset(y: -240 - washScrollY)
-                .ignoresSafeArea(edges: [.top, .horizontal])
             }
             .background(PolarColors.canvas.ignoresSafeArea())
             .onChange(of: scrollToTopNonce) { _, _ in
@@ -524,34 +714,52 @@ struct AnimeHubView: View {
 
     @ViewBuilder
     private var animeMainContent: some View {
-        if let activeCategory {
-            categoryInlineContent(category: activeCategory)
-        } else if let feed {
-            animeFeedContent(feed: feed)
-        } else if loading {
-            hubLoadingSkeleton
-        } else if let errorMessage {
-            PolarErrorState(
-                title: PolarL10n.string("apple_library.animeHubLoadErrorTitle", defaultValue: "Couldn't Load Anime Hub"),
-                message: errorMessage,
-                icon: "sparkles",
-                onRetry: { Task { await loadHome(force: true) } }
-            )
-            .padding(.top, 40)
-        } else {
-            PolarEmptyState(
-                icon: "sparkles",
-                title: PolarL10n.string("apple_library.animeHubUnavailableTitle", defaultValue: "Anime Hub Unavailable"),
-                message: PolarL10n.string(
-                    "apple_library.animeHubUnavailableMessage",
-                    defaultValue: "Pull down or tap Reload to refresh seasonal anime."
-                ),
-                actionTitle: PolarL10n.string("apple_library.reload", defaultValue: "Reload"),
-                actionIcon: "arrow.clockwise",
-                action: { Task { await loadHome(force: true) } }
-            )
-            .padding(.top, 40)
+        let scopeMatches = loadedScopeKey == profileScopeKey
+        let visibleFeed = scopeMatches ? feed : nil
+        let visibleLoading = scopeMatches ? loading : true
+        let visibleError = scopeMatches ? errorMessage : nil
+
+        ZStack(alignment: .top) {
+            if let activeCategory {
+                LazyVStack(alignment: .leading, spacing: isRegular ? 24 : 20) {
+                    categoryInlineContent(category: activeCategory)
+                }
+                .transition(.opacity)
+            } else if let visibleFeed {
+                LazyVStack(alignment: .leading, spacing: isRegular ? 24 : 20) {
+                    animeFeedContent(feed: visibleFeed)
+                }
+                .transition(.opacity)
+            } else if visibleLoading {
+                hubLoadingSkeleton
+                    .transition(.opacity)
+            } else if let visibleError {
+                PolarErrorState(
+                    title: PolarL10n.string("apple_library.animeHubLoadErrorTitle", defaultValue: "Couldn't Load Anime Hub"),
+                    message: visibleError,
+                    icon: "sparkles",
+                    onRetry: { Task { await loadHome(force: true) } }
+                )
+                .padding(.top, 40)
+                .transition(.opacity)
+            } else {
+                PolarEmptyState(
+                    icon: "sparkles",
+                    title: PolarL10n.string("apple_library.animeHubUnavailableTitle", defaultValue: "Anime Hub Unavailable"),
+                    message: PolarL10n.string(
+                        "apple_library.animeHubUnavailableMessage",
+                        defaultValue: "Pull down or tap Reload to refresh seasonal anime."
+                    ),
+                    actionTitle: PolarL10n.string("apple_library.reload", defaultValue: "Reload"),
+                    actionIcon: "arrow.clockwise",
+                    action: { Task { await loadHome(force: true) } }
+                )
+                .padding(.top, 40)
+                .transition(.opacity)
+            }
         }
+        .animation(PolarMotion.adaptive(PolarMotion.imageFade, reduced: reduceMotion), value: visibleFeed != nil)
+        .animation(PolarMotion.adaptive(PolarMotion.imageFade, reduced: reduceMotion), value: visibleLoading)
     }
 
     @ViewBuilder
@@ -563,17 +771,14 @@ struct AnimeHubView: View {
 
         if !filteredTodaySchedule.isEmpty {
             airingTodayShelf
+                .transition(.opacity)
         }
 
         seasonalExplorerSection(feed: feed)
 
-        let featuredIDs = Set(spotlight.map(\.id))
-        let trendingAll = AnimeCatalogHelpers.filterMature(
-            AnimeCatalogHelpers.deduplicated(feed.trending),
-            mode: effectiveMatureMode
-        )
-        let trendingUnique = trendingAll.filter { !featuredIDs.contains($0.id) }
-        let trendingShelfItems = trendingUnique.count >= 6 ? trendingUnique : trendingAll
+        let trendingShelfItems = usesBillboardHero
+            ? cachedFeedSlices.trendingBillboardShelf
+            : cachedFeedSlices.trendingPortraitShelf
         let trendingNowTitle = PolarL10n.string("apple_library.animeTrendingNow", defaultValue: "Trending Now")
         animePosterShelf(
             title: trendingNowTitle,
@@ -585,10 +790,7 @@ struct AnimeHubView: View {
             )
         )
 
-        let upcomingItems = AnimeCatalogHelpers.filterMature(
-            AnimeCatalogHelpers.deduplicated(feed.upcoming),
-            mode: effectiveMatureMode
-        )
+        let upcomingItems = cachedFeedSlices.upcoming
         if seasonalMode != .upcoming, !upcomingItems.isEmpty {
             let nextInfo = nextSeasonInfo
             animePosterShelf(
@@ -616,10 +818,7 @@ struct AnimeHubView: View {
 
         animePosterShelf(
             title: PolarL10n.string("apple_library.animeSortHighestRated", defaultValue: "Highest Rated"),
-            items: AnimeCatalogHelpers.filterMature(
-                AnimeCatalogHelpers.deduplicated(feed.top),
-                mode: effectiveMatureMode
-            ),
+            items: cachedFeedSlices.top,
             destination: BrowseDestination(
                 id: "top",
                 title: PolarL10n.string("apple_library.animeHighestRatedTitle", defaultValue: "Highest Rated Anime"),
@@ -629,10 +828,7 @@ struct AnimeHubView: View {
 
         animePosterShelf(
             title: PolarL10n.string("apple_library.animeSortMostPopular", defaultValue: "Most Popular"),
-            items: AnimeCatalogHelpers.filterMature(
-                AnimeCatalogHelpers.deduplicated(feed.popular),
-                mode: effectiveMatureMode
-            ),
+            items: cachedFeedSlices.popular,
             destination: BrowseDestination(
                 id: "popular",
                 title: PolarL10n.string("apple_library.animeMostPopularTitle", defaultValue: "Most Popular Anime"),
@@ -642,10 +838,7 @@ struct AnimeHubView: View {
 
         animePosterShelf(
             title: L10n.Anime.movies,
-            items: AnimeCatalogHelpers.filterMature(
-                AnimeCatalogHelpers.deduplicated(feed.movies),
-                mode: effectiveMatureMode
-            ),
+            items: cachedFeedSlices.movies,
             destination: BrowseDestination(
                 id: "movies",
                 title: L10n.Anime.movies,
@@ -665,7 +858,7 @@ struct AnimeHubView: View {
                 if !isRegular {
                     PolarCollapsingBrowseHeader(
                         isCollapsed: isHeaderCollapsed,
-                        backdropFill: headerFill,
+                        scrollChrome: scrollChrome,
                         tint: activeTint,
                         singleRow: isPhoneLandscape,
                         leading: {
@@ -673,14 +866,8 @@ struct AnimeHubView: View {
                         },
                         trailing: {
                             HStack(spacing: 2) {
-                                headerIconButton(
-                                    icon: "calendar.badge.clock",
-                                    label: PolarL10n.string("apple_library.animeAiringSchedule", defaultValue: "Airing Schedule")
-                                ) {
-                                    showingSchedule = true
-                                }
                                 moreOptionsMenu
-                                profileHeaderMenu
+                                profileHeaderMenu(inToolbar: false)
                             }
                         },
                         pills: {
@@ -695,14 +882,8 @@ struct AnimeHubView: View {
             .toolbar {
                 if isRegular {
                     ToolbarItemGroup(placement: .topBarTrailing) {
-                        headerIconButton(
-                            icon: "calendar.badge.clock",
-                            label: PolarL10n.string("apple_library.animeAiringSchedule", defaultValue: "Airing Schedule")
-                        ) {
-                            showingSchedule = true
-                        }
                         moreOptionsMenu
-                        profileHeaderMenu
+                        profileHeaderMenu(inToolbar: true)
                     }
                 }
             }
@@ -792,6 +973,7 @@ struct AnimeHubView: View {
                     onRequestSettings: { openSettingsAfterSourcesDismiss = true }
                 )
                 .polarityPreferences(model.settings)
+                .environment(\.polarToast, polarToast)
             }
     }
 
@@ -808,6 +990,15 @@ struct AnimeHubView: View {
             .refreshable {
                 await handleRefresh()
             }
+            .onReceive(NotificationCenter.default.publisher(for: AppModel.didClearAllCachesNotification)) { _ in
+                heroRatingsPrefetchTask?.cancel()
+                heroLogos = [:]
+                logoCheckedIds = []
+                prefetchedHeroRatings = [:]
+                loadedTaskKey = ""
+                tintRefreshNonce += 1
+                Task { await loadHome(force: true) }
+            }
             .task(id: homeLoadTaskKey) {
                 if feed != nil, loadedScopeKey == profileScopeKey, loadedTaskKey == homeLoadTaskKey {
                     return
@@ -821,33 +1012,39 @@ struct AnimeHubView: View {
             .task(id: categoryGridTaskKey) {
                 await handleCategoryGridTask()
             }
-            .task(id: "\(activeTintHeroItem?.id ?? "")|\(usesBillboardHero)") {
+            .task(id: "\(activeTintHeroItem?.id ?? "")|\(usesBillboardHero)|\(effectiveMatureMode)|\(tintRefreshNonce)") {
                 await handleActiveTintTask()
             }
-            .task(id: artworkLogoTaskIDs) {
+            .task(id: "\(artworkLogoTaskIDs.joined(separator: ","))|\(model.indexSource)|\(model.settings.language)|\(tintRefreshNonce)") {
                 await resolveArtworkLogos()
             }
-            .task(id: "\(seasonalMode.rawValue)|\(archiveSeason.rawValue)|\(archiveYear)|\(profileScopeKey)") {
+            .task(id: "\(model.client != nil)|\(seasonalMode.rawValue)|\(archiveSeason.rawValue)|\(archiveYear)|\(profileScopeKey)") {
                 guard seasonalMode == .archive else { return }
                 await loadArchiveSeason()
             }
+            .onChange(of: effectiveMatureMode) { _, _ in
+                rebuildAllMatureCaches()
+                syncHeroSelection(to: heroItems)
+                if let feed, loadedScopeKey == profileScopeKey {
+                    AnimeHubSessionCache.store(
+                        AnimeHubSessionCache.Entry(
+                            feed: feed,
+                            todaySchedule: todaySchedule,
+                            tint: nil,
+                            logos: heroLogos
+                        ),
+                        for: currentSessionCacheKey
+                    )
+                }
+            }
             .onChange(of: isCategoryNarrowedToGrid) { _, _ in
                 isHeaderCollapsed = false
-                headerFill = 0
+                scrollChrome.headerFill = 0
+                scrollChrome.washScrollY = 0
                 scrollToTopNonce += 1
             }
-            .onChange(of: heroItems.count) { _, newCount in
-                if newCount > 0, selectedHeroIndex >= newCount {
-                    suppressNextHeroHaptic = true
-                    selectedHeroIndex = 0
-                }
-            }
-            .onChange(of: selectedHeroIndex) { _, _ in
-                if suppressNextHeroHaptic {
-                    suppressNextHeroHaptic = false
-                } else {
-                    heroSwipeHapticNonce += 1
-                }
+            .onChange(of: heroItems.map(\.id)) { _, _ in
+                syncHeroSelection(to: heroItems)
             }
             .sensoryFeedback(.impact(flexibility: .soft), trigger: heroSwipeHapticNonce)
             .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
@@ -881,8 +1078,22 @@ struct AnimeHubView: View {
 
     private func handleCategoryGridTask() async {
         guard activeCategory != nil else { return }
+        let gridScope = categoryProfileScopeKey
+        if loadedCategoryGridScopeKey != gridScope {
+            categoryGridToken += 1
+            categoryGridItems = []
+            categoryGridPage = 1
+            categoryGridHasNextPage = false
+            categoryGridError = nil
+            categoryGridPaginationError = nil
+            categoryGridLoading = isCategoryNarrowedToGrid
+            categoryGridLoadingMore = false
+            cachedCategorySlices.gridPortraitHero = nil
+            cachedCategorySlices.gridBillboardHero = nil
+            loadedCategoryGridScopeKey = gridScope
+        }
         if !isCategoryNarrowedToGrid {
-            if !categoryPopularItems.isEmpty {
+            if loadedCategoryShowcaseScopeKey == categoryShowcaseTaskKey, !categoryPopularItems.isEmpty {
                 categoryGridToken += 1
                 categoryGridItems = categoryPopularItems
                 categoryGridPage = 1
@@ -891,6 +1102,7 @@ struct AnimeHubView: View {
                 categoryGridPaginationError = nil
                 categoryGridLoading = false
                 categoryGridLoadingMore = false
+                rebuildCategoryGridHeroCache()
             }
             return
         }
@@ -911,8 +1123,13 @@ struct AnimeHubView: View {
         let artURL = activeHeroArtworkURL(for: item)
         if let extracted = await ArtTintExtractor.shared.tint(for: artURL) {
             guard !Task.isCancelled, activeTintHeroItem?.id == itemId else { return }
-            withAnimation(reduceMotion ? PolarMotion.reduced : .easeInOut(duration: 0.9)) {
-                activeTint = extracted
+            if activeCategory == nil, selectedHeroIndex == 0 {
+                AnimeHubSessionCache.updateTint(extracted, for: currentSessionCacheKey)
+            }
+            if activeTint != extracted {
+                withAnimation(reduceMotion ? PolarMotion.reduced : .easeInOut(duration: 0.9)) {
+                    activeTint = extracted
+                }
             }
         }
     }
@@ -989,14 +1206,25 @@ struct AnimeHubView: View {
         .accessibilityLabel(PolarL10n.string("apple_library.animeMoreOptionsA11y", defaultValue: "More Anime Options"))
     }
 
-    private var profileHeaderMenu: some View {
-        Button {
+    private func profileHeaderMenu(inToolbar: Bool) -> some View {
+        let dotOffsetX: CGFloat = (layoutDirection == .rightToLeft ? 1 : -1) * (inToolbar ? 1 : 6)
+        return Button {
             PolarHaptics.selection()
             model.showingProfileSwitcher = true
         } label: {
-            profileAvatarTile
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
+            ZStack(alignment: .topTrailing) {
+                profileAvatarTile
+                    .frame(width: inToolbar ? 32 : 44, height: inToolbar ? 32 : 44)
+                    .contentShape(Rectangle())
+
+                if model.accountStatus.hasUnopenedSecrets {
+                    Circle()
+                        .fill(PolarColors.warning)
+                        .frame(width: 7, height: 7)
+                        .offset(x: dotOffsetX, y: inToolbar ? 1 : 6)
+                        .accessibilityHidden(true)
+                }
+            }
         }
         .buttonStyle(PolarIconPressStyle())
         .accessibilityLabel(
@@ -1018,24 +1246,25 @@ struct AnimeHubView: View {
             showBorder: false,
             cornerRadius: 6
         )
+        .polarProfileAvatarAnchor(for: .anime)
     }
 
     /// Left-aligned `"Anime"` lockup morphing to `"Anime | <Category>"` (`19pt SemiBold ink 0.78`) matching Home's `PolarWordmark(sectionTitle:)`.
     private var animeHeaderLockup: some View {
         HStack(alignment: .center, spacing: 10) {
             Text(L10n.Anime.title)
-                .polarText(.pageTitle)
+                .polarText(isPhoneLandscape ? .section : .pageTitle)
                 .foregroundStyle(PolarColors.ink)
                 .lineLimit(1)
 
             if let categoryTitle = activeCategory?.label, !categoryTitle.isEmpty {
                 Rectangle()
                     .fill(PolarColors.hairlineStrong)
-                    .frame(width: 1, height: 19)
+                    .frame(width: 1, height: isPhoneLandscape ? 16 : 19)
                     .accessibilityHidden(true)
 
                 Text(categoryTitle)
-                    .font(.polar(19, weight: .semibold, relativeTo: .title3))
+                    .font(.polar(isPhoneLandscape ? 16 : 19, weight: .semibold, relativeTo: .title3))
                     .foregroundStyle(PolarColors.ink.opacity(0.78))
                     .lineLimit(1)
                     .contentTransition(.interpolate)
@@ -1080,6 +1309,8 @@ struct AnimeHubView: View {
                 .padding(.vertical, 4)
         }
         .scrollClipDisabled(!isPhoneLandscape)
+        .polarImmediateScrollTouches()
+        .id(polarL10n.layoutDirection)
         .sensoryFeedback(.selection, trigger: activeCategory)
     }
 
@@ -1209,7 +1440,8 @@ struct AnimeHubView: View {
             if changed {
                 resetCategoryRefinements(closeSearch: true)
                 isHeaderCollapsed = false
-                headerFill = 0
+                scrollChrome.headerFill = 0
+                scrollChrome.washScrollY = 0
                 categoryPopularItems = []
                 categoryPopularHasNextPage = false
                 categoryTopRatedItems = []
@@ -1220,6 +1452,7 @@ struct AnimeHubView: View {
                 categoryGridHasNextPage = false
                 categoryGridError = nil
                 categoryGridPaginationError = nil
+                cachedCategorySlices = CachedCategoryShowcaseSlices()
                 scrollToTopNonce += 1
             }
         }
@@ -1265,6 +1498,12 @@ struct AnimeHubView: View {
 
     @ViewBuilder
     private func categoryInlineContent(category: AnimeCategory) -> some View {
+        let showcaseMatches = loadedCategoryShowcaseScopeKey == categoryShowcaseTaskKey
+        let visiblePopular = showcaseMatches ? categoryPopularItems : []
+        let visibleShowcaseLoading = showcaseMatches ? categoryShowcaseLoading : true
+        let visibleShowcaseError = showcaseMatches ? categoryShowcaseError : nil
+        let gridMatches = loadedCategoryGridScopeKey == categoryProfileScopeKey
+
         if showingCategorySearch {
             inlineCategorySearchBar(category: category)
         }
@@ -1273,122 +1512,129 @@ struct AnimeHubView: View {
             activeCategoryFiltersRow
         }
 
-        if isCategoryNarrowedToGrid {
-            categoryFilteredGridContent(category: category)
-        } else if categoryShowcaseLoading && categoryPopularItems.isEmpty {
-            hubLoadingSkeleton
-        } else if let showcaseError = categoryShowcaseError, categoryPopularItems.isEmpty {
-            PolarErrorState(
-                title: PolarL10n.format(
-                    "apple_library.animeCategoryLoadErrorTitle",
-                    defaultValue: "Couldn't Load %1$@ Anime",
-                    category.label
-                ),
-                message: showcaseError,
-                icon: "sparkles",
-                onRetry: { Task { await loadCategoryShowcase(for: category) } }
-            )
-            .padding(.top, 40)
-        } else if categoryPopularItems.isEmpty {
-            PolarEmptyState(
-                icon: "sparkles",
-                title: PolarL10n.format(
-                    "apple_library.animeCategoryEmptyTitle",
-                    defaultValue: "No %1$@ Anime Found",
-                    category.label
-                ),
-                message: PolarL10n.string(
-                    "apple_library.animeCategoryEmptyMessage",
-                    defaultValue: "Try another category or browse all anime."
-                ),
-                actionTitle: PolarL10n.string("apple_library.animeBackToAnime", defaultValue: "Back to Anime"),
-                actionIcon: "arrow.uturn.backward",
-                action: { selectCategory(nil) }
-            )
-            .padding(.top, 40)
-        } else {
-            if let hero = categoryHeroItem {
-                categoryHeroStage(hero)
-            }
-
-            let popularFiltered = AnimeCatalogHelpers.filterMature(categoryPopularItems, mode: effectiveMatureMode)
-            let popularWithoutHero = categoryHeroItem.map { hero in
-                popularFiltered.filter { $0.id != hero.id }
-            } ?? popularFiltered
-            let popularShelfItems = popularWithoutHero.count >= 6 ? popularWithoutHero : popularFiltered
-            let popularCategoryTitle = PolarL10n.format(
-                "apple_library.animePopularCategory",
-                defaultValue: "Popular %1$@ Anime",
-                category.label
-            )
-            animePosterShelf(
-                title: popularCategoryTitle,
-                items: popularShelfItems,
-                destination: BrowseDestination(
-                    id: "cat:popular:\(category.queryKey)",
-                    title: popularCategoryTitle,
-                    genre: category.genreParam,
-                    tag: category.tagParam,
-                    sort: "POPULARITY_DESC"
+        ZStack(alignment: .top) {
+            if isCategoryNarrowedToGrid {
+                categoryFilteredGridContent(category: category)
+            } else if visibleShowcaseLoading && visiblePopular.isEmpty {
+                hubLoadingSkeleton
+                    .transition(.opacity)
+            } else if let showcaseError = visibleShowcaseError, visiblePopular.isEmpty {
+                PolarErrorState(
+                    title: PolarL10n.format(
+                        "apple_library.animeCategoryLoadErrorTitle",
+                        defaultValue: "Couldn't Load %1$@ Anime",
+                        category.label
+                    ),
+                    message: showcaseError,
+                    icon: "sparkles",
+                    onRetry: { Task { await loadCategoryShowcase(for: category) } }
                 )
-            )
-
-            let topFiltered = AnimeCatalogHelpers.filterMature(categoryTopRatedItems, mode: effectiveMatureMode)
-            if !topFiltered.isEmpty {
-                let topRatedTitle = PolarL10n.format(
-                    "apple_library.animeTopRatedCategory",
-                    defaultValue: "Top Rated %1$@",
-                    category.label
+                .padding(.top, 40)
+                .transition(.opacity)
+            } else if visiblePopular.isEmpty {
+                PolarEmptyState(
+                    icon: "sparkles",
+                    title: PolarL10n.format(
+                        "apple_library.animeCategoryEmptyTitle",
+                        defaultValue: "No %1$@ Anime Found",
+                        category.label
+                    ),
+                    message: PolarL10n.string(
+                        "apple_library.animeCategoryEmptyMessage",
+                        defaultValue: "Try another category or browse all anime."
+                    ),
+                    actionTitle: PolarL10n.string("apple_library.animeBackToAnime", defaultValue: "Back to Anime"),
+                    actionIcon: "arrow.uturn.backward",
+                    action: { selectCategory(nil) }
                 )
-                animePosterShelf(
-                    title: topRatedTitle,
-                    items: topFiltered,
-                    destination: BrowseDestination(
-                        id: "cat:top:\(category.queryKey)",
-                        title: topRatedTitle,
-                        genre: category.genreParam,
-                        tag: category.tagParam,
-                        sort: "SCORE_DESC"
+                .padding(.top, 40)
+                .transition(.opacity)
+            } else {
+                VStack(alignment: .leading, spacing: isRegular ? 24 : 20) {
+                    if let hero = categoryHeroItem {
+                        categoryHeroStage(hero)
+                    }
+
+                    let popularShelfItems = usesBillboardHero
+                        ? cachedCategorySlices.popularBillboardShelf
+                        : cachedCategorySlices.popularPortraitShelf
+                    let popularCategoryTitle = PolarL10n.format(
+                        "apple_library.animePopularCategory",
+                        defaultValue: "Popular %1$@ Anime",
+                        category.label
                     )
-                )
-            }
-
-            let airingFiltered = AnimeCatalogHelpers.filterMature(categoryAiringItems, mode: effectiveMatureMode)
-            if !airingFiltered.isEmpty {
-                let airingTitle = PolarL10n.format(
-                    "apple_library.animeAiringNewCategory",
-                    defaultValue: "Airing & New in %1$@",
-                    category.label
-                )
-                animePosterShelf(
-                    title: airingTitle,
-                    items: airingFiltered,
-                    showAiring: true,
-                    destination: BrowseDestination(
-                        id: "cat:airing:\(category.queryKey)",
-                        title: airingTitle,
-                        genre: category.genreParam,
-                        tag: category.tagParam,
-                        sort: "TRENDING_DESC"
-                    )
-                )
-            }
-
-            if !categoryGridItems.isEmpty {
-                VStack(alignment: .leading, spacing: 12) {
-                    PolarSectionHeader(
-                        PolarL10n.format(
-                            "apple_library.animeAllCategory",
-                            defaultValue: "All %1$@ Anime",
-                            category.label
+                    animePosterShelf(
+                        title: popularCategoryTitle,
+                        items: popularShelfItems,
+                        destination: BrowseDestination(
+                            id: "cat:popular:\(category.queryKey)",
+                            title: popularCategoryTitle,
+                            genre: category.genreParam,
+                            tag: category.tagParam,
+                            sort: "POPULARITY_DESC"
                         )
                     )
-                    .padding(.horizontal, horizontalGutter)
 
-                    categoryPosterGridBody
+                    let topFiltered = cachedCategorySlices.topRated
+                    if !topFiltered.isEmpty {
+                        let topRatedTitle = PolarL10n.format(
+                            "apple_library.animeTopRatedCategory",
+                            defaultValue: "Top Rated %1$@",
+                            category.label
+                        )
+                        animePosterShelf(
+                            title: topRatedTitle,
+                            items: topFiltered,
+                            destination: BrowseDestination(
+                                id: "cat:top:\(category.queryKey)",
+                                title: topRatedTitle,
+                                genre: category.genreParam,
+                                tag: category.tagParam,
+                                sort: "SCORE_DESC"
+                            )
+                        )
+                    }
+
+                    let airingFiltered = cachedCategorySlices.airing
+                    if !airingFiltered.isEmpty {
+                        let airingTitle = PolarL10n.format(
+                            "apple_library.animeAiringNewCategory",
+                            defaultValue: "Airing & New in %1$@",
+                            category.label
+                        )
+                        animePosterShelf(
+                            title: airingTitle,
+                            items: airingFiltered,
+                            showAiring: true,
+                            destination: BrowseDestination(
+                                id: "cat:airing:\(category.queryKey)",
+                                title: airingTitle,
+                                genre: category.genreParam,
+                                tag: category.tagParam,
+                                sort: "TRENDING_DESC"
+                            )
+                        )
+                    }
+
+                    if gridMatches, !categoryGridItems.isEmpty {
+                        VStack(alignment: .leading, spacing: 12) {
+                            PolarSectionHeader(
+                                PolarL10n.format(
+                                    "apple_library.animeAllCategory",
+                                    defaultValue: "All %1$@ Anime",
+                                    category.label
+                                )
+                            )
+                            .padding(.horizontal, horizontalGutter)
+
+                            categoryPosterGridBody
+                        }
+                    }
                 }
+                .transition(.opacity)
             }
         }
+        .animation(PolarMotion.adaptive(PolarMotion.imageFade, reduced: reduceMotion), value: visibleShowcaseLoading && visiblePopular.isEmpty)
     }
 
     private func inlineCategorySearchBar(category: AnimeCategory) -> some View {
@@ -1504,6 +1750,8 @@ struct AnimeHubView: View {
             .padding(.horizontal, horizontalGutter)
         }
         .scrollClipDisabled(!isPhoneLandscape)
+        .polarImmediateScrollTouches()
+        .id(polarL10n.layoutDirection)
     }
 
     private func activeFilterPill(
@@ -1543,8 +1791,9 @@ struct AnimeHubView: View {
 
     private func categoryHeroStage(_ item: AnimeCard) -> some View {
         let heroHorizontalPadding: CGFloat = usesBillboardHero ? horizontalGutter : 24
+        let heroWidth = max(240, pageWidth - heroHorizontalPadding * 2)
         let card = heroCard(for: item)
-        let resumable = model.continueWatching.contains { $0.metaId == item.id }
+        let resumable = model.continueWatchingMetaIDs.contains(item.id)
         let blurMature = AnimeCatalogHelpers.shouldBlurMature(item, mode: effectiveMatureMode)
 
         return Group {
@@ -1554,11 +1803,14 @@ struct AnimeHubView: View {
                     card: card,
                     model: model,
                     isRegular: isRegular,
+                    heroWidth: heroWidth,
+                    heroHeight: heroHeight,
                     animeScoreFormat: animeScoreFormat,
                     showCountdown: animeCardCountdown,
                     isResumable: resumable,
                     isQuickPlaying: quickPlayingId == item.id,
                     blurMature: blurMature,
+                    prefetchedRatings: prefetchedHeroRatings[item.id],
                     onQuickPlay: {
                         Task { await quickPlay(item, card: card) }
                     }
@@ -1568,11 +1820,13 @@ struct AnimeHubView: View {
                     item: item,
                     card: card,
                     model: model,
+                    heroWidth: heroWidth,
                     animeScoreFormat: animeScoreFormat,
                     showCountdown: animeCardCountdown,
                     isResumable: resumable,
                     isQuickPlaying: quickPlayingId == item.id,
                     blurMature: blurMature,
+                    prefetchedRatings: prefetchedHeroRatings[item.id],
                     onQuickPlay: {
                         Task { await quickPlay(item, card: card) }
                     }
@@ -1586,62 +1840,78 @@ struct AnimeHubView: View {
 
     @ViewBuilder
     private func categoryFilteredGridContent(category: AnimeCategory) -> some View {
+        let gridMatches = loadedCategoryGridScopeKey == categoryProfileScopeKey
+        let visibleGridItems = gridMatches ? categoryGridItems : []
+        let visibleGridLoading = gridMatches ? categoryGridLoading : true
+        let visibleGridError = gridMatches ? categoryGridError : nil
         let heading = trimmedCategorySearch.isEmpty
             ? PolarL10n.format("apple_library.animeCategoryHeading", defaultValue: "%1$@ Anime", category.label)
             : PolarL10n.format("apple_library.animeResultsInCategory", defaultValue: "Results in %1$@", category.label)
 
         VStack(alignment: .leading, spacing: 12) {
-            PolarSectionHeader(heading, count: categoryGridLoading ? nil : categoryGridItems.count)
+            PolarSectionHeader(heading, count: visibleGridLoading ? nil : visibleGridItems.count)
                 .padding(.horizontal, horizontalGutter)
 
-            if categoryGridItems.isEmpty && categoryGridLoading {
-                LazyVGrid(columns: categoryGridColumns, spacing: isRegular ? 18 : 14) {
-                    ForEach(0..<12, id: \.self) { _ in
-                        PolarSkeleton(cornerRadius: PolarRadii.poster)
-                            .aspectRatio(2.0 / 3.0, contentMode: .fit)
-                    }
-                }
-                .padding(.horizontal, horizontalGutter)
-            } else if let gridError = categoryGridError, categoryGridItems.isEmpty {
-                PolarErrorState(
-                    title: PolarL10n.format(
-                        "apple_library.animeCategoryLoadErrorTitle",
-                        defaultValue: "Couldn't Load %1$@ Anime",
-                        category.label
-                    ),
-                    message: gridError,
-                    icon: "wifi.exclamationmark",
-                    onRetry: { Task { await loadCategoryGridPage(reset: true) } }
-                )
-                .padding(.top, 32)
-            } else if categoryGridItems.isEmpty {
-                let restricted = ViewingLimit.active(for: model).isRestricted
-                PolarEmptyState(
-                    icon: "sparkles",
-                    title: PolarL10n.string("apple_library.animeNoMatchesTitle", defaultValue: "No Anime Matched"),
-                    message: restricted
-                        ? PolarL10n.format(
-                            "apple_library.animeNoMatchesRestricted",
-                            defaultValue: "%1$@. Try clearing a filter or searching another title.",
-                            ViewingLimit.notice
-                        )
-                        : PolarL10n.format(
-                            "apple_library.animeCategoryNoMatchesMessage",
-                            defaultValue: "Try clearing a filter or searching another title in %1$@.",
-                            category.label
-                        ),
-                    actionTitle: PolarL10n.string("apple_library.resetFilters", defaultValue: "Reset Filters"),
-                    actionIcon: "arrow.counterclockwise",
-                    action: {
-                        withAnimation(reduceMotion ? PolarMotion.reduced : PolarMotion.snappy) {
-                            resetCategoryRefinements(closeSearch: true)
+            ZStack(alignment: .top) {
+                if visibleGridItems.isEmpty && visibleGridLoading {
+                    LazyVGrid(columns: categoryGridColumns, spacing: isRegular ? 18 : 14) {
+                        ForEach(0..<12, id: \.self) { idx in
+                            BrowsePosterCardSkeleton(
+                                cardStyle: cardStyle,
+                                width: nil,
+                                staggerIndex: idx
+                            )
                         }
                     }
-                )
-                .padding(.top, 32)
-            } else {
-                categoryPosterGridBody
+                    .padding(.horizontal, horizontalGutter)
+                    .transition(.opacity)
+                } else if let gridError = visibleGridError, visibleGridItems.isEmpty {
+                    PolarErrorState(
+                        title: PolarL10n.format(
+                            "apple_library.animeCategoryLoadErrorTitle",
+                            defaultValue: "Couldn't Load %1$@ Anime",
+                            category.label
+                        ),
+                        message: gridError,
+                        icon: "wifi.exclamationmark",
+                        onRetry: { Task { await loadCategoryGridPage(reset: true) } }
+                    )
+                    .padding(.top, 32)
+                    .transition(.opacity)
+                } else if visibleGridItems.isEmpty {
+                    let restricted = ViewingLimit.active(for: model).isRestricted
+                    PolarEmptyState(
+                        icon: "sparkles",
+                        title: PolarL10n.string("apple_library.animeNoMatchesTitle", defaultValue: "No Anime Matched"),
+                        message: restricted
+                            ? PolarL10n.format(
+                                "apple_library.animeNoMatchesRestricted",
+                                defaultValue: "%1$@. Try clearing a filter or searching another title.",
+                                ViewingLimit.notice
+                            )
+                            : PolarL10n.format(
+                                "apple_library.animeCategoryNoMatchesMessage",
+                                defaultValue: "Try clearing a filter or searching another title in %1$@.",
+                                category.label
+                            ),
+                        actionTitle: PolarL10n.string("apple_library.resetFilters", defaultValue: "Reset Filters"),
+                        actionIcon: "arrow.counterclockwise",
+                        action: {
+                            withAnimation(reduceMotion ? PolarMotion.reduced : PolarMotion.snappy) {
+                                resetCategoryRefinements(closeSearch: true)
+                            }
+                        }
+                    )
+                    .padding(.top, 32)
+                    .transition(.opacity)
+                } else {
+                    VStack(spacing: 0) {
+                        categoryPosterGridBody
+                    }
+                    .transition(.opacity)
+                }
             }
+            .animation(PolarMotion.adaptive(PolarMotion.imageFade, reduced: reduceMotion), value: visibleGridItems.isEmpty && visibleGridLoading)
         }
     }
 
@@ -1664,9 +1934,13 @@ struct AnimeHubView: View {
                 }
 
                 if categoryGridLoadingMore {
-                    ForEach(0..<3, id: \.self) { _ in
-                        PolarSkeleton(cornerRadius: PolarRadii.poster)
-                            .aspectRatio(2.0 / 3.0, contentMode: .fit)
+                    ForEach(0..<3, id: \.self) { idx in
+                        BrowsePosterCardSkeleton(
+                            cardStyle: cardStyle,
+                            width: nil,
+                            staggerIndex: idx
+                        )
+                        .transition(.opacity)
                     }
                 }
             }
@@ -1707,86 +1981,24 @@ struct AnimeHubView: View {
         let titleText = AnimeCatalogHelpers.displayTitle(for: item, preference: animeTitles)
         let caption = secondaryPosterCaption(for: item, showAiring: false)
         let blurMature = AnimeCatalogHelpers.shouldBlurMature(item, mode: effectiveMatureMode)
-        let hasInlineRating = cardStyle.ratingsShown && !cardStyle.ratingOnPoster && !(displayCard.rating ?? "").isEmpty
 
-        return TitleDrawerButton(
-            card: displayCard,
-            anime: item,
-            imageURL: item.poster ?? item.posterFallback ?? item.background,
-            cornerRadius: PolarRadii.poster,
-            accessibilityLabel: AnimeCatalogHelpers.cardAccessibilityLabel(
-                for: item,
-                includeAiring: item.airingEpisode != nil,
-                titlePreference: animeTitles,
-                scoreFormat: animeScoreFormat,
-                showCountdown: animeCardCountdown,
-                showRatings: cardStyle.ratingsShown,
-                isSaved: model.isSaved(item.id)
-            )
-        ) {
-            VStack(alignment: .leading, spacing: 6) {
-                PosterCard(
-                    card: displayCard,
-                    isSaved: model.isSaved(item.id),
-                    showCaption: false,
-                    fallbackPosterURL: item.posterFallback,
-                    logoURL: item.logo,
-                    overlayTitleOnTextlessArt: true
-                )
-                .overlay {
-                    if blurMature {
-                        AnimeMatureCoverOverlay()
-                            .clipShape(RoundedRectangle(cornerRadius: PolarRadii.poster, style: .continuous))
-                    }
-                }
-                .aspectRatio(2.0 / 3.0, contentMode: .fit)
-
-                if cardStyle.showTitles || cardStyle.showDetails || hasInlineRating {
-                    VStack(alignment: .leading, spacing: 2) {
-                        if cardStyle.showTitles {
-                            Text(titleText)
-                                .font(.polar(12, weight: .semibold, relativeTo: .caption))
-                                .foregroundStyle(PolarColors.ink)
-                                .lineLimit(1)
-                        }
-                        if cardStyle.showDetails || hasInlineRating {
-                            HStack(spacing: 6) {
-                                if hasInlineRating, let rating = displayCard.rating {
-                                    PolarInlineRating(rating: rating)
-                                        .fixedSize(horizontal: true, vertical: false)
-                                }
-                                if cardStyle.showDetails {
-                                    if let caption {
-                                        Text(caption)
-                                            .font(.polar(11, weight: .regular, relativeTo: .caption2).monospacedDigit())
-                                            .foregroundStyle(PolarColors.inkSecondary)
-                                            .lineLimit(1)
-                                    } else if !hasInlineRating {
-                                        Text(" ")
-                                            .font(.polar(11, weight: .regular, relativeTo: .caption2))
-                                            .lineLimit(1)
-                                            .opacity(0)
-                                            .accessibilityHidden(true)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .topLeading)
-                }
+        return AnimePosterCardLeaf(
+            item: item,
+            displayCard: displayCard,
+            model: model,
+            titleText: titleText,
+            caption: caption,
+            blurMature: blurMature,
+            includeAiring: item.airingEpisode != nil,
+            fixedWidth: nil,
+            logoURL: item.logo,
+            animeTitles: animeTitles,
+            animeScoreFormat: animeScoreFormat,
+            animeCardCountdown: animeCardCountdown,
+            onQuickPlay: {
+                Task { await quickPlay(item, card: displayCard) }
             }
-        }
-        .contextMenu {
-            AnimeCardContextMenu(
-                item: item,
-                displayCard: displayCard,
-                model: model,
-                onQuickPlay: {
-                    Task { await quickPlay(item, card: displayCard) }
-                }
-            )
-        }
-        .accessibilityHint(PolarL10n.string("apple_library.opensAnimeDetailsHint", defaultValue: "Opens anime details"))
+        )
     }
 
     // MARK: - Sheets (Season Archive)
@@ -1838,51 +2050,103 @@ struct AnimeHubView: View {
 
     private func animeHeroCarousel(_ items: [AnimeCard]) -> some View {
         let heroHorizontalPadding: CGFloat = usesBillboardHero ? horizontalGutter : 24
+        let heroCardWidth = max(240, pageWidth - heroHorizontalPadding * 2)
+        let shadowBleed: CGFloat = 14
 
-        return TabView(selection: $selectedHeroIndex) {
-            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                let card = heroCard(for: item)
-                let resumable = model.continueWatching.contains { $0.metaId == item.id }
-                let blurMature = AnimeCatalogHelpers.shouldBlurMature(item, mode: effectiveMatureMode)
+        return ScrollView(.horizontal, showsIndicators: false) {
+            LazyHStack(spacing: 0) {
+                ForEach(items, id: \.id) { item in
+                    let card = heroCard(for: item)
+                    let resumable = model.continueWatchingMetaIDs.contains(item.id)
+                    let blurMature = AnimeCatalogHelpers.shouldBlurMature(item, mode: effectiveMatureMode)
 
-                Group {
-                    if usesBillboardHero {
-                        AnimeBillboardHeroCard(
-                            item: item,
-                            card: card,
-                            model: model,
-                            isRegular: isRegular,
-                            animeScoreFormat: animeScoreFormat,
-                            showCountdown: animeCardCountdown,
-                            isResumable: resumable,
-                            isQuickPlaying: quickPlayingId == item.id,
-                            blurMature: blurMature,
-                            onQuickPlay: {
-                                Task { await quickPlay(item, card: card) }
-                            }
-                        )
-                    } else {
-                        AnimePortraitHeroCard(
-                            item: item,
-                            card: card,
-                            model: model,
-                            animeScoreFormat: animeScoreFormat,
-                            showCountdown: animeCardCountdown,
-                            isResumable: resumable,
-                            isQuickPlaying: quickPlayingId == item.id,
-                            blurMature: blurMature,
-                            onQuickPlay: {
-                                Task { await quickPlay(item, card: card) }
-                            }
-                        )
+                    Group {
+                        if usesBillboardHero {
+                            AnimeBillboardHeroCard(
+                                item: item,
+                                card: card,
+                                model: model,
+                                isRegular: isRegular,
+                                heroWidth: heroCardWidth,
+                                heroHeight: heroHeight,
+                                animeScoreFormat: animeScoreFormat,
+                                showCountdown: animeCardCountdown,
+                                isResumable: resumable,
+                                isQuickPlaying: quickPlayingId == item.id,
+                                blurMature: blurMature,
+                                prefetchedRatings: prefetchedHeroRatings[item.id],
+                                onQuickPlay: {
+                                    Task { await quickPlay(item, card: card) }
+                                }
+                            )
+                        } else {
+                            AnimePortraitHeroCard(
+                                item: item,
+                                card: card,
+                                model: model,
+                                heroWidth: heroCardWidth,
+                                animeScoreFormat: animeScoreFormat,
+                                showCountdown: animeCardCountdown,
+                                isResumable: resumable,
+                                isQuickPlaying: quickPlayingId == item.id,
+                                blurMature: blurMature,
+                                prefetchedRatings: prefetchedHeroRatings[item.id],
+                                onQuickPlay: {
+                                    Task { await quickPlay(item, card: card) }
+                                }
+                            )
+                        }
                     }
+                    .frame(height: heroHeight)
+                    .padding(.horizontal, heroHorizontalPadding)
+                    .padding(.bottom, shadowBleed)
+                    .frame(width: max(280, pageWidth))
+                    .id(item.id)
                 }
-                .padding(.horizontal, heroHorizontalPadding)
-                .tag(index)
+            }
+            .scrollTargetLayout()
+        }
+        .polarImmediateScrollTouches()
+        .scrollTargetBehavior(.viewAligned(limitBehavior: .always))
+        .scrollPosition(id: $selectedHeroID)
+        .frame(width: max(280, pageWidth), height: heroHeight + shadowBleed)
+        .padding(.bottom, -shadowBleed)
+        .id(polarL10n.layoutDirection)
+        .modifier(HeroScrollPhaseTracker(isDragging: $isHeroDragging))
+        .onAppear {
+            isHeroOnScreen = true
+            syncHeroSelection(to: items)
+        }
+        .onDisappear {
+            isHeroOnScreen = false
+            suppressNextHeroHaptic = false
+            autoplayTargetID = nil
+        }
+        .onChange(of: isHeroDragging) { _, dragging in
+            if dragging {
+                suppressNextHeroHaptic = false
+                autoplayTargetID = nil
             }
         }
-        .tabViewStyle(.page(indexDisplayMode: .never))
-        .frame(height: heroHeight)
+        .onChange(of: isHeroScrolledOffScreen) { _, offScreen in
+            if offScreen {
+                suppressNextHeroHaptic = false
+                autoplayTargetID = nil
+            }
+        }
+        .onChange(of: selectedHeroID) { oldID, newID in
+            guard let newID,
+                  let idx = items.firstIndex(where: { $0.id == newID }) else { return }
+            if selectedHeroIndex != idx {
+                selectedHeroIndex = idx
+            }
+            let matchedAutoplay = suppressNextHeroHaptic && (autoplayTargetID == nil || autoplayTargetID == newID)
+            suppressNextHeroHaptic = false
+            autoplayTargetID = nil
+            if !matchedAutoplay, oldID != nil, oldID != newID {
+                heroSwipeHapticNonce += 1
+            }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(
             currentHeroItem.map {
@@ -1898,32 +2162,54 @@ struct AnimeHubView: View {
         )
         .accessibilityAdjustableAction { direction in
             guard items.count > 1 else { return }
+            let nextIdx: Int
             switch direction {
             case .increment:
-                withAnimation(reduceMotion ? PolarMotion.reduced : PolarMotion.ui) {
-                    selectedHeroIndex = (selectedHeroIndex + 1) % items.count
-                }
+                nextIdx = (selectedHeroIndex + 1) % items.count
             case .decrement:
-                withAnimation(reduceMotion ? PolarMotion.reduced : PolarMotion.ui) {
-                    selectedHeroIndex = (selectedHeroIndex - 1 + items.count) % items.count
-                }
+                nextIdx = (selectedHeroIndex - 1 + items.count) % items.count
             @unknown default:
-                break
+                return
+            }
+            withAnimation(reduceMotion ? PolarMotion.reduced : PolarMotion.ui) {
+                selectedHeroIndex = nextIdx
+                selectedHeroID = items[nextIdx].id
             }
         }
         .task(id: heroAutoplayKey) {
-            guard isHeroAutoplayEligible else { return }
+            guard isHeroAutoplayEligible else {
+                suppressNextHeroHaptic = false
+                autoplayTargetID = nil
+                return
+            }
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(8))
-                guard !Task.isCancelled, isHeroAutoplayEligible else { return }
+                guard !Task.isCancelled, isHeroAutoplayEligible else {
+                    suppressNextHeroHaptic = false
+                    autoplayTargetID = nil
+                    return
+                }
                 // Check drawer presentation outside `body` so opening/closing a title drawer
                 // never invalidates `AnimeHubView.body`, while autoplay stays paused.
                 if drawer?.isPresented == true {
+                    while !Task.isCancelled && drawer?.isPresented == true {
+                        try? await Task.sleep(for: .seconds(1))
+                    }
                     continue
                 }
+                let currentItems = heroItems
+                guard currentItems.count > 1 else {
+                    suppressNextHeroHaptic = false
+                    autoplayTargetID = nil
+                    return
+                }
+                let nextIdx = (selectedHeroIndex + 1) % currentItems.count
+                let nextID = currentItems[nextIdx].id
+                autoplayTargetID = nextID
                 suppressNextHeroHaptic = true
                 withAnimation(.easeInOut(duration: 0.45)) {
-                    selectedHeroIndex = (selectedHeroIndex + 1) % items.count
+                    selectedHeroIndex = nextIdx
+                    selectedHeroID = nextID
                 }
             }
         }
@@ -1947,6 +2233,8 @@ struct AnimeHubView: View {
                     }
                     .padding(.horizontal, horizontalGutter)
                 }
+                .polarImmediateScrollTouches()
+                .id(polarL10n.layoutDirection)
             }
         }
     }
@@ -1975,49 +2263,24 @@ struct AnimeHubView: View {
         let backdropArt = item.background ?? item.posterFallback ?? item.poster
         let blurMature = AnimeCatalogHelpers.shouldBlurMature(item, mode: effectiveMatureMode)
 
-        return TitleDrawerButton(
-            card: displayCard,
-            anime: item,
-            imageURL: backdropArt,
-            cornerRadius: PolarRadii.card,
-            accessibilityLabel: AnimeCatalogHelpers.cardAccessibilityLabel(
-                for: item,
-                includeAiring: true,
-                now: now,
-                titlePreference: animeTitles,
-                scoreFormat: animeScoreFormat,
-                showCountdown: animeCardCountdown,
-                showRatings: cardStyle.ratingsShown,
-                isSaved: model.isSaved(item.id)
-            )
-        ) {
-            LandscapeCard(
-                title: titleText,
-                subtitle: subtitle,
-                imageURL: backdropArt,
-                logoURL: resolvedLogo(for: item),
-                rating: AnimeCatalogHelpers.formatScore(item.score, format: animeScoreFormat),
-                alwaysShowSubtitle: true
-            )
-            .overlay {
-                if blurMature {
-                    AnimeMatureCoverOverlay()
-                        .clipShape(RoundedRectangle(cornerRadius: PolarRadii.card, style: .continuous))
-                }
+        return AnimeAiringTodayCardLeaf(
+            item: item,
+            displayCard: displayCard,
+            model: model,
+            now: now,
+            titleText: titleText,
+            subtitle: subtitle,
+            backdropArt: backdropArt,
+            logoURL: resolvedLogo(for: item),
+            blurMature: blurMature,
+            cardWidth: airingCardWidth,
+            animeTitles: animeTitles,
+            animeScoreFormat: animeScoreFormat,
+            animeCardCountdown: animeCardCountdown,
+            onQuickPlay: {
+                Task { await quickPlay(item, card: displayCard) }
             }
-            .frame(width: airingCardWidth)
-        }
-        .contextMenu {
-            AnimeCardContextMenu(
-                item: item,
-                displayCard: displayCard,
-                model: model,
-                onQuickPlay: {
-                    Task { await quickPlay(item, card: displayCard) }
-                }
-            )
-        }
-        .accessibilityHint(PolarL10n.string("apple_library.opensAnimeDetailsHint", defaultValue: "Opens anime details"))
+        )
     }
 
     private func inlineListEmptyNote(_ text: String) -> some View {
@@ -2046,12 +2309,14 @@ struct AnimeHubView: View {
             String(activeSeason.year)
         )
 
-        let rawCards: [AnimeCard] = switch seasonalMode {
-        case .current: AnimeCatalogHelpers.deduplicated(feed.season)
-        case .upcoming: AnimeCatalogHelpers.deduplicated(feed.upcoming)
-        case .archive: archiveItems
+        let archiveScopeMatches = loadedArchiveScopeKey == currentArchiveScopeKey
+        let displayedCards: [AnimeCard] = switch seasonalMode {
+        case .current: cachedFeedSlices.season
+        case .upcoming: cachedFeedSlices.upcoming
+        case .archive: archiveScopeMatches ? cachedArchiveItems : []
         }
-        let displayedCards = AnimeCatalogHelpers.filterMature(rawCards, mode: effectiveMatureMode)
+        let effectiveArchiveLoading = seasonalMode == .archive && (!archiveScopeMatches || archiveLoading)
+        let effectiveArchiveError = (seasonalMode == .archive && archiveScopeMatches) ? archiveError : nil
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .center, spacing: PolarSpacing.xs) {
@@ -2155,62 +2420,76 @@ struct AnimeHubView: View {
             .padding(.horizontal, horizontalGutter)
             .sensoryFeedback(.selection, trigger: seasonalMode)
 
-            if seasonalMode == .archive && archiveLoading && displayedCards.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: shelfGap) {
-                        ForEach(0..<5, id: \.self) { _ in
-                            PolarSkeleton(cornerRadius: PolarRadii.poster)
-                                .frame(width: shelfPosterWidth, height: (shelfPosterWidth * 1.5).rounded())
+            ZStack(alignment: .topLeading) {
+                if effectiveArchiveLoading && displayedCards.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(alignment: .top, spacing: shelfGap) {
+                            ForEach(0..<5, id: \.self) { idx in
+                                BrowsePosterCardSkeleton(
+                                    cardStyle: cardStyle,
+                                    width: shelfPosterWidth,
+                                    staggerIndex: idx
+                                )
+                            }
                         }
+                        .padding(.horizontal, horizontalGutter)
                     }
-                    .padding(.horizontal, horizontalGutter)
-                }
-            } else if seasonalMode == .archive, let archiveError, displayedCards.isEmpty {
-                HStack(spacing: 12) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(
-                            PolarL10n.format(
-                                "apple_library.animeSeasonLoadError",
-                                defaultValue: "Couldn't load %1$@ %2$@",
-                                archiveSeason.label,
-                                String(archiveYear)
+                    .scrollDisabled(true)
+                    .id(polarL10n.layoutDirection)
+                    .transition(.opacity)
+                } else if let archiveError = effectiveArchiveError, displayedCards.isEmpty {
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(
+                                PolarL10n.format(
+                                    "apple_library.animeSeasonLoadError",
+                                    defaultValue: "Couldn't load %1$@ %2$@",
+                                    archiveSeason.label,
+                                    String(archiveYear)
+                                )
                             )
-                        )
-                        .polarText(.headline)
-                        .foregroundStyle(PolarColors.ink)
-                        Text(CoreDiagnostics.redact(archiveError))
-                            .polarText(.caption)
-                            .foregroundStyle(PolarColors.inkSecondary)
-                            .lineLimit(2)
-                    }
-                    Spacer()
-                    Button(PolarL10n.string("apple_library.tryAgain", defaultValue: "Try Again")) {
-                        Task { await loadArchiveSeason() }
-                    }
-                    .buttonStyle(PolarGlassButtonStyle())
-                }
-                .padding(12)
-                .background(PolarColors.surface, in: RoundedRectangle(cornerRadius: PolarRadii.card, style: .continuous))
-                .padding(.horizontal, horizontalGutter)
-            } else if displayedCards.isEmpty {
-                inlineListEmptyNote(
-                    PolarL10n.format(
-                        "apple_library.animeSeasonEmptyNote",
-                        defaultValue: "No anime listed for %1$@ %2$@.",
-                        activeSeason.season.label,
-                        String(activeSeason.year)
-                    )
-                )
-            } else {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(alignment: .top, spacing: shelfGap) {
-                        ForEach(displayedCards, id: \.id) { item in
-                            animePosterCard(item, showAiring: seasonalMode == .current)
+                            .polarText(.headline)
+                            .foregroundStyle(PolarColors.ink)
+                            Text(CoreDiagnostics.redact(archiveError))
+                                .polarText(.caption)
+                                .foregroundStyle(PolarColors.inkSecondary)
+                                .lineLimit(2)
                         }
+                        Spacer()
+                        Button(PolarL10n.string("apple_library.tryAgain", defaultValue: "Try Again")) {
+                            Task { await loadArchiveSeason() }
+                        }
+                        .buttonStyle(PolarGlassButtonStyle())
                     }
+                    .padding(12)
+                    .background(PolarColors.surface, in: RoundedRectangle(cornerRadius: PolarRadii.card, style: .continuous))
                     .padding(.horizontal, horizontalGutter)
+                    .transition(.opacity)
+                } else if displayedCards.isEmpty {
+                    inlineListEmptyNote(
+                        PolarL10n.format(
+                            "apple_library.animeSeasonEmptyNote",
+                            defaultValue: "No anime listed for %1$@ %2$@.",
+                            activeSeason.season.label,
+                            String(activeSeason.year)
+                        )
+                    )
+                    .transition(.opacity)
+                } else {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        LazyHStack(alignment: .top, spacing: shelfGap) {
+                            ForEach(displayedCards, id: \.id) { item in
+                                animePosterCard(item, showAiring: seasonalMode == .current)
+                            }
+                        }
+                        .padding(.horizontal, horizontalGutter)
+                    }
+                    .polarImmediateScrollTouches()
+                    .id(polarL10n.layoutDirection)
+                    .transition(.opacity)
                 }
             }
+            .animation(PolarMotion.adaptive(PolarMotion.imageFade, reduced: reduceMotion), value: effectiveArchiveLoading)
         }
     }
 
@@ -2238,98 +2517,36 @@ struct AnimeHubView: View {
                     }
                     .padding(.horizontal, horizontalGutter)
                 }
+                .polarImmediateScrollTouches()
+                .id(polarL10n.layoutDirection)
             }
         }
     }
 
     private func animePosterCard(_ item: AnimeCard, showAiring: Bool) -> some View {
         let posterW = shelfPosterWidth
-        let posterH = (posterW * 1.5).rounded()
         let displayCard = AnimeCatalogHelpers.card(for: item, titlePreference: animeTitles, scoreFormat: animeScoreFormat)
         let titleText = AnimeCatalogHelpers.displayTitle(for: item, preference: animeTitles)
         let caption = secondaryPosterCaption(for: item, showAiring: showAiring)
         let blurMature = AnimeCatalogHelpers.shouldBlurMature(item, mode: effectiveMatureMode)
-        let hasInlineRating = cardStyle.ratingsShown && !cardStyle.ratingOnPoster && !(displayCard.rating ?? "").isEmpty
 
-        return TitleDrawerButton(
-            card: displayCard,
-            anime: item,
-            imageURL: item.poster ?? item.posterFallback ?? item.background,
-            cornerRadius: PolarRadii.poster,
-            accessibilityLabel: AnimeCatalogHelpers.cardAccessibilityLabel(
-                for: item,
-                includeAiring: showAiring,
-                titlePreference: animeTitles,
-                scoreFormat: animeScoreFormat,
-                showCountdown: animeCardCountdown,
-                showRatings: cardStyle.ratingsShown,
-                isSaved: model.isSaved(item.id)
-            )
-        ) {
-            VStack(alignment: .leading, spacing: 6) {
-                PosterCard(
-                    card: displayCard,
-                    isSaved: model.isSaved(item.id),
-                    showCaption: false,
-                    fallbackPosterURL: item.posterFallback,
-                    logoURL: resolvedLogo(for: item),
-                    overlayTitleOnTextlessArt: true
-                )
-                .overlay {
-                    if blurMature {
-                        AnimeMatureCoverOverlay()
-                            .clipShape(RoundedRectangle(cornerRadius: PolarRadii.poster, style: .continuous))
-                    }
-                }
-                .frame(width: posterW, height: posterH)
-
-                if cardStyle.showTitles || cardStyle.showDetails || hasInlineRating {
-                    VStack(alignment: .leading, spacing: 2) {
-                        if cardStyle.showTitles {
-                            Text(titleText)
-                                .font(.polar(12, weight: .semibold, relativeTo: .caption))
-                                .foregroundStyle(PolarColors.ink)
-                                .lineLimit(1)
-                        }
-                        if cardStyle.showDetails || hasInlineRating {
-                            HStack(spacing: 6) {
-                                if hasInlineRating, let rating = displayCard.rating {
-                                    PolarInlineRating(rating: rating)
-                                        .fixedSize(horizontal: true, vertical: false)
-                                }
-                                if cardStyle.showDetails {
-                                    if let caption {
-                                        Text(caption)
-                                            .font(.polar(11, weight: .regular, relativeTo: .caption2).monospacedDigit())
-                                            .foregroundStyle(PolarColors.inkSecondary)
-                                            .lineLimit(1)
-                                    } else if !hasInlineRating {
-                                        Text(" ")
-                                            .font(.polar(11, weight: .regular, relativeTo: .caption2))
-                                            .lineLimit(1)
-                                            .opacity(0)
-                                            .accessibilityHidden(true)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    .frame(width: posterW, alignment: .topLeading)
-                }
+        return AnimePosterCardLeaf(
+            item: item,
+            displayCard: displayCard,
+            model: model,
+            titleText: titleText,
+            caption: caption,
+            blurMature: blurMature,
+            includeAiring: showAiring,
+            fixedWidth: posterW,
+            logoURL: resolvedLogo(for: item),
+            animeTitles: animeTitles,
+            animeScoreFormat: animeScoreFormat,
+            animeCardCountdown: animeCardCountdown,
+            onQuickPlay: {
+                Task { await quickPlay(item, card: displayCard) }
             }
-            .frame(width: posterW, alignment: .topLeading)
-        }
-        .contextMenu {
-            AnimeCardContextMenu(
-                item: item,
-                displayCard: displayCard,
-                model: model,
-                onQuickPlay: {
-                    Task { await quickPlay(item, card: displayCard) }
-                }
-            )
-        }
-        .accessibilityHint(PolarL10n.string("apple_library.opensAnimeDetailsHint", defaultValue: "Opens anime details"))
+        )
     }
 
     private func secondaryPosterCaption(for item: AnimeCard, showAiring: Bool) -> String? {
@@ -2357,27 +2574,33 @@ struct AnimeHubView: View {
 
     private var hubLoadingSkeleton: some View {
         VStack(alignment: .leading, spacing: isRegular ? 24 : 20) {
-            PolarSkeleton(cornerRadius: usesBillboardHero ? PolarRadii.billboard : PolarRadii.heroCard)
-                .frame(height: heroHeight)
+            BrowseHeroSkeleton(isBillboard: usesBillboardHero, height: heroHeight)
                 .padding(.horizontal, usesBillboardHero ? horizontalGutter : 24)
 
-            ForEach(0..<3, id: \.self) { _ in
+            ForEach(0..<3, id: \.self) { row in
+                let rowBase = 3 + row * 7
                 VStack(alignment: .leading, spacing: 10) {
-                    PolarSkeleton(cornerRadius: 6)
-                        .frame(width: 170, height: 22)
+                    PolarSkeleton(cornerRadius: 0, staggerIndex: rowBase)
+                        .frame(width: 166, height: 22)
                         .padding(.horizontal, horizontalGutter)
                     ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: shelfGap) {
-                            ForEach(0..<6, id: \.self) { _ in
-                                PolarSkeleton(cornerRadius: PolarRadii.poster)
-                                    .frame(width: shelfPosterWidth, height: (shelfPosterWidth * 1.5).rounded())
+                        HStack(alignment: .top, spacing: shelfGap) {
+                            ForEach(0..<6, id: \.self) { idx in
+                                BrowsePosterCardSkeleton(
+                                    cardStyle: cardStyle,
+                                    width: shelfPosterWidth,
+                                    staggerIndex: rowBase + 1 + idx
+                                )
                             }
                         }
                         .padding(.horizontal, horizontalGutter)
                     }
+                    .scrollDisabled(true)
+                    .id(polarL10n.layoutDirection)
                 }
             }
         }
+        .accessibilityHidden(true)
     }
 
     // MARK: - Networking, Quick Play & Logo Resolution
@@ -2399,52 +2622,118 @@ struct AnimeHubView: View {
     /// Lazily resolves real title logos from `client.meta(kind:id:)` only for Hero spotlight
     /// and inline category Hero cards that did not already arrive with an `AnimeCard.logo`.
     /// Capped at 3 concurrent lookups and batched into a single `@State` update to avoid UI storms.
+    /// Transient lookup failures are never cached as empty strings so retries recover cleanly.
     private func resolveArtworkLogos() async {
         guard let client = model.client else { return }
         let categoryHeroPool = categoryHeroItem.map { [$0] } ?? []
         let candidates = AnimeCatalogHelpers.deduplicated(heroItems + categoryHeroPool)
-            .filter { ($0.logo ?? "").isEmpty && !$0.id.isEmpty && heroLogos[$0.id] == nil }
+            .filter { ($0.logo ?? "").isEmpty && !$0.id.isEmpty && heroLogos[$0.id] == nil && !logoCheckedIds.contains($0.id) }
         guard !candidates.isEmpty else { return }
 
         let maxConcurrency = 3
         var resolved: [String: String] = [:]
+        var checkedWithoutLogo: Set<String> = []
         resolved.reserveCapacity(candidates.count)
 
-        await withTaskGroup(of: (String, String?).self) { group in
+        await withTaskGroup(of: (String, String?, Bool).self) { group in
             var nextIndex = 0
             let initialBatch = min(maxConcurrency, candidates.count)
             while nextIndex < initialBatch {
                 let item = candidates[nextIndex]
                 nextIndex += 1
                 group.addTask {
-                    let logo = (try? await client.meta(kind: item.kind, id: item.id))?.card.logo
-                    return (item.id, logo)
+                    do {
+                        let meta = try await client.meta(kind: item.kind, id: item.id)
+                        return (item.id, meta.card.logo, true)
+                    } catch {
+                        return (item.id, nil, false)
+                    }
                 }
             }
 
-            for await (id, logo) in group {
+            for await (id, logo, succeeded) in group {
                 if Task.isCancelled {
                     group.cancelAll()
                     return
                 }
-                resolved[id] = logo ?? ""
+                if succeeded {
+                    if let logo, !logo.isEmpty {
+                        resolved[id] = logo
+                    } else {
+                        checkedWithoutLogo.insert(id)
+                    }
+                }
                 if nextIndex < candidates.count {
                     let item = candidates[nextIndex]
                     nextIndex += 1
                     group.addTask {
-                        let logo = (try? await client.meta(kind: item.kind, id: item.id))?.card.logo
-                        return (item.id, logo)
+                        do {
+                            let meta = try await client.meta(kind: item.kind, id: item.id)
+                            return (item.id, meta.card.logo, true)
+                        } catch {
+                            return (item.id, nil, false)
+                        }
                     }
                 }
             }
         }
 
-        guard !Task.isCancelled, !resolved.isEmpty else { return }
+        guard !Task.isCancelled else { return }
+        if !checkedWithoutLogo.isEmpty {
+            logoCheckedIds.formUnion(checkedWithoutLogo)
+        }
+        guard !resolved.isEmpty else { return }
+        await ImagePipeline.shared.prefetch(urls: Array(resolved.values), maxPixelSize: 640)
+        guard !Task.isCancelled else { return }
         var updated = heroLogos
         for (id, logo) in resolved {
             updated[id] = logo
         }
         heroLogos = updated
+        AnimeHubSessionCache.updateLogos(resolved, for: currentSessionCacheKey)
+    }
+
+    private func prefetchHeroRatings(for items: [AnimeCard]) {
+        guard model.settings.ratingsEnabled,
+              model.settings.ratingsOnHero,
+              let client = model.client else { return }
+        let targets = items.filter { $0.id.hasPrefix("tt") && prefetchedHeroRatings[$0.id] == nil }
+        guard !targets.isEmpty else { return }
+
+        heroRatingsPrefetchTask?.cancel()
+        heroRatingsPrefetchTask = Task(priority: .utility) {
+            var fetched: [String: TitleRatings] = [:]
+            await withTaskGroup(of: (String, TitleRatings?).self) { group in
+                let maxConcurrent = 3
+                var nextIdx = 0
+                func enqueueNext() {
+                    guard nextIdx < targets.count else { return }
+                    let item = targets[nextIdx]
+                    nextIdx += 1
+                    group.addTask {
+                        let ratings = await client.ratings(imdbId: item.id, kind: item.kind)
+                        return (item.id, ratings)
+                    }
+                }
+                for _ in 0..<min(maxConcurrent, targets.count) {
+                    enqueueNext()
+                }
+                for await (id, ratings) in group {
+                    if Task.isCancelled {
+                        group.cancelAll()
+                        return
+                    }
+                    if let ratings {
+                        fetched[id] = ratings
+                    }
+                    enqueueNext()
+                }
+            }
+            guard !Task.isCancelled, !fetched.isEmpty else { return }
+            var merged = prefetchedHeroRatings
+            for (k, v) in fetched { merged[k] = v }
+            prefetchedHeroRatings = merged
+        }
     }
 
     private nonisolated static func fetchAnimeBrowse(
@@ -2475,7 +2764,30 @@ struct AnimeHubView: View {
     }
 
     private func loadCategoryShowcase(for category: AnimeCategory) async {
+        let showcaseScope = categoryShowcaseTaskKey
+        if loadedCategoryShowcaseScopeKey != showcaseScope {
+            categoryPopularItems = []
+            categoryPopularHasNextPage = false
+            categoryTopRatedItems = []
+            categoryAiringItems = []
+            categoryShowcaseError = nil
+            categoryGridItems = []
+            categoryGridPage = 1
+            categoryGridHasNextPage = false
+            categoryGridError = nil
+            categoryGridPaginationError = nil
+            cachedCategorySlices = CachedCategoryShowcaseSlices()
+            activeTint = nil
+            categoryShowcaseLoading = true
+            loadedCategoryShowcaseScopeKey = showcaseScope
+        }
+
         guard let client = model.client else {
+            if model.isBootstrapping {
+                categoryShowcaseLoading = true
+                categoryShowcaseError = nil
+                return
+            }
             categoryShowcaseLoading = false
             categoryShowcaseError = PolarL10n.string("apple_library.coreUnavailable", defaultValue: "Polarity core is unavailable.")
             return
@@ -2559,21 +2871,39 @@ struct AnimeHubView: View {
                 AnimeCatalogHelpers.filterMature(airingAllowed, mode: matureMode)
             )
 
-            categoryPopularItems = popularFinal
-            categoryPopularHasNextPage = popularRes.hasNextPage
-            categoryTopRatedItems = topFinal
-            categoryAiringItems = airingFinal
-            categoryShowcaseError = nil
+            withAnimation(PolarMotion.adaptive(PolarMotion.imageFade, reduced: reduceMotion)) {
+                categoryPopularItems = popularFinal
+                categoryPopularHasNextPage = popularRes.hasNextPage
+                categoryTopRatedItems = topFinal
+                categoryAiringItems = airingFinal
+                categoryShowcaseError = nil
+                rebuildCategoryShowcaseCaches()
 
-            if !isCategoryNarrowedToGrid {
-                categoryGridToken += 1
-                categoryGridItems = popularFinal
-                categoryGridPage = 1
-                categoryGridHasNextPage = popularRes.hasNextPage
-                categoryGridError = nil
-                categoryGridPaginationError = nil
-                categoryGridLoading = false
-                categoryGridLoadingMore = false
+                if !isCategoryNarrowedToGrid {
+                    categoryGridToken += 1
+                    categoryGridItems = popularFinal
+                    categoryGridPage = 1
+                    categoryGridHasNextPage = popularRes.hasNextPage
+                    categoryGridError = nil
+                    categoryGridPaginationError = nil
+                    categoryGridLoading = false
+                    categoryGridLoadingMore = false
+                    loadedCategoryGridScopeKey = categoryProfileScopeKey
+                    rebuildCategoryGridHeroCache()
+                }
+                categoryShowcaseLoading = false
+            }
+
+            if let catHero = categoryHeroItem {
+                if let artURL = activeHeroArtworkURL(for: catHero) {
+                    await ImagePipeline.shared.prefetch(urls: [artURL], maxPixelSize: usesBillboardHero ? 1600 : 1200)
+                }
+                prefetchHeroRatings(for: [catHero])
+            }
+            let posterURLs = (popularFinal.prefix(8) + topFinal.prefix(6) + airingFinal.prefix(6))
+                .compactMap { $0.poster ?? $0.posterFallback ?? $0.background }
+            if !posterURLs.isEmpty {
+                await ImagePipeline.shared.prefetch(urls: Array(posterURLs), maxPixelSize: 640)
             }
         } catch is CancellationError {
             return
@@ -2590,6 +2920,18 @@ struct AnimeHubView: View {
     }
 
     private func loadCategoryGridPage(reset: Bool) async {
+        let gridScope = categoryProfileScopeKey
+        if loadedCategoryGridScopeKey != gridScope {
+            categoryGridItems = []
+            categoryGridPage = 1
+            categoryGridHasNextPage = false
+            categoryGridError = nil
+            categoryGridPaginationError = nil
+            cachedCategorySlices.gridPortraitHero = nil
+            cachedCategorySlices.gridBillboardHero = nil
+            loadedCategoryGridScopeKey = gridScope
+        }
+
         guard let client = model.client, activeCategory != nil else {
             categoryGridLoading = false
             categoryGridLoadingMore = false
@@ -2658,16 +3000,26 @@ struct AnimeHubView: View {
                 currentPage += 1
             }
 
+            let newlyAdded: [AnimeCard]
             if reset {
-                categoryGridItems = AnimeCatalogHelpers.deduplicated(collected)
+                let deduped = AnimeCatalogHelpers.deduplicated(collected)
+                categoryGridItems = deduped
+                newlyAdded = deduped
             } else {
                 var seen = Set(categoryGridItems.map(\.id))
-                categoryGridItems.append(contentsOf: collected.filter { seen.insert($0.id).inserted })
+                let unique = collected.filter { seen.insert($0.id).inserted }
+                categoryGridItems.append(contentsOf: unique)
+                newlyAdded = unique
             }
+            rebuildCategoryGridHeroCache()
             categoryGridPage = currentPage
             categoryGridHasNextPage = moreAvailable
             categoryGridError = nil
             categoryGridPaginationError = nil
+            let gridPrefetchURLs = newlyAdded.prefix(12).compactMap { $0.poster ?? $0.posterFallback ?? $0.background }
+            if !gridPrefetchURLs.isEmpty {
+                await ImagePipeline.shared.prefetch(urls: gridPrefetchURLs, maxPixelSize: 640)
+            }
         } catch is CancellationError {
             return
         } catch {
@@ -2688,53 +3040,112 @@ struct AnimeHubView: View {
     }
 
     private func loadHome(force: Bool) async {
+        let scope = profileScopeKey
+        let taskKey = homeLoadTaskKey
+        let sessionKey = currentSessionCacheKey
+        let scopeChanged = loadedScopeKey != scope
+
+        if scopeChanged {
+            todayScheduleTask?.cancel()
+            heroRatingsPrefetchTask?.cancel()
+            feed = nil
+            todaySchedule = []
+            archiveItems = []
+            cachedFeedSlices = CachedAnimeFeedSlices()
+            cachedTodaySchedule = []
+            cachedArchiveItems = []
+            activeTint = nil
+            heroLogos = [:]
+            logoCheckedIds = []
+            prefetchedHeroRatings = [:]
+            errorMessage = nil
+            loading = true
+            loadedScopeKey = scope
+            loadedTaskKey = ""
+        } else if force {
+            heroRatingsPrefetchTask?.cancel()
+            heroLogos = [:]
+            logoCheckedIds = []
+            prefetchedHeroRatings = [:]
+            AnimeHubSessionCache.remove(for: sessionKey)
+            tintRefreshNonce += 1
+        }
+
+        if !force, (feed == nil || scopeChanged), let cached = AnimeHubSessionCache.entry(for: sessionKey) {
+            let slices = Self.buildFeedSlices(feed: cached.feed, mode: effectiveMatureMode)
+            let todayFiltered = AnimeCatalogHelpers.filterMature(cached.todaySchedule, mode: effectiveMatureMode)
+            let spotlight = usesBillboardHero ? slices.billboardHero : slices.portraitHero
+            withAnimation(PolarMotion.adaptive(PolarMotion.imageFade, reduced: reduceMotion)) {
+                feed = cached.feed
+                todaySchedule = cached.todaySchedule
+                cachedFeedSlices = slices
+                cachedTodaySchedule = todayFiltered
+                if let tint = cached.tint {
+                    activeTint = tint
+                }
+                if !cached.logos.isEmpty {
+                    for (id, logo) in cached.logos where !logo.isEmpty && heroLogos[id] == nil {
+                        heroLogos[id] = logo
+                    }
+                }
+                loadedScopeKey = scope
+                loadedTaskKey = taskKey
+                suppressNextHeroHaptic = true
+                selectedHeroIndex = 0
+                selectedHeroID = spotlight.first?.id
+                loading = false
+                errorMessage = nil
+            }
+            return
+        }
+
         guard let client = model.client else {
+            if model.isBootstrapping {
+                loading = feed == nil
+                errorMessage = nil
+                return
+            }
             loading = false
             errorMessage = PolarL10n.string("apple_library.coreUnavailable", defaultValue: "Polarity core is unavailable.")
             return
         }
-        let scope = profileScopeKey
-        let taskKey = homeLoadTaskKey
         homeLoadToken += 1
         let token = homeLoadToken
 
-        if loadedScopeKey != scope {
-            feed = nil
-            todaySchedule = []
-            archiveItems = []
-            loadedScopeKey = scope
-            loadedTaskKey = ""
-        }
-
         let viewing = ViewingLimit.active(for: model)
-        if force || feed == nil { loading = true }
+        let isInitialReveal = (feed == nil)
+        if force || isInitialReveal { loading = true }
         errorMessage = nil
 
-        // Decouple today's airing schedule from `animeHome` so slow schedule calls
-        // never block clearing `hubLoadingSkeleton`.
+        // Launch local today's airing schedule concurrently with `animeHome`; on initial reveal we wait up to
+        // a brief 200ms grace window so `Airing Today` and `Fall/Season` commit atomically with zero shelf jump,
+        // while never blocking clearing `hubLoadingSkeleton` if the schedule endpoint is slow.
         todayScheduleTask?.cancel()
-        todayScheduleTask = Task {
+        let scheduleFetchTask = Task<[AnimeCard]?, Never> {
             let fetchedToday = await AnimeCatalogHelpers.fetchLocalTodaySchedule(client: client, now: .now)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled else { return nil }
             let allowedToday = await ViewingLimitCertificationResolver.shared.filterAnime(
                 fetchedToday,
                 limit: viewing,
                 client: client
             )
-            guard !Task.isCancelled, token == homeLoadToken, loadedScopeKey == scope else { return }
-            todaySchedule = AnimeCatalogHelpers.deduplicated(allowedToday)
+            guard !Task.isCancelled else { return nil }
+            return AnimeCatalogHelpers.deduplicated(allowedToday)
         }
 
         do {
             let fetchedFeed = try await client.animeHome(includeEvergreen: true)
             if Task.isCancelled {
+                scheduleFetchTask.cancel()
                 if token == homeLoadToken {
-                    todayScheduleTask?.cancel()
                     loading = false
                 }
                 return
             }
-            guard token == homeLoadToken else { return }
+            guard token == homeLoadToken else {
+                scheduleFetchTask.cancel()
+                return
+            }
 
             let resolvedFeed: AnimeHomeFeed
             if viewing.isRestricted {
@@ -2745,13 +3156,16 @@ struct AnimeHubView: View {
                 let popular = await ViewingLimitCertificationResolver.shared.filterAnime(fetchedFeed.popular, limit: viewing, client: client)
                 let movies = await ViewingLimitCertificationResolver.shared.filterAnime(fetchedFeed.movies, limit: viewing, client: client)
                 if Task.isCancelled {
+                    scheduleFetchTask.cancel()
                     if token == homeLoadToken {
-                        todayScheduleTask?.cancel()
                         loading = false
                     }
                     return
                 }
-                guard token == homeLoadToken else { return }
+                guard token == homeLoadToken else {
+                    scheduleFetchTask.cancel()
+                    return
+                }
                 resolvedFeed = AnimeHomeFeed(
                     season: season,
                     trending: trending,
@@ -2764,36 +3178,139 @@ struct AnimeHubView: View {
                 resolvedFeed = fetchedFeed
             }
 
-            feed = resolvedFeed
-            loadedTaskKey = taskKey
-            if selectedHeroIndex != 0 {
+            // Wait up to 200ms for `todaySchedule` so fast responses commit in the same reveal frame.
+            let settledToday: [AnimeCard]? = await Self.awaitScheduleWithinGrace(
+                scheduleFetchTask,
+                graceMilliseconds: isInitialReveal ? 200 : 80
+            )
+            guard !Task.isCancelled, token == homeLoadToken else {
+                scheduleFetchTask.cancel()
+                return
+            }
+
+            let nextSlices = Self.buildFeedSlices(feed: resolvedFeed, mode: effectiveMatureMode)
+            let nextSpotlight = usesBillboardHero ? nextSlices.billboardHero : nextSlices.portraitHero
+
+            withAnimation(PolarMotion.adaptive(PolarMotion.imageFade, reduced: reduceMotion)) {
+                feed = resolvedFeed
+                cachedFeedSlices = nextSlices
+                if let settledToday {
+                    todaySchedule = settledToday
+                    cachedTodaySchedule = AnimeCatalogHelpers.filterMature(settledToday, mode: effectiveMatureMode)
+                }
+                loadedTaskKey = taskKey
                 suppressNextHeroHaptic = true
                 selectedHeroIndex = 0
+                selectedHeroID = nextSpotlight.first?.id
+                loading = false
             }
-            loading = false
+
+            AnimeHubSessionCache.store(
+                AnimeHubSessionCache.Entry(
+                    feed: resolvedFeed,
+                    todaySchedule: settledToday ?? todaySchedule,
+                    tint: force ? nil : activeTint,
+                    logos: heroLogos
+                ),
+                for: sessionKey
+            )
+            if force {
+                tintRefreshNonce += 1
+            }
+
+            // If `todaySchedule` exceeded the grace window, apply it smoothly when it arrives later.
+            if settledToday == nil {
+                todayScheduleTask = Task {
+                    guard let lateToday = await scheduleFetchTask.value,
+                          !Task.isCancelled,
+                          token == homeLoadToken,
+                          loadedScopeKey == scope else { return }
+                    withAnimation(PolarMotion.adaptive(PolarMotion.ui, reduced: reduceMotion)) {
+                        todaySchedule = lateToday
+                        rebuildTodayScheduleCache()
+                    }
+                    AnimeHubSessionCache.updateTodaySchedule(lateToday, for: sessionKey)
+                    let airingURLs = cachedTodaySchedule.prefix(8).compactMap { $0.background ?? $0.posterFallback ?? $0.poster }
+                    if !airingURLs.isEmpty {
+                        await ImagePipeline.shared.prefetch(urls: airingURLs, maxPixelSize: 640)
+                    }
+                }
+            } else {
+                let airingURLs = cachedTodaySchedule.prefix(8).compactMap { $0.background ?? $0.posterFallback ?? $0.poster }
+                if !airingURLs.isEmpty {
+                    await ImagePipeline.shared.prefetch(urls: airingURLs, maxPixelSize: 640)
+                }
+            }
+
+            let heroArtURLs = nextSpotlight.prefix(4).compactMap { activeHeroArtworkURL(for: $0) }
+            if !heroArtURLs.isEmpty {
+                await ImagePipeline.shared.prefetch(urls: heroArtURLs, maxPixelSize: usesBillboardHero ? 1600 : 1200)
+            }
+            let heroLogoURLs = nextSpotlight.prefix(4).compactMap { ($0.logo?.isEmpty == false) ? $0.logo : nil }
+            if !heroLogoURLs.isEmpty {
+                await ImagePipeline.shared.prefetch(urls: heroLogoURLs, maxPixelSize: 640)
+            }
+            let shelfPrefetchURLs = (
+                nextSlices.season.prefix(8)
+                    + nextSlices.trendingPortraitShelf.prefix(8)
+                    + nextSlices.upcoming.prefix(6)
+            ).compactMap { $0.poster ?? $0.posterFallback ?? $0.background }
+            if !shelfPrefetchURLs.isEmpty {
+                await ImagePipeline.shared.prefetch(urls: Array(shelfPrefetchURLs), maxPixelSize: 640)
+            }
+            prefetchHeroRatings(for: nextSpotlight)
         } catch is CancellationError {
+            scheduleFetchTask.cancel()
             if token == homeLoadToken {
-                todayScheduleTask?.cancel()
                 loading = false
             }
             return
         } catch {
+            scheduleFetchTask.cancel()
             if Task.isCancelled {
                 if token == homeLoadToken {
-                    todayScheduleTask?.cancel()
                     loading = false
                 }
                 return
             }
             guard token == homeLoadToken else { return }
-            if feed == nil {
-                errorMessage = error.localizedDescription
+            withAnimation(PolarMotion.adaptive(PolarMotion.imageFade, reduced: reduceMotion)) {
+                if feed == nil {
+                    errorMessage = error.localizedDescription
+                }
+                loading = false
             }
-            loading = false
+        }
+    }
+
+    /// Waits for `scheduleTask` up to `graceMilliseconds` without cancelling it on timeout.
+    private static func awaitScheduleWithinGrace(
+        _ scheduleTask: Task<[AnimeCard]?, Never>,
+        graceMilliseconds: Int
+    ) async -> [AnimeCard]? {
+        await withTaskGroup(of: [AnimeCard]?.self) { group in
+            group.addTask {
+                await scheduleTask.value
+            }
+            group.addTask {
+                try? await Task.sleep(for: .milliseconds(graceMilliseconds))
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
         }
     }
 
     private func loadArchiveSeason() async {
+        let archiveScope = currentArchiveScopeKey
+        if loadedArchiveScopeKey != archiveScope {
+            archiveItems = []
+            cachedArchiveItems = []
+            archiveError = nil
+            archiveLoading = true
+            loadedArchiveScopeKey = archiveScope
+        }
         guard let client = model.client else { return }
         archiveRequestToken += 1
         let token = archiveRequestToken
@@ -2819,12 +3336,18 @@ struct AnimeHubView: View {
             let allowed = await ViewingLimitCertificationResolver.shared.filterAnime(result.items, limit: viewing, client: client)
             guard token == archiveRequestToken, !Task.isCancelled else { return }
             archiveItems = AnimeCatalogHelpers.deduplicated(allowed)
+            rebuildArchiveCache()
             archiveError = nil
+            let archivePrefetchURLs = cachedArchiveItems.prefix(8).compactMap { $0.poster ?? $0.posterFallback ?? $0.background }
+            if !archivePrefetchURLs.isEmpty {
+                await ImagePipeline.shared.prefetch(urls: archivePrefetchURLs, maxPixelSize: 640)
+            }
         } catch is CancellationError {
             return
         } catch {
             guard token == archiveRequestToken, !Task.isCancelled else { return }
             archiveItems = []
+            cachedArchiveItems = []
             archiveError = error.localizedDescription
         }
         if token == archiveRequestToken {
@@ -2957,11 +3480,32 @@ private struct AnimeCategoriesGlassOverlay: View {
                                 }
                             }
                         }
-                        .frame(maxWidth: .infinity, minHeight: max(0, proxy.size.height - 110), alignment: .top)
-                        .padding(.top, 56)
-                        .padding(.bottom, 24)
+                        .frame(maxWidth: .infinity, minHeight: max(0, proxy.size.height - 140), alignment: .top)
+                        .padding(.top, 32)
+                        .padding(.bottom, 140)
                         .contentShape(Rectangle())
                         .onTapGesture(perform: onClose)
+                    }
+                }
+                .polarImmediateScrollTouches()
+                .mask {
+                    if isCompactHeight {
+                        Color.black
+                    } else {
+                        VStack(spacing: 0) {
+                            Color.black
+                            LinearGradient(
+                                stops: [
+                                    .init(color: .black, location: 0.0),
+                                    .init(color: .black.opacity(0.65), location: 0.27),
+                                    .init(color: .clear, location: 0.42),
+                                    .init(color: .clear, location: 1.0),
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                            .frame(height: 132)
+                        }
                     }
                 }
 
@@ -2974,7 +3518,7 @@ private struct AnimeCategoriesGlassOverlay: View {
                 .opacity(0.001)
                 .accessibilityHidden(true)
             }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
+            .overlay(alignment: .bottom) {
                 if !isCompactHeight {
                     VStack(spacing: 0) {
                         Button(action: onClose) {
@@ -2986,7 +3530,7 @@ private struct AnimeCategoriesGlassOverlay: View {
                                 .shadow(color: .black.opacity(colorScheme == .dark ? 0.35 : 0.16), radius: 14, y: 6)
                         }
                         .buttonStyle(PolarPressStyle())
-                        .padding(.top, 20)
+                        .padding(.top, 38)
                         .padding(.bottom, 16)
                         .accessibilityLabel(
                             PolarL10n.string("apple_library.animeCloseCategoriesA11y", defaultValue: "Close Categories")
@@ -2996,15 +3540,18 @@ private struct AnimeCategoriesGlassOverlay: View {
                     .background(
                         LinearGradient(
                             stops: [
-                                .init(color: PolarColors.sheet.opacity(0), location: 0),
-                                .init(color: PolarColors.sheet.opacity(0.78), location: 0.35),
-                                .init(color: PolarColors.sheet.opacity(0.96), location: 1),
+                                .init(color: PolarColors.sheet.opacity(0), location: 0.0),
+                                .init(color: PolarColors.sheet.opacity(colorScheme == .dark ? 0.78 : 0.84), location: 0.38),
+                                .init(color: PolarColors.sheet.opacity(colorScheme == .dark ? 0.96 : 0.98), location: 0.78),
+                                .init(color: PolarColors.sheet.opacity(1.0), location: 1.0),
                             ],
                             startPoint: .top,
                             endPoint: .bottom
                         )
                         .ignoresSafeArea(edges: [.bottom, .horizontal])
                     )
+                    .contentShape(Rectangle())
+                    .onTapGesture(perform: onClose)
                 }
             }
         }
@@ -3049,7 +3596,7 @@ private struct AnimeCategoriesGlassOverlay: View {
 private struct AnimeScrollChromeModifier: ViewModifier {
     let headerExpandedHeight: CGFloat
     let disableCollapse: Bool
-    @Binding var backdropFill: Double
+    let scrollChrome: BrowseScrollChromeState
     @Binding var isCollapsed: Bool
     @Binding var contentTopInset: CGFloat
     let scrollToTopNonce: Int
@@ -3060,7 +3607,7 @@ private struct AnimeScrollChromeModifier: ViewModifier {
         let tracked = content
             .modifier(
                 BrowseHeaderScrollTracker(
-                    backdropFill: $backdropFill,
+                    scrollChrome: scrollChrome,
                     isCollapsed: $isCollapsed,
                     contentTopInset: $contentTopInset,
                     headerExpandedHeight: headerExpandedHeight,
@@ -3185,21 +3732,90 @@ private struct AnimeHeroMetaLine: View {
     }
 }
 
+// MARK: - Leaf Airing Today Landscape Card
+
+private struct AnimeAiringTodayCardLeaf: View {
+    let item: AnimeCard
+    let displayCard: Card
+    @Bindable var model: AppModel
+    let now: Date
+    let titleText: String
+    let subtitle: String
+    let backdropArt: String?
+    let logoURL: String?
+    let blurMature: Bool
+    let cardWidth: CGFloat
+    let animeTitles: String
+    let animeScoreFormat: String
+    let animeCardCountdown: Bool
+    let onQuickPlay: () -> Void
+
+    @Environment(\.polarCardStyle) private var cardStyle
+
+    var body: some View {
+        TitleDrawerButton(
+            card: displayCard,
+            anime: item,
+            imageURL: backdropArt,
+            cornerRadius: PolarRadii.card,
+            accessibilityLabel: AnimeCatalogHelpers.cardAccessibilityLabel(
+                for: item,
+                includeAiring: true,
+                now: now,
+                titlePreference: animeTitles,
+                scoreFormat: animeScoreFormat,
+                showCountdown: animeCardCountdown,
+                showRatings: cardStyle.ratingsShown,
+                isSaved: model.isSaved(item.id)
+            )
+        ) {
+            LandscapeCard(
+                title: titleText,
+                subtitle: subtitle,
+                imageURL: backdropArt,
+                logoURL: logoURL,
+                rating: AnimeCatalogHelpers.formatScore(item.score, format: animeScoreFormat),
+                alwaysShowSubtitle: true
+            )
+            .overlay {
+                if blurMature {
+                    AnimeMatureCoverOverlay()
+                        .clipShape(RoundedRectangle(cornerRadius: PolarRadii.card, style: .continuous))
+                }
+            }
+            .frame(width: cardWidth)
+        }
+        .contextMenu {
+            AnimeCardContextMenu(
+                item: item,
+                displayCard: displayCard,
+                model: model,
+                onQuickPlay: onQuickPlay
+            )
+        }
+        .accessibilityHint(PolarL10n.string("apple_library.opensAnimeDetailsHint", defaultValue: "Opens anime details"))
+    }
+}
+
 // MARK: - Phone Portrait Anime Hero Card (r16, Lighter Shade, PolarLogoSpot.heroCentered)
 
 private struct AnimePortraitHeroCard: View {
     let item: AnimeCard
     let card: Card
     @Bindable var model: AppModel
+    let heroWidth: CGFloat
     let animeScoreFormat: String
     let showCountdown: Bool
     let isResumable: Bool
     let isQuickPlaying: Bool
     let blurMature: Bool
+    var prefetchedRatings: TitleRatings? = nil
     let onQuickPlay: () -> Void
 
     @Environment(\.titleDrawer) private var drawer
+    @Environment(\.motionReduced) private var reduceMotion
     @State private var box = ScreenFrameBox()
+    @State private var isCardPressed = false
     @State private var heroRatings: TitleRatings?
     @State private var heroRatingsCardId: String?
 
@@ -3209,143 +3825,166 @@ private struct AnimePortraitHeroCard: View {
         return nil
     }
 
+    private var effectiveRatings: TitleRatings? {
+        if let prefetchedRatings { return prefetchedRatings }
+        return heroRatingsCardId == card.id ? heroRatings : nil
+    }
+
+    private var reservesRatingsSlot: Bool {
+        model.settings.ratingsEnabled && model.settings.ratingsOnHero && card.id.hasPrefix("tt")
+    }
+
     var body: some View {
-        let saved = model.isSaved(card.id)
         let artURL = card.background ?? card.poster
         let playTitle = isResumable ? L10n.Detail.resume : L10n.Detail.play
         let shape = RoundedRectangle(cornerRadius: PolarRadii.heroCard, style: .continuous)
 
-        GeometryReader { geo in
-            ZStack(alignment: .bottom) {
-                PolarImage(url: artURL, maxPixelSize: 1200)
-                    .frame(width: geo.size.width, height: geo.size.height)
-                    .clipped()
+        ZStack(alignment: .bottom) {
+            Button {
+                PolarHaptics.impact(.light, intensity: 0.65)
+                openDrawer(artURL: artURL)
+            } label: {
+                ZStack(alignment: .bottom) {
+                    PolarImage(url: artURL, maxPixelSize: 1200)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .clipped()
 
-                if blurMature {
-                    AnimeMatureCoverOverlay()
-                }
+                    if blurMature {
+                        AnimeMatureCoverOverlay()
+                    }
 
-                // Spec #20 Sec 5 lighter bottom shade (clear -> 42%, .28@64%, .80@100%)
-                LinearGradient(
-                    stops: [
-                        .init(color: .clear, location: 0.42),
-                        .init(color: Color.black.opacity(0.28), location: 0.64),
-                        .init(color: Color.black.opacity(0.80), location: 1.00),
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-
-                VStack(spacing: 14) {
-                    PolarTitleLogo(
-                        logoURL: effectiveLogoURL,
-                        backdropURL: artURL,
-                        title: card.name,
-                        spot: .heroCentered,
-                        maxHeight: 104,
-                        alignment: .center,
-                        fallbackFont: .polar(34, weight: .heavy, relativeTo: .largeTitle)
+                    // Spec #20 Sec 5 lighter bottom shade (clear -> 42%, .28@64%, .80@100%)
+                    LinearGradient(
+                        stops: [
+                            .init(color: .clear, location: 0.42),
+                            .init(color: Color.black.opacity(0.28), location: 0.64),
+                            .init(color: Color.black.opacity(0.80), location: 1.00),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
                     )
-                    .frame(maxWidth: geo.size.width * 0.84, alignment: .center)
+                    .allowsHitTesting(false)
 
-                    if showCountdown && item.airingAt != nil {
-                        TimelineView(.periodic(from: .now, by: 60)) { context in
+                    VStack(spacing: 14) {
+                        PolarTitleLogo(
+                            logoURL: effectiveLogoURL,
+                            backdropURL: artURL,
+                            title: card.name,
+                            spot: .heroCentered,
+                            maxHeight: 104,
+                            alignment: .center,
+                            fallbackFont: .polar(34, weight: .heavy, relativeTo: .largeTitle)
+                        )
+                        .frame(maxWidth: max(200, (heroWidth * 0.84).rounded()), minHeight: 56, maxHeight: 104, alignment: .bottom)
+
+                        if showCountdown && item.airingAt != nil {
+                            TimelineView(.periodic(from: .now, by: 60)) { context in
+                                AnimeHeroMetaLine(
+                                    item: item,
+                                    showRatings: model.settings.ratingsEnabled && model.settings.ratingsImdb,
+                                    scoreFormat: animeScoreFormat,
+                                    showCountdown: showCountdown,
+                                    now: context.date,
+                                    centered: true
+                                )
+                            }
+                        } else {
                             AnimeHeroMetaLine(
                                 item: item,
                                 showRatings: model.settings.ratingsEnabled && model.settings.ratingsImdb,
                                 scoreFormat: animeScoreFormat,
                                 showCountdown: showCountdown,
-                                now: context.date,
+                                now: .now,
                                 centered: true
                             )
                         }
-                    } else {
-                        AnimeHeroMetaLine(
-                            item: item,
-                            showRatings: model.settings.ratingsEnabled && model.settings.ratingsImdb,
-                            scoreFormat: animeScoreFormat,
-                            showCountdown: showCountdown,
-                            now: .now,
-                            centered: true
-                        )
-                    }
 
-                    if model.settings.ratingsEnabled,
-                       model.settings.ratingsOnHero,
-                       heroRatingsCardId == card.id,
-                       let heroRatings {
-                        RatingPillsRow(ratings: heroRatings, settings: model.settings, onArtwork: true)
-                            .frame(maxWidth: .infinity)
-                    }
-
-                    HStack(spacing: 8) {
-                        PolarHeroGlassButton(prominent: true, height: 40) {
-                            PolarHaptics.impact(.light)
-                            onQuickPlay()
-                        } label: {
-                            if isQuickPlaying {
-                                ProgressView()
-                                    .controlSize(.small)
-                                    .tint(PolarColors.onArtworkPillInk)
-                            } else {
-                                Image(systemName: "play.fill")
-                                    .font(.polar(15, weight: .bold, relativeTo: .headline))
+                        if reservesRatingsSlot {
+                            ZStack {
+                                if let ratings = effectiveRatings {
+                                    RatingPillsRow(ratings: ratings, settings: model.settings, onArtwork: true)
+                                        .frame(maxWidth: .infinity)
+                                        .transition(.opacity)
+                                }
                             }
-                            Text(playTitle)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.85)
+                            .frame(minHeight: 24)
+                            .animation(PolarMotion.adaptive(PolarMotion.imageFade, reduced: reduceMotion), value: effectiveRatings != nil)
                         }
-                        .disabled(isQuickPlaying)
-                        .accessibilityLabel(
-                            isResumable
-                                ? PolarL10n.format("apple_library.resumeTarget", defaultValue: "Resume %1$@", card.name)
-                                : PolarL10n.format("apple_library.playTarget", defaultValue: "Play %1$@", card.name)
-                        )
 
-                        PolarHeroGlassButton(prominent: false, height: 40) {
-                            PolarHaptics.impact(.light)
-                            model.toggleLibrary(card: card)
-                        } label: {
-                            Image(systemName: saved ? "checkmark" : "plus")
-                                .font(.polar(16, weight: .semibold, relativeTo: .headline))
-                                .contentTransition(.symbolEffect(.replace))
-                            Text(PolarL10n.string("apple_library.myList", defaultValue: "My List"))
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.85)
-                        }
-                        .accessibilityLabel(
-                            saved
-                                ? PolarL10n.format(
-                                    "apple_library.removeNamedFromMyListA11y",
-                                    defaultValue: "Remove %1$@ from My List",
-                                    card.name
-                                )
-                                : PolarL10n.format(
-                                    "apple_library.addNamedToMyListA11y",
-                                    defaultValue: "Add %1$@ to My List",
-                                    card.name
-                                )
-                        )
+                        Color.clear
+                            .frame(height: 40)
                     }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 16)
                 }
-                .padding(.horizontal, 16)
-                .padding(.bottom, 16)
+                .environment(\.colorScheme, .dark)
+                .clipShape(shape)
+                .overlay(
+                    shape.strokeBorder(Color.white.opacity(0.22), lineWidth: 1)
+                )
+                .background(shape.fill(PolarColors.onArtworkCanvas))
+                .contentShape(shape)
             }
+            .buttonStyle(PolarSharedCardPressStyle(isPressed: $isCardPressed))
+            .accessibilityLabel(card.name)
+            .accessibilityHint(PolarL10n.string("apple_library.openDetailsAction", defaultValue: "Open Details"))
+
+            HStack(spacing: 8) {
+                PolarHeroGlassButton(prominent: true, height: 40) {
+                    PolarHaptics.impact(.light)
+                    onQuickPlay()
+                } label: {
+                    if isQuickPlaying {
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(PolarColors.onArtworkPillInk)
+                    } else {
+                        Image(systemName: "play.fill")
+                            .font(.polar(15, weight: .bold, relativeTo: .headline))
+                    }
+                    Text(playTitle)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                }
+                .disabled(isQuickPlaying)
+                .accessibilityLabel(
+                    isResumable
+                        ? PolarL10n.format("apple_library.resumeTarget", defaultValue: "Resume %1$@", card.name)
+                        : PolarL10n.format("apple_library.playTarget", defaultValue: "Play %1$@", card.name)
+                )
+
+                HeroMyListButton(card: card, model: model, height: 40)
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 16)
             .environment(\.colorScheme, .dark)
         }
-        .clipShape(shape)
-        .overlay(
-            shape.strokeBorder(Color.white.opacity(0.22), lineWidth: 1)
-        )
-        .shadow(color: Color.black.opacity(0.40), radius: 15, y: 10)
+        .contentShape(.contextMenuPreview, shape)
+        .contextMenu {
+            AnimeCardContextMenu(
+                item: item,
+                displayCard: card,
+                model: model,
+                onQuickPlay: onQuickPlay
+            )
+        }
+        .background {
+            shape
+                .fill(PolarColors.onArtworkCanvas)
+                .shadow(color: Color.black.opacity(0.36), radius: 12, y: 8)
+        }
         .trackScreenFrame(box)
-        .task(id: "\(card.id)|\(model.settings.ratingsOnHero && model.settings.ratingsEnabled)") {
+        .scaleEffect(isCardPressed && !reduceMotion ? 0.985 : 1)
+        .opacity(isCardPressed ? 0.92 : 1)
+        .animation(reduceMotion ? PolarMotion.reduced : PolarMotion.press, value: isCardPressed)
+        .task(id: "\(card.id)|\(model.settings.ratingsOnHero && model.settings.ratingsEnabled)|\(prefetchedRatings != nil)") {
             let targetId = card.id
             if heroRatingsCardId != targetId {
                 heroRatings = nil
                 heroRatingsCardId = nil
             }
-            guard model.settings.ratingsOnHero,
+            guard prefetchedRatings == nil,
+                  model.settings.ratingsOnHero,
                   model.settings.ratingsEnabled,
                   heroRatingsCardId != targetId,
                   targetId.hasPrefix("tt"),
@@ -3355,24 +3994,7 @@ private struct AnimePortraitHeroCard: View {
             heroRatings = fetched
             heroRatingsCardId = targetId
         }
-        .contentShape(shape)
-        .onTapGesture {
-            openDrawer(artURL: artURL)
-        }
-        .contextMenu {
-            AnimeCardContextMenu(
-                item: item,
-                displayCard: card,
-                model: model,
-                onQuickPlay: onQuickPlay
-            )
-        }
         .accessibilityElement(children: .contain)
-        .accessibilityAction(
-            named: PolarL10n.string("apple_library.openDetailsAction", defaultValue: "Open Details")
-        ) {
-            openDrawer(artURL: artURL)
-        }
         .opacity(box.hidden ? 0 : 1)
     }
 
@@ -3392,15 +4014,20 @@ private struct AnimeBillboardHeroCard: View {
     let card: Card
     @Bindable var model: AppModel
     let isRegular: Bool
+    let heroWidth: CGFloat
+    let heroHeight: CGFloat
     let animeScoreFormat: String
     let showCountdown: Bool
     let isResumable: Bool
     let isQuickPlaying: Bool
     let blurMature: Bool
+    var prefetchedRatings: TitleRatings? = nil
     let onQuickPlay: () -> Void
 
     @Environment(\.titleDrawer) private var drawer
+    @Environment(\.motionReduced) private var reduceMotion
     @State private var box = ScreenFrameBox()
+    @State private var isCardPressed = false
     @State private var heroRatings: TitleRatings?
     @State private var heroRatingsCardId: String?
 
@@ -3410,178 +4037,209 @@ private struct AnimeBillboardHeroCard: View {
         return nil
     }
 
+    private var effectiveRatings: TitleRatings? {
+        if let prefetchedRatings { return prefetchedRatings }
+        return heroRatingsCardId == card.id ? heroRatings : nil
+    }
+
+    private var reservesRatingsSlot: Bool {
+        model.settings.ratingsEnabled && model.settings.ratingsOnHero && card.id.hasPrefix("tt")
+    }
+
     var body: some View {
-        let saved = model.isSaved(card.id)
         let artURL = card.background ?? card.poster
         let playTitle = isResumable ? L10n.Detail.resume : L10n.Detail.play
         let synopsis = AnimeCatalogHelpers.cleanDescription(item.description)
         let shape = RoundedRectangle(cornerRadius: PolarRadii.billboard, style: .continuous)
+        let leadingInset: CGFloat = isRegular ? 24 : 16
+        let bodyMaxWidth = max(240, heroWidth * 0.56)
+        let ctaGap: CGFloat = 10
+        let ctaWidth: CGFloat = isRegular
+            ? min(236, max(148, (heroWidth - leadingInset * 2 - ctaGap) / 2))
+            : min(190, max(124, (heroWidth - leadingInset * 2 - ctaGap) / 2))
+        let showSynopsis = isRegular || heroHeight >= 260
 
-        GeometryReader { geo in
-            let leadingInset: CGFloat = isRegular ? 24 : 16
-            let bodyMaxWidth = max(240, geo.size.width * 0.56)
-            let ctaGap: CGFloat = 10
-            let ctaWidth: CGFloat = isRegular
-                ? min(236, max(148, (geo.size.width - leadingInset * 2 - ctaGap) / 2))
-                : min(190, max(124, (geo.size.width - leadingInset * 2 - ctaGap) / 2))
-            let showSynopsis = isRegular || geo.size.height >= 260
+        ZStack(alignment: .bottomLeading) {
+            Button {
+                PolarHaptics.impact(.light, intensity: 0.65)
+                openDrawer(artURL: artURL)
+            } label: {
+                ZStack(alignment: .bottomLeading) {
+                    PolarImage(url: artURL, maxPixelSize: 1600)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .clipped()
 
-            ZStack(alignment: .bottomLeading) {
-                PolarImage(url: artURL, maxPixelSize: 1800)
-                    .frame(width: geo.size.width, height: geo.size.height)
-                    .clipped()
+                    if blurMature {
+                        AnimeMatureCoverOverlay()
+                    }
 
-                if blurMature {
-                    AnimeMatureCoverOverlay()
-                }
-
-                // Spec #20 Sec 5 billboard left shade (.62 -> .36@30% -> clear@58%)
-                LinearGradient(
-                    stops: [
-                        .init(color: Color.black.opacity(0.62), location: 0.00),
-                        .init(color: Color.black.opacity(0.36), location: 0.30),
-                        .init(color: .clear, location: 0.58),
-                    ],
-                    startPoint: .leading,
-                    endPoint: .trailing
-                )
-
-                // Spec #20 Sec 5 billboard bottom shade (clear@45% -> .56)
-                LinearGradient(
-                    stops: [
-                        .init(color: .clear, location: 0.45),
-                        .init(color: Color.black.opacity(0.56), location: 1.00),
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-
-                VStack(alignment: .leading, spacing: isRegular ? 12 : 6) {
-                    PolarTitleLogo(
-                        logoURL: effectiveLogoURL,
-                        backdropURL: artURL,
-                        title: card.name,
-                        spot: .hero,
-                        maxHeight: isRegular ? 130 : 54,
-                        alignment: .leading,
-                        fallbackFont: .polar(isRegular ? 48 : 26, weight: .heavy, relativeTo: .largeTitle)
+                    // Spec #20 Sec 5 billboard left shade (.62 -> .36@30% -> clear@58%)
+                    LinearGradient(
+                        stops: [
+                            .init(color: Color.black.opacity(0.62), location: 0.00),
+                            .init(color: Color.black.opacity(0.36), location: 0.30),
+                            .init(color: .clear, location: 0.58),
+                        ],
+                        startPoint: .leading,
+                        endPoint: .trailing
                     )
-                    .frame(maxWidth: min(452, bodyMaxWidth), alignment: .leading)
+                    .allowsHitTesting(false)
 
-                    if showCountdown && item.airingAt != nil {
-                        TimelineView(.periodic(from: .now, by: 60)) { context in
+                    // Spec #20 Sec 5 billboard bottom shade (clear@45% -> .56)
+                    LinearGradient(
+                        stops: [
+                            .init(color: .clear, location: 0.45),
+                            .init(color: Color.black.opacity(0.56), location: 1.00),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .allowsHitTesting(false)
+
+                    VStack(alignment: .leading, spacing: isRegular ? 12 : 6) {
+                        PolarTitleLogo(
+                            logoURL: effectiveLogoURL,
+                            backdropURL: artURL,
+                            title: card.name,
+                            spot: .hero,
+                            maxHeight: isRegular ? 130 : 54,
+                            alignment: .leading,
+                            fallbackFont: .polar(isRegular ? 48 : 26, weight: .heavy, relativeTo: .largeTitle)
+                        )
+                        .frame(
+                            maxWidth: min(452, bodyMaxWidth),
+                            minHeight: isRegular ? 68 : 38,
+                            maxHeight: isRegular ? 130 : 54,
+                            alignment: .bottomLeading
+                        )
+
+                        if showCountdown && item.airingAt != nil {
+                            TimelineView(.periodic(from: .now, by: 60)) { context in
+                                AnimeHeroMetaLine(
+                                    item: item,
+                                    showRatings: model.settings.ratingsEnabled && model.settings.ratingsImdb,
+                                    scoreFormat: animeScoreFormat,
+                                    showCountdown: showCountdown,
+                                    now: context.date,
+                                    centered: false
+                                )
+                            }
+                            .frame(maxWidth: bodyMaxWidth, alignment: .leading)
+                        } else {
                             AnimeHeroMetaLine(
                                 item: item,
                                 showRatings: model.settings.ratingsEnabled && model.settings.ratingsImdb,
                                 scoreFormat: animeScoreFormat,
                                 showCountdown: showCountdown,
-                                now: context.date,
+                                now: .now,
                                 centered: false
                             )
+                            .frame(maxWidth: bodyMaxWidth, alignment: .leading)
                         }
-                        .frame(maxWidth: bodyMaxWidth, alignment: .leading)
-                    } else {
-                        AnimeHeroMetaLine(
-                            item: item,
-                            showRatings: model.settings.ratingsEnabled && model.settings.ratingsImdb,
-                            scoreFormat: animeScoreFormat,
-                            showCountdown: showCountdown,
-                            now: .now,
-                            centered: false
-                        )
-                        .frame(maxWidth: bodyMaxWidth, alignment: .leading)
-                    }
 
-                    if model.settings.ratingsEnabled,
-                       model.settings.ratingsOnHero,
-                       heroRatingsCardId == card.id,
-                       let heroRatings {
-                        RatingPillsRow(ratings: heroRatings, settings: model.settings, onArtwork: true)
-                            .frame(maxWidth: bodyMaxWidth, alignment: .leading)
-                    }
-
-                    if showSynopsis, let synopsis, !synopsis.isEmpty {
-                        Text(synopsis)
-                            .polarText(.body)
-                            .foregroundStyle(PolarColors.onArtworkInk.opacity(0.86))
-                            .lineLimit(3)
-                            .multilineTextAlignment(.leading)
-                            .frame(maxWidth: bodyMaxWidth, alignment: .leading)
-                            .dynamicTypeSize(...DynamicTypeSize.accessibility2)
-                    }
-
-                    HStack(spacing: ctaGap) {
-                        PolarHeroGlassButton(prominent: true, height: 40) {
-                            PolarHaptics.impact(.light)
-                            onQuickPlay()
-                        } label: {
-                            if isQuickPlaying {
-                                ProgressView()
-                                    .controlSize(.small)
-                                    .tint(PolarColors.onArtworkPillInk)
-                            } else {
-                                Image(systemName: "play.fill")
-                                    .font(.polar(15, weight: .bold, relativeTo: .headline))
+                        if reservesRatingsSlot {
+                            ZStack(alignment: .leading) {
+                                if let ratings = effectiveRatings {
+                                    RatingPillsRow(ratings: ratings, settings: model.settings, onArtwork: true)
+                                        .frame(maxWidth: bodyMaxWidth, alignment: .leading)
+                                        .transition(.opacity)
+                                }
                             }
-                            Text(playTitle)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.85)
+                            .frame(minHeight: 24, alignment: .leading)
+                            .animation(PolarMotion.adaptive(PolarMotion.imageFade, reduced: reduceMotion), value: effectiveRatings != nil)
                         }
-                        .frame(width: ctaWidth)
-                        .disabled(isQuickPlaying)
-                        .accessibilityLabel(
-                            isResumable
-                                ? PolarL10n.format("apple_library.resumeTarget", defaultValue: "Resume %1$@", card.name)
-                                : PolarL10n.format("apple_library.playTarget", defaultValue: "Play %1$@", card.name)
-                        )
 
-                        PolarHeroGlassButton(prominent: false, height: 40) {
-                            PolarHaptics.impact(.light)
-                            model.toggleLibrary(card: card)
-                        } label: {
-                            Image(systemName: saved ? "checkmark" : "plus")
-                                .font(.polar(16, weight: .semibold, relativeTo: .headline))
-                                .contentTransition(.symbolEffect(.replace))
-                            Text(PolarL10n.string("apple_library.myList", defaultValue: "My List"))
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.85)
+                        if showSynopsis, let synopsis, !synopsis.isEmpty {
+                            Text(synopsis)
+                                .polarText(.body)
+                                .foregroundStyle(PolarColors.onArtworkInk.opacity(0.86))
+                                .lineLimit(3)
+                                .multilineTextAlignment(.leading)
+                                .frame(maxWidth: bodyMaxWidth, alignment: .leading)
+                                .dynamicTypeSize(...DynamicTypeSize.accessibility2)
                         }
-                        .frame(width: ctaWidth)
-                        .accessibilityLabel(
-                            saved
-                                ? PolarL10n.format(
-                                    "apple_library.removeNamedFromMyListA11y",
-                                    defaultValue: "Remove %1$@ from My List",
-                                    card.name
-                                )
-                                : PolarL10n.format(
-                                    "apple_library.addNamedToMyListA11y",
-                                    defaultValue: "Add %1$@ to My List",
-                                    card.name
-                                )
-                        )
+
+                        Color.clear
+                            .frame(height: 42)
                     }
-                    .padding(.top, 2)
+                    .frame(maxWidth: max(bodyMaxWidth, ctaWidth * 2 + ctaGap), alignment: .leading)
+                    .padding(.leading, leadingInset)
+                    .padding(.bottom, isRegular ? 22 : 16)
                 }
-                .frame(maxWidth: max(bodyMaxWidth, ctaWidth * 2 + ctaGap), alignment: .leading)
-                .padding(.leading, leadingInset)
-                .padding(.bottom, isRegular ? 22 : 16)
+                .environment(\.colorScheme, .dark)
+                .clipShape(shape)
+                .overlay(
+                    shape.strokeBorder(PolarColors.onArtworkHairline, lineWidth: 1)
+                )
+                .background(shape.fill(PolarColors.onArtworkCanvas))
+                .contentShape(shape)
             }
+            .buttonStyle(PolarSharedCardPressStyle(isPressed: $isCardPressed))
+            .accessibilityLabel(card.name)
+            .accessibilityHint(PolarL10n.string("apple_library.openDetailsAction", defaultValue: "Open Details"))
+
+            HStack(spacing: ctaGap) {
+                PolarHeroGlassButton(prominent: true, height: 40) {
+                    PolarHaptics.impact(.light)
+                    onQuickPlay()
+                } label: {
+                    if isQuickPlaying {
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(PolarColors.onArtworkPillInk)
+                    } else {
+                        Image(systemName: "play.fill")
+                            .font(.polar(15, weight: .bold, relativeTo: .headline))
+                    }
+                    Text(playTitle)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                }
+                .frame(width: ctaWidth)
+                .disabled(isQuickPlaying)
+                .accessibilityLabel(
+                    isResumable
+                        ? PolarL10n.format("apple_library.resumeTarget", defaultValue: "Resume %1$@", card.name)
+                        : PolarL10n.format("apple_library.playTarget", defaultValue: "Play %1$@", card.name)
+                )
+
+                HeroMyListButton(
+                    card: card,
+                    model: model,
+                    height: 40,
+                    fixedWidth: ctaWidth
+                )
+            }
+            .padding(.leading, leadingInset)
+            .padding(.bottom, isRegular ? 22 : 16)
             .environment(\.colorScheme, .dark)
         }
-        .clipShape(shape)
-        .overlay(
-            shape.strokeBorder(PolarColors.onArtworkHairline, lineWidth: 1)
-        )
-        .shadow(color: Color.black.opacity(0.38), radius: 18, y: 10)
+        .contentShape(.contextMenuPreview, shape)
+        .contextMenu {
+            AnimeCardContextMenu(
+                item: item,
+                displayCard: card,
+                model: model,
+                onQuickPlay: onQuickPlay
+            )
+        }
+        .background {
+            shape
+                .fill(PolarColors.onArtworkCanvas)
+                .shadow(color: Color.black.opacity(0.34), radius: 12, y: 8)
+        }
         .trackScreenFrame(box)
-        .task(id: "\(card.id)|\(model.settings.ratingsOnHero && model.settings.ratingsEnabled)") {
+        .scaleEffect(isCardPressed && !reduceMotion ? 0.985 : 1)
+        .opacity(isCardPressed ? 0.92 : 1)
+        .animation(reduceMotion ? PolarMotion.reduced : PolarMotion.press, value: isCardPressed)
+        .task(id: "\(card.id)|\(model.settings.ratingsOnHero && model.settings.ratingsEnabled)|\(prefetchedRatings != nil)") {
             let targetId = card.id
             if heroRatingsCardId != targetId {
                 heroRatings = nil
                 heroRatingsCardId = nil
             }
-            guard model.settings.ratingsOnHero,
+            guard prefetchedRatings == nil,
+                  model.settings.ratingsOnHero,
                   model.settings.ratingsEnabled,
                   heroRatingsCardId != targetId,
                   targetId.hasPrefix("tt"),
@@ -3591,24 +4249,7 @@ private struct AnimeBillboardHeroCard: View {
             heroRatings = fetched
             heroRatingsCardId = targetId
         }
-        .contentShape(shape)
-        .onTapGesture {
-            openDrawer(artURL: artURL)
-        }
-        .contextMenu {
-            AnimeCardContextMenu(
-                item: item,
-                displayCard: card,
-                model: model,
-                onQuickPlay: onQuickPlay
-            )
-        }
         .accessibilityElement(children: .contain)
-        .accessibilityAction(
-            named: PolarL10n.string("apple_library.openDetailsAction", defaultValue: "Open Details")
-        ) {
-            openDrawer(artURL: artURL)
-        }
         .opacity(box.hidden ? 0 : 1)
     }
 

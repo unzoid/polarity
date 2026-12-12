@@ -12,7 +12,7 @@ export type SkeletonProps = {
 };
 
 /**
- * A shimmering placeholder in the shape of content that's still loading (docs/ui-components.md U20).
+ * A placeholder in the shape of content that's still loading, pulsing in place like PolarKit's PolarSkeleton (docs/ui-components.md U20).
  * Hidden from assistive tech: it stands for nothing yet. Styling in styles/ui/skeleton.css.
  */
 export function Skeleton({ shape = "block", as, className, width, height }: SkeletonProps) {

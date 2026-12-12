@@ -684,10 +684,11 @@ struct TitleEpisodesSection: View {
     @State private var searching = false
     @State private var query = ""
     @FocusState private var searchFocused: Bool
-    @AppStorage("polarity.prefs.animeHideRecaps") private var hideRecaps = false
+    @AppStorage("polarity.prefs.animeHideRecaps") private var hideRecapsPref = false
     @AppStorage("polarity.prefs.animeSkipFiller") private var skipFillerPref = false
+    @State private var hideRecaps = false
     @State private var hideFiller = false
-    @State private var initializedFillerPref = false
+    @State private var initializedAnimeFilterPrefs = false
     @State private var hideWatched = false
     @State private var reversed = false
     @State private var order: EpisodeOrderChoice = .aired
@@ -701,7 +702,14 @@ struct TitleEpisodesSection: View {
     @State private var cachedChunkLayout: ChunkLayoutCache?
     @State private var cachedPoolStates: PoolStatesCache?
     @Environment(\.motionReduced) private var reduceMotion
+    @Environment(\.polarSpoilers) private var spoilers
     @Environment(\.polarToast) private var polarToast
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+
+    private var isRegularLayout: Bool {
+        horizontalSizeClass == .regular && verticalSizeClass != .compact
+    }
 
     private enum SeasonWatchedAction {
         case markWatched
@@ -745,7 +753,7 @@ struct TitleEpisodesSection: View {
         let isContinuousAnime: Bool
         let episodesFingerprint: EpisodesFingerprint
         let allEpisodesFingerprint: EpisodesFingerprint
-        let progressCount: Int
+        let progress: [String: Resume]
         let watchedThreshold: Int
         let useAbsoluteFlags: Bool
         let flags: EpisodeFlagSet
@@ -887,7 +895,7 @@ struct TitleEpisodesSection: View {
             isContinuousAnime: isContinuousAnime,
             episodesFingerprint: EpisodesFingerprint(episodes),
             allEpisodesFingerprint: layout.key.fingerprint,
-            progressCount: progress.count,
+            progress: progress,
             watchedThreshold: model.settings.watchedThreshold,
             useAbsoluteFlags: useAbsoluteFlags,
             flags: flags,
@@ -966,7 +974,7 @@ struct TitleEpisodesSection: View {
             if state.watched {
                 watchedCount += 1
             }
-            if resume != nil || state.watched {
+            if (resume?.position ?? 0) > 0 || state.watched {
                 progressEpisodes.append(ep)
             }
             if ep.season > 0 {
@@ -1080,20 +1088,72 @@ struct TitleEpisodesSection: View {
         return min(pages - 1, at / Self.pageSize)
     }
 
+    private static let searchSeasonEpisodeRegex = try! NSRegularExpression(
+        pattern: #"^(?:s(\d+)[\s:.\-]*e(\d+)|(\d+)\s*x\s*(\d+))$"#,
+        options: .caseInsensitive
+    )
+
+    private static let searchEpisodeNumRegex = try! NSRegularExpression(
+        pattern: #"^(?:ep(?:isode)?\.?|e|#)\s*(\d+)$"#,
+        options: .caseInsensitive
+    )
+
     /// Episodes the search finds across the show: by number, S×E code, absolute number, name, or story.
-    private func computeFound(using layout: ChunkLayoutCache) -> [Episode] {
-        let q = query.trimmingCharacters(in: .whitespaces).lowercased()
+    private func computeFound(using layout: ChunkLayoutCache, pool statesCache: PoolStatesCache) -> [Episode] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !q.isEmpty else { return [] }
-        let compactQ = q.replacingOccurrences(of: " ", with: "").replacingOccurrences(of: ":", with: "")
+
+        let ns = q as NSString
+        let fullRange = NSRange(location: 0, length: ns.length)
+
+        var parsedSeasonEpisode: (season: UInt32, episode: UInt32)?
+        if let match = Self.searchSeasonEpisodeRegex.firstMatch(in: q, range: fullRange) {
+            if match.range(at: 1).location != NSNotFound,
+               match.range(at: 2).location != NSNotFound,
+               let s = UInt32(ns.substring(with: match.range(at: 1))),
+               let e = UInt32(ns.substring(with: match.range(at: 2))) {
+                parsedSeasonEpisode = (s, e)
+            } else if match.range(at: 3).location != NSNotFound,
+                      match.range(at: 4).location != NSNotFound,
+                      let s = UInt32(ns.substring(with: match.range(at: 3))),
+                      let e = UInt32(ns.substring(with: match.range(at: 4))) {
+                parsedSeasonEpisode = (s, e)
+            }
+        }
+
+        var parsedEpisodeNumber: UInt32? = UInt32(q)
+        if parsedEpisodeNumber == nil,
+           let match = Self.searchEpisodeNumRegex.firstMatch(in: q, range: fullRange),
+           match.range(at: 1).location != NSNotFound {
+            parsedEpisodeNumber = UInt32(ns.substring(with: match.range(at: 1)))
+        }
+
         let pool = allSourceEpisodes
         let absMap = layout.absoluteNumbers
+        let hideUnwatchedOverviews = spoilers.hideOverviews
+        let states = statesCache.statesById
+        let now = Date()
+
         return pool.filter { ep in
-            String(ep.episode) == q
-                || absMap[ep.id].map(String.init) == q
-                || "s\(ep.season)e\(ep.episode)" == compactQ
-                || "\(ep.season)x\(ep.episode)" == compactQ
-                || ep.title.lowercased().contains(q)
-                || (ep.overview?.lowercased().contains(q) ?? false)
+            if let se = parsedSeasonEpisode, ep.season == se.season && ep.episode == se.episode {
+                return true
+            }
+            if let num = parsedEpisodeNumber, ep.episode == num || absMap[ep.id] == num {
+                return true
+            }
+            if ep.title.lowercased().contains(q) {
+                return true
+            }
+            if let overview = ep.overview, !overview.isEmpty {
+                if hideUnwatchedOverviews {
+                    let state = states[ep.id] ?? EpisodeState(ep, progress: progress[ep.id], now: now)
+                    guard state.watched else { return false }
+                }
+                if overview.lowercased().contains(q) {
+                    return true
+                }
+            }
+            return false
         }
     }
 
@@ -1113,16 +1173,45 @@ struct TitleEpisodesSection: View {
         allEpisodes.isEmpty ? episodes.count : allEpisodes.count
     }
 
-    private var hasActiveEpisodeControls: Bool {
+    private func hasActiveEpisodeControls(pool: PoolStatesCache) -> Bool {
         activeOrderResult != nil
             || forceAiredSeasons
             || (!isContinuousAnime && order == .absolute)
             || reversed
             || hideWatched
-            || hideFiller
-            || hideRecaps
+            || (hideFiller && pool.hasFiller)
+            || (hideRecaps && pool.hasRecap)
             || model.settings.hideEpisodeThumbs
             || model.settings.hideEpisodeDescriptions
+    }
+
+    /// Unwatched released episodes in the visible pool respecting active filler/recap filters.
+    private func seasonMarkWatchedTargets(pool: PoolStatesCache, absNums: [String: UInt32]) -> [Episode] {
+        let skipFiller = hideFiller && pool.hasFiller
+        let skipRecap = hideRecaps && pool.hasRecap
+        guard skipFiller || skipRecap else { return pool.unwatchedReleased }
+        return pool.unwatchedReleased.filter { ep in
+            let flagNum = flagNumber(for: ep, absNums: absNums)
+            if skipFiller && EpisodeFlagLookup.isFiller(
+                episode: ep,
+                flagNumber: flagNum,
+                absoluteFlags: flags,
+                flagsBySeason: flagsBySeason,
+                useAbsoluteFlags: useAbsoluteFlags
+            ) {
+                return false
+            }
+            if skipRecap && EpisodeFlagLookup.isRecap(
+                episode: ep,
+                flagNumber: flagNum,
+                absoluteFlags: flags,
+                flagsBySeason: flagsBySeason,
+                useAbsoluteFlags: useAbsoluteFlags
+            ) {
+                return false
+            }
+            return true
+        }
     }
 
     private func isEpisodeEligibleForMarkUpTo(
@@ -1164,6 +1253,7 @@ struct TitleEpisodesSection: View {
         let states = pool.statesById
         let poolIndexById = pool.poolIndexById
         let now = Date()
+        let continuousNumbering = isContinuousNumbering
 
         var firstEligiblePoolIdx: Int?
         for (idx, candidate) in pool.basePool.enumerated() {
@@ -1174,43 +1264,45 @@ struct TitleEpisodesSection: View {
             }
         }
 
+        // In continuous numbering, regular episodes always use one unified 1..N scope
+        // across both Chunk view and Search so "Mark up to Ep N" behaves consistently.
         var firstEligibleRegularNum: UInt32?
-        var firstEligibleEpBySeason: [UInt32: UInt32] = [:]
-        if searchActive {
-            if isContinuousNumbering {
-                outer: for group in chunkCache.groups where !group.isSpecials {
-                    for candidate in group.episodes {
-                        let state = states[candidate.id] ?? EpisodeState(candidate, progress: progress[candidate.id], now: now)
-                        if isEpisodeEligibleForMarkUpTo(candidate, state: state, absNums: absNums) {
-                            firstEligibleRegularNum = absNums[candidate.id]
-                            break outer
-                        }
-                    }
-                }
-            } else {
-                for candidate in allSourceEpisodes {
-                    if let existing = firstEligibleEpBySeason[candidate.season], candidate.episode >= existing {
-                        continue
-                    }
+        if continuousNumbering {
+            outer: for group in chunkCache.groups where !group.isSpecials {
+                for candidate in group.episodes {
                     let state = states[candidate.id] ?? EpisodeState(candidate, progress: progress[candidate.id], now: now)
                     if isEpisodeEligibleForMarkUpTo(candidate, state: state, absNums: absNums) {
-                        firstEligibleEpBySeason[candidate.season] = candidate.episode
+                        firstEligibleRegularNum = absNums[candidate.id]
+                        break outer
                     }
                 }
             }
         }
 
-        let continuousNumbering = isContinuousNumbering
+        var firstEligibleEpBySeason: [UInt32: UInt32] = [:]
+        if searchActive {
+            for candidate in allSourceEpisodes {
+                if continuousNumbering && candidate.season > 0 { continue }
+                if let existing = firstEligibleEpBySeason[candidate.season], candidate.episode >= existing {
+                    continue
+                }
+                let state = states[candidate.id] ?? EpisodeState(candidate, progress: progress[candidate.id], now: now)
+                if isEpisodeEligibleForMarkUpTo(candidate, state: state, absNums: absNums) {
+                    firstEligibleEpBySeason[candidate.season] = candidate.episode
+                }
+            }
+        }
+
         return { target in
             let eligible: Bool
-            if let targetIdx = poolIndexById[target.id] {
-                eligible = firstEligiblePoolIdx.map { targetIdx > $0 } ?? false
-            } else if continuousNumbering {
+            if continuousNumbering && target.season > 0 {
                 if let firstNum = firstEligibleRegularNum, let targetNum = absNums[target.id] {
                     eligible = targetNum > firstNum
                 } else {
                     eligible = false
                 }
+            } else if let targetIdx = poolIndexById[target.id] {
+                eligible = firstEligiblePoolIdx.map { targetIdx > $0 } ?? false
             } else if let firstEp = firstEligibleEpBySeason[target.season] {
                 eligible = target.episode > firstEp
             } else {
@@ -1232,10 +1324,7 @@ struct TitleEpisodesSection: View {
     private func performMarkUpTo(target: Episode, chunkCache: ChunkLayoutCache, pool: PoolStatesCache) {
         let chronological: [Episode]
         let targetIdx: Int
-        if let idx = pool.poolIndexById[target.id], idx < pool.basePool.count {
-            chronological = pool.basePool
-            targetIdx = idx
-        } else if isContinuousNumbering {
+        if isContinuousNumbering && target.season > 0 {
             var flat: [Episode] = []
             if chunkCache.key.populated && !chunkCache.groups.isEmpty {
                 flat.reserveCapacity(chunkCache.regularCount)
@@ -1249,6 +1338,9 @@ struct TitleEpisodesSection: View {
             }
             guard let idx = flat.firstIndex(where: { $0.id == target.id }) else { return }
             chronological = flat
+            targetIdx = idx
+        } else if let idx = pool.poolIndexById[target.id], idx < pool.basePool.count {
+            chronological = pool.basePool
             targetIdx = idx
         } else {
             let seasonEps = allSourceEpisodes
@@ -1275,7 +1367,7 @@ struct TitleEpisodesSection: View {
         }
 
         guard hasEarlierUnwatched, !toMark.isEmpty else { return }
-        performBatchMarkWatched(toMark)
+        triggerSeasonMarkWatched(toMark)
     }
 
     private func performBatchMarkWatched(_ targets: [Episode]) {
@@ -1350,7 +1442,7 @@ struct TitleEpisodesSection: View {
         let searchActive = isSearchActive
         let visibleEpisodes: [Episode] = {
             if searchActive {
-                return computeFound(using: chunkCache)
+                return computeFound(using: chunkCache, pool: pool)
             }
             guard pageCount > 1 else { return shelfList }
             let start = activePage * Self.pageSize
@@ -1360,7 +1452,89 @@ struct TitleEpisodesSection: View {
         let currentSeasonLabel = resolveSeasonLabel(activeChunk: activeChunk)
         let currentPoolKey = pool.key
         let markUpTo = buildMarkUpToLookup(chunkCache: chunkCache, pool: pool, searchActive: searchActive)
+        let hasActiveVisibilityFilters = hideWatched || (hideFiller && pool.hasFiller) || (hideRecaps && pool.hasRecap)
+        let neededFlagSeasons: [UInt32] = {
+            guard isAnime, !useAbsoluteFlags else { return [] }
+            if searchActive {
+                var seen = Set<UInt32>()
+                var out: [UInt32] = []
+                for ep in visibleEpisodes where ep.season > 0 {
+                    if seen.insert(ep.season).inserted {
+                        out.append(ep.season)
+                    }
+                }
+                return out
+            }
+            return pool.visibleRegularSeasons
+        }()
 
+        let stack = episodesStack(
+            chunkCache: chunkCache,
+            pool: pool,
+            activeChunk: activeChunk,
+            shelfList: shelfList,
+            pageCount: pageCount,
+            activePage: activePage,
+            searchActive: searchActive,
+            visibleEpisodes: visibleEpisodes,
+            currentLayout: currentLayout,
+            currentSeasonLabel: currentSeasonLabel,
+            markUpTo: markUpTo,
+            hasActiveVisibilityFilters: hasActiveVisibilityFilters
+        )
+        let prefetched = stack
+            .task(id: "\(selectedSeason):\(activeChunk?.id ?? 0):\(selectedOrderGroupIdx):\(activePage):\(currentLayout.rawValue):\(visibleEpisodes.first?.id ?? ""):\(visibleEpisodes.count)") {
+                guard currentLayout != .grid, !visibleEpisodes.isEmpty else { return }
+                let startIdx: Int
+                if currentLayout == .row, let upNextId, let idx = visibleEpisodes.firstIndex(where: { $0.id == upNextId }) {
+                    startIdx = max(0, idx - 2)
+                } else {
+                    startIdx = 0
+                }
+                let endIdx = min(visibleEpisodes.count, startIdx + 12)
+                let urls = visibleEpisodes[startIdx..<endIdx].compactMap { $0.thumbnail ?? card.background }
+                guard !urls.isEmpty else { return }
+                let prefetchSize: Int = switch currentLayout {
+                case .row: 640
+                case .list: isRegularLayout ? 480 : 320
+                case .grid: 320
+                }
+                await ImagePipeline.shared.prefetch(urls: urls, maxPixelSize: prefetchSize)
+            }
+            .task(id: "\(isAnime)|\(useAbsoluteFlags)|\(neededFlagSeasons.map(String.init).joined(separator: ","))") {
+                guard isAnime, !useAbsoluteFlags, !neededFlagSeasons.isEmpty else { return }
+                onEnsureSeasonFlags?(neededFlagSeasons)
+            }
+        cacheObservers(prefetched, currentPoolKey: currentPoolKey)
+            .confirmationDialog(
+                confirmingSeasonAction == .markWatched
+                    ? PolarL10n.format("apple_detail.markSeasonWatchedConfirmTitle", defaultValue: "Mark %1$@ as Watched?", currentSeasonLabel)
+                    : PolarL10n.format("apple_detail.markSeasonUnwatchedConfirmTitle", defaultValue: "Mark %1$@ as Unwatched?", currentSeasonLabel),
+                isPresented: Binding(
+                    get: { confirmingSeasonAction != nil },
+                    set: { if !$0 { confirmingSeasonAction = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                seasonConfirmActions(pool: pool, chunkCache: chunkCache)
+            }
+    }
+
+    @ViewBuilder
+    private func episodesStack(
+        chunkCache: ChunkLayoutCache,
+        pool: PoolStatesCache,
+        activeChunk: EpisodeChunkGroup?,
+        shelfList: [Episode],
+        pageCount: Int,
+        activePage: Int,
+        searchActive: Bool,
+        visibleEpisodes: [Episode],
+        currentLayout: EpisodeLayoutChoice,
+        currentSeasonLabel: String,
+        markUpTo: @escaping (Episode) -> (label: String, perform: () -> Void)?,
+        hasActiveVisibilityFilters: Bool
+    ) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             headerRow(
                 chunkCache: chunkCache,
@@ -1399,13 +1573,13 @@ struct TitleEpisodesSection: View {
             } else if visibleEpisodes.isEmpty {
                 VStack(spacing: 8) {
                     Text(
-                        hideWatched || hideFiller || hideRecaps
+                        hasActiveVisibilityFilters
                             ? PolarL10n.string("apple_detail.noEpisodesMatchFilters", defaultValue: "No episodes match these filters.")
                             : PolarL10n.string("apple_detail.noEpisodesYet", defaultValue: "No episodes to play yet.")
                     )
                         .polarText(.meta)
                         .foregroundStyle(PolarColors.inkTertiary)
-                    if hideWatched || hideFiller || hideRecaps {
+                    if hasActiveVisibilityFilters {
                         Button(PolarL10n.string("apple_detail.resetEpisodeFilters", defaultValue: "Reset Episode Filters")) {
                             PolarHaptics.selection()
                             withAnimation(reduceMotion ? nil : PolarMotion.snappy) {
@@ -1423,96 +1597,109 @@ struct TitleEpisodesSection: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 20)
             } else {
-                episodesBody(
-                    chunkCache: chunkCache,
-                    pool: pool,
-                    activeChunk: activeChunk,
-                    visibleEpisodes: visibleEpisodes,
-                    currentLayout: currentLayout,
-                    activePage: activePage,
-                    searchActive: searchActive,
-                    markUpTo: markUpTo
-                )
-                .id("\(selectedSeason):\(activeChunk?.id ?? 0):\(forceAiredSeasons):\(order.rawValue):\(activePage):\(currentLayout.rawValue):\(searchActive)")
-                .transition(.polarSwap(from: swapEdge, reduced: reduceMotion))
-                .frame(maxWidth: .infinity, alignment: .topLeading)
-            }
-        }
-        .task(id: "\(useAbsoluteFlags)|\(pool.visibleRegularSeasons.map(String.init).joined(separator: ","))") {
-            guard !useAbsoluteFlags, pool.visibleRegularSeasons.count > 1 else { return }
-            onEnsureSeasonFlags?(pool.visibleRegularSeasons)
-        }
-        .onAppear {
-            if !initializedFillerPref {
-                initializedFillerPref = true
-                if isAnime && skipFillerPref {
-                    hideFiller = true
+                ZStack(alignment: .topLeading) {
+                    episodesBody(
+                        chunkCache: chunkCache,
+                        pool: pool,
+                        activeChunk: activeChunk,
+                        visibleEpisodes: visibleEpisodes,
+                        currentLayout: currentLayout,
+                        activePage: activePage,
+                        searchActive: searchActive,
+                        markUpTo: markUpTo
+                    )
+                    .id("\(selectedSeason):\(activeChunk?.id ?? 0):\(selectedOrderGroupIdx):\(forceAiredSeasons):\(order.rawValue):\(activePage):\(currentLayout.rawValue):\(searchActive)")
+                    .transition(.polarSwap(from: swapEdge, reduced: reduceMotion))
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
                 }
             }
-            rebuildAllCaches()
         }
-        .onChange(of: skipFillerPref) { _, skip in
-            if isAnime {
-                hideFiller = skip
-            }
-        }
-        .onChange(of: EpisodesFingerprint(allSourceEpisodes)) { _, _ in
-            rebuildAllCaches()
-        }
-        .onChange(of: EpisodesFingerprint(episodes)) { _, _ in
-            if allEpisodes.isEmpty {
+    }
+
+    /// Cache rebuilds and preference sync, split out of `body` so the type-checker sees smaller expressions.
+    private func cacheObservers<Content: View>(_ content: Content, currentPoolKey: PoolCacheKey) -> some View {
+        content
+            .onAppear {
+                if !initializedAnimeFilterPrefs {
+                    initializedAnimeFilterPrefs = true
+                    if isAnime {
+                        if skipFillerPref { hideFiller = true }
+                        if hideRecapsPref { hideRecaps = true }
+                    }
+                }
                 rebuildAllCaches()
-            } else {
+            }
+            .onChange(of: isAnime) { _, nowAnime in
+                if nowAnime {
+                    hideFiller = skipFillerPref
+                    hideRecaps = hideRecapsPref
+                } else {
+                    hideFiller = false
+                    hideRecaps = false
+                }
+            }
+            .onChange(of: skipFillerPref) { _, skip in
+                if isAnime {
+                    hideFiller = skip
+                }
+            }
+            .onChange(of: hideRecapsPref) { _, hide in
+                if isAnime {
+                    hideRecaps = hide
+                }
+            }
+            .onChange(of: EpisodesFingerprint(allSourceEpisodes)) { _, _ in
+                rebuildAllCaches()
+            }
+            .onChange(of: EpisodesFingerprint(episodes)) { _, _ in
+                if allEpisodes.isEmpty {
+                    rebuildAllCaches()
+                } else {
+                    rebuildPoolCaches()
+                }
+            }
+            .onChange(of: needsChunkLayout) { _, needed in
+                if needed {
+                    rebuildAllCaches()
+                }
+            }
+            .onChange(of: progress) { _, _ in
                 rebuildPoolCaches()
             }
-        }
-        .onChange(of: needsChunkLayout) { _, needed in
-            if needed {
-                rebuildAllCaches()
+            .onChange(of: currentPoolKey) { _, _ in
+                rebuildPoolCaches()
+            }
+            .onChange(of: selectedSeason) { _, _ in page = nil }
+            .onChange(of: order) { _, _ in page = nil }
+            .onChange(of: reversed) { _, _ in page = 0 }
+            .onChange(of: forceAiredSeasons) { _, _ in page = 0 }
+            .onChange(of: activeOrderResult?.id) { _, _ in
+                selectedOrderGroupIdx = 0
+                page = nil
+            }
+    }
+
+    @ViewBuilder
+    private func seasonConfirmActions(pool: PoolStatesCache, chunkCache: ChunkLayoutCache) -> some View {
+        if confirmingSeasonAction == .markWatched {
+            let targets = seasonMarkWatchedTargets(pool: pool, absNums: chunkCache.absoluteNumbers)
+            Button(
+                PolarL10n.format(
+                    "apple_detail.markEpisodesWatchedAction",
+                    defaultValue: "Mark %1$lld Episodes Watched",
+                    Int64(targets.count)
+                )
+            ) {
+                triggerSeasonMarkWatched(targets)
+            }
+        } else {
+            Button(PolarL10n.string("apple_detail.clearWatchProgress", defaultValue: "Clear Watch Progress"), role: .destructive) {
+                PolarHaptics.warning()
+                let targets = pool.progressEpisodes
+                triggerSeasonMarkUnwatched(targets.isEmpty ? pool.basePool : targets)
             }
         }
-        .onChange(of: progress) { _, _ in
-            rebuildPoolCaches()
-        }
-        .onChange(of: currentPoolKey) { _, _ in
-            rebuildPoolCaches()
-        }
-        .onChange(of: selectedSeason) { _, _ in page = nil }
-        .onChange(of: order) { _, _ in page = nil }
-        .onChange(of: activeOrderResult?.id) { _, _ in
-            selectedOrderGroupIdx = 0
-            page = nil
-        }
-        .confirmationDialog(
-            confirmingSeasonAction == .markWatched
-                ? PolarL10n.format("apple_detail.markSeasonWatchedConfirmTitle", defaultValue: "Mark %1$@ as Watched?", currentSeasonLabel)
-                : PolarL10n.format("apple_detail.markSeasonUnwatchedConfirmTitle", defaultValue: "Mark %1$@ as Unwatched?", currentSeasonLabel),
-            isPresented: Binding(
-                get: { confirmingSeasonAction != nil },
-                set: { if !$0 { confirmingSeasonAction = nil } }
-            ),
-            titleVisibility: .visible
-        ) {
-            if confirmingSeasonAction == .markWatched {
-                let targets = pool.unwatchedReleased
-                Button(
-                    PolarL10n.format(
-                        "apple_detail.markEpisodesWatchedAction",
-                        defaultValue: "Mark %1$lld Episodes Watched",
-                        Int64(targets.count)
-                    )
-                ) {
-                    triggerSeasonMarkWatched(targets)
-                }
-            } else {
-                Button(PolarL10n.string("apple_detail.clearWatchProgress", defaultValue: "Clear Watch Progress"), role: .destructive) {
-                    PolarHaptics.warning()
-                    let targets = pool.progressEpisodes
-                    triggerSeasonMarkUnwatched(targets.isEmpty ? pool.basePool : targets)
-                }
-            }
-            Button(L10n.Common.cancel, role: .cancel) {}
-        }
+        Button(L10n.Common.cancel, role: .cancel) {}
     }
 
     private func resolveSeasonLabel(activeChunk: EpisodeChunkGroup?) -> String {
@@ -1540,7 +1727,7 @@ struct TitleEpisodesSection: View {
                 Button {
                     PolarHaptics.selection()
                     swapEdge = i >= activePage ? .trailing : .leading
-                    withAnimation(reduceMotion ? nil : PolarMotion.snappy) { page = i }
+                    withAnimation(PolarMotion.adaptive(PolarMotion.tabs, reduced: reduceMotion)) { page = i }
                 } label: {
                     if i == activePage {
                         Label(rangeLabel(i, in: shelfList, absNums: absNums), systemImage: "checkmark")
@@ -1569,6 +1756,7 @@ struct TitleEpisodesSection: View {
     }
 
     private func episodesOptionsMenu(
+        chunkCache: ChunkLayoutCache,
         pool: PoolStatesCache,
         currentLayout: EpisodeLayoutChoice,
         seasonLabel: String
@@ -1577,8 +1765,9 @@ struct TitleEpisodesSection: View {
         let watchedCount = pool.watchedInPool
         let hasFiller = pool.hasFiller
         let hasRecap = pool.hasRecap
-        let unwatchedTargets = pool.unwatchedReleased
+        let unwatchedTargets = seasonMarkWatchedTargets(pool: pool, absNums: chunkCache.absoluteNumbers)
         let progressTargets = pool.progressEpisodes
+        let controlsActive = hasActiveEpisodeControls(pool: pool)
 
         return Menu {
             Menu {
@@ -1588,7 +1777,7 @@ struct TitleEpisodesSection: View {
                         var next = model.settings
                         next.episodeLayout = choice.rawValue
                         swapEdge = PolarMotion.edge(from: currentLayout, to: choice, in: layoutOptions)
-                        withAnimation(reduceMotion ? nil : PolarMotion.snappy) { model.saveSettings(next) }
+                        withAnimation(PolarMotion.adaptive(PolarMotion.tabs, reduced: reduceMotion)) { model.saveSettings(next) }
                     } label: {
                         let title = switch choice {
                         case .row: PolarL10n.string("apple_detail.layoutRow", defaultValue: "Row")
@@ -1614,7 +1803,7 @@ struct TitleEpisodesSection: View {
                             defaultValue: "Continuous Episodes (Default)"
                         )
                         Button {
-                            withAnimation(reduceMotion ? nil : PolarMotion.snappy) {
+                            withAnimation(PolarMotion.adaptive(PolarMotion.tabs, reduced: reduceMotion)) {
                                 forceAiredSeasons = false
                                 order = .aired
                             }
@@ -1633,7 +1822,7 @@ struct TitleEpisodesSection: View {
                                 defaultValue: "IMDb Seasons (Aired)"
                             )
                             Button {
-                                withAnimation(reduceMotion ? nil : PolarMotion.snappy) {
+                                withAnimation(PolarMotion.adaptive(PolarMotion.tabs, reduced: reduceMotion)) {
                                     forceAiredSeasons = true
                                     order = .aired
                                 }
@@ -1649,7 +1838,7 @@ struct TitleEpisodesSection: View {
                     } else {
                         let airedTitle = PolarL10n.string("apple_detail.orderAired", defaultValue: "Aired Order")
                         Button {
-                            withAnimation(reduceMotion ? nil : PolarMotion.snappy) { order = .aired }
+                            withAnimation(PolarMotion.adaptive(PolarMotion.tabs, reduced: reduceMotion)) { order = .aired }
                             onSelectEpisodeOrder?(nil)
                         } label: {
                             if activeOrderResult == nil && order == .aired {
@@ -1666,7 +1855,7 @@ struct TitleEpisodesSection: View {
                             )
                             Button {
                                 onSelectEpisodeOrder?(nil)
-                                withAnimation(reduceMotion ? nil : PolarMotion.snappy) { order = .absolute }
+                                withAnimation(PolarMotion.adaptive(PolarMotion.tabs, reduced: reduceMotion)) { order = .absolute }
                             } label: {
                                 if activeOrderResult == nil && order == .absolute {
                                     Label(continuousNumTitle, systemImage: "checkmark")
@@ -1837,9 +2026,9 @@ struct TitleEpisodesSection: View {
                 }
             }
         } label: {
-            Image(systemName: hasActiveEpisodeControls ? "ellipsis.circle.fill" : "ellipsis.circle")
+            Image(systemName: controlsActive ? "ellipsis.circle.fill" : "ellipsis.circle")
                 .font(.polar(20, weight: .medium, relativeTo: .title3))
-                .foregroundStyle(hasActiveEpisodeControls ? PolarColors.ink : PolarColors.inkSecondary)
+                .foregroundStyle(controlsActive ? PolarColors.ink : PolarColors.inkSecondary)
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }
@@ -1871,6 +2060,7 @@ struct TitleEpisodesSection: View {
                 displayNumbers: activeDisplayNumbers,
                 flagNumbers: activeFlagNumbers,
                 showSeasonPrefix: showPrefix,
+                isSearchActive: searchActive,
                 progress: progress,
                 flags: flags,
                 flagsBySeason: flagsBySeason,
@@ -1886,7 +2076,7 @@ struct TitleEpisodesSection: View {
                 cachedStates: cachedStates,
                 markUpToAction: markUpTo
             )
-            .id("\(selectedSeason):\(activeChunk?.id ?? 0):\(forceAiredSeasons):\(order.rawValue):\(activePage)")
+            .id("\(selectedSeason):\(activeChunk?.id ?? 0):\(selectedOrderGroupIdx):\(forceAiredSeasons):\(order.rawValue):\(activePage)")
         case .list:
             LazyVStack(alignment: .leading, spacing: 16) {
                 ForEach(visibleEpisodes, id: \.id) { ep in
@@ -1918,12 +2108,18 @@ struct TitleEpisodesSection: View {
             }
         case .grid:
             let activeChunkIsSpecials = activeChunk?.isSpecials ?? false
-            let gridTotal = (isContinuousChunkMode && !activeChunkIsSpecials) ? chunkCache.regularCount : pool.basePool.count
-            let gridWatched = (isContinuousChunkMode && !activeChunkIsSpecials) ? pool.regularWatchedCount : pool.watchedInPool
+            let gridTotal = searchActive
+                ? visibleEpisodes.count
+                : ((isContinuousChunkMode && !activeChunkIsSpecials) ? chunkCache.regularCount : pool.basePool.count)
+            let gridWatched: Int? = searchActive
+                ? nil
+                : ((isContinuousChunkMode && !activeChunkIsSpecials) ? pool.regularWatchedCount : pool.watchedInPool)
             EpisodeNumberGrid(
                 episodes: visibleEpisodes,
+                cardBackground: card.background,
                 displayNumbers: activeDisplayNumbers,
                 flagNumbers: activeFlagNumbers,
+                showSeasonPrefix: showPrefix,
                 totalCount: gridTotal,
                 watchedTotal: gridWatched,
                 progress: progress,
@@ -1977,7 +2173,7 @@ struct TitleEpisodesSection: View {
                             guard idx != safeIdx else { return }
                             PolarHaptics.selection()
                             swapEdge = idx > safeIdx ? .trailing : .leading
-                            withAnimation(reduceMotion ? nil : PolarMotion.snappy) {
+                            withAnimation(PolarMotion.adaptive(PolarMotion.tabs, reduced: reduceMotion)) {
                                 selectedOrderGroupIdx = idx
                                 page = nil
                             }
@@ -1997,6 +2193,7 @@ struct TitleEpisodesSection: View {
                     .polarText(.headline)
                     .monospacedDigit()
                     .foregroundStyle(PolarColors.ink)
+                    .lineLimit(1)
             }
         } else if isContinuousChunkMode {
             let groups = chunkCache.groups
@@ -2010,7 +2207,7 @@ struct TitleEpisodesSection: View {
                             let curIdx = groups.firstIndex(where: { $0.id == current.id }) ?? 0
                             let nextIdx = groups.firstIndex(where: { $0.id == group.id }) ?? 0
                             swapEdge = nextIdx > curIdx ? .trailing : .leading
-                            withAnimation(reduceMotion ? nil : PolarMotion.snappy) {
+                            withAnimation(PolarMotion.adaptive(PolarMotion.tabs, reduced: reduceMotion)) {
                                 if let binding = selectedChunkId {
                                     binding.wrappedValue = group.id
                                 } else {
@@ -2034,11 +2231,12 @@ struct TitleEpisodesSection: View {
                     .polarText(.headline)
                     .monospacedDigit()
                     .foregroundStyle(PolarColors.ink)
+                    .lineLimit(1)
             }
         } else if order == .absolute {
             Button {
                 PolarHaptics.selection()
-                withAnimation(reduceMotion ? nil : PolarMotion.snappy) { order = .aired }
+                withAnimation(PolarMotion.adaptive(PolarMotion.tabs, reduced: reduceMotion)) { order = .aired }
             } label: {
                 seasonPillLabel(
                     PolarL10n.string("apple_detail.allEpisodes", defaultValue: "All Episodes"),
@@ -2057,7 +2255,7 @@ struct TitleEpisodesSection: View {
                         guard season != selectedSeason else { return }
                         PolarHaptics.selection()
                         swapEdge = season > selectedSeason ? .trailing : .leading
-                        withAnimation(reduceMotion ? nil : PolarMotion.snappy) { selectedSeason = season }
+                        withAnimation(PolarMotion.adaptive(PolarMotion.tabs, reduced: reduceMotion)) { selectedSeason = season }
                     } label: {
                         if season == selectedSeason {
                             Label(name(season), systemImage: "checkmark")
@@ -2074,6 +2272,7 @@ struct TitleEpisodesSection: View {
                 .polarText(.headline)
                 .monospacedDigit()
                 .foregroundStyle(PolarColors.ink)
+                .lineLimit(1)
         }
     }
 
@@ -2090,7 +2289,7 @@ struct TitleEpisodesSection: View {
                     .transition(.opacity)
             } else {
                 seasonChooser(chunkCache: chunkCache, activeChunk: activeChunk)
-                    .fixedSize()
+                    .fixedSize(horizontal: false, vertical: true)
                     .transition(.opacity)
             }
             Spacer(minLength: 8)
@@ -2119,9 +2318,10 @@ struct TitleEpisodesSection: View {
                     )
                 }
 
-                episodesOptionsMenu(pool: pool, currentLayout: currentLayout, seasonLabel: seasonLabel)
+                episodesOptionsMenu(chunkCache: chunkCache, pool: pool, currentLayout: currentLayout, seasonLabel: seasonLabel)
             }
             .fixedSize()
+            .layoutPriority(1)
         }
     }
 
@@ -2167,6 +2367,7 @@ struct TitleEpisodesSection: View {
 /// or plays/deletes completed offline files with confirmation.
 struct EpisodeDownloadButton: View {
     let episode: Episode
+    var displayNumber: UInt32? = nil
     @Bindable var model: AppModel
     var iconSize: CGFloat = 18
     var ink: Color = PolarColors.ink
@@ -2282,7 +2483,7 @@ struct EpisodeDownloadButton: View {
                         chrome {
                             Image(systemName: "exclamationmark.arrow.circlepath")
                                 .font(.polar(iconSize, weight: .medium, relativeTo: .callout))
-                                .foregroundStyle(PolarColors.warning)
+                                .foregroundStyle(onArtwork ? Color(red: 1.0, green: 159.0 / 255.0, blue: 10.0 / 255.0) : PolarColors.warning)
                         }
                     }
                     .buttonStyle(PolarIconPressStyle())
@@ -2304,7 +2505,7 @@ struct EpisodeDownloadButton: View {
                     PolarL10n.format(
                         "apple_detail.downloadEpisodeNumberAccessibility",
                         defaultValue: "Download episode %1$lld",
-                        Int64(episode.episode)
+                        Int64(displayNumber ?? episode.episode)
                     )
                 )
             }
@@ -2397,6 +2598,17 @@ private func episodeContextMenuItems(
                 } label: {
                     Label(PolarL10n.string("apple_detail.resumeDownload", defaultValue: "Resume Download"), systemImage: "play.circle")
                 }
+            } else if offline.state == .failed, let onDownload {
+                Button {
+                    PolarHaptics.selection()
+                    model.deleteDownload(id: offline.id)
+                    onDownload(episode)
+                } label: {
+                    Label(
+                        PolarL10n.string("apple_detail.downloadFailedRetry", defaultValue: "Download Failed · Retry"),
+                        systemImage: "exclamationmark.arrow.circlepath"
+                    )
+                }
             }
             Button(role: .destructive) {
                 PolarHaptics.warning()
@@ -2425,6 +2637,7 @@ struct EpisodeBadges: View {
             if filler { mark(L10n.Anime.filler, color: EpisodeFlagColors.filler) }
             if recap { mark(L10n.Anime.recap, color: EpisodeFlagColors.recap) }
         }
+        .fixedSize()
     }
 
     private func mark(_ text: String, color: Color) -> some View {
@@ -2464,6 +2677,7 @@ struct EpisodeRatingTag: View {
             cardStyle.ratingColors ? RatingScale.fill(rating) : PolarColors.fill2,
             in: RoundedRectangle(cornerRadius: PolarRadii.ageChip, style: .continuous)
         )
+        .fixedSize()
         .accessibilityLabel(PolarL10n.format("apple_detail.imdbScoreAccessibility", defaultValue: "IMDb %1$@", RatingScale.format(rating)))
     }
 }
@@ -2488,25 +2702,44 @@ private struct EpisodeStill: View {
         !state.unreleased && (runtimeLabel != nil || state.inProgress)
     }
 
+    private var stillMaxPixelSize: Int {
+        if width <= 150 { return 320 }
+        if width <= 200 { return 480 }
+        return 640
+    }
+
+    @ViewBuilder
+    private var artworkLayer: some View {
+        let base = PolarImage(
+            url: url ?? fallback,
+            fallbackURL: url != nil ? fallback : nil,
+            maxPixelSize: stillMaxPixelSize,
+            spoilerBlur: shouldBlur
+        )
+        .frame(width: width, height: height)
+
+        if state.unreleased {
+            base
+                .saturation(0.35)
+                .overlay(Color.black.opacity(0.20).allowsHitTesting(false))
+                .clipped()
+        } else if shouldBlur {
+            base
+                .overlay(Color.black.opacity(0.22).allowsHitTesting(false))
+                .clipped()
+        } else {
+            base.clipped()
+        }
+    }
+
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: PolarRadii.episodeStill, style: .continuous)
         ZStack {
-            PolarImage(
-                url: url ?? fallback,
-                fallbackURL: url != nil ? fallback : nil,
-                maxPixelSize: Int(width * 2.4)
-            )
-            .frame(width: width, height: height)
-            .blur(radius: shouldBlur ? 14 : 0)
-            .brightness(shouldBlur ? -0.22 : (state.unreleased ? -0.16 : 0))
-            .saturation(state.unreleased ? 0.35 : 1)
-            .scaleEffect(shouldBlur ? 1.12 : 1)
-            .frame(width: width, height: height)
-            .clipped()
+            artworkLayer
 
             if showsBottomGradient {
                 LinearGradient(
-                    colors: [.clear, Color.black.opacity(0.55)],
+                    colors: [.clear, Color.black.opacity(0.28), Color.black.opacity(0.68)],
                     startPoint: .center,
                     endPoint: .bottom
                 )
@@ -2524,7 +2757,7 @@ private struct EpisodeStill: View {
                     .dynamicTypeSize(...DynamicTypeSize.accessibility2)
             } else {
                 Circle()
-                    .fill(Color.black.opacity(0.42))
+                    .fill(Color.black.opacity(0.48))
                     .frame(width: ring, height: ring)
                     .overlay(
                         Image(systemName: "play.fill")
@@ -2532,8 +2765,7 @@ private struct EpisodeStill: View {
                             .foregroundStyle(PolarColors.onArtworkInk)
                             .offset(x: ring * 0.04)
                     )
-                    .overlay(Circle().strokeBorder(PolarColors.onArtworkInk.opacity(0.82), lineWidth: 1.2))
-                    .shadow(color: .black.opacity(0.45), radius: 5, y: 2)
+                    .overlay(Circle().strokeBorder(PolarColors.onArtworkInk.opacity(0.84), lineWidth: 1.2))
                     .accessibilityHidden(true)
             }
 
@@ -2542,7 +2774,7 @@ private struct EpisodeStill: View {
                     Circle()
                         .fill(PolarColors.onArtworkPillLight)
                         .frame(width: 22, height: 22)
-                        .shadow(color: .black.opacity(0.35), radius: 4, y: 2)
+                        .overlay(Circle().strokeBorder(Color.black.opacity(0.18), lineWidth: 0.75))
                     Image(systemName: "checkmark")
                         .font(.polar(10.5, weight: .bold, relativeTo: .caption2))
                         .foregroundStyle(PolarColors.onArtworkPillInk)
@@ -2560,7 +2792,7 @@ private struct EpisodeStill: View {
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2.5)
                     .background(PolarColors.onArtworkPillLight, in: Capsule())
-                    .shadow(color: .black.opacity(0.4), radius: 3, y: 1)
+                    .overlay(Capsule().strokeBorder(Color.black.opacity(0.18), lineWidth: 0.75))
                     .dynamicTypeSize(...DynamicTypeSize.accessibility2)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     .padding(8)
@@ -2571,7 +2803,6 @@ private struct EpisodeStill: View {
                 Text(runtimeLabel)
                     .font(.polar(12.5, weight: .semibold, relativeTo: .caption).monospacedDigit())
                     .foregroundStyle(PolarColors.onArtworkInk)
-                    .shadow(color: .black.opacity(0.75), radius: 3, y: 1)
                     .lineLimit(1)
                     .dynamicTypeSize(...DynamicTypeSize.accessibility2)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
@@ -2581,19 +2812,20 @@ private struct EpisodeStill: View {
             }
 
             if state.inProgress {
+                let clamped = min(max(state.fraction, 0.04), 1.0)
                 VStack {
                     Spacer()
-                    GeometryReader { geo in
-                        ZStack(alignment: .leading) {
-                            Capsule().fill(Color.white.opacity(0.28))
+                    Capsule()
+                        .fill(Color.white.opacity(0.28))
+                        .overlay(alignment: .leading) {
                             Capsule()
                                 .fill(PolarColors.progress)
-                                .frame(width: max(4, geo.size.width * state.fraction))
+                                .scaleEffect(x: clamped, y: 1, anchor: .leading)
                         }
-                    }
-                    .frame(height: 3.5)
-                    .padding(.horizontal, 8)
-                    .padding(.bottom, 6)
+                        .clipShape(Capsule())
+                        .frame(height: 3.5)
+                        .padding(.horizontal, 8)
+                        .padding(.bottom, 6)
                 }
                 .accessibilityHidden(true)
             }
@@ -2724,8 +2956,14 @@ struct EpisodeListRow: View {
                                         .foregroundStyle(PolarColors.inkSecondary)
                                         .lineLimit(1)
                                 }
-                                if let rating { EpisodeRatingTag(rating: rating) }
-                                EpisodeBadges(filler: isFiller, recap: isRecap)
+                                if let rating {
+                                    EpisodeRatingTag(rating: rating)
+                                        .layoutPriority(1)
+                                }
+                                if isFiller || isRecap {
+                                    EpisodeBadges(filler: isFiller, recap: isRecap)
+                                        .layoutPriority(1)
+                                }
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -2739,6 +2977,7 @@ struct EpisodeListRow: View {
                 if !state.unreleased {
                     EpisodeDownloadButton(
                         episode: ep,
+                        displayNumber: num,
                         model: model,
                         iconSize: 19,
                         ink: PolarColors.ink,
@@ -2786,6 +3025,7 @@ struct EpisodeListRow: View {
 /// A season side by side (Polarity's own layout), opening on the episode you're up to.
 struct EpisodeStrip: View {
     @Environment(\.polarSpoilers) private var spoilers
+    @Environment(\.motionReduced) private var reduceMotion
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     let card: Card
@@ -2793,6 +3033,7 @@ struct EpisodeStrip: View {
     var displayNumbers: [String: UInt32]? = nil
     var flagNumbers: [String: UInt32]? = nil
     var showSeasonPrefix: Bool = false
+    var isSearchActive: Bool = false
     let progress: [String: Resume]
     let flags: EpisodeFlagSet
     var flagsBySeason: [UInt32: EpisodeFlagSet] = [:]
@@ -2822,11 +3063,22 @@ struct EpisodeStrip: View {
                 }
                 .scrollTargetLayout()
             }
+            .polarImmediateScrollTouches()
             .scrollTargetBehavior(.viewAligned)
             .scrollDismissesKeyboard(.interactively)
             .onAppear {
-                if let upNextId, episodes.contains(where: { $0.id == upNextId }) {
+                if !isSearchActive, let upNextId, episodes.contains(where: { $0.id == upNextId }) {
                     proxy.scrollTo(upNextId, anchor: .leading)
+                }
+            }
+            .onChange(of: upNextId) { _, nextId in
+                guard !isSearchActive, let nextId, episodes.contains(where: { $0.id == nextId }) else { return }
+                if reduceMotion {
+                    proxy.scrollTo(nextId, anchor: .leading)
+                } else {
+                    withAnimation(PolarMotion.snappy) {
+                        proxy.scrollTo(nextId, anchor: .leading)
+                    }
                 }
             }
         }
@@ -2908,8 +3160,14 @@ struct EpisodeStrip: View {
                                 .foregroundStyle(PolarColors.inkSecondary)
                                 .lineLimit(1)
                         }
-                        if let rating { EpisodeRatingTag(rating: rating) }
-                        EpisodeBadges(filler: isFiller, recap: isRecap)
+                        if let rating {
+                            EpisodeRatingTag(rating: rating)
+                                .layoutPriority(1)
+                        }
+                        if isFiller || isRecap {
+                            EpisodeBadges(filler: isFiller, recap: isRecap)
+                                .layoutPriority(1)
+                        }
                     }
 
                     if let overview = ep.overview, !overview.isEmpty, !(spoilers.hideOverviews && !state.watched) {
@@ -2931,6 +3189,7 @@ struct EpisodeStrip: View {
             if !state.unreleased {
                 EpisodeDownloadButton(
                     episode: ep,
+                    displayNumber: num,
                     model: model,
                     iconSize: 13,
                     ink: PolarColors.onArtworkInk,
@@ -2962,8 +3221,10 @@ struct EpisodeStrip: View {
 /// stands, with what's watched, the fillers and the order to hand. A long press previews the episode.
 struct EpisodeNumberGrid: View {
     let episodes: [Episode]
+    var cardBackground: String? = nil
     var displayNumbers: [String: UInt32]? = nil
     var flagNumbers: [String: UInt32]? = nil
+    var showSeasonPrefix: Bool = false
     let totalCount: Int
     var watchedTotal: Int? = nil
     let progress: [String: Resume]
@@ -2981,6 +3242,7 @@ struct EpisodeNumberGrid: View {
     var markUpToAction: ((Episode) -> (label: String, perform: () -> Void)?)? = nil
 
     @Environment(\.polarAccent) private var accent
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         let now = Date()
@@ -3035,14 +3297,16 @@ struct EpisodeNumberGrid: View {
                     )
                         .font(.polar(13, weight: .semibold, relativeTo: .caption).monospacedDigit())
                         .foregroundStyle(PolarColors.ink)
-                    GeometryReader { geo in
-                        ZStack(alignment: .leading) {
-                            Capsule().fill(PolarColors.titleFill)
-                            Capsule().fill(accent)
-                                .frame(width: geo.size.width * Double(watched) / Double(max(totalCount, 1)))
+                    let watchedRatio = min(max(Double(watched) / Double(max(totalCount, 1)), 0), 1)
+                    Capsule()
+                        .fill(PolarColors.titleFill)
+                        .overlay(alignment: .leading) {
+                            Capsule()
+                                .fill(accent)
+                                .scaleEffect(x: watchedRatio, y: 1, anchor: .leading)
                         }
-                    }
-                    .frame(width: 70, height: 4)
+                        .clipShape(Capsule())
+                        .frame(width: 70, height: 4)
                 } else {
                     Text(
                         PolarL10n.format(
@@ -3091,8 +3355,11 @@ struct EpisodeNumberGrid: View {
             useAbsoluteFlags: useAbsoluteFlags
         )
         let num = displayNumbers?[ep.id] ?? ep.episode
+        let tileLabel = showSeasonPrefix ? "S\(ep.season)E\(ep.episode)" : "\(num)"
+        let offline = model.downloadForVideo(ep.id)
         let fill: Color = isUpNext ? PolarColors.pillLight : state.watched ? PolarColors.fill1 : PolarColors.titleFill
-        let textColor: Color = isUpNext ? PolarColors.pillInk : (state.watched ? PolarColors.inkTertiary : PolarColors.ink)
+        let watchedTextColor: Color = colorScheme == .light ? PolarColors.inkSecondary : PolarColors.inkTertiary
+        let textColor: Color = isUpNext ? PolarColors.pillInk : (state.watched ? watchedTextColor : PolarColors.ink)
 
         return Button {
             PolarHaptics.impact(.light)
@@ -3107,10 +3374,12 @@ struct EpisodeNumberGrid: View {
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .strokeBorder(PolarColors.hairline, lineWidth: 0.75)
                 }
-                Text("\(num)")
-                    .font(.polar(15, weight: .bold, relativeTo: .subheadline).monospacedDigit())
+                Text(tileLabel)
+                    .font(.polar(showSeasonPrefix ? 12 : 15, weight: .bold, relativeTo: .subheadline).monospacedDigit())
                     .foregroundStyle(textColor)
+                    .lineLimit(1)
                     .minimumScaleFactor(0.6)
+                    .padding(.horizontal, showSeasonPrefix ? 3 : 2)
                 if state.watched && !isUpNext {
                     Image(systemName: "checkmark")
                         .font(.polar(8, weight: .heavy, relativeTo: .caption2))
@@ -3125,12 +3394,39 @@ struct EpisodeNumberGrid: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                         .padding(5)
                 }
-                if state.inProgress {
-                    GeometryReader { geo in
-                        Capsule().fill(isUpNext ? PolarColors.pillInk : accent)
-                            .frame(width: max(4, (geo.size.width - 10) * state.fraction), height: 2.5)
-                            .position(x: 5 + max(4, (geo.size.width - 10) * state.fraction) / 2, y: geo.size.height - 5)
+                if let offline {
+                    let badgeIcon: String = switch offline.state {
+                    case .done: "arrow.down.circle.fill"
+                    case .downloading: "arrow.down.circle"
+                    case .paused: "pause.circle.fill"
+                    case .failed: "exclamationmark.circle.fill"
                     }
+                    let badgeTint: Color = switch offline.state {
+                    case .done: isUpNext ? PolarColors.pillInk : PolarColors.good
+                    case .downloading: isUpNext ? PolarColors.pillInk : accent
+                    case .paused: isUpNext ? PolarColors.pillInk.opacity(0.75) : PolarColors.inkSecondary
+                    case .failed: PolarColors.warning
+                    }
+                    Image(systemName: badgeIcon)
+                        .font(.polar(8.5, weight: .bold, relativeTo: .caption2))
+                        .foregroundStyle(badgeTint)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                        .padding(.trailing, 3.5)
+                        .padding(.bottom, state.inProgress ? 7 : 3.5)
+                        .allowsHitTesting(false)
+                }
+                if state.inProgress {
+                    let clamped = min(max(state.fraction, 0.08), 1.0)
+                    VStack {
+                        Spacer(minLength: 0)
+                        Capsule()
+                            .fill(isUpNext ? PolarColors.pillInk : accent)
+                            .scaleEffect(x: clamped, y: 1, anchor: .leading)
+                            .frame(height: 2.5)
+                            .padding(.horizontal, 5)
+                            .padding(.bottom, 3.75)
+                    }
+                    .allowsHitTesting(false)
                 }
             }
             .frame(height: 46)
@@ -3152,14 +3448,26 @@ struct EpisodeNumberGrid: View {
                 markUpToAction: markUpToAction
             )
         } preview: {
-            EpisodeTilePreview(episode: ep, displayNumber: num, state: state, rating: ratings["\(ep.season):\(ep.episode)"], filler: filler, recap: recap)
+            EpisodeTilePreview(
+                episode: ep,
+                fallbackArt: cardBackground,
+                displayNumber: num,
+                showSeasonPrefix: showSeasonPrefix,
+                state: state,
+                rating: ratings["\(ep.season):\(ep.episode)"],
+                filler: filler,
+                recap: recap
+            )
         }
         .accessibilityLabel(
             [
-                L10n.Media.episodeNumber(episode: Int(num)),
+                showSeasonPrefix
+                    ? "\(L10n.Media.seasonNumber(season: Int(ep.season))), \(L10n.Media.episodeNumber(episode: Int(ep.episode)))"
+                    : L10n.Media.episodeNumber(episode: Int(num)),
                 ep.title,
                 filler ? L10n.Anime.filler : "",
                 recap ? L10n.Anime.recap : "",
+                offline?.state == .done ? PolarL10n.string("apple_detail.downloaded", defaultValue: "Downloaded") : "",
                 state.watched ? PolarL10n.string("apple_detail.watched", defaultValue: "Watched") : "",
                 state.unreleased ? L10n.Anime.upcoming : "",
             ]
@@ -3168,28 +3476,36 @@ struct EpisodeNumberGrid: View {
     }
 
     private func legend(upNext: Bool, watched: Bool, filler: Int, recap: Int, upcoming: Bool) -> some View {
-        let keys: [(String, String, Color, Bool)] = [
-            ("upNext", L10n.Player.upNext, PolarColors.pillLight, upNext),
-            ("watched", PolarL10n.string("apple_detail.watched", defaultValue: "Watched"), PolarColors.titleFill, watched),
+        let keys: [(String, String, Color, Bool, Bool)] = [
+            ("upNext", L10n.Player.upNext, PolarColors.pillLight, upNext, false),
+            ("watched", PolarL10n.string("apple_detail.watched", defaultValue: "Watched"), PolarColors.fill1, watched, true),
             (
                 "filler",
                 PolarL10n.format("apple_detail.fillerCountLabel", defaultValue: "Filler (%1$@)", PolarL10n.shared.formatNumber(filler)),
                 EpisodeFlagColors.filler,
-                filler > 0
+                filler > 0,
+                false
             ),
             (
                 "recap",
                 PolarL10n.format("apple_detail.recapCountLabel", defaultValue: "Recap (%1$@)", PolarL10n.shared.formatNumber(recap)),
                 EpisodeFlagColors.recap,
-                recap > 0
+                recap > 0,
+                false
             ),
-            ("upcoming", L10n.Anime.upcoming, PolarColors.inkTertiary, upcoming),
+            ("upcoming", L10n.Anime.upcoming, PolarColors.inkTertiary, upcoming, false),
         ]
         return ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 12) {
-                ForEach(keys.filter(\.3), id: \.0) { _, label, color, _ in
+                ForEach(keys.filter(\.3), id: \.0) { _, label, color, _, bordered in
                     HStack(spacing: 5) {
-                        RoundedRectangle(cornerRadius: 2.5).fill(color).frame(width: 10, height: 10)
+                        RoundedRectangle(cornerRadius: 2.5)
+                            .fill(color)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 2.5)
+                                    .strokeBorder(bordered ? PolarColors.hairlineStrong : .clear, lineWidth: 0.75)
+                            )
+                            .frame(width: 10, height: 10)
                         Text(label)
                             .font(.polar(11, weight: .medium, relativeTo: .caption2).monospacedDigit())
                             .foregroundStyle(PolarColors.inkSecondary)
@@ -3197,6 +3513,7 @@ struct EpisodeNumberGrid: View {
                 }
             }
         }
+        .polarImmediateScrollTouches()
         .accessibilityHidden(true)
     }
 }
@@ -3204,7 +3521,9 @@ struct EpisodeNumberGrid: View {
 /// What a long press on a grid tile shows: the episode's still, name and story.
 private struct EpisodeTilePreview: View {
     let episode: Episode
+    var fallbackArt: String? = nil
     var displayNumber: UInt32? = nil
+    var showSeasonPrefix: Bool = false
     let state: EpisodeState
     let rating: Double?
     let filler: Bool
@@ -3213,17 +3532,26 @@ private struct EpisodeTilePreview: View {
 
     var body: some View {
         let hidden = !state.watched
+        let blurPreview = spoilers.blurStills && hidden
         let num = displayNumber ?? episode.episode
+        let headingPrefix = showSeasonPrefix ? "S\(episode.season):E\(episode.episode) · " : "\(num). "
         VStack(alignment: .leading, spacing: 8) {
-            PolarImage(url: episode.thumbnail, maxPixelSize: 640)
+            PolarImage(
+                url: episode.thumbnail ?? fallbackArt,
+                fallbackURL: episode.thumbnail != nil ? fallbackArt : nil,
+                maxPixelSize: 640,
+                spoilerBlur: blurPreview
+            )
                 .frame(width: 300, height: 169)
-                .blur(radius: spoilers.blurStills && hidden ? 14 : 0)
-                .brightness(spoilers.blurStills && hidden ? -0.22 : 0)
-                .scaleEffect(spoilers.blurStills && hidden ? 1.12 : 1)
-                .frame(width: 300, height: 169)
+                .overlay {
+                    if blurPreview {
+                        Color.black.opacity(0.22)
+                            .allowsHitTesting(false)
+                    }
+                }
                 .clipped()
             VStack(alignment: .leading, spacing: 6) {
-                Text("\(num). \(episode.title.isEmpty ? L10n.Media.episodeNumber(episode: Int(num)) : episode.title)")
+                Text("\(headingPrefix)\(episode.title.isEmpty ? L10n.Media.episodeNumber(episode: Int(num)) : episode.title)")
                     .polarText(.headline)
                     .monospacedDigit()
                     .foregroundStyle(PolarColors.ink)

@@ -485,6 +485,8 @@
   "apple_player.tvSimilarTo": "Podobne do „{title}”",
   "apple_player.tvSourceCouldntPlay": "Nie udało się odtworzyć źródła: {reason}.",
   "apple_player.tvSourceDidntPlay": "Nie udało się odtworzyć tego źródła",
+  "apple_player.tvSourceLastUsed": "Ostatnio użyte",
+  "apple_player.tvSourceUsedOn": "Użyte w {episode}",
   "apple_player.tvStarringLine": "W rolach głównych: {cast}",
   "apple_player.tvStorageProblemNotice": "Nie udało się odczytać postępu oglądania ({reason}), więc nie zostanie zapisany na dysku podczas tej sesji.",
   "apple_player.tvSyncFailed": "Nie udało się teraz zsynchronizować ustawień tego profilu. {reason}",

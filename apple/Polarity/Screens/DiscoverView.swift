@@ -32,9 +32,13 @@ enum DiscoverEra: String, CaseIterable, Identifiable {
         }
     }
 
+    private static let yearRegex = try? NSRegularExpression(pattern: #"(19|20)\d{2}"#)
+
     static func releaseYear(from releaseInfo: String?) -> Int? {
-        guard let text = releaseInfo else { return nil }
-        guard let range = text.range(of: #"(19|20)\d{2}"#, options: .regularExpression) else { return nil }
+        guard let text = releaseInfo, !text.isEmpty, let regex = Self.yearRegex else { return nil }
+        let nsRange = NSRange(text.startIndex..., in: text)
+        guard let match = regex.firstMatch(in: text, range: nsRange),
+              let range = Range(match.range, in: text) else { return nil }
         return Int(text[range])
     }
 }
@@ -89,6 +93,7 @@ struct DiscoverView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.polarAccent) private var accent
+    @Environment(\.polarToast) private var polarToast
     @Environment(\.layoutDirection) private var layoutDirection
     @Environment(\.polarL10n) private var polarL10n
 
@@ -103,6 +108,7 @@ struct DiscoverView: View {
     @State private var heroCard: Card?
     @State private var loadingHero = true
     @State private var heroError: String?
+    @State private var loadedHeroScopeKey = ""
     @State private var activeTint: ArtTint?
     @State private var refreshNonce = 0
     @State private var quickPlayRequest: SourceSheetRequest?
@@ -111,10 +117,41 @@ struct DiscoverView: View {
     @State private var pageWidth: CGFloat = 393
     @State private var pageHeight: CGFloat = 852
     @State private var topInset: CGFloat = 170
-    @State private var washScrollY: CGFloat = 0
-    @State private var headerFill: Double = 0
+    @State private var scrollChrome = BrowseScrollChromeState()
     @State private var isHeaderCollapsed = false
+    @State private var cachedCatalogsByKind: [String: [CatalogInfo]] = [:]
+    @State private var cachedGenresByKind: [String: [String]] = [:]
+    @State private var prefetchedHeroMeta: [String: Title] = [:]
+    @State private var prefetchedHeroRatings: [String: TitleRatings] = [:]
+    @State private var heroPrefetchTask: Task<Void, Never>?
     @Namespace private var chipGlass
+
+    private static let fallbackGenres = [
+        "Action", "Adventure", "Animation", "Comedy", "Crime",
+        "Documentary", "Drama", "Fantasy", "Horror", "Mystery",
+        "Romance", "Sci-Fi", "Thriller",
+    ]
+
+    init(model: AppModel) {
+        self.model = model
+        let key = BrowseHeroSessionCache.key(contentType: "movie", genre: nil, model: model)
+        if let cached = BrowseHeroSessionCache.entry(for: key) {
+            _heroCard = State(initialValue: cached.card)
+            _loadingHero = State(initialValue: false)
+            _loadedHeroScopeKey = State(initialValue: key)
+            _activeTint = State(initialValue: cached.tint)
+            if let meta = cached.meta {
+                _prefetchedHeroMeta = State(initialValue: [cached.card.id: meta])
+            }
+            if let ratings = cached.ratings {
+                _prefetchedHeroRatings = State(initialValue: [cached.card.id: ratings])
+            }
+        }
+    }
+
+    private var heroScopeKey: String {
+        BrowseHeroSessionCache.key(contentType: contentType, genre: selectedGenre, model: model)
+    }
 
     private var isRegular: Bool {
         horizontalSizeClass == .regular && verticalSizeClass != .compact
@@ -152,7 +189,7 @@ struct DiscoverView: View {
     }
 
     private var catalogs: [CatalogInfo] {
-        model.client?.discoverCatalogs(kind: contentType) ?? []
+        cachedCatalogsByKind[contentType] ?? []
     }
 
     private var addonCatalogsForType: [AddonCatalogInfo] {
@@ -163,10 +200,30 @@ struct DiscoverView: View {
         if let addon = selectedAddonCatalog {
             return addon.genres
         }
-        return model.client?.browseGenres(kind: contentType) ?? [
-            "Action", "Adventure", "Animation", "Comedy", "Crime",
-            "Documentary", "Drama", "Fantasy", "Horror", "Mystery",
-            "Romance", "Sci-Fi", "Thriller",
+        return cachedGenresByKind[contentType] ?? Self.fallbackGenres
+    }
+
+    private func refreshCachedCatalogsAndGenres() async {
+        guard let client = model.client else {
+            cachedCatalogsByKind = [:]
+            cachedGenresByKind = ["movie": Self.fallbackGenres, "series": Self.fallbackGenres]
+            return
+        }
+        let result = await Task.detached(priority: .userInitiated) {
+            let movieCatalogs = client.discoverCatalogs(kind: "movie")
+            let seriesCatalogs = client.discoverCatalogs(kind: "series")
+            let movieGenres = client.browseGenres(kind: "movie")
+            let seriesGenres = client.browseGenres(kind: "series")
+            return (movieCatalogs, seriesCatalogs, movieGenres, seriesGenres)
+        }.value
+        guard !Task.isCancelled else { return }
+        cachedCatalogsByKind = [
+            "movie": result.0,
+            "series": result.1,
+        ]
+        cachedGenresByKind = [
+            "movie": result.2.isEmpty ? Self.fallbackGenres : result.2,
+            "series": result.3.isEmpty ? Self.fallbackGenres : result.3,
         ]
     }
 
@@ -244,7 +301,8 @@ struct DiscoverView: View {
             if !isRegular {
                 PolarCollapsingBrowseHeader(
                     isCollapsed: isHeaderCollapsed,
-                    backdropFill: hasNonDefaultRefinement ? max(headerFill, 0.92) : headerFill,
+                    scrollChrome: scrollChrome,
+                    minBackdropFill: hasNonDefaultRefinement ? 0.92 : 0,
                     tint: hasNonDefaultRefinement ? nil : activeTint,
                     singleRow: isPhoneLandscape,
                     leading: {
@@ -275,18 +333,28 @@ struct DiscoverView: View {
                     filterMenuButton
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    DiscoverProfileAvatarMenu(model: model)
+                    DiscoverProfileAvatarMenu(model: model, inToolbar: true)
                 }
             }
         }
+        .task(id: "\(model.client != nil)|\(model.indexSource)|\(model.settings.language)|\(model.accountStatus.activeProfileId ?? "")|\(model.addonsRevision)") {
+            clearStaleSelectedAddonCatalogIfNeeded()
+            await refreshCachedCatalogsAndGenres()
+        }
+        .onChange(of: model.addonsRevision) { _, _ in
+            clearStaleSelectedAddonCatalogIfNeeded()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AppModel.didClearAllCachesNotification)) { _ in
+            heroPrefetchTask?.cancel()
+            prefetchedHeroMeta = [:]
+            prefetchedHeroRatings = [:]
+            refreshNonce += 1
+            Task { await loadEditorialHero(forceRefresh: true) }
+        }
         .onChange(of: hasNonDefaultRefinement) { _, filtered in
-            if filtered {
-                isHeaderCollapsed = false
-                headerFill = 0.92
-            } else {
-                isHeaderCollapsed = false
-                headerFill = 0
-            }
+            isHeaderCollapsed = false
+            scrollChrome.washScrollY = 0
+            scrollChrome.headerFill = filtered ? 0.92 : 0
         }
         .fullScreenCover(isPresented: $showingCategories) {
             CategoriesGlassOverlay(
@@ -321,6 +389,7 @@ struct DiscoverView: View {
                 onRequestSettings: { openSettingsAfterSourcesDismiss = true }
             )
             .polarityPreferences(model.settings)
+            .environment(\.polarToast, polarToast)
         }
     }
 
@@ -348,7 +417,7 @@ struct DiscoverView: View {
                 onResetFilters: resetFilters
             )
             .modifier(BrowseHeaderScrollTracker(
-                backdropFill: $headerFill,
+                scrollChrome: scrollChrome,
                 isCollapsed: $isHeaderCollapsed,
                 contentTopInset: $topInset,
                 headerExpandedHeight: browseHeaderHeight,
@@ -359,53 +428,71 @@ struct DiscoverView: View {
     }
 
     private var editorialScrollView: some View {
-        ScrollView {
+        let currentHeroKey = heroScopeKey
+        let scopeMatches = loadedHeroScopeKey == currentHeroKey
+        let cachedHeroEntry = scopeMatches ? nil : BrowseHeroSessionCache.entry(for: currentHeroKey)
+        let visibleHeroCard = scopeMatches ? heroCard : cachedHeroEntry?.card
+        let visibleLoadingHero = scopeMatches ? loadingHero : (visibleHeroCard == nil)
+        let visibleHeroError = scopeMatches ? heroError : nil
+        let visibleTint = scopeMatches ? activeTint : cachedHeroEntry?.tint
+
+        return ScrollView {
             LazyVStack(alignment: .leading, spacing: isRegular ? 24 : 20) {
                 if isRegular {
                     topChipsRow
                         .padding(.top, PolarSpacing.xs)
                 }
 
-                if let card = heroCard {
-                    DiscoverHeroStage(
-                        card: card,
-                        model: model,
-                        genreTag: selectedGenre,
-                        isResumable: model.continueWatching.contains { $0.metaId == card.id },
-                        isQuickPlaying: quickPlayingId == card.id,
-                        isBillboard: usesBillboardHero,
-                        isRegular: isRegular,
-                        heroWidth: max(280, pageWidth - heroHorizontalInset * 2),
-                        heroHeight: heroHeight,
-                        onQuickPlay: {
-                            Task { await quickPlay(card) }
-                        }
-                    )
-                    .id("\(card.id)|\(usesBillboardHero)")
-                    .padding(.horizontal, heroHorizontalInset)
-                } else if loadingHero {
-                    PolarSkeleton(cornerRadius: usesBillboardHero ? PolarRadii.billboard : PolarRadii.heroCard)
-                        .frame(height: heroHeight)
+                ZStack {
+                    if let card = visibleHeroCard {
+                        DiscoverHeroStage(
+                            card: card,
+                            model: model,
+                            genreTag: selectedGenre,
+                            isResumable: model.continueWatchingMetaIDs.contains(card.id),
+                            isQuickPlaying: quickPlayingId == card.id,
+                            isBillboard: usesBillboardHero,
+                            isRegular: isRegular,
+                            heroWidth: max(280, pageWidth - heroHorizontalInset * 2),
+                            heroHeight: heroHeight,
+                            prefetchedMeta: scopeMatches ? prefetchedHeroMeta[card.id] : cachedHeroEntry?.meta,
+                            prefetchedRatings: scopeMatches ? prefetchedHeroRatings[card.id] : cachedHeroEntry?.ratings,
+                            refreshNonce: refreshNonce,
+                            onQuickPlay: {
+                                Task { await quickPlay(card) }
+                            }
+                        )
+                        .id("\(card.id)|\(usesBillboardHero)")
                         .padding(.horizontal, heroHorizontalInset)
-                } else if let heroError {
-                    PolarErrorState(
-                        title: PolarL10n.string("apple_browse.loadDiscoverFailed", defaultValue: "Couldn't Load Discover"),
-                        message: heroError,
-                        icon: "wifi.exclamationmark",
-                        isRetrying: loadingHero,
-                        onRetry: { Task { await loadEditorialHero() } }
-                    )
-                    .padding(.horizontal, heroHorizontalInset)
+                        .transition(.opacity)
+                    } else if visibleLoadingHero {
+                        BrowseHeroSkeleton(isBillboard: usesBillboardHero, height: heroHeight)
+                            .padding(.horizontal, heroHorizontalInset)
+                            .transition(.opacity)
+                    } else if let visibleHeroError {
+                        PolarErrorState(
+                            title: PolarL10n.string("apple_browse.loadDiscoverFailed", defaultValue: "Couldn't Load Discover"),
+                            message: visibleHeroError,
+                            icon: "wifi.exclamationmark",
+                            isRetrying: visibleLoadingHero,
+                            onRetry: { Task { await loadEditorialHero() } }
+                        )
+                        .padding(.horizontal, heroHorizontalInset)
+                        .transition(.opacity)
+                    }
                 }
+                .animation(PolarMotion.adaptive(PolarMotion.imageFade, reduced: reduceMotion), value: visibleHeroCard?.id)
+                .animation(PolarMotion.adaptive(PolarMotion.imageFade, reduced: reduceMotion), value: visibleLoadingHero)
 
-                let excluded: Set<String> = heroCard.map { [$0.id] } ?? []
-                ForEach(editorialShelves, id: \.key) { shelf in
+                let excluded: Set<String> = visibleHeroCard.map { [$0.id] } ?? []
+                ForEach(Array(editorialShelves.enumerated()), id: \.element.key) { shelfIndex, shelf in
                     DiscoverShelfRow(
                         shelf: shelf,
                         model: model,
                         refreshNonce: refreshNonce,
                         showSeeAll: true,
                         excludeIds: excluded,
+                        staggerOffset: 3 + shelfIndex * 6,
                         onQuickPlay: { card in
                             Task { await quickPlay(card) }
                         }
@@ -418,20 +505,20 @@ struct DiscoverView: View {
                 BrowseHeaderScrollOffsetProbe()
             }
         }
+        .polarImmediateScrollTouches()
         .contentMargins(.top, browseHeaderHeight, for: .scrollContent)
         .contentMargins(.top, browseHeaderIndicatorInset, for: .scrollIndicators)
         .scrollContentBackground(.hidden)
         .background(alignment: .top) {
-            ArtTintWashView(
-                tint: activeTint,
+            ArtTintWashBackdrop(
+                scrollChrome: scrollChrome,
+                tint: visibleTint,
                 reach: max(heroHeight + 260, (pageHeight * 0.78).rounded()),
                 overscroll: 260
             )
-            .offset(y: -260 - washScrollY)
-            .ignoresSafeArea(edges: [.top, .horizontal])
         }
         .modifier(BrowseHeaderScrollTracker(
-            backdropFill: $headerFill,
+            scrollChrome: scrollChrome,
             isCollapsed: $isHeaderCollapsed,
             contentTopInset: $topInset,
             headerExpandedHeight: browseHeaderHeight,
@@ -439,28 +526,32 @@ struct DiscoverView: View {
             onScrollYChange: { scrollY in
                 let maxReach = max(heroHeight + 260, (pageHeight * 0.78).rounded()) + 64
                 let clampedWash = max(-260, min(maxReach, scrollY))
-                if abs(clampedWash - washScrollY) > 0.5 {
-                    washScrollY = clampedWash
+                if abs(clampedWash - scrollChrome.washScrollY) > 0.5 {
+                    scrollChrome.washScrollY = clampedWash
                 }
             }
         ))
         .modifier(DiscoverSoftScrollEdgeModifier())
         .refreshable {
             refreshNonce += 1
+            await loadEditorialHero(forceRefresh: true)
+        }
+        .task(id: "\(model.client != nil)|\(heroScopeKey)") {
             await loadEditorialHero()
         }
-        .task(id: "\(contentType)|\(selectedGenre ?? "")|\(model.indexSource)|\(model.accountStatus.activeProfileId ?? "")|\(ViewingLimit.active(for: model).cacheKey)") {
-            await loadEditorialHero()
-        }
-        .task(id: heroCard?.id) {
-            guard let cardId = heroCard?.id, let url = heroCard?.background ?? heroCard?.poster else {
+        .task(id: "\(visibleHeroCard?.id ?? "")|\(heroScopeKey)|\(refreshNonce)") {
+            guard let cardId = visibleHeroCard?.id, let url = visibleHeroCard?.background ?? visibleHeroCard?.poster else {
                 activeTint = nil
                 return
             }
             if let extracted = await ArtTintExtractor.shared.tint(for: url) {
-                guard !Task.isCancelled, heroCard?.id == cardId else { return }
-                withAnimation(reduceMotion ? PolarMotion.reduced : .easeInOut(duration: 0.9)) {
-                    activeTint = extracted
+                guard !Task.isCancelled, heroCard?.id == cardId, loadedHeroScopeKey == heroScopeKey else { return }
+                let cacheKey = heroScopeKey
+                BrowseHeroSessionCache.updateTint(extracted, for: cacheKey)
+                if activeTint != extracted {
+                    withAnimation(reduceMotion ? PolarMotion.reduced : .easeInOut(duration: 0.9)) {
+                        activeTint = extracted
+                    }
                 }
             }
         }
@@ -673,6 +764,7 @@ struct DiscoverView: View {
             .padding(.vertical, 4)
         }
         .scrollClipDisabled(!isPhoneLandscape)
+        .polarImmediateScrollTouches()
         .id(polarL10n.layoutDirection)
         .sensoryFeedback(.selection, trigger: contentType)
         .sensoryFeedback(.selection, trigger: selectedGenre)
@@ -696,6 +788,14 @@ struct DiscoverView: View {
         }
     }
 
+    private func clearStaleSelectedAddonCatalogIfNeeded() {
+        if let selected = selectedAddonCatalog, !model.addonCatalogs.contains(selected) {
+            withAnimation(reduceMotion ? PolarMotion.reduced : PolarMotion.quick) {
+                selectedAddonCatalog = nil
+            }
+        }
+    }
+
     private func resetFilters() {
         withAnimation(reduceMotion ? PolarMotion.reduced : PolarMotion.snappy) {
             selectedAddonCatalog = nil
@@ -713,10 +813,49 @@ struct DiscoverView: View {
         quickPlayRequest = await polarQuickPlayRequest(for: card, model: model)
     }
 
-    private func loadEditorialHero() async {
+    private func loadEditorialHero(forceRefresh: Bool = false) async {
+        let heroKey = heroScopeKey
+        let scopeChanged = loadedHeroScopeKey != heroKey
+        if scopeChanged {
+            heroPrefetchTask?.cancel()
+            heroCard = nil
+            activeTint = nil
+            prefetchedHeroMeta = [:]
+            prefetchedHeroRatings = [:]
+            heroError = nil
+            loadingHero = true
+            loadedHeroScopeKey = heroKey
+        } else if forceRefresh {
+            heroPrefetchTask?.cancel()
+            prefetchedHeroMeta = [:]
+            prefetchedHeroRatings = [:]
+            BrowseHeroSessionCache.remove(for: heroKey)
+        }
+
+        if !forceRefresh, let cached = BrowseHeroSessionCache.entry(for: heroKey) {
+            if heroCard?.id != cached.card.id || loadingHero {
+                withAnimation(PolarMotion.adaptive(PolarMotion.imageFade, reduced: reduceMotion)) {
+                    heroCard = cached.card
+                    if let tint = cached.tint {
+                        activeTint = tint
+                    }
+                    loadingHero = false
+                    heroError = nil
+                }
+            }
+            if let meta = cached.meta, prefetchedHeroMeta[cached.card.id] == nil {
+                prefetchedHeroMeta[cached.card.id] = meta
+            }
+            if let ratings = cached.ratings, prefetchedHeroRatings[cached.card.id] == nil {
+                prefetchedHeroRatings[cached.card.id] = ratings
+            }
+        }
+
         guard let client = model.client else { return }
         let viewing = ViewingLimit.active(for: model)
-        loadingHero = heroCard == nil
+        if heroCard == nil {
+            loadingHero = true
+        }
         heroError = nil
         do {
             let cat = selectedGenre != nil ? "popular" : "trending"
@@ -724,38 +863,128 @@ struct DiscoverView: View {
             let withArt = fetched.filter { $0.background != nil || $0.poster != nil }
             let allowed = await ViewingLimitCertificationResolver.shared.filterCards(withArt, limit: viewing, client: client)
             guard !Task.isCancelled else { return }
-            heroCard = allowed.first
+            let nextHero = allowed.first
+            if let nextHero {
+                if forceRefresh {
+                    BrowseHeroSessionCache.store(
+                        BrowseHeroSessionCache.Entry(card: nextHero, tint: nil, meta: nil, ratings: nil),
+                        for: heroKey
+                    )
+                } else {
+                    let existing = BrowseHeroSessionCache.entry(for: heroKey)
+                    let preservedTint = existing?.card.id == nextHero.id ? existing?.tint : nil
+                    let preservedMeta = prefetchedHeroMeta[nextHero.id] ?? (existing?.card.id == nextHero.id ? existing?.meta : nil)
+                    let preservedRatings = prefetchedHeroRatings[nextHero.id] ?? (existing?.card.id == nextHero.id ? existing?.ratings : nil)
+                    BrowseHeroSessionCache.store(
+                        BrowseHeroSessionCache.Entry(card: nextHero, tint: preservedTint, meta: preservedMeta, ratings: preservedRatings),
+                        for: heroKey
+                    )
+                }
+            } else {
+                BrowseHeroSessionCache.remove(for: heroKey)
+            }
+            withAnimation(PolarMotion.adaptive(PolarMotion.imageFade, reduced: reduceMotion)) {
+                heroCard = nextHero
+                if nextHero == nil {
+                    activeTint = nil
+                }
+                loadingHero = false
+            }
+            if let nextHero {
+                prefetchHeroResources(for: nextHero, cacheKey: heroKey)
+            }
         } catch {
             if !Task.isCancelled {
-                heroCard = nil
-                heroError = error.localizedDescription
+                withAnimation(PolarMotion.adaptive(PolarMotion.imageFade, reduced: reduceMotion)) {
+                    if heroCard == nil {
+                        heroError = error.localizedDescription
+                    }
+                    loadingHero = false
+                }
             }
         }
-        loadingHero = false
+    }
+
+    private func prefetchHeroResources(for card: Card, cacheKey: String) {
+        let artPixelSize = usesBillboardHero ? 1600 : 1200
+        let artURL = card.background ?? card.poster
+        let logoURL = (card.logo?.isEmpty == false) ? card.logo : nil
+        let isBillboard = usesBillboardHero
+        let needsLogo = (card.logo ?? "").isEmpty
+        let fetchRatings = model.settings.ratingsEnabled && model.settings.ratingsOnHero && card.id.hasPrefix("tt")
+        let client = model.client
+
+        heroPrefetchTask?.cancel()
+        heroPrefetchTask = Task(priority: .utility) {
+            if let artURL {
+                await ImagePipeline.shared.prefetch(urls: [artURL], maxPixelSize: artPixelSize)
+            }
+            if let logoURL {
+                await ImagePipeline.shared.prefetch(urls: [logoURL], maxPixelSize: 640)
+            }
+            guard let client, !Task.isCancelled else { return }
+            let needsMetaFetch = (isBillboard || needsLogo) && prefetchedHeroMeta[card.id] == nil
+            let needsRatingsFetch = fetchRatings && prefetchedHeroRatings[card.id] == nil
+            async let metaTask: Title? = needsMetaFetch
+                ? (try? await client.meta(kind: card.kind, id: card.id))
+                : nil
+            async let ratingsTask: TitleRatings? = needsRatingsFetch
+                ? await client.ratings(imdbId: card.id, kind: card.kind)
+                : nil
+            let (meta, ratings) = await (metaTask, ratingsTask)
+            guard !Task.isCancelled else { return }
+            if let meta {
+                prefetchedHeroMeta[card.id] = meta
+                if let fetchedLogo = meta.card.logo, !fetchedLogo.isEmpty {
+                    await ImagePipeline.shared.prefetch(urls: [fetchedLogo], maxPixelSize: 640)
+                }
+            }
+            if let ratings {
+                prefetchedHeroRatings[card.id] = ratings
+            }
+            if meta != nil || ratings != nil {
+                BrowseHeroSessionCache.updateMeta(meta, ratings: ratings, for: cacheKey)
+            }
+        }
     }
 }
 
 // MARK: - Profile Avatar Menu
 
-/// 28pt r6 profile avatar glyph inside a 44×44pt bare hit target, opening Profiles & Settings
-/// (matching desktop `ProfileButton` and #28 #2 / #94 P1 #4).
+/// 28pt r6 profile avatar glyph inside a 44×44pt bare hit target (32×32 in iPad toolbars),
+/// with locked-secrets indicator dot, opening Profiles & Settings.
 private struct DiscoverProfileAvatarMenu: View {
     @Bindable var model: AppModel
+    var inToolbar: Bool = false
+
+    @Environment(\.layoutDirection) private var layoutDirection
 
     var body: some View {
+        let dotOffsetX: CGFloat = (layoutDirection == .rightToLeft ? 1 : -1) * (inToolbar ? 1 : 6)
         Button {
             PolarHaptics.selection()
             model.showingProfileSwitcher = true
         } label: {
-            ProfileAvatarView(
-                avatarID: model.activeProfile?.avatar,
-                name: model.activeProfile?.name ?? L10n.Account.guestMode,
-                size: 28,
-                showBorder: false,
-                cornerRadius: 6
-            )
-            .frame(width: 44, height: 44)
-            .contentShape(Rectangle())
+            ZStack(alignment: .topTrailing) {
+                ProfileAvatarView(
+                    avatarID: model.activeProfile?.avatar,
+                    name: model.activeProfile?.name ?? L10n.Account.guestMode,
+                    size: 28,
+                    showBorder: false,
+                    cornerRadius: 6
+                )
+                .polarProfileAvatarAnchor(for: .discover)
+                .frame(width: inToolbar ? 32 : 44, height: inToolbar ? 32 : 44)
+                .contentShape(Rectangle())
+
+                if model.accountStatus.hasUnopenedSecrets {
+                    Circle()
+                        .fill(PolarColors.warning)
+                        .frame(width: 7, height: 7)
+                        .offset(x: dotOffsetX, y: inToolbar ? 1 : 6)
+                        .accessibilityHidden(true)
+                }
+            }
         }
         .buttonStyle(PolarIconPressStyle())
         .accessibilityLabel(
@@ -788,116 +1017,172 @@ private struct DiscoverHeroStage: View {
     let isRegular: Bool
     let heroWidth: CGFloat
     let heroHeight: CGFloat
+    var prefetchedMeta: Title? = nil
+    var prefetchedRatings: TitleRatings? = nil
+    var refreshNonce: Int = 0
     let onQuickPlay: () -> Void
 
     @Environment(\.titleDrawer) private var drawer
+    @Environment(\.motionReduced) private var reduceMotion
     @State private var hapticCount = 0
+    @State private var isCardPressed = false
     @State private var box = ScreenFrameBox()
     @State private var heroRatings: TitleRatings?
-    @State private var heroRatingsCardId: String?
+    @State private var heroRatingsScopeKey: String?
     @State private var billboardMeta: Title?
-    @State private var billboardMetaCardId: String?
+    @State private var billboardMetaScopeKey: String?
 
     private var cornerRadius: CGFloat {
         isBillboard ? PolarRadii.billboard : PolarRadii.heroCard
     }
 
+    private var currentRatingsScopeKey: String {
+        "\(card.id)|\(refreshNonce)"
+    }
+
+    private var currentMetaScopeKey: String {
+        "\(card.id)|\(model.indexSource)|\(model.settings.language)|\(refreshNonce)"
+    }
+
+    private var effectiveMeta: Title? {
+        if let prefetchedMeta { return prefetchedMeta }
+        return billboardMetaScopeKey == currentMetaScopeKey ? billboardMeta : nil
+    }
+
+    private var effectiveRatings: TitleRatings? {
+        if let prefetchedRatings { return prefetchedRatings }
+        return heroRatingsScopeKey == currentRatingsScopeKey ? heroRatings : nil
+    }
+
     private var resolvedArtURL: String? {
         if isBillboard {
-            return billboardMeta?.card.background ?? card.background ?? card.poster
+            return effectiveMeta?.card.background ?? card.background ?? card.poster
         }
         return card.background ?? card.poster
     }
 
     private var resolvedLogoURL: String? {
-        let metaLogo = billboardMetaCardId == card.id ? billboardMeta?.card.logo : nil
+        let metaLogo = effectiveMeta?.card.logo
         if let logo = card.logo, !logo.isEmpty { return logo }
         if let metaLogo, !metaLogo.isEmpty { return metaLogo }
         return nil
     }
 
     private var billboardDescription: String? {
-        guard billboardMetaCardId == card.id,
-              let raw = billboardMeta?.description?.trimmingCharacters(in: .whitespacesAndNewlines),
+        guard let raw = effectiveMeta?.description?.trimmingCharacters(in: .whitespacesAndNewlines),
               !raw.isEmpty else { return nil }
         return raw
     }
 
     private var resolvedGenres: [String] {
         if let genreTag, !genreTag.isEmpty { return [genreTag] }
-        guard billboardMetaCardId == card.id else { return [] }
-        return Array((billboardMeta?.genres ?? []).prefix(2))
+        return Array((effectiveMeta?.genres ?? []).prefix(2))
+    }
+
+    private var reservesRatingsSlot: Bool {
+        model.settings.ratingsEnabled && model.settings.ratingsOnHero && card.id.hasPrefix("tt")
     }
 
     var body: some View {
-        let saved = model.isSaved(card.id)
         let artURL = resolvedArtURL
         let playTitle = isResumable ? L10n.Detail.resume : L10n.Detail.play
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
 
-        Group {
-            if isBillboard {
-                billboardHero(artURL: artURL, playTitle: playTitle, saved: saved)
-            } else {
-                portraitHero(artURL: artURL, playTitle: playTitle, saved: saved)
+        ZStack(alignment: isBillboard ? .bottomLeading : .bottom) {
+            Button {
+                PolarHaptics.impact(.light, intensity: 0.65)
+                openDrawer(artURL: artURL)
+            } label: {
+                Group {
+                    if isBillboard {
+                        billboardHeroSurface(artURL: artURL)
+                    } else {
+                        portraitHeroSurface(artURL: artURL)
+                    }
+                }
+                .frame(height: heroHeight)
+                .clipShape(shape)
+                .overlay(
+                    shape.strokeBorder(
+                        PolarColors.onArtworkInk.opacity(isBillboard ? 0.18 : 0.22),
+                        lineWidth: 1
+                    )
+                )
+                .background(shape.fill(PolarColors.onArtworkCanvas))
+                .contentShape(shape)
             }
+            .buttonStyle(PolarSharedCardPressStyle(isPressed: $isCardPressed))
+            #if os(iOS)
+            .contentShape(.hoverEffect, shape)
+            .hoverEffect(.highlight)
+            #endif
+            .accessibilityLabel(card.name)
+            .accessibilityHint(PolarL10n.string("apple_browse.openDetails", defaultValue: "Open Details"))
+
+            // Interactive Play / My List buttons mounted as siblings above the hero card Button.
+            Group {
+                if isBillboard {
+                    billboardCTARow(playTitle: playTitle)
+                } else {
+                    portraitCTARow(playTitle: playTitle)
+                }
+            }
+            .environment(\.colorScheme, .dark)
         }
         .frame(height: heroHeight)
-        .clipShape(shape)
-        .overlay(
-            shape.strokeBorder(
-                PolarColors.onArtworkInk.opacity(isBillboard ? 0.18 : 0.22),
-                lineWidth: 1
-            )
-        )
-        .shadow(color: PolarColors.onArtworkCanvas.opacity(0.40), radius: 15, y: 10)
-        .trackScreenFrame(box)
-        .contentShape(shape)
-        #if os(iOS)
-        .hoverEffect(.highlight)
-        #endif
-        .onTapGesture {
-            openDrawer(artURL: artURL)
-        }
+        .contentShape(.contextMenuPreview, shape)
         .contextMenu {
             CardContextMenu(card: card, model: model, onQuickPlay: onQuickPlay)
         }
-        .accessibilityElement(children: .contain)
-        .accessibilityAction(named: PolarL10n.string("apple_browse.openDetails", defaultValue: "Open Details")) {
-            openDrawer(artURL: artURL)
+        .background {
+            shape
+                .fill(PolarColors.onArtworkCanvas)
+                .shadow(color: PolarColors.onArtworkCanvas.opacity(0.36), radius: 12, y: 8)
         }
+        .trackScreenFrame(box)
+        .scaleEffect(isCardPressed && !reduceMotion ? 0.985 : 1)
+        .opacity(isCardPressed ? 0.92 : 1)
+        .animation(reduceMotion ? PolarMotion.reduced : PolarMotion.press, value: isCardPressed)
+        .accessibilityElement(children: .contain)
         .opacity(box.hidden ? 0 : 1)
         .sensoryFeedback(.impact(flexibility: .soft), trigger: hapticCount)
-        .task(id: "\(card.id)|\(model.settings.ratingsOnHero && model.settings.ratingsEnabled)") {
+        .task(id: "\(currentRatingsScopeKey)|\(model.settings.ratingsOnHero && model.settings.ratingsEnabled)|\(prefetchedRatings != nil)") {
+            let targetKey = currentRatingsScopeKey
             let targetId = card.id
-            if heroRatingsCardId != targetId {
+            if heroRatingsScopeKey != targetKey {
                 heroRatings = nil
-                heroRatingsCardId = nil
+                heroRatingsScopeKey = nil
             }
-            guard model.settings.ratingsOnHero,
+            guard prefetchedRatings == nil,
+                  model.settings.ratingsOnHero,
                   model.settings.ratingsEnabled,
-                  heroRatingsCardId != targetId,
+                  heroRatingsScopeKey != targetKey,
                   targetId.hasPrefix("tt"),
                   let client = model.client else { return }
             let fetched = await client.ratings(imdbId: targetId, kind: card.kind)
-            guard !Task.isCancelled, card.id == targetId else { return }
+            guard !Task.isCancelled, currentRatingsScopeKey == targetKey else { return }
             heroRatings = fetched
-            heroRatingsCardId = targetId
+            heroRatingsScopeKey = targetKey
         }
-        .task(id: "\(card.id)|\(isBillboard)") {
-            let needsLogo = (card.logo ?? "").isEmpty
-            guard (isBillboard || needsLogo), billboardMetaCardId != card.id, let client = model.client else { return }
+        .task(id: "\(currentMetaScopeKey)|\(isBillboard)|\(prefetchedMeta != nil)") {
+            let targetKey = currentMetaScopeKey
             let targetId = card.id
+            if billboardMetaScopeKey != targetKey {
+                billboardMeta = nil
+                billboardMetaScopeKey = nil
+            }
+            let needsLogo = (card.logo ?? "").isEmpty
+            guard prefetchedMeta == nil, (isBillboard || needsLogo), billboardMetaScopeKey != targetKey, let client = model.client else { return }
             if let meta = try? await client.meta(kind: card.kind, id: targetId),
                !Task.isCancelled,
-               card.id == targetId {
+               currentMetaScopeKey == targetKey {
                 billboardMeta = meta
-                billboardMetaCardId = targetId
+                billboardMetaScopeKey = targetKey
             }
         }
     }
 
-    private func portraitHero(artURL: String?, playTitle: String, saved: Bool) -> some View {
+    private func portraitHeroSurface(artURL: String?) -> some View {
         ZStack(alignment: .bottom) {
             PolarImage(url: artURL, maxPixelSize: 1200)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -924,22 +1209,24 @@ private struct DiscoverHeroStage: View {
                     alignment: .center,
                     fallbackFont: .polar(34, weight: .heavy, relativeTo: .largeTitle)
                 )
-                .frame(maxWidth: max(220, heroWidth * 0.84), alignment: .center)
+                .frame(maxWidth: max(220, heroWidth * 0.84), minHeight: 56, maxHeight: 104, alignment: .bottom)
 
                 heroMetadataLine(genres: genreTag.map { [$0] } ?? [])
 
-                if model.settings.ratingsEnabled,
-                   model.settings.ratingsOnHero,
-                   heroRatingsCardId == card.id,
-                   let heroRatings {
-                    RatingPillsRow(ratings: heroRatings, settings: model.settings, onArtwork: true)
-                        .frame(maxWidth: .infinity)
+                if reservesRatingsSlot {
+                    ZStack {
+                        if let ratings = effectiveRatings {
+                            RatingPillsRow(ratings: ratings, settings: model.settings, onArtwork: true)
+                                .frame(maxWidth: .infinity)
+                                .transition(.opacity)
+                        }
+                    }
+                    .frame(minHeight: 24)
+                    .animation(PolarMotion.adaptive(PolarMotion.imageFade, reduced: reduceMotion), value: effectiveRatings != nil)
                 }
 
-                HStack(spacing: 8) {
-                    playButton(playTitle: playTitle)
-                    myListButton(saved: saved)
-                }
+                Color.clear
+                    .frame(height: 40)
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 16)
@@ -948,13 +1235,23 @@ private struct DiscoverHeroStage: View {
         .environment(\.colorScheme, .dark)
     }
 
-    private func billboardHero(artURL: String?, playTitle: String, saved: Bool) -> some View {
+    private func portraitCTARow(playTitle: String) -> some View {
+        HStack(spacing: 8) {
+            playButton(playTitle: playTitle)
+            HeroMyListButton(card: card, model: model, height: 40, useSoftHaptic: true)
+        }
+        .padding(.horizontal, 16)
+        .padding(.bottom, 16)
+    }
+
+    private func billboardHeroSurface(artURL: String?) -> some View {
         let compact = !isRegular
         let inset: CGFloat = isRegular ? 24 : (heroHeight < 230 ? 12 : 16)
         let availableWidth = max(260, heroWidth - inset * 2)
         let copyMaxWidth = min(availableWidth, max(280, heroWidth * 0.56))
         let logoMaxWidth = min(452, copyMaxWidth)
         let logoMaxHeight: CGFloat = isRegular ? 130 : 54
+        let metaResolved = prefetchedMeta != nil || billboardMetaScopeKey == currentMetaScopeKey
 
         return ZStack(alignment: .bottomLeading) {
             PolarImage(url: artURL, maxPixelSize: 1600)
@@ -992,42 +1289,65 @@ private struct DiscoverHeroStage: View {
                     alignment: .leading,
                     fallbackFont: .polar(isRegular ? 48 : 26, weight: .heavy, relativeTo: .largeTitle)
                 )
-                .frame(maxWidth: logoMaxWidth, maxHeight: logoMaxHeight, alignment: .bottomLeading)
+                .frame(
+                    maxWidth: logoMaxWidth,
+                    minHeight: isRegular ? 68 : 38,
+                    maxHeight: logoMaxHeight,
+                    alignment: .bottomLeading
+                )
 
                 heroMetadataLine(genres: resolvedGenres)
                     .frame(maxWidth: copyMaxWidth, alignment: .leading)
 
-                if model.settings.ratingsEnabled,
-                   model.settings.ratingsOnHero,
-                   heroRatingsCardId == card.id,
-                   let heroRatings {
-                    RatingPillsRow(ratings: heroRatings, settings: model.settings, onArtwork: true)
-                        .frame(maxWidth: copyMaxWidth, alignment: .leading)
+                if reservesRatingsSlot {
+                    ZStack(alignment: .leading) {
+                        if let ratings = effectiveRatings {
+                            RatingPillsRow(ratings: ratings, settings: model.settings, onArtwork: true)
+                                .frame(maxWidth: copyMaxWidth, alignment: .leading)
+                                .transition(.opacity)
+                        }
+                    }
+                    .frame(minHeight: 24, alignment: .leading)
+                    .animation(PolarMotion.adaptive(PolarMotion.imageFade, reduced: reduceMotion), value: effectiveRatings != nil)
                 }
 
-                if heroHeight >= 290, let description = billboardDescription {
-                    Text(description)
-                        .polarText(.body)
-                        .foregroundStyle(PolarColors.onArtworkSecondary)
-                        .lineLimit(3)
-                        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
-                        .frame(maxWidth: copyMaxWidth, alignment: .leading)
+                if heroHeight >= 290, (!metaResolved || billboardDescription != nil) {
+                    ZStack(alignment: .topLeading) {
+                        if let description = billboardDescription {
+                            Text(description)
+                                .polarText(.body)
+                                .foregroundStyle(PolarColors.onArtworkSecondary)
+                                .lineLimit(3)
+                                .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+                                .frame(maxWidth: copyMaxWidth, alignment: .leading)
+                                .transition(.opacity)
+                        }
+                    }
+                    .frame(minHeight: 42, alignment: .topLeading)
+                    .animation(PolarMotion.adaptive(PolarMotion.imageFade, reduced: reduceMotion), value: billboardDescription != nil)
                 }
 
-                HStack(spacing: 10) {
-                    playButton(playTitle: playTitle)
-                        .frame(maxWidth: 236)
-                    myListButton(saved: saved)
-                        .frame(maxWidth: 236)
-                }
-                .frame(maxWidth: min(availableWidth, 482), alignment: .leading)
-                .padding(.top, 2)
+                Color.clear
+                    .frame(height: 42)
             }
             .frame(maxWidth: min(availableWidth, max(copyMaxWidth, 482)), alignment: .leading)
             .padding(inset)
             .environment(\.colorScheme, .dark)
         }
         .environment(\.colorScheme, .dark)
+    }
+
+    private func billboardCTARow(playTitle: String) -> some View {
+        let inset: CGFloat = isRegular ? 24 : (heroHeight < 230 ? 12 : 16)
+        let availableWidth = max(260, heroWidth - inset * 2)
+
+        return HStack(spacing: 10) {
+            playButton(playTitle: playTitle)
+                .frame(maxWidth: 236)
+            HeroMyListButton(card: card, model: model, height: 40, maxWidth: 236, useSoftHaptic: true)
+        }
+        .frame(maxWidth: min(availableWidth, 482), alignment: .leading)
+        .padding(inset)
     }
 
     private func heroMetadataLine(genres: [String]) -> some View {
@@ -1092,25 +1412,6 @@ private struct DiscoverHeroStage: View {
         )
     }
 
-    private func myListButton(saved: Bool) -> some View {
-        PolarHeroGlassButton(prominent: false, height: 40, action: {
-            hapticCount += 1
-            model.toggleLibrary(card: card)
-        }) {
-            Image(systemName: saved ? "checkmark" : "plus")
-                .font(.polar(16, weight: .semibold, relativeTo: .subheadline))
-                .contentTransition(.symbolEffect(.replace))
-            Text(PolarL10n.string("apple_browse.myList", defaultValue: "My List"))
-                .lineLimit(1)
-                .minimumScaleFactor(0.85)
-        }
-        .accessibilityLabel(
-            saved
-                ? PolarL10n.format("apple_browse.a11yRemoveFromMyList", defaultValue: "Remove %1$@ from My List", card.name)
-                : PolarL10n.format("apple_browse.a11yAddToMyList", defaultValue: "Add %1$@ to My List", card.name)
-        )
-    }
-
     private func openDrawer(artURL: String?) {
         let frame = box.frame
         let origin = frame.width > 1
@@ -1128,6 +1429,7 @@ private struct DiscoverShelfRow: View {
     let refreshNonce: Int
     var showSeeAll: Bool = true
     var excludeIds: Set<String> = []
+    var staggerOffset: Int = 3
     var onQuickPlay: ((Card) -> Void)? = nil
 
     @Environment(\.polarCardStyle) private var cardStyle
@@ -1138,6 +1440,9 @@ private struct DiscoverShelfRow: View {
 
     @State private var cards: [Card] = []
     @State private var loaded = false
+    @State private var loadedScopeKey = ""
+    @State private var loadError: String?
+    @State private var retryNonce = 0
 
     private var isRegular: Bool {
         horizontalSizeClass == .regular && verticalSizeClass != .compact
@@ -1155,58 +1460,124 @@ private struct DiscoverShelfRow: View {
         isRegular ? 16 : 8
     }
 
-    private var displayedCards: [Card] {
-        guard !excludeIds.isEmpty else { return cards }
-        let filtered = cards.filter { !excludeIds.contains($0.id) }
-        return filtered.isEmpty ? cards : filtered
+    private var cacheKey: String {
+        BrowseShelfSessionCache.key(shelfKey: shelf.key, model: model)
     }
 
     var body: some View {
+        let key = cacheKey
+        let stateMatchesScope = loaded && loadedScopeKey == key
+        let cached = stateMatchesScope ? nil : BrowseShelfSessionCache.cards(for: key)
+        let effectiveLoaded = stateMatchesScope || cached != nil
+        let activeError = loadedScopeKey == key ? loadError : nil
+        let rawSource = stateMatchesScope ? cards : (cached ?? [])
+        let sourceCards: [Card] = {
+            guard !excludeIds.isEmpty else { return rawSource }
+            let filtered = rawSource.filter { !excludeIds.contains($0.id) }
+            return filtered.isEmpty ? rawSource : filtered
+        }()
+
         Group {
-            if !loaded || !displayedCards.isEmpty {
+            if !effectiveLoaded || !sourceCards.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
                     sectionHeader
                         .padding(.horizontal, gutter)
 
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        LazyHStack(alignment: .top, spacing: cardSpacing) {
-                            if !loaded {
-                                ForEach(0..<5, id: \.self) { _ in
-                                    PolarSkeleton(cornerRadius: PolarRadii.poster)
-                                        .frame(width: posterWidth, height: (posterWidth * 1.5).rounded())
+                    ZStack(alignment: .topLeading) {
+                        if !effectiveLoaded && activeError != nil {
+                            HStack(spacing: 12) {
+                                Image(systemName: "wifi.exclamationmark")
+                                    .font(.polar(16, weight: .semibold, relativeTo: .callout))
+                                    .foregroundStyle(PolarColors.inkSecondary)
+                                    .accessibilityHidden(true)
+                                Text(PolarL10n.string("apple_browse.shelfLoadFailed", defaultValue: "Couldn't load this shelf."))
+                                    .polarText(.caption)
+                                    .foregroundStyle(PolarColors.inkSecondary)
+                                    .lineLimit(2)
+                                Spacer(minLength: 8)
+                                Button(PolarL10n.string("apple_browse.tryAgain", defaultValue: "Try Again")) {
+                                    loadError = nil
+                                    retryNonce += 1
                                 }
-                            } else {
-                                ForEach(displayedCards, id: \.id) { card in
-                                    TitleDrawerButton(
-                                        card: card,
-                                        imageURL: card.poster ?? card.background,
-                                        cornerRadius: PolarRadii.poster
-                                    ) {
-                                        PosterCard(
-                                            card: card,
-                                            isSaved: model.isSaved(card.id)
-                                        )
-                                        .frame(width: posterWidth)
-                                    }
-                                    .contextMenu {
-                                        CardContextMenu(
-                                            card: card,
-                                            model: model,
-                                            onQuickPlay: onQuickPlay.map { cb in { cb(card) } }
-                                        )
-                                    }
-                                }
+                                .buttonStyle(PolarGlassButtonStyle())
                             }
+                            .padding(12)
+                            .background(PolarColors.surface, in: RoundedRectangle(cornerRadius: PolarRadii.card, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: PolarRadii.card, style: .continuous)
+                                    .strokeBorder(PolarColors.hairline, lineWidth: 0.5)
+                            )
+                            .padding(.horizontal, gutter)
+                            .transition(.opacity)
+                        } else if !effectiveLoaded {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(alignment: .top, spacing: cardSpacing) {
+                                    ForEach(0..<5, id: \.self) { idx in
+                                        BrowsePosterCardSkeleton(
+                                            cardStyle: cardStyle,
+                                            width: posterWidth,
+                                            staggerIndex: staggerOffset + idx
+                                        )
+                                    }
+                                }
+                                .padding(.horizontal, gutter)
+                            }
+                            .scrollDisabled(true)
+                            .id(polarL10n.layoutDirection)
+                            .transition(.opacity)
+                        } else {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                LazyHStack(alignment: .top, spacing: cardSpacing) {
+                                    ForEach(sourceCards, id: \.id) { card in
+                                        TitleDrawerButton(
+                                            card: card,
+                                            imageURL: card.poster ?? card.background,
+                                            cornerRadius: PolarRadii.poster
+                                        ) {
+                                            SavedStatePosterCard(
+                                                card: card,
+                                                model: model
+                                            )
+                                            .frame(width: posterWidth)
+                                        }
+                                        .contextMenu {
+                                            CardContextMenu(
+                                                card: card,
+                                                model: model,
+                                                onQuickPlay: onQuickPlay.map { cb in { cb(card) } }
+                                            )
+                                        }
+                                    }
+                                }
+                                .padding(.horizontal, gutter)
+                            }
+                            .polarImmediateScrollTouches()
+                            .id(polarL10n.layoutDirection)
+                            .transition(.opacity)
                         }
-                        .padding(.horizontal, gutter)
                     }
-                    .id(polarL10n.layoutDirection)
+                    .animation(PolarMotion.adaptive(PolarMotion.imageFade, reduced: reduceMotion), value: effectiveLoaded)
+                    .animation(PolarMotion.adaptive(PolarMotion.ui, reduced: reduceMotion), value: activeError != nil)
                 }
+                .transition(.opacity)
             }
         }
-        .task(id: "\(shelf.key)|\(refreshNonce)|\(model.indexSource)|\(model.accountStatus.activeProfileId ?? "")|\(ViewingLimit.active(for: model).cacheKey)") {
+        .task(id: "\(model.client != nil)|\(cacheKey)|\(refreshNonce)|\(retryNonce)") {
+            let key = cacheKey
+            if loadedScopeKey != key {
+                cards = []
+                loaded = false
+                loadError = nil
+                loadedScopeKey = key
+            }
+            if let existing = BrowseShelfSessionCache.cards(for: key), !loaded {
+                cards = existing
+                loaded = true
+                loadError = nil
+            }
             guard let client = model.client else { return }
             let viewing = ViewingLimit.active(for: model)
+            let fetchedAllowed: [Card]
             do {
                 let fetched: [Card]
                 switch shelf.kind {
@@ -1227,15 +1598,34 @@ private struct DiscoverShelfRow: View {
                 guard !Task.isCancelled else { return }
                 var seen = Set<String>()
                 let deduped = fetched.filter { ($0.poster != nil || $0.background != nil) && seen.insert($0.id).inserted }
-                let allowed = await ViewingLimitCertificationResolver.shared.filterCards(deduped, limit: viewing, client: client)
+                fetchedAllowed = await ViewingLimitCertificationResolver.shared.filterCards(deduped, limit: viewing, client: client)
                 guard !Task.isCancelled else { return }
-                cards = allowed
             } catch {
                 guard !Task.isCancelled else { return }
-                cards = []
+                // Never poison BrowseShelfSessionCache with [] on network failure:
+                // keep existing valid same-scope cards on refresh failure, or offer Retry if unloaded.
+                if !loaded {
+                    withAnimation(PolarMotion.adaptive(PolarMotion.ui, reduced: reduceMotion)) {
+                        loadError = error.localizedDescription
+                    }
+                }
+                return
             }
             guard !Task.isCancelled else { return }
-            withAnimation(reduceMotion ? nil : .smooth(duration: 0.3)) { loaded = true }
+            BrowseShelfSessionCache.store(fetchedAllowed, for: key)
+            let artURLs = fetchedAllowed.prefix(10).compactMap { $0.poster ?? $0.background }
+            if !artURLs.isEmpty {
+                await ImagePipeline.shared.prefetch(urls: artURLs, maxPixelSize: 640)
+            }
+            guard !Task.isCancelled else { return }
+            let anim = fetchedAllowed.isEmpty
+                ? PolarMotion.adaptive(PolarMotion.ui, reduced: reduceMotion)
+                : PolarMotion.adaptive(PolarMotion.imageFade, reduced: reduceMotion)
+            withAnimation(anim) {
+                cards = fetchedAllowed
+                loaded = true
+                loadError = nil
+            }
         }
     }
 
@@ -1351,6 +1741,7 @@ struct CatalogGridView: View {
                         .padding(.vertical, PolarSpacing.xs)
                     }
                     .scrollClipDisabled(verticalSizeClass != .compact)
+                    .polarImmediateScrollTouches()
                     .id(polarL10n.layoutDirection)
                 }
 
@@ -1432,12 +1823,14 @@ private struct NetflixGenreSectionView: View {
     @Environment(\.motionReduced) private var reduceMotion
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.polarToast) private var polarToast
 
     @State private var selectedGenre: String
     @State private var showingCategories = false
     @State private var heroCard: Card?
     @State private var loadingHero = true
     @State private var heroError: String?
+    @State private var loadedHeroScopeKey = ""
     @State private var activeTint: ArtTint?
     @State private var refreshNonce = 0
     @State private var quickPlayRequest: SourceSheetRequest?
@@ -1445,14 +1838,43 @@ private struct NetflixGenreSectionView: View {
     @State private var quickPlayingId: String?
     @State private var pageWidth: CGFloat = 393
     @State private var pageHeight: CGFloat = 852
-    @State private var topInset: CGFloat = 100
+    @State private var scrollTopInset: CGFloat = 100
+    @State private var scrollChrome = BrowseScrollChromeState()
+    @State private var isHeaderCollapsed = false
+    @State private var cachedGenres: [String] = NetflixGenreSectionView.fallbackGenres
+    @State private var prefetchedHeroMeta: [String: Title] = [:]
+    @State private var prefetchedHeroRatings: [String: TitleRatings] = [:]
+    @State private var heroPrefetchTask: Task<Void, Never>?
     @Namespace private var sectionChipGlass
+
+    private static let fallbackGenres = [
+        "Action", "Adventure", "Animation", "Comedy", "Crime",
+        "Documentary", "Drama", "Fantasy", "Horror", "Mystery",
+        "Romance", "Sci-Fi", "Thriller",
+    ]
 
     init(initialGenre: String, contentType: String, model: AppModel) {
         self.initialGenre = initialGenre
         self.contentType = contentType
         self.model = model
         self._selectedGenre = State(initialValue: initialGenre)
+        let key = BrowseHeroSessionCache.key(contentType: contentType, genre: initialGenre, model: model)
+        if let cached = BrowseHeroSessionCache.entry(for: key) {
+            self._heroCard = State(initialValue: cached.card)
+            self._loadingHero = State(initialValue: false)
+            self._loadedHeroScopeKey = State(initialValue: key)
+            self._activeTint = State(initialValue: cached.tint)
+            if let meta = cached.meta {
+                self._prefetchedHeroMeta = State(initialValue: [cached.card.id: meta])
+            }
+            if let ratings = cached.ratings {
+                self._prefetchedHeroRatings = State(initialValue: [cached.card.id: ratings])
+            }
+        }
+    }
+
+    private var heroScopeKey: String {
+        BrowseHeroSessionCache.key(contentType: contentType, genre: selectedGenre, model: model)
     }
 
     private var isRegular: Bool {
@@ -1489,11 +1911,20 @@ private struct NetflixGenreSectionView: View {
     }
 
     private var availableGenres: [String] {
-        model.client?.browseGenres(kind: contentType) ?? [
-            "Action", "Adventure", "Animation", "Comedy", "Crime",
-            "Documentary", "Drama", "Fantasy", "Horror", "Mystery",
-            "Romance", "Sci-Fi", "Thriller",
-        ]
+        cachedGenres
+    }
+
+    private func refreshCachedGenres() async {
+        guard let client = model.client else {
+            cachedGenres = Self.fallbackGenres
+            return
+        }
+        let kind = contentType
+        let fetched = await Task.detached(priority: .userInitiated) {
+            client.browseGenres(kind: kind)
+        }.value
+        guard !Task.isCancelled else { return }
+        cachedGenres = fetched.isEmpty ? Self.fallbackGenres : fetched
     }
 
     private var shelves: [Shelf] {
@@ -1509,6 +1940,15 @@ private struct NetflixGenreSectionView: View {
     }
 
     var body: some View {
+        let currentHeroKey = heroScopeKey
+        let scopeMatches = loadedHeroScopeKey == currentHeroKey
+        let cachedHeroEntry = scopeMatches ? nil : BrowseHeroSessionCache.entry(for: currentHeroKey)
+        let visibleHeroCard = scopeMatches ? heroCard : cachedHeroEntry?.card
+        let visibleLoadingHero = scopeMatches ? loadingHero : (visibleHeroCard == nil)
+        let visibleHeroError = scopeMatches ? heroError : nil
+        let visibleTint = scopeMatches ? activeTint : cachedHeroEntry?.tint
+        let washReach = max(heroHeight + scrollTopInset + 96, (pageHeight * 0.78).rounded())
+
         ScrollView {
             LazyVStack(alignment: .leading, spacing: isRegular ? 24 : 20) {
                 HStack {
@@ -1540,50 +1980,60 @@ private struct NetflixGenreSectionView: View {
                 }
                 .padding(.top, 4)
 
-                if let card = heroCard {
-                    DiscoverHeroStage(
-                        card: card,
-                        model: model,
-                        genreTag: selectedGenre,
-                        isResumable: model.continueWatching.contains { $0.metaId == card.id },
-                        isQuickPlaying: quickPlayingId == card.id,
-                        isBillboard: usesBillboardHero,
-                        isRegular: isRegular,
-                        heroWidth: max(280, pageWidth - heroHorizontalInset * 2),
-                        heroHeight: heroHeight,
-                        onQuickPlay: {
-                            Task { await quickPlay(card) }
-                        }
-                    )
-                    .id("\(card.id)|\(usesBillboardHero)")
-                    .padding(.horizontal, heroHorizontalInset)
-                } else if loadingHero {
-                    PolarSkeleton(cornerRadius: usesBillboardHero ? PolarRadii.billboard : PolarRadii.heroCard)
-                        .frame(height: heroHeight)
+                ZStack {
+                    if let card = visibleHeroCard {
+                        DiscoverHeroStage(
+                            card: card,
+                            model: model,
+                            genreTag: selectedGenre,
+                            isResumable: model.continueWatchingMetaIDs.contains(card.id),
+                            isQuickPlaying: quickPlayingId == card.id,
+                            isBillboard: usesBillboardHero,
+                            isRegular: isRegular,
+                            heroWidth: max(280, pageWidth - heroHorizontalInset * 2),
+                            heroHeight: heroHeight,
+                            prefetchedMeta: scopeMatches ? prefetchedHeroMeta[card.id] : cachedHeroEntry?.meta,
+                            prefetchedRatings: scopeMatches ? prefetchedHeroRatings[card.id] : cachedHeroEntry?.ratings,
+                            refreshNonce: refreshNonce,
+                            onQuickPlay: {
+                                Task { await quickPlay(card) }
+                            }
+                        )
+                        .id("\(card.id)|\(usesBillboardHero)")
                         .padding(.horizontal, heroHorizontalInset)
-                } else if let heroError {
-                    PolarErrorState(
-                        title: PolarL10n.format(
-                            "apple_browse.loadGenreFailed",
-                            defaultValue: "Couldn't Load %1$@",
-                            PolarCatalogL10n.genreLabel(selectedGenre)
-                        ),
-                        message: heroError,
-                        icon: "wifi.exclamationmark",
-                        isRetrying: loadingHero,
-                        onRetry: { Task { await loadHero() } }
-                    )
-                    .padding(.horizontal, heroHorizontalInset)
+                        .transition(.opacity)
+                    } else if visibleLoadingHero {
+                        BrowseHeroSkeleton(isBillboard: usesBillboardHero, height: heroHeight)
+                            .padding(.horizontal, heroHorizontalInset)
+                            .transition(.opacity)
+                    } else if let visibleHeroError {
+                        PolarErrorState(
+                            title: PolarL10n.format(
+                                "apple_browse.loadGenreFailed",
+                                defaultValue: "Couldn't Load %1$@",
+                                PolarCatalogL10n.genreLabel(selectedGenre)
+                            ),
+                            message: visibleHeroError,
+                            icon: "wifi.exclamationmark",
+                            isRetrying: visibleLoadingHero,
+                            onRetry: { Task { await loadHero() } }
+                        )
+                        .padding(.horizontal, heroHorizontalInset)
+                        .transition(.opacity)
+                    }
                 }
+                .animation(PolarMotion.adaptive(PolarMotion.imageFade, reduced: reduceMotion), value: visibleHeroCard?.id)
+                .animation(PolarMotion.adaptive(PolarMotion.imageFade, reduced: reduceMotion), value: visibleLoadingHero)
 
-                let excluded: Set<String> = heroCard.map { [$0.id] } ?? []
-                ForEach(shelves, id: \.key) { shelf in
+                let excluded: Set<String> = visibleHeroCard.map { [$0.id] } ?? []
+                ForEach(Array(shelves.enumerated()), id: \.element.key) { shelfIndex, shelf in
                     DiscoverShelfRow(
                         shelf: shelf,
                         model: model,
                         refreshNonce: refreshNonce,
                         showSeeAll: false,
                         excludeIds: excluded,
+                        staggerOffset: 3 + shelfIndex * 6,
                         onQuickPlay: { card in
                             Task { await quickPlay(card) }
                         }
@@ -1591,18 +2041,34 @@ private struct NetflixGenreSectionView: View {
                 }
             }
             .padding(.bottom, PolarSpacing.xl)
+            .background(alignment: .top) {
+                BrowseHeaderScrollOffsetProbe()
+            }
         }
+        .polarImmediateScrollTouches()
         .scrollContentBackground(.hidden)
         .background(alignment: .top) {
-            ArtTintWashView(
-                tint: activeTint,
-                reach: max(heroHeight + 260, (pageHeight * 0.78).rounded()),
+            ArtTintWashBackdrop(
+                scrollChrome: scrollChrome,
+                tint: visibleTint,
+                reach: washReach,
                 overscroll: 260
             )
-            .offset(y: -260)
-            .ignoresSafeArea(edges: [.top, .horizontal])
         }
         .background(PolarColors.canvas.ignoresSafeArea())
+        .modifier(BrowseHeaderScrollTracker(
+            scrollChrome: scrollChrome,
+            isCollapsed: $isHeaderCollapsed,
+            contentTopInset: $scrollTopInset,
+            headerExpandedHeight: 0,
+            disableCollapse: true,
+            onScrollYChange: { scrollY in
+                let clampedWash = max(-260, min(washReach + 64, scrollY))
+                if abs(clampedWash - scrollChrome.washScrollY) > 0.5 {
+                    scrollChrome.washScrollY = clampedWash
+                }
+            }
+        ))
         .navigationTitle(
             contentType == "movie"
                 ? L10n.Nav.movies
@@ -1614,23 +2080,36 @@ private struct NetflixGenreSectionView: View {
             pageWidth = size.width
             pageHeight = size.height
         }
-        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { topInset = $0 }
         .refreshable {
             refreshNonce += 1
+            await loadHero(forceRefresh: true)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AppModel.didClearAllCachesNotification)) { _ in
+            heroPrefetchTask?.cancel()
+            prefetchedHeroMeta = [:]
+            prefetchedHeroRatings = [:]
+            refreshNonce += 1
+            Task { await loadHero(forceRefresh: true) }
+        }
+        .task(id: "\(model.client != nil)|\(contentType)|\(model.indexSource)|\(model.settings.language)|\(model.accountStatus.activeProfileId ?? "")|\(model.addonsRevision)") {
+            await refreshCachedGenres()
+        }
+        .task(id: "\(model.client != nil)|\(heroScopeKey)") {
             await loadHero()
         }
-        .task(id: "\(selectedGenre)|\(contentType)|\(model.indexSource)|\(model.accountStatus.activeProfileId ?? "")|\(ViewingLimit.active(for: model).cacheKey)") {
-            await loadHero()
-        }
-        .task(id: heroCard?.id) {
-            guard let cardId = heroCard?.id, let url = heroCard?.background ?? heroCard?.poster else {
+        .task(id: "\(visibleHeroCard?.id ?? "")|\(heroScopeKey)|\(refreshNonce)") {
+            guard let cardId = visibleHeroCard?.id, let url = visibleHeroCard?.background ?? visibleHeroCard?.poster else {
                 activeTint = nil
                 return
             }
             if let extracted = await ArtTintExtractor.shared.tint(for: url) {
-                guard !Task.isCancelled, heroCard?.id == cardId else { return }
-                withAnimation(reduceMotion ? PolarMotion.reduced : .easeInOut(duration: 0.9)) {
-                    activeTint = extracted
+                guard !Task.isCancelled, heroCard?.id == cardId, loadedHeroScopeKey == heroScopeKey else { return }
+                let cacheKey = heroScopeKey
+                BrowseHeroSessionCache.updateTint(extracted, for: cacheKey)
+                if activeTint != extracted {
+                    withAnimation(reduceMotion ? PolarMotion.reduced : .easeInOut(duration: 0.9)) {
+                        activeTint = extracted
+                    }
                 }
             }
         }
@@ -1669,6 +2148,7 @@ private struct NetflixGenreSectionView: View {
                 onRequestSettings: { openSettingsAfterSourcesDismiss = true }
             )
             .polarityPreferences(model.settings)
+            .environment(\.polarToast, polarToast)
         }
     }
 
@@ -1679,24 +2159,138 @@ private struct NetflixGenreSectionView: View {
         quickPlayRequest = await polarQuickPlayRequest(for: card, model: model)
     }
 
-    private func loadHero() async {
+    private func loadHero(forceRefresh: Bool = false) async {
+        let heroKey = heroScopeKey
+        let scopeChanged = loadedHeroScopeKey != heroKey
+        if scopeChanged {
+            heroPrefetchTask?.cancel()
+            heroCard = nil
+            activeTint = nil
+            prefetchedHeroMeta = [:]
+            prefetchedHeroRatings = [:]
+            heroError = nil
+            loadingHero = true
+            loadedHeroScopeKey = heroKey
+        } else if forceRefresh {
+            heroPrefetchTask?.cancel()
+            prefetchedHeroMeta = [:]
+            prefetchedHeroRatings = [:]
+            BrowseHeroSessionCache.remove(for: heroKey)
+        }
+
+        if !forceRefresh, let cached = BrowseHeroSessionCache.entry(for: heroKey) {
+            if heroCard?.id != cached.card.id || loadingHero {
+                withAnimation(PolarMotion.adaptive(PolarMotion.imageFade, reduced: reduceMotion)) {
+                    heroCard = cached.card
+                    if let tint = cached.tint {
+                        activeTint = tint
+                    }
+                    loadingHero = false
+                    heroError = nil
+                }
+            }
+            if let meta = cached.meta, prefetchedHeroMeta[cached.card.id] == nil {
+                prefetchedHeroMeta[cached.card.id] = meta
+            }
+            if let ratings = cached.ratings, prefetchedHeroRatings[cached.card.id] == nil {
+                prefetchedHeroRatings[cached.card.id] = ratings
+            }
+        }
+
         guard let client = model.client else { return }
         let viewing = ViewingLimit.active(for: model)
-        loadingHero = heroCard == nil
+        if heroCard == nil {
+            loadingHero = true
+        }
         heroError = nil
         do {
             let fetched = try await client.catalog(kind: contentType, id: "popular", skip: 0, genre: selectedGenre)
             let withArt = fetched.filter { $0.background != nil || $0.poster != nil }
             let allowed = await ViewingLimitCertificationResolver.shared.filterCards(withArt, limit: viewing, client: client)
             guard !Task.isCancelled else { return }
-            heroCard = allowed.first
+            let nextHero = allowed.first
+            if let nextHero {
+                if forceRefresh {
+                    BrowseHeroSessionCache.store(
+                        BrowseHeroSessionCache.Entry(card: nextHero, tint: nil, meta: nil, ratings: nil),
+                        for: heroKey
+                    )
+                } else {
+                    let existing = BrowseHeroSessionCache.entry(for: heroKey)
+                    let preservedTint = existing?.card.id == nextHero.id ? existing?.tint : nil
+                    let preservedMeta = prefetchedHeroMeta[nextHero.id] ?? (existing?.card.id == nextHero.id ? existing?.meta : nil)
+                    let preservedRatings = prefetchedHeroRatings[nextHero.id] ?? (existing?.card.id == nextHero.id ? existing?.ratings : nil)
+                    BrowseHeroSessionCache.store(
+                        BrowseHeroSessionCache.Entry(card: nextHero, tint: preservedTint, meta: preservedMeta, ratings: preservedRatings),
+                        for: heroKey
+                    )
+                }
+            } else {
+                BrowseHeroSessionCache.remove(for: heroKey)
+            }
+            withAnimation(PolarMotion.adaptive(PolarMotion.imageFade, reduced: reduceMotion)) {
+                heroCard = nextHero
+                if nextHero == nil {
+                    activeTint = nil
+                }
+                loadingHero = false
+            }
+            if let nextHero {
+                prefetchHeroResources(for: nextHero, cacheKey: heroKey)
+            }
         } catch {
             if !Task.isCancelled {
-                heroCard = nil
-                heroError = error.localizedDescription
+                withAnimation(PolarMotion.adaptive(PolarMotion.imageFade, reduced: reduceMotion)) {
+                    if heroCard == nil {
+                        heroError = error.localizedDescription
+                    }
+                    loadingHero = false
+                }
             }
         }
-        loadingHero = false
+    }
+
+    private func prefetchHeroResources(for card: Card, cacheKey: String) {
+        let artPixelSize = usesBillboardHero ? 1600 : 1200
+        let artURL = card.background ?? card.poster
+        let logoURL = (card.logo?.isEmpty == false) ? card.logo : nil
+        let isBillboard = usesBillboardHero
+        let needsLogo = (card.logo ?? "").isEmpty
+        let fetchRatings = model.settings.ratingsEnabled && model.settings.ratingsOnHero && card.id.hasPrefix("tt")
+        let client = model.client
+
+        heroPrefetchTask?.cancel()
+        heroPrefetchTask = Task(priority: .utility) {
+            if let artURL {
+                await ImagePipeline.shared.prefetch(urls: [artURL], maxPixelSize: artPixelSize)
+            }
+            if let logoURL {
+                await ImagePipeline.shared.prefetch(urls: [logoURL], maxPixelSize: 640)
+            }
+            guard let client, !Task.isCancelled else { return }
+            let needsMetaFetch = (isBillboard || needsLogo) && prefetchedHeroMeta[card.id] == nil
+            let needsRatingsFetch = fetchRatings && prefetchedHeroRatings[card.id] == nil
+            async let metaTask: Title? = needsMetaFetch
+                ? (try? await client.meta(kind: card.kind, id: card.id))
+                : nil
+            async let ratingsTask: TitleRatings? = needsRatingsFetch
+                ? await client.ratings(imdbId: card.id, kind: card.kind)
+                : nil
+            let (meta, ratings) = await (metaTask, ratingsTask)
+            guard !Task.isCancelled else { return }
+            if let meta {
+                prefetchedHeroMeta[card.id] = meta
+                if let fetchedLogo = meta.card.logo, !fetchedLogo.isEmpty {
+                    await ImagePipeline.shared.prefetch(urls: [fetchedLogo], maxPixelSize: 640)
+                }
+            }
+            if let ratings {
+                prefetchedHeroRatings[card.id] = ratings
+            }
+            if meta != nil || ratings != nil {
+                BrowseHeroSessionCache.updateMeta(meta, ratings: ratings, for: cacheKey)
+            }
+        }
     }
 }
 
@@ -1718,11 +2312,14 @@ struct CatalogGridContent: View {
     var onResetFilters: (() -> Void)? = nil
 
     @State private var rawItems: [Card] = []
+    @State private var cachedFilteredItems: [Card] = []
     @State private var seenFetchedIds: Set<String> = []
     @State private var rawFetchedCount = 0
+    @State private var loadedScopeKey = ""
     @State private var loading = true
     @State private var loadingMore = false
     @State private var hasMore = true
+    @State private var needsManualLoadMore = false
     @State private var errorMessage: String?
     @State private var loadMoreError: String?
     @State private var requestToken = 0
@@ -1734,6 +2331,7 @@ struct CatalogGridContent: View {
     @Environment(\.motionReduced) private var reduceMotion
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.polarToast) private var polarToast
 
     private var isRegular: Bool {
         horizontalSizeClass == .regular && verticalSizeClass != .compact
@@ -1756,21 +2354,28 @@ struct CatalogGridContent: View {
 
     private var queryKey: String {
         let addonKey = addonCatalog.map { "\($0.manifestUrl):\($0.catalogId)" } ?? ""
-        let profileId = model.accountStatus.activeProfileId ?? ""
-        let viewingKey = ViewingLimit.active(for: model).cacheKey
-        return "\(contentType)|\(catalogId)|\(addonKey)|\(genre ?? "")|\(seedId ?? "")|\(model.indexSource)|\(profileId)|\(viewingKey)"
+        return "\(model.client != nil)|\(contentType)|\(catalogId)|\(addonKey)|\(genre ?? "")|\(seedId ?? "")|\(BrowseSessionScope.browseScopeKey(model: model))"
     }
 
     private var hasClientRefinements: Bool {
         era != .any || minRating != .any
     }
 
-    private var filteredItems: [Card] {
-        guard hasClientRefinements else { return rawItems }
-        return rawItems.filter { era.matches(card: $0) && minRating.matches(card: $0) }
+    private func rebuildFilteredItems() {
+        guard hasClientRefinements else {
+            cachedFilteredItems = rawItems
+            return
+        }
+        cachedFilteredItems = rawItems.filter { era.matches(card: $0) && minRating.matches(card: $0) }
     }
 
     var body: some View {
+        let scopeMatches = loadedScopeKey == queryKey
+        let activeRawItems = scopeMatches ? rawItems : []
+        let displayedItems = scopeMatches ? cachedFilteredItems : []
+        let activeLoading = scopeMatches ? loading : true
+        let activeError = scopeMatches ? errorMessage : nil
+
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(spacing: 0) {
@@ -1778,111 +2383,134 @@ struct CatalogGridContent: View {
                         .frame(height: 0)
                         .id("discover.top")
 
-                    if loading && rawItems.isEmpty {
-                    LazyVGrid(columns: columns, spacing: isRegular ? 18 : 12) {
-                        ForEach(0..<12, id: \.self) { _ in
-                            PolarSkeleton(cornerRadius: PolarRadii.poster)
-                                .aspectRatio(2.0 / 3.0, contentMode: .fit)
-                        }
-                    }
-                    .padding(.horizontal, gutter)
-                    .padding(.vertical, PolarSpacing.md)
-                } else if let errorMessage, rawItems.isEmpty {
-                    PolarErrorState(
-                        title: PolarL10n.string("apple_browse.loadCatalogFailed", defaultValue: "Couldn't Load Catalog"),
-                        message: errorMessage,
-                        icon: "wifi.exclamationmark",
-                        isRetrying: loading,
-                        onRetry: {
-                            Task { await loadInitial() }
-                        }
-                    )
-                    .padding(.top, 36)
-                } else if filteredItems.isEmpty {
-                    PolarEmptyState(
-                        icon: hasClientRefinements ? "line.3.horizontal.decrease.circle" : "film.stack",
-                        title: hasClientRefinements
-                            ? PolarL10n.string("apple_browse.noMatchingTitles", defaultValue: "No Matching Titles")
-                            : PolarL10n.string("apple_browse.noTitlesFound", defaultValue: "No Titles Found"),
-                        message: hasClientRefinements
-                            ? PolarL10n.string("apple_browse.noMatchingTitlesMessage", defaultValue: "Try widening the era or minimum rating filter.")
-                            : PolarL10n.string("apple_browse.noTitlesFoundMessage", defaultValue: "Try a different genre or catalog."),
-                        actionTitle: (onResetFilters != nil && (hasClientRefinements || genre != nil || addonCatalog != nil))
-                            ? PolarL10n.string("apple_browse.resetFilters", defaultValue: "Reset Filters")
-                            : nil,
-                        actionIcon: "arrow.counterclockwise",
-                        action: (onResetFilters != nil && (hasClientRefinements || genre != nil || addonCatalog != nil)) ? onResetFilters : nil,
-                        secondaryTitle: (hasClientRefinements && hasMore && seedId == nil)
-                            ? PolarL10n.string("apple_browse.loadMoreResults", defaultValue: "Load More Results")
-                            : nil,
-                        secondaryAction: (hasClientRefinements && hasMore && seedId == nil) ? { Task { await loadMore() } } : nil
-                    )
-                    .padding(.top, 36)
-                } else {
-                    VStack(alignment: .leading, spacing: PolarSpacing.md) {
-                        LazyVGrid(columns: columns, spacing: isRegular ? 18 : 12) {
-                            ForEach(Array(filteredItems.enumerated()), id: \.element.id) { index, card in
-                                TitleDrawerButton(
-                                    card: card,
-                                    imageURL: card.poster ?? card.background,
-                                    cornerRadius: PolarRadii.poster
-                                ) {
-                                    PosterCard(card: card, isSaved: model.isSaved(card.id))
-                                }
-                                .contextMenu {
-                                    CardContextMenu(
-                                        card: card,
-                                        model: model,
-                                        onQuickPlay: {
-                                            triggerQuickPlay(card)
-                                        }
+                    ZStack(alignment: .top) {
+                        if activeLoading && activeRawItems.isEmpty {
+                            LazyVGrid(columns: columns, spacing: isRegular ? 18 : 12) {
+                                ForEach(0..<12, id: \.self) { idx in
+                                    BrowsePosterCardSkeleton(
+                                        cardStyle: cardStyle,
+                                        width: nil,
+                                        staggerIndex: idx
                                     )
                                 }
-                                .onAppear {
-                                    if index >= max(0, filteredItems.count - 6),
-                                       hasMore,
-                                       !loading,
-                                       !loadingMore,
-                                       seedId == nil {
-                                        Task { await loadMore() }
+                            }
+                            .padding(.horizontal, gutter)
+                            .padding(.vertical, PolarSpacing.md)
+                            .transition(.opacity)
+                        } else if let activeError, activeRawItems.isEmpty {
+                            PolarErrorState(
+                                title: PolarL10n.string("apple_browse.loadCatalogFailed", defaultValue: "Couldn't Load Catalog"),
+                                message: activeError,
+                                icon: "wifi.exclamationmark",
+                                isRetrying: activeLoading,
+                                onRetry: {
+                                    Task { await loadInitial() }
+                                }
+                            )
+                            .padding(.top, 36)
+                            .transition(.opacity)
+                        } else if displayedItems.isEmpty {
+                            PolarEmptyState(
+                                icon: hasClientRefinements ? "line.3.horizontal.decrease.circle" : "film.stack",
+                                title: hasClientRefinements
+                                    ? PolarL10n.string("apple_browse.noMatchingTitles", defaultValue: "No Matching Titles")
+                                    : PolarL10n.string("apple_browse.noTitlesFound", defaultValue: "No Titles Found"),
+                                message: hasClientRefinements
+                                    ? PolarL10n.string("apple_browse.noMatchingTitlesMessage", defaultValue: "Try widening the era or minimum rating filter.")
+                                    : PolarL10n.string("apple_browse.noTitlesFoundMessage", defaultValue: "Try a different genre or catalog."),
+                                actionTitle: (onResetFilters != nil && (hasClientRefinements || genre != nil || addonCatalog != nil))
+                                    ? PolarL10n.string("apple_browse.resetFilters", defaultValue: "Reset Filters")
+                                    : nil,
+                                actionIcon: "arrow.counterclockwise",
+                                action: (onResetFilters != nil && (hasClientRefinements || genre != nil || addonCatalog != nil)) ? onResetFilters : nil,
+                                secondaryTitle: (hasClientRefinements && hasMore && seedId == nil)
+                                    ? PolarL10n.string("apple_browse.loadMoreResults", defaultValue: "Load More Results")
+                                    : nil,
+                                secondaryAction: (hasClientRefinements && hasMore && seedId == nil) ? { Task { await loadMore() } } : nil
+                            )
+                            .padding(.top, 36)
+                            .transition(.opacity)
+                        } else {
+                            VStack(alignment: .leading, spacing: PolarSpacing.md) {
+                                LazyVGrid(columns: columns, spacing: isRegular ? 18 : 12) {
+                                    ForEach(Array(displayedItems.enumerated()), id: \.element.id) { index, card in
+                                        TitleDrawerButton(
+                                            card: card,
+                                            imageURL: card.poster ?? card.background,
+                                            cornerRadius: PolarRadii.poster
+                                        ) {
+                                            SavedStatePosterCard(card: card, model: model)
+                                        }
+                                        .contextMenu {
+                                            CardContextMenu(
+                                                card: card,
+                                                model: model,
+                                                onQuickPlay: {
+                                                    triggerQuickPlay(card)
+                                                }
+                                            )
+                                        }
+                                        .onAppear {
+                                            if index >= max(0, displayedItems.count - 6),
+                                               hasMore,
+                                               !loading,
+                                               !loadingMore,
+                                               !needsManualLoadMore,
+                                               seedId == nil {
+                                                Task { await loadMore() }
+                                            }
+                                        }
+                                    }
+                                    if loadingMore {
+                                        ForEach(0..<3, id: \.self) { idx in
+                                            BrowsePosterCardSkeleton(
+                                                cardStyle: cardStyle,
+                                                width: nil,
+                                                staggerIndex: idx
+                                            )
+                                            .transition(.opacity)
+                                        }
                                     }
                                 }
-                            }
-                            if loadingMore {
-                                ForEach(0..<3, id: \.self) { _ in
-                                    PolarSkeleton(cornerRadius: PolarRadii.poster)
-                                        .aspectRatio(2.0 / 3.0, contentMode: .fit)
-                                }
-                            }
-                        }
-                        .padding(.horizontal, gutter)
-                        .padding(.vertical, PolarSpacing.md)
+                                .padding(.horizontal, gutter)
+                                .padding(.vertical, PolarSpacing.md)
 
-                        if let loadMoreError, !loadingMore {
-                            VStack(spacing: 8) {
-                                Text(
-                                    PolarL10n.format(
-                                        "apple_browse.loadMoreFailed",
-                                        defaultValue: "Couldn't load more titles (%1$@)",
-                                        CoreDiagnostics.redact(loadMoreError)
-                                    )
-                                )
-                                    .polarText(.caption)
-                                    .foregroundStyle(PolarColors.inkSecondary)
-                                    .multilineTextAlignment(.center)
-                                Button(PolarL10n.string("apple_browse.tryAgain", defaultValue: "Try Again")) {
-                                    Task { await loadMore() }
+                                if let loadMoreError, !loadingMore {
+                                    VStack(spacing: 8) {
+                                        Text(
+                                            PolarL10n.format(
+                                                "apple_browse.loadMoreFailed",
+                                                defaultValue: "Couldn't load more titles (%1$@)",
+                                                CoreDiagnostics.redact(loadMoreError)
+                                            )
+                                        )
+                                            .polarText(.caption)
+                                            .foregroundStyle(PolarColors.inkSecondary)
+                                            .multilineTextAlignment(.center)
+                                        Button(PolarL10n.string("apple_browse.tryAgain", defaultValue: "Try Again")) {
+                                            Task { await loadMore() }
+                                        }
+                                        .buttonStyle(PolarGlassButtonStyle())
+                                    }
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, PolarSpacing.md)
+                                    .padding(.horizontal, gutter)
+                                } else if needsManualLoadMore, hasMore, !loadingMore, seedId == nil {
+                                    Button(PolarL10n.string("apple_browse.loadMoreResults", defaultValue: "Load More Results")) {
+                                        Task { await loadMore() }
+                                    }
+                                    .buttonStyle(PolarGlassButtonStyle())
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, PolarSpacing.md)
+                                    .padding(.horizontal, gutter)
                                 }
-                                .buttonStyle(PolarGlassButtonStyle())
                             }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, PolarSpacing.md)
-                            .padding(.horizontal, gutter)
+                            .opacity(activeLoading ? 0.55 : 1.0)
+                            .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: activeLoading)
+                            .transition(.opacity)
                         }
                     }
-                    .opacity(loading ? 0.55 : 1.0)
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: loading)
-                    }
+                    .animation(PolarMotion.adaptive(PolarMotion.imageFade, reduced: reduceMotion), value: activeLoading && activeRawItems.isEmpty)
                 }
                 .background(alignment: .top) {
                     if includeHeaderScrollProbe {
@@ -1890,6 +2518,7 @@ struct CatalogGridContent: View {
                     }
                 }
             }
+            .polarImmediateScrollTouches()
             .contentMargins(.top, topContentMargin, for: .scrollContent)
             .contentMargins(.top, topIndicatorMargin, for: .scrollIndicators)
             .scrollContentBackground(.hidden)
@@ -1900,10 +2529,17 @@ struct CatalogGridContent: View {
                 proxy.scrollTo("discover.top", anchor: .top)
                 await loadInitial()
             }
+            .onChange(of: era) { _, _ in
+                rebuildFilteredItems()
+            }
+            .onChange(of: minRating) { _, _ in
+                rebuildFilteredItems()
+            }
             .task(id: "\(era.rawValue)|\(minRating.rawValue)") {
-                if hasClientRefinements && filteredItems.count < 12 && hasMore && !loading && seedId == nil {
+                rebuildFilteredItems()
+                if hasClientRefinements && cachedFilteredItems.count < 12 && hasMore && !loading && seedId == nil {
                     var attempts = 0
-                    while filteredItems.count < 12 && hasMore && attempts < 2 && !Task.isCancelled {
+                    while cachedFilteredItems.count < 12 && hasMore && attempts < 2 && !Task.isCancelled {
                         attempts += 1
                         await loadMore()
                     }
@@ -1922,6 +2558,7 @@ struct CatalogGridContent: View {
                 onRequestSettings: { openSettingsAfterSourcesDismiss = true }
             )
             .polarityPreferences(model.settings)
+            .environment(\.polarToast, polarToast)
         }
     }
 
@@ -1939,6 +2576,18 @@ struct CatalogGridContent: View {
     }
 
     private func loadInitial() async {
+        let scope = queryKey
+        if loadedScopeKey != scope {
+            rawItems = []
+            cachedFilteredItems = []
+            seenFetchedIds = []
+            rawFetchedCount = 0
+            errorMessage = nil
+            loadMoreError = nil
+            needsManualLoadMore = false
+            loading = true
+            loadedScopeKey = scope
+        }
         guard let client = model.client else { return }
         requestToken += 1
         let token = requestToken
@@ -1946,42 +2595,72 @@ struct CatalogGridContent: View {
         loadingMore = false
         errorMessage = nil
         loadMoreError = nil
-        hasMore = seedId == nil && (addonCatalog?.supportsSkip ?? true)
+        needsManualLoadMore = false
+        let canPage = seedId == nil && (addonCatalog?.supportsSkip ?? true)
+        hasMore = canPage
         defer {
             if token == requestToken {
                 loading = false
             }
         }
         do {
-            let fetched: [Card]
-            if let seedId {
-                fetched = try await client.recommend(kind: contentType, id: seedId)
-            } else if let addon = addonCatalog {
-                fetched = try await client.addonCatalog(
-                    manifestUrl: addon.manifestUrl,
-                    kind: addon.kind,
-                    catalogId: addon.catalogId,
-                    skip: 0,
-                    genre: genre
-                )
-            } else {
-                fetched = try await client.catalog(kind: contentType, id: catalogId, skip: 0, genre: genre)
-            }
-            guard token == requestToken, !Task.isCancelled else { return }
             let viewing = ViewingLimit.active(for: model)
             var nextSeen = Set<String>()
-            let deduped = Self.filterUnseenWithArtwork(incoming: fetched, seenIds: &nextSeen)
-            let allowed = await ViewingLimitCertificationResolver.shared.filterCards(deduped, limit: viewing, client: client)
-            guard token == requestToken, !Task.isCancelled else { return }
+            var totalFetched = 0
+            var collectedAllowed: [Card] = []
+            var reachedEnd = !canPage
+            let maxInitialPages = canPage ? 3 : 1
+            var pagesFetched = 0
+
+            while pagesFetched < maxInitialPages {
+                let skip = UInt32(totalFetched)
+                let fetched: [Card]
+                if let seedId {
+                    fetched = try await client.recommend(kind: contentType, id: seedId)
+                } else if let addon = addonCatalog {
+                    fetched = try await client.addonCatalog(
+                        manifestUrl: addon.manifestUrl,
+                        kind: addon.kind,
+                        catalogId: addon.catalogId,
+                        skip: skip,
+                        genre: genre
+                    )
+                } else {
+                    fetched = try await client.catalog(kind: contentType, id: catalogId, skip: skip, genre: genre)
+                }
+                guard token == requestToken, !Task.isCancelled else { return }
+                totalFetched += fetched.count
+                let deduped = Self.filterUnseenWithArtwork(incoming: fetched, seenIds: &nextSeen)
+                let allowed = await ViewingLimitCertificationResolver.shared.filterCards(deduped, limit: viewing, client: client)
+                guard token == requestToken, !Task.isCancelled else { return }
+                pagesFetched += 1
+
+                if !allowed.isEmpty {
+                    collectedAllowed.append(contentsOf: allowed)
+                }
+                if !canPage || fetched.count < 15 || deduped.isEmpty {
+                    reachedEnd = true
+                    break
+                }
+                if !collectedAllowed.isEmpty {
+                    break
+                }
+            }
+
             seenFetchedIds = nextSeen
-            rawFetchedCount = fetched.count
-            rawItems = allowed
-            let canPage = seedId == nil && (addonCatalog?.supportsSkip ?? true)
-            hasMore = canPage && fetched.count >= 15 && !deduped.isEmpty
+            rawFetchedCount = totalFetched
+            rawItems = collectedAllowed
+            rebuildFilteredItems()
+            hasMore = canPage && !reachedEnd
+            let prefetchURLs = cachedFilteredItems.prefix(12).compactMap { $0.poster ?? $0.background }
+            if !prefetchURLs.isEmpty {
+                await ImagePipeline.shared.prefetch(urls: prefetchURLs, maxPixelSize: 640)
+            }
         } catch {
             guard token == requestToken, !Task.isCancelled else { return }
             errorMessage = error.localizedDescription
             rawItems = []
+            cachedFilteredItems = []
             seenFetchedIds = []
             rawFetchedCount = 0
         }
@@ -1992,35 +2671,64 @@ struct CatalogGridContent: View {
         let token = requestToken
         loadingMore = true
         loadMoreError = nil
+        needsManualLoadMore = false
         defer {
             if token == requestToken {
                 loadingMore = false
             }
         }
-        let skip = UInt32(max(rawFetchedCount, rawItems.count))
+        let viewing = ViewingLimit.active(for: model)
+        let maxBackfillPages = 3
+        var pagesFetched = 0
+        var collectedAllowed: [Card] = []
+        var reachedEnd = false
+
         do {
-            let page: [Card]
-            if let addon = addonCatalog {
-                page = try await client.addonCatalog(
-                    manifestUrl: addon.manifestUrl,
-                    kind: addon.kind,
-                    catalogId: addon.catalogId,
-                    skip: skip,
-                    genre: genre
-                )
-            } else {
-                page = try await client.catalog(kind: contentType, id: catalogId, skip: skip, genre: genre)
+            while pagesFetched < maxBackfillPages {
+                let skip = UInt32(max(rawFetchedCount, rawItems.count))
+                let page: [Card]
+                if let addon = addonCatalog {
+                    page = try await client.addonCatalog(
+                        manifestUrl: addon.manifestUrl,
+                        kind: addon.kind,
+                        catalogId: addon.catalogId,
+                        skip: skip,
+                        genre: genre
+                    )
+                } else {
+                    page = try await client.catalog(kind: contentType, id: catalogId, skip: skip, genre: genre)
+                }
+                guard token == requestToken, !Task.isCancelled else { return }
+                rawFetchedCount += page.count
+                let added = Self.filterUnseenWithArtwork(incoming: page, seenIds: &seenFetchedIds)
+                let allowed = await ViewingLimitCertificationResolver.shared.filterCards(added, limit: viewing, client: client)
+                guard token == requestToken, !Task.isCancelled else { return }
+                pagesFetched += 1
+
+                if page.isEmpty || added.isEmpty {
+                    reachedEnd = true
+                    break
+                }
+                if !allowed.isEmpty {
+                    collectedAllowed.append(contentsOf: allowed)
+                    break
+                }
             }
-            guard token == requestToken, !Task.isCancelled else { return }
-            let viewing = ViewingLimit.active(for: model)
-            rawFetchedCount += page.count
-            let added = Self.filterUnseenWithArtwork(incoming: page, seenIds: &seenFetchedIds)
-            let allowed = await ViewingLimitCertificationResolver.shared.filterCards(added, limit: viewing, client: client)
-            guard token == requestToken, !Task.isCancelled else { return }
-            if page.isEmpty || added.isEmpty {
+
+            if reachedEnd {
                 hasMore = false
-            } else if !allowed.isEmpty {
-                rawItems.append(contentsOf: allowed)
+            }
+            if !collectedAllowed.isEmpty {
+                rawItems.append(contentsOf: collectedAllowed)
+                rebuildFilteredItems()
+                let prefetchURLs = collectedAllowed.prefix(12).compactMap { $0.poster ?? $0.background }
+                if !prefetchURLs.isEmpty {
+                    await ImagePipeline.shared.prefetch(urls: prefetchURLs, maxPixelSize: 640)
+                }
+            } else if !reachedEnd {
+                // Bounded 3-page backfill returned 0 allowed items under Viewing Limit;
+                // expose a manual Load More control so pagination never stalls permanently.
+                needsManualLoadMore = true
             }
         } catch {
             guard token == requestToken, !Task.isCancelled else { return }

@@ -958,6 +958,12 @@ button.dk-pl-season-pill:has(> svg:last-child) { padding-inline-end: calc((var(-
   & svg { width: calc(17 * var(--pl-pt)); height: calc(17 * var(--pl-pt)); }
 }
 .dk-pl-src-wrap[data-selected] .dk-pl-src-lead { color: var(--dk-pl-accent); }
+.dk-pl-src-wrap[data-last-used] .dk-pl-src-lead { color: color-mix(in srgb, var(--dk-pl-accent, #5e5ce6) 62%, white); }
+.dk-pl-src-overline {
+  font-size: calc(10.5 * var(--pl-pt)); font-weight: 700; letter-spacing: 0.07em; line-height: 1.2; text-transform: uppercase;
+  color: color-mix(in srgb, var(--dk-pl-accent, #5e5ce6) 62%, white);
+}
+:root[dir="rtl"] .dk-pl-src-overline { letter-spacing: 0; }
 .dk-pl-src-text {
   flex: 1;
   min-width: 0;
@@ -968,6 +974,7 @@ button.dk-pl-season-pill:has(> svg:last-child) { padding-inline-end: calc((var(-
   color: rgb(255 255 255 / 0.9);
 }
 .dk-pl-src-wrap[data-selected] .dk-pl-src-label { font-weight: 700; color: #fff; }
+.dk-pl-src-wrap[data-last-used] .dk-pl-src-label { color: #fff; }
 .dk-pl-src-detail {
   font-size: calc(12 * var(--pl-pt)); line-height: 1.35;
   color: rgb(255 255 255 / 0.5);

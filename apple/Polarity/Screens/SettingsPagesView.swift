@@ -56,7 +56,8 @@ enum SettingsLanguages {
 
 // MARK: - Raw Rust Settings Helpers
 
-/// Safe reader/patcher for `tmdbModules` in Rust `crates/app/src/store.rs::Settings`.
+/// Safe reader for `tmdbModules` in Rust `crates/app/src/store.rs::Settings`.
+/// Mutations go through `AppModel.patchRawSettingsObjectAsync(_:)` on `ffiQueue`.
 @MainActor
 enum SettingsRawStore {
     static func rawDictionary(from model: AppModel) -> [String: Any] {
@@ -71,21 +72,107 @@ enum SettingsRawStore {
     static func tmdbModules(from model: AppModel) -> [String: Bool] {
         rawDictionary(from: model)["tmdbModules"] as? [String: Bool] ?? [:]
     }
+}
 
-    static func patch(model: AppModel, mutate: (inout [String: Any]) -> Void) {
-        guard let client = model.client else { return }
-        var raw = rawDictionary(from: model)
-        mutate(&raw)
-        guard let data = try? JSONSerialization.data(withJSONObject: raw, options: []) else { return }
-        let json = String(decoding: data, as: UTF8.self)
-        do {
-            try client.updateSettingsJson(json: json)
-            try? client.flush()
-            model.reloadLocalState()
-            model.scheduleBackgroundSync()
-        } catch {
-            model.lastError = CoreDiagnostics.redact(error.localizedDescription)
+/// Single-line Settings menu picker row preventing SwiftUI's automatic `Picker`
+/// from wrapping longer option labels onto a left-indented second line on iPhone widths.
+struct SettingsMenuPickerRow<SelectionValue: Hashable, RowLabel: View, MenuContent: View>: View {
+    let selection: Binding<SelectionValue>
+    let selectedTitle: String
+    let valueColor: Color
+    @ViewBuilder let rowLabel: () -> RowLabel
+    @ViewBuilder let menuContent: () -> MenuContent
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    init(
+        selection: Binding<SelectionValue>,
+        selectedTitle: String,
+        valueColor: Color = PolarColors.ink,
+        @ViewBuilder label: @escaping () -> RowLabel,
+        @ViewBuilder content: @escaping () -> MenuContent
+    ) {
+        self.selection = selection
+        self.selectedTitle = selectedTitle
+        self.valueColor = valueColor
+        self.rowLabel = label
+        self.menuContent = content
+    }
+
+    var body: some View {
+        Menu {
+            Picker(selection: selection) {
+                menuContent()
+            } label: {
+                EmptyView()
+            }
+        } label: {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 4) {
+                    rowLabel()
+                    valueLabel
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            } else {
+                HStack(spacing: 8) {
+                    rowLabel()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.88)
+                        .allowsTightening(true)
+                        .layoutPriority(1)
+                    Spacer(minLength: 6)
+                    valueLabel
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
         }
+        .accessibilityValue(selectedTitle)
+    }
+
+    private var valueLabel: some View {
+        HStack(spacing: 4) {
+            Text(selectedTitle)
+                .font(.polar(.body))
+                .lineLimit(1)
+                .minimumScaleFactor(0.82)
+                .allowsTightening(true)
+                .truncationMode(.tail)
+            Image(systemName: "chevron.up.chevron.down")
+                .font(.polar(11, weight: .semibold, relativeTo: .caption2))
+                .accessibilityHidden(true)
+        }
+        .foregroundStyle(valueColor)
+        .accessibilityHidden(true)
+    }
+}
+
+struct SettingsMenuPickerTitleLabel: View {
+    let title: String
+
+    var body: some View {
+        Text(title)
+            .font(.polar(.body))
+            .foregroundStyle(PolarColors.ink)
+    }
+}
+
+extension SettingsMenuPickerRow where RowLabel == SettingsMenuPickerTitleLabel {
+    init(
+        _ title: String,
+        selection: Binding<SelectionValue>,
+        selectedTitle: String,
+        valueColor: Color = PolarColors.ink,
+        @ViewBuilder content: @escaping () -> MenuContent
+    ) {
+        self.init(
+            selection: selection,
+            selectedTitle: selectedTitle,
+            valueColor: valueColor,
+            label: { SettingsMenuPickerTitleLabel(title: title) },
+            content: content
+        )
     }
 }
 
@@ -99,6 +186,39 @@ struct PlaybackSettingsView: View {
 
     private let seekSteps = [5, 10, 15, 30]
     private let speeds: [Double] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0]
+
+    private var nextUpTimingTitle: String {
+        switch draft.nextUpTiming {
+        case "end": PolarL10n.string("apple_settings.nextUpAtTheEnd", defaultValue: "At the End")
+        default: PolarL10n.string("apple_settings.nextUpWhenCreditsStart", defaultValue: "When Credits Start")
+        }
+    }
+
+    private func seekStepTitle(_ step: Int) -> String {
+        PolarL10n.format(
+            "apple_settings.secondsCount",
+            defaultValue: step == 1 ? "%1$lld second" : "%1$lld seconds",
+            Int64(step)
+        )
+    }
+
+    private var timeDisplayTitle: String {
+        switch draft.timeDisplay {
+        case "elapsed": PolarL10n.string("apple_settings.timeDisplayElapsed", defaultValue: "Elapsed / Total")
+        case "endsAt": PolarL10n.string("apple_settings.timeDisplayEndsAt", defaultValue: "Ends At")
+        default: PolarL10n.string("apple_settings.timeDisplayRemaining", defaultValue: "Time Left")
+        }
+    }
+
+    private func speedTitle(_ speed: Double) -> String {
+        speed == 1.0
+            ? PolarL10n.string("apple_settings.speedNormal", defaultValue: "1× (Normal)")
+            : PolarL10n.format(
+                "apple_settings.speedMultiplier",
+                defaultValue: "%1$@×",
+                PolarL10n.shared.formatNumber(speed, maxFractionDigits: 2)
+            )
+    }
 
     var body: some View {
         List {
@@ -129,7 +249,11 @@ struct PlaybackSettingsView: View {
                         .monospacedDigit()
                     }
                 }
-                Picker(PolarL10n.string("apple_settings.nextUpPromptLabel", defaultValue: "Next Up Prompt"), selection: binding(\.nextUpTiming)) {
+                SettingsMenuPickerRow(
+                    PolarL10n.string("apple_settings.nextUpPromptLabel", defaultValue: "Next Up Prompt"),
+                    selection: binding(\.nextUpTiming),
+                    selectedTitle: nextUpTimingTitle
+                ) {
                     Text(PolarL10n.string("apple_settings.nextUpWhenCreditsStart", defaultValue: "When Credits Start")).tag("credits")
                     Text(PolarL10n.string("apple_settings.nextUpAtTheEnd", defaultValue: "At the End")).tag("end")
                 }
@@ -175,16 +299,14 @@ struct PlaybackSettingsView: View {
             .polarGroupedRow()
 
             Section {
-                Picker(PolarL10n.string("apple_settings.doubleTapSeekLabel", defaultValue: "Double-Tap Seek"), selection: binding(\.seekStep)) {
+                SettingsMenuPickerRow(
+                    PolarL10n.string("apple_settings.doubleTapSeekLabel", defaultValue: "Double-Tap Seek"),
+                    selection: binding(\.seekStep),
+                    selectedTitle: seekStepTitle(draft.seekStep)
+                ) {
                     ForEach(seekSteps, id: \.self) { step in
-                        Text(
-                            PolarL10n.format(
-                                "apple_settings.secondsCount",
-                                defaultValue: step == 1 ? "%1$lld second" : "%1$lld seconds",
-                                Int64(step)
-                            )
-                        )
-                        .tag(step)
+                        Text(seekStepTitle(step))
+                            .tag(step)
                     }
                 }
                 Stepper(value: binding(\.controlsHideSecs), in: 1...15) {
@@ -197,7 +319,11 @@ struct PlaybackSettingsView: View {
                     )
                     .monospacedDigit()
                 }
-                Picker(PolarL10n.string("apple_settings.timeDisplayLabel", defaultValue: "Time Display"), selection: binding(\.timeDisplay)) {
+                SettingsMenuPickerRow(
+                    PolarL10n.string("apple_settings.timeDisplayLabel", defaultValue: "Time Display"),
+                    selection: binding(\.timeDisplay),
+                    selectedTitle: timeDisplayTitle
+                ) {
                     Text(PolarL10n.string("apple_settings.timeDisplayRemaining", defaultValue: "Time Left")).tag("remaining")
                     Text(PolarL10n.string("apple_settings.timeDisplayElapsed", defaultValue: "Elapsed / Total")).tag("elapsed")
                     Text(PolarL10n.string("apple_settings.timeDisplayEndsAt", defaultValue: "Ends At")).tag("endsAt")
@@ -208,23 +334,21 @@ struct PlaybackSettingsView: View {
                     get: { draft.rememberSpeed },
                     set: { remember in
                         draft.rememberSpeed = remember
-                        draft.playbackSpeed = 1.0
+                        if !remember {
+                            draft.playbackSpeed = 1.0
+                        }
                         model.saveSettings(draft)
                     }
                 ))
                 .tint(accent)
-                Picker(PolarL10n.string("apple_settings.defaultSpeedLabel", defaultValue: "Default Speed"), selection: binding(\.playbackSpeed)) {
+                SettingsMenuPickerRow(
+                    PolarL10n.string("apple_settings.defaultSpeedLabel", defaultValue: "Default Speed"),
+                    selection: binding(\.playbackSpeed),
+                    selectedTitle: speedTitle(draft.playbackSpeed)
+                ) {
                     ForEach(speeds, id: \.self) { sp in
-                        Text(
-                            sp == 1.0
-                                ? PolarL10n.string("apple_settings.speedNormal", defaultValue: "1× (Normal)")
-                                : PolarL10n.format(
-                                    "apple_settings.speedMultiplier",
-                                    defaultValue: "%1$@×",
-                                    PolarL10n.shared.formatNumber(sp, maxFractionDigits: 2)
-                                )
-                        )
-                        .tag(sp)
+                        Text(speedTitle(sp))
+                            .tag(sp)
                     }
                 }
             } header: {
@@ -259,6 +383,7 @@ struct SubtitlesSettingsView: View {
     @Environment(\.polarAccent) private var accent
     @Environment(\.polarL10n) private var polarL10n
     @State private var draft = PolarSettingsDocument()
+    @State private var isSyncingTune = false
 
     // Device-local subtitle timing & libmpv sound preferences
     @AppStorage("polarity.prefs.subtitleDelay") private var defaultDelay: Double = 0.0
@@ -298,6 +423,9 @@ struct SubtitlesSettingsView: View {
 
     private var isDefaultStyle: Bool {
         let d = PolarSettingsDocument()
+        let isDefaultFont = draft.subtitleFont == d.subtitleFont
+            || PlayerPreferences.platformDefaultFonts.contains(draft.subtitleFont)
+            || draft.subtitleFont.isEmpty
         return draft.subtitleSize == d.subtitleSize
             && draft.subtitleRaise == d.subtitleRaise
             && draft.subtitleColor.caseInsensitiveCompare(d.subtitleColor) == .orderedSame
@@ -305,9 +433,16 @@ struct SubtitlesSettingsView: View {
             && draft.subtitleOutline == d.subtitleOutline
             && draft.subtitleOutlineColor.caseInsensitiveCompare(d.subtitleOutlineColor) == .orderedSame
             && draft.subtitleBackground == d.subtitleBackground
-            && draft.subtitleFont == d.subtitleFont
+            && isDefaultFont
             && draft.subtitleFontFromSubtitles == d.subtitleFontFromSubtitles
             && abs(defaultDelay) < 0.01
+    }
+
+    private var subtitleModeTitle: String {
+        switch draft.subtitleMode {
+        case "foreign": PolarL10n.string("apple_settings.showSubtitlesForeign", defaultValue: "Only for Foreign Audio")
+        default: PolarL10n.string("apple_settings.showSubtitlesAlways", defaultValue: "Always")
+        }
     }
 
     var body: some View {
@@ -324,7 +459,11 @@ struct SubtitlesSettingsView: View {
                     }
                 }
                 if !draft.subtitleLanguage.isEmpty {
-                    Picker(PolarL10n.string("apple_settings.showSubtitlesLabel", defaultValue: "Show Subtitles"), selection: binding(\.subtitleMode)) {
+                    SettingsMenuPickerRow(
+                        PolarL10n.string("apple_settings.showSubtitlesLabel", defaultValue: "Show Subtitles"),
+                        selection: binding(\.subtitleMode),
+                        selectedTitle: subtitleModeTitle
+                    ) {
                         Text(PolarL10n.string("apple_settings.showSubtitlesAlways", defaultValue: "Always")).tag("always")
                         Text(PolarL10n.string("apple_settings.showSubtitlesForeign", defaultValue: "Only for Foreign Audio")).tag("foreign")
                     }
@@ -378,13 +517,13 @@ struct SubtitlesSettingsView: View {
                     .monospacedDigit()
                 }
 
-                HStack {
-                    Text(PolarL10n.string("apple_settings.subtitleColorLabel", defaultValue: "Color"))
-                    Spacer()
-                    colorSwatches(colors, selected: draft.subtitleColor) { hex in
-                        draft.subtitleColor = hex
-                        model.saveSettings(draft)
-                    }
+                swatchRow(
+                    title: PolarL10n.string("apple_settings.subtitleColorLabel", defaultValue: "Color"),
+                    options: colors,
+                    selected: draft.subtitleColor
+                ) { hex in
+                    draft.subtitleColor = hex
+                    model.saveSettings(draft)
                 }
 
                 Picker(PolarL10n.string("apple_settings.subtitleOutlineLabel", defaultValue: "Outline"), selection: binding(\.subtitleOutline)) {
@@ -395,13 +534,13 @@ struct SubtitlesSettingsView: View {
                 }
 
                 if draft.subtitleOutline != "none" {
-                    HStack {
-                        Text(PolarL10n.string("apple_settings.subtitleOutlineColorLabel", defaultValue: "Outline Color"))
-                        Spacer()
-                        colorSwatches(outlineColors, selected: draft.subtitleOutlineColor) { hex in
-                            draft.subtitleOutlineColor = hex
-                            model.saveSettings(draft)
-                        }
+                    swatchRow(
+                        title: PolarL10n.string("apple_settings.subtitleOutlineColorLabel", defaultValue: "Outline Color"),
+                        options: outlineColors,
+                        selected: draft.subtitleOutlineColor
+                    ) { hex in
+                        draft.subtitleOutlineColor = hex
+                        model.saveSettings(draft)
                     }
                 }
 
@@ -505,18 +644,25 @@ struct SubtitlesSettingsView: View {
 
     private func syncSoundFromPlayerTune() {
         guard UserDefaults.standard.dictionary(forKey: "polarity.player.tune.v1") != nil else { return }
+        isSyncingTune = true
         let tune = PlayerTuneState.loadSaved()
-        dialogueBoost = tune.dialogueBoost
-        volumeLeveling = tune.volumeLeveling
-        switch tune.drcProfile {
-        case .pure: drcProfile = "pure"
-        case .lateNight: drcProfile = "lateNight"
-        case .livingRoom: drcProfile = "livingRoom"
+        let nextDrc: String = switch tune.drcProfile {
+        case .pure: "pure"
+        case .lateNight: "lateNight"
+        case .livingRoom: "livingRoom"
+        }
+        if dialogueBoost != tune.dialogueBoost { dialogueBoost = tune.dialogueBoost }
+        if volumeLeveling != tune.volumeLeveling { volumeLeveling = tune.volumeLeveling }
+        if drcProfile != nextDrc { drcProfile = nextDrc }
+        Task { @MainActor in
+            isSyncingTune = false
         }
     }
 
     private func syncSoundToPlayerTune() {
-        var tune = PlayerTuneState.loadSaved()
+        guard !isSyncingTune else { return }
+        let existing = PlayerTuneState.loadSaved()
+        var tune = existing
         tune.dialogueBoost = dialogueBoost
         tune.volumeLeveling = volumeLeveling
         tune.drcProfile = switch drcProfile {
@@ -524,7 +670,32 @@ struct SubtitlesSettingsView: View {
         case "lateNight": .lateNight
         default: .livingRoom
         }
+        guard tune != existing else { return }
         tune.save()
+    }
+
+    private func swatchRow(
+        title: String,
+        options: [(String, String)],
+        selected: String,
+        pick: @escaping (String) -> Void
+    ) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                Text(title)
+                    .fixedSize(horizontal: true, vertical: false)
+                Spacer(minLength: 8)
+                colorSwatches(options, selected: selected, pick: pick)
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                Text(title)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    colorSwatches(options, selected: selected, pick: pick)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+            }
+            .padding(.vertical, 2)
+        }
     }
 
     private func colorSwatches(
@@ -577,6 +748,7 @@ struct SubtitlesSettingsView: View {
 /// Live subtitle preview canvas mirroring the player's rendering (`SubtitlePreview`).
 private struct SettingsSubtitlePreview: View {
     let style: PolarSettingsDocument
+    @Environment(\.motionReduced) private var reduceMotion
 
     var body: some View {
         let size = 16.5 * Double(style.subtitleSize) / 100
@@ -613,9 +785,9 @@ private struct SettingsSubtitlePreview: View {
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(PolarColors.onArtworkHairline, lineWidth: 0.75)
+                .strokeBorder(PolarColors.hairlineStrong, lineWidth: 0.75)
         )
-        .animation(.spring(duration: 0.28, bounce: 0), value: style)
+        .animation(reduceMotion ? nil : .spring(duration: 0.28, bounce: 0), value: style)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(PolarL10n.string("apple_settings.subtitlePreviewAccessibility", defaultValue: "Subtitle preview"))
     }
@@ -785,9 +957,21 @@ struct SourcesSettingsView: View {
 
             Section {
                 HStack {
-                    TextField(PolarL10n.string("apple_settings.excludeKeywordsPlaceholder", defaultValue: "e.g. HC, 3D, KORSUB"), text: binding(\.excludeKeywords))
+                    TextField(
+                        PolarL10n.string("apple_settings.excludeKeywordsPlaceholder", defaultValue: "e.g. HC, 3D, KORSUB"),
+                        text: Binding(
+                            get: { draft.excludeKeywords },
+                            set: { newValue in
+                                draft.excludeKeywords = newValue
+                                model.saveSettingsDebounced(draft)
+                            }
+                        )
+                    )
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                        .onSubmit {
+                            model.flushPendingSettingsWrite()
+                        }
                     if !draft.excludeKeywords.isEmpty {
                         Button {
                             draft.excludeKeywords = ""
@@ -833,6 +1017,7 @@ struct SourcesSettingsView: View {
         .scrollDismissesKeyboard(.interactively)
         .onAppear { draft = model.settings }
         .onChange(of: model.settings) { _, updated in draft = updated }
+        .onDisappear { model.flushPendingSettingsWrite() }
     }
 
     private func toggleAutoTag(_ tag: String) {
@@ -888,15 +1073,48 @@ struct AnimeSettingsView: View {
             + SettingsLanguages.choices(current: draft.animeSubtitleLanguage, none: L10n.Common.off)
     }
 
+    private var selectedAudioTitle: String {
+        audioChoices.first(where: { $0.0 == draft.animeAudioLanguage })?.1
+            ?? PolarL10n.string("apple_settings.sameAsOtherTitles", defaultValue: "Same as Other Titles")
+    }
+
+    private var selectedSubtitleTitle: String {
+        subtitleChoices.first(where: { $0.0 == draft.animeSubtitleLanguage })?.1
+            ?? PolarL10n.string("apple_settings.sameAsOtherTitles", defaultValue: "Same as Other Titles")
+    }
+
+    private var animeTitlesLabel: String {
+        switch animeTitles {
+        case "romaji": PolarL10n.string("apple_settings.animeTitlesRomaji", defaultValue: "Romaji")
+        case "native": PolarL10n.string("apple_settings.animeTitlesNative", defaultValue: "Japanese")
+        default: PolarL10n.string("apple_settings.animeTitlesEnglish", defaultValue: "English")
+        }
+    }
+
+    private var animeScoreFormatLabel: String {
+        switch animeScoreFormat {
+        case "percent": PolarL10n.string("apple_settings.animeScorePercentage", defaultValue: "Percentage (86%)")
+        default: PolarL10n.string("apple_settings.animeScoreOutOfTen", defaultValue: "Out of 10 (8.6)")
+        }
+    }
+
     var body: some View {
         List {
             Section {
-                Picker(PolarL10n.string("apple_settings.animeAudioLabel", defaultValue: "Anime Audio"), selection: binding(\.animeAudioLanguage)) {
+                SettingsMenuPickerRow(
+                    PolarL10n.string("apple_settings.animeAudioLabel", defaultValue: "Anime Audio"),
+                    selection: binding(\.animeAudioLanguage),
+                    selectedTitle: selectedAudioTitle
+                ) {
                     ForEach(audioChoices, id: \.0) { code, label in
                         Text(label).tag(code)
                     }
                 }
-                Picker(PolarL10n.string("apple_settings.animeSubtitlesLabel", defaultValue: "Anime Subtitles"), selection: binding(\.animeSubtitleLanguage)) {
+                SettingsMenuPickerRow(
+                    PolarL10n.string("apple_settings.animeSubtitlesLabel", defaultValue: "Anime Subtitles"),
+                    selection: binding(\.animeSubtitleLanguage),
+                    selectedTitle: selectedSubtitleTitle
+                ) {
                     ForEach(subtitleChoices, id: \.0) { code, label in
                         Text(label).tag(code)
                     }
@@ -907,12 +1125,20 @@ struct AnimeSettingsView: View {
             .polarGroupedRow()
 
             Section {
-                Picker(PolarL10n.string("apple_settings.animeTitlesLabel", defaultValue: "Anime Titles"), selection: $animeTitles) {
+                SettingsMenuPickerRow(
+                    PolarL10n.string("apple_settings.animeTitlesLabel", defaultValue: "Anime Titles"),
+                    selection: $animeTitles,
+                    selectedTitle: animeTitlesLabel
+                ) {
                     Text(PolarL10n.string("apple_settings.animeTitlesEnglish", defaultValue: "English")).tag("english")
                     Text(PolarL10n.string("apple_settings.animeTitlesRomaji", defaultValue: "Romaji")).tag("romaji")
                     Text(PolarL10n.string("apple_settings.animeTitlesNative", defaultValue: "Japanese")).tag("native")
                 }
-                Picker(PolarL10n.string("apple_settings.animeScoreFormatLabel", defaultValue: "Score Format"), selection: $animeScoreFormat) {
+                SettingsMenuPickerRow(
+                    PolarL10n.string("apple_settings.animeScoreFormatLabel", defaultValue: "Score Format"),
+                    selection: $animeScoreFormat,
+                    selectedTitle: animeScoreFormatLabel
+                ) {
                     Text(PolarL10n.string("apple_settings.animeScoreOutOfTen", defaultValue: "Out of 10 (8.6)")).tag("ten")
                     Text(PolarL10n.string("apple_settings.animeScorePercentage", defaultValue: "Percentage (86%)")).tag("percent")
                 }
@@ -982,15 +1208,48 @@ struct ServicesSettingsView: View {
     @State private var draft = PolarSettingsDocument()
     @State private var tmdbModules: [String: Bool] = [:]
 
+    private enum SavedKeyNotice: Equatable, Sendable {
+        case savedSingle(serviceName: String)
+        case savedMultiple(names: [String])
+        case removed(serviceName: String)
+    }
+
     @State private var tmdbKey = ""
     @State private var mdblistKey = ""
     @State private var omdbKey = ""
     @State private var seekrKey = ""
-    @State private var savedNotice: String?
+    @State private var savedNoticeState: SavedKeyNotice?
     @State private var validationError: String?
     @State private var pendingRemoveKey: PendingKeyRemoval?
     @State private var saveFeedbackNonce = 0
     @State private var modulesExpanded = false
+
+    private var savedNotice: String? {
+        guard let state = savedNoticeState else { return nil }
+        switch state {
+        case let .savedSingle(serviceName):
+            return PolarL10n.format(
+                "apple_settings.savedSingleKeyNotice",
+                defaultValue: "Saved %1$@ API key to Keychain — active index: %2$@.",
+                serviceName,
+                model.indexSource
+            )
+        case let .savedMultiple(names):
+            return PolarL10n.format(
+                "apple_settings.savedMultipleKeysNotice",
+                defaultValue: "Saved %1$@ keys to Keychain — active index: %2$@.",
+                names.joined(separator: ", "),
+                model.indexSource
+            )
+        case let .removed(serviceName):
+            return PolarL10n.format(
+                "apple_settings.removedKeyNotice",
+                defaultValue: "Removed %1$@ API key from Keychain — active index: %2$@.",
+                serviceName,
+                model.indexSource
+            )
+        }
+    }
 
     private var secrets: ConfiguredSecretsInfo { model.secretsStatus }
 
@@ -1260,11 +1519,8 @@ struct ServicesSettingsView: View {
                                 guardMutation(reason: .changeTmdbModules) {
                                     tmdbModules[mod.key] = enabled
                                     let snapshot = tmdbModules
-                                    SettingsRawStore.patch(model: model) { raw in
-                                        var mods = raw["tmdbModules"] as? [String: Any] ?? [:]
-                                        mods[mod.key] = enabled
-                                        for (k, v) in snapshot { mods[k] = v }
-                                        raw["tmdbModules"] = mods
+                                    Task {
+                                        await persistTmdbModules(snapshot)
                                     }
                                 }
                             }
@@ -1459,8 +1715,8 @@ struct ServicesSettingsView: View {
                 guardianPrompt = nil
                 action()
             }
-            .polarityPreferences(model.settings)
-            .preferredColorScheme(model.settings.resolvedColorScheme)
+            .polarPreferences(model.appearancePreferences)
+            .preferredColorScheme(model.appearancePreferences.resolvedColorScheme)
             .tint(PolarColors.ink)
         }
     }
@@ -1621,7 +1877,7 @@ struct ServicesSettingsView: View {
                         }
                     }
                     .onChange(of: text.wrappedValue) { _, _ in
-                        savedNotice = nil
+                        savedNoticeState = nil
                         validationError = nil
                     }
 
@@ -1629,7 +1885,7 @@ struct ServicesSettingsView: View {
                     PolarPasteButton(title: PolarL10n.string("apple_settings.paste", defaultValue: "Paste")) {
                         if let pasted = UIPasteboard.general.string {
                             text.wrappedValue = pasted.trimmingCharacters(in: .whitespacesAndNewlines)
-                            savedNotice = nil
+                            savedNoticeState = nil
                             validationError = nil
                         }
                     }
@@ -1692,6 +1948,28 @@ struct ServicesSettingsView: View {
         return nil
     }
 
+    private func persistTmdbModules(_ snapshot: [String: Bool]) async {
+        guard let patchData = try? JSONSerialization.data(
+            withJSONObject: ["tmdbModules": snapshot],
+            options: []
+        ) else { return }
+        if let err = await model.patchRawSettingsObjectAsync(patchData) {
+            validationError = err
+            reloadState()
+        }
+    }
+
+    private func applyKeyPatchData(_ patchData: Data, notice: SavedKeyNotice) async {
+        let err = await model.patchRawSettingsObjectAsync(patchData)
+        reloadState()
+        if let err {
+            validationError = err
+        } else {
+            saveFeedbackNonce += 1
+            savedNoticeState = notice
+        }
+    }
+
     private func saveSingleKey(
         raw: String,
         secretKeyName: String,
@@ -1704,25 +1982,26 @@ struct ServicesSettingsView: View {
             return
         }
         validationError = nil
+        savedNoticeState = nil
+        var patch: [String: Any] = [secretKeyName: trimmed]
         if secretKeyName == "tmdbKey" {
             draft.tmdbEnabled = true
+            patch["tmdbEnabled"] = true
         } else if secretKeyName == "seekrKey" {
             draft.seekPreviews = true
+            patch["seekPreviews"] = true
         }
-        model.saveSettings(draft, secretOverrides: [secretKeyName: trimmed])
+        guard let patchData = try? JSONSerialization.data(withJSONObject: patch, options: []) else {
+            return
+        }
         clearField()
-        reloadState()
-        saveFeedbackNonce += 1
-        savedNotice = PolarL10n.format(
-            "apple_settings.savedSingleKeyNotice",
-            defaultValue: "Saved %1$@ API key to Keychain — active index: %2$@.",
-            serviceName,
-            model.indexSource
-        )
+        Task {
+            await applyKeyPatchData(patchData, notice: .savedSingle(serviceName: serviceName))
+        }
     }
 
     private func saveAllPendingKeys() {
-        var overrides: [String: String?] = [:]
+        var patch: [String: Any] = [:]
         var names: [String] = []
         let candidates: [(String, String, String)] = [
             (tmdbKey, "tmdbKey", "TMDB"),
@@ -1737,49 +2016,46 @@ struct ServicesSettingsView: View {
                 validationError = err
                 return
             }
-            overrides[keyName] = trimmed
+            patch[keyName] = trimmed
             names.append(label)
-            if keyName == "tmdbKey" { draft.tmdbEnabled = true }
-            if keyName == "seekrKey" { draft.seekPreviews = true }
+            if keyName == "tmdbKey" {
+                draft.tmdbEnabled = true
+                patch["tmdbEnabled"] = true
+            }
+            if keyName == "seekrKey" {
+                draft.seekPreviews = true
+                patch["seekPreviews"] = true
+            }
         }
-        guard !overrides.isEmpty else { return }
+        guard !patch.isEmpty,
+              let patchData = try? JSONSerialization.data(withJSONObject: patch, options: []) else {
+            return
+        }
 
         validationError = nil
-        model.saveSettings(draft, secretOverrides: overrides)
+        savedNoticeState = nil
         tmdbKey = ""
         mdblistKey = ""
         omdbKey = ""
         seekrKey = ""
-        reloadState()
-        saveFeedbackNonce += 1
-        if names.count == 1, let single = names.first {
-            savedNotice = PolarL10n.format(
-                "apple_settings.savedSingleKeyNotice",
-                defaultValue: "Saved %1$@ API key to Keychain — active index: %2$@.",
-                single,
-                model.indexSource
-            )
-        } else {
-            savedNotice = PolarL10n.format(
-                "apple_settings.savedMultipleKeysNotice",
-                defaultValue: "Saved %1$@ keys to Keychain — active index: %2$@.",
-                names.joined(separator: ", "),
-                model.indexSource
-            )
+        let notice: SavedKeyNotice = (names.count == 1 && names.first != nil)
+            ? .savedSingle(serviceName: names[0])
+            : .savedMultiple(names: names)
+        Task {
+            await applyKeyPatchData(patchData, notice: notice)
         }
     }
 
     private func removeKey(secretKeyName: String, serviceName: String) {
         validationError = nil
-        model.clearSecretKey(secretKeyName)
-        reloadState()
-        saveFeedbackNonce += 1
-        savedNotice = PolarL10n.format(
-            "apple_settings.removedKeyNotice",
-            defaultValue: "Removed %1$@ API key from Keychain — active index: %2$@.",
-            serviceName,
-            model.indexSource
-        )
+        savedNoticeState = nil
+        let patch: [String: Any] = [secretKeyName: NSNull()]
+        guard let patchData = try? JSONSerialization.data(withJSONObject: patch, options: []) else {
+            return
+        }
+        Task {
+            await applyKeyPatchData(patchData, notice: .removed(serviceName: serviceName))
+        }
     }
 
     private func guardedBinding<T>(
@@ -1834,6 +2110,41 @@ struct AppearanceSettingsView: View {
         case "Purple": PolarL10n.string("apple_settings.accentPurple", defaultValue: "Purple")
         case "Graphite": PolarL10n.string("apple_settings.accentGraphite", defaultValue: "Graphite")
         default: englishLabel
+        }
+    }
+
+    private var uiFontTitle: String {
+        draft.uiFont == "system" ? L10n.Common.system : "Polarity Sans"
+    }
+
+    private var reduceMotionTitle: String {
+        switch draft.reduceMotion {
+        case "on": PolarL10n.string("apple_settings.reduceMotionOn", defaultValue: "Always Reduce")
+        case "off": PolarL10n.string("apple_settings.reduceMotionOff", defaultValue: "Full Motion")
+        default: PolarL10n.string("apple_settings.reduceMotionSystem", defaultValue: "Follow iOS Setting")
+        }
+    }
+
+    private var cardSizeTitle: String {
+        switch draft.cardSize {
+        case "small": PolarL10n.string("apple_settings.cardSizeCompact", defaultValue: "Compact")
+        case "large": PolarL10n.string("apple_settings.cardSizeLarge", defaultValue: "Large")
+        default: PolarL10n.string("apple_settings.cardSizeStandard", defaultValue: "Standard")
+        }
+    }
+
+    private var episodeLayoutTitle: String {
+        switch draft.episodeLayout {
+        case "row": PolarL10n.string("apple_settings.episodeLayoutRow", defaultValue: "Row")
+        case "list": PolarL10n.string("apple_settings.episodeLayoutList", defaultValue: "List")
+        default: PolarL10n.string("apple_settings.episodeLayoutGrid", defaultValue: "Grid (Long Seasons)")
+        }
+    }
+
+    private var ratingPositionTitle: String {
+        switch draft.cardRatingPosition {
+        case "below": PolarL10n.string("apple_settings.ratingPositionBelow", defaultValue: "Under Poster")
+        default: PolarL10n.string("apple_settings.ratingPositionPoster", defaultValue: "On Poster")
         }
     }
 
@@ -1946,11 +2257,19 @@ struct AppearanceSettingsView: View {
             .polarGroupedRow()
 
             Section {
-                Picker(PolarL10n.string("apple_settings.appFontLabel", defaultValue: "App Font"), selection: binding(\.uiFont)) {
+                SettingsMenuPickerRow(
+                    PolarL10n.string("apple_settings.appFontLabel", defaultValue: "App Font"),
+                    selection: binding(\.uiFont),
+                    selectedTitle: uiFontTitle
+                ) {
                     Text("Polarity Sans").tag("polarity")
                     Text(L10n.Common.system).tag("system")
                 }
-                Picker(PolarL10n.string("apple_settings.reduceMotionLabel", defaultValue: "Reduce Motion"), selection: binding(\.reduceMotion)) {
+                SettingsMenuPickerRow(
+                    PolarL10n.string("apple_settings.reduceMotionLabel", defaultValue: "Reduce Motion"),
+                    selection: binding(\.reduceMotion),
+                    selectedTitle: reduceMotionTitle
+                ) {
                     Text(PolarL10n.string("apple_settings.reduceMotionSystem", defaultValue: "Follow iOS Setting")).tag("system")
                     Text(PolarL10n.string("apple_settings.reduceMotionOn", defaultValue: "Always Reduce")).tag("on")
                     Text(PolarL10n.string("apple_settings.reduceMotionOff", defaultValue: "Full Motion")).tag("off")
@@ -1961,12 +2280,20 @@ struct AppearanceSettingsView: View {
             .polarGroupedRow()
 
             Section {
-                Picker(PolarL10n.string("apple_settings.posterCardSizeLabel", defaultValue: "Poster Card Size"), selection: binding(\.cardSize)) {
+                SettingsMenuPickerRow(
+                    PolarL10n.string("apple_settings.posterCardSizeLabel", defaultValue: "Poster Card Size"),
+                    selection: binding(\.cardSize),
+                    selectedTitle: cardSizeTitle
+                ) {
                     Text(PolarL10n.string("apple_settings.cardSizeCompact", defaultValue: "Compact")).tag("small")
                     Text(PolarL10n.string("apple_settings.cardSizeStandard", defaultValue: "Standard")).tag("medium")
                     Text(PolarL10n.string("apple_settings.cardSizeLarge", defaultValue: "Large")).tag("large")
                 }
-                Picker(PolarL10n.string("apple_settings.episodeLayoutLabel", defaultValue: "Episode Layout"), selection: binding(\.episodeLayout)) {
+                SettingsMenuPickerRow(
+                    PolarL10n.string("apple_settings.episodeLayoutLabel", defaultValue: "Episode Layout"),
+                    selection: binding(\.episodeLayout),
+                    selectedTitle: episodeLayoutTitle
+                ) {
                     Text(PolarL10n.string("apple_settings.episodeLayoutRow", defaultValue: "Row")).tag("row")
                     Text(PolarL10n.string("apple_settings.episodeLayoutList", defaultValue: "List")).tag("list")
                     Text(PolarL10n.string("apple_settings.episodeLayoutGrid", defaultValue: "Grid (Long Seasons)")).tag("grid")
@@ -1994,7 +2321,11 @@ struct AppearanceSettingsView: View {
                 Toggle(PolarL10n.string("apple_settings.showCardRatings", defaultValue: "Show Card Ratings"), isOn: binding(\.showCardRatings))
                     .tint(accent)
                 if draft.showCardRatings {
-                    Picker(PolarL10n.string("apple_settings.ratingPositionLabel", defaultValue: "Rating Position"), selection: binding(\.cardRatingPosition)) {
+                    SettingsMenuPickerRow(
+                        PolarL10n.string("apple_settings.ratingPositionLabel", defaultValue: "Rating Position"),
+                        selection: binding(\.cardRatingPosition),
+                        selectedTitle: ratingPositionTitle
+                    ) {
                         Text(PolarL10n.string("apple_settings.ratingPositionPoster", defaultValue: "On Poster")).tag("poster")
                         Text(PolarL10n.string("apple_settings.ratingPositionBelow", defaultValue: "Under Poster")).tag("below")
                     }
@@ -2008,7 +2339,6 @@ struct AppearanceSettingsView: View {
         }
         .listStyle(.insetGrouped)
         .polarGroupedList()
-        .id(polarL10n.layoutDirection)
         .navigationTitle(L10n.Settings.Section.appearance)
         .scrollDismissesKeyboard(.interactively)
         .onAppear { syncFromModel(forceColorPicker: true) }
@@ -2182,6 +2512,7 @@ struct ControllerSettingsView: View {
     @Environment(\.polarL10n) private var polarL10n
     @Environment(\.polarAccent) private var accent
     @State private var connectedControllers: [ControllerSnapshot] = []
+    @State private var detectedAutoGlyphStyle = GameControllerMonitor.detectedGlyphStyle
 
     @AppStorage("polarity.prefs.controllerAlerts") private var controllerAlerts = true
     @AppStorage("polarity.prefs.padLabels") private var padLabels = "auto"
@@ -2189,6 +2520,40 @@ struct ControllerSettingsView: View {
     @AppStorage("polarity.prefs.padStick") private var padStick = true
     @AppStorage("polarity.prefs.padStickSensitivity") private var padStickSensitivity = "normal"
     @AppStorage("polarity.prefs.padRepeat") private var padRepeat = "normal"
+
+    private var effectivePadLabels: String {
+        switch padLabels {
+        case "playstation", "nintendo", "xbox":
+            return padLabels
+        default:
+            return detectedAutoGlyphStyle
+        }
+    }
+
+    private var padLabelsTitle: String {
+        switch padLabels {
+        case "xbox": "Xbox"
+        case "playstation": "PlayStation"
+        case "nintendo": "Nintendo"
+        default: PolarL10n.string("apple_settings.matchControllerOption", defaultValue: "Match Controller")
+        }
+    }
+
+    private var padRepeatTitle: String {
+        switch padRepeat {
+        case "slow": PolarL10n.string("apple_settings.speedSlow", defaultValue: "Slow")
+        case "fast": PolarL10n.string("apple_settings.speedFast", defaultValue: "Fast")
+        default: PolarL10n.string("apple_settings.speedNormalOption", defaultValue: "Normal")
+        }
+    }
+
+    private var padStickSensitivityTitle: String {
+        switch padStickSensitivity {
+        case "low": PolarL10n.string("apple_settings.sensitivityLow", defaultValue: "Low (Tilt Further)")
+        case "high": PolarL10n.string("apple_settings.sensitivityHigh", defaultValue: "High (Light Touch)")
+        default: PolarL10n.string("apple_settings.speedNormalOption", defaultValue: "Normal")
+        }
+    }
 
     private struct ControllerSnapshot: Identifiable, Equatable {
         let id: String
@@ -2242,7 +2607,11 @@ struct ControllerSettingsView: View {
             Section {
                 Toggle(PolarL10n.string("apple_settings.connectionNoticesToggle", defaultValue: "Connection Notices"), isOn: $controllerAlerts)
                     .tint(accent)
-                Picker(PolarL10n.string("apple_settings.buttonLabelsLabel", defaultValue: "Button Labels"), selection: $padLabels) {
+                SettingsMenuPickerRow(
+                    PolarL10n.string("apple_settings.buttonLabelsLabel", defaultValue: "Button Labels"),
+                    selection: $padLabels,
+                    selectedTitle: padLabelsTitle
+                ) {
                     Text(PolarL10n.string("apple_settings.matchControllerOption", defaultValue: "Match Controller")).tag("auto")
                     Text("Xbox").tag("xbox")
                     Text("PlayStation").tag("playstation")
@@ -2256,7 +2625,11 @@ struct ControllerSettingsView: View {
             .polarGroupedRow()
 
             Section {
-                Picker(PolarL10n.string("apple_settings.repeatSpeedLabel", defaultValue: "Repeat Speed"), selection: $padRepeat) {
+                SettingsMenuPickerRow(
+                    PolarL10n.string("apple_settings.repeatSpeedLabel", defaultValue: "Repeat Speed"),
+                    selection: $padRepeat,
+                    selectedTitle: padRepeatTitle
+                ) {
                     Text(PolarL10n.string("apple_settings.speedSlow", defaultValue: "Slow")).tag("slow")
                     Text(PolarL10n.string("apple_settings.speedNormalOption", defaultValue: "Normal")).tag("normal")
                     Text(PolarL10n.string("apple_settings.speedFast", defaultValue: "Fast")).tag("fast")
@@ -2264,7 +2637,11 @@ struct ControllerSettingsView: View {
                 Toggle(PolarL10n.string("apple_settings.moveWithLeftStickToggle", defaultValue: "Move with Left Stick"), isOn: $padStick)
                     .tint(accent)
                 if padStick {
-                    Picker(PolarL10n.string("apple_settings.stickSensitivityLabel", defaultValue: "Stick Sensitivity"), selection: $padStickSensitivity) {
+                    SettingsMenuPickerRow(
+                        PolarL10n.string("apple_settings.stickSensitivityLabel", defaultValue: "Stick Sensitivity"),
+                        selection: $padStickSensitivity,
+                        selectedTitle: padStickSensitivityTitle
+                    ) {
                         Text(PolarL10n.string("apple_settings.sensitivityLow", defaultValue: "Low (Tilt Further)")).tag("low")
                         Text(PolarL10n.string("apple_settings.speedNormalOption", defaultValue: "Normal")).tag("normal")
                         Text(PolarL10n.string("apple_settings.sensitivityHigh", defaultValue: "High (Light Touch)")).tag("high")
@@ -2278,6 +2655,9 @@ struct ControllerSettingsView: View {
             Section {
                 bindingRow(action: PolarL10n.string("apple_settings.bindingPlayPause", defaultValue: "Play / Pause"), button: primaryPlayButton)
                 bindingRow(action: PolarL10n.string("apple_settings.bindingClosePlayer", defaultValue: "Close Player"), button: primaryBackButton)
+                bindingRow(action: L10n.Player.skipIntro, button: skipIntroButton)
+                bindingRow(action: L10n.Player.Tracks.tracks, button: tracksButton)
+                bindingRow(action: L10n.Player.nextEpisode, button: nextEpisodeButton)
                 bindingRow(
                     action: PolarL10n.format("apple_settings.bindingSeekBackward", defaultValue: "Seek Backward (%1$llds)", Int64(model.settings.seekStep)),
                     button: seekBackButtons
@@ -2321,7 +2701,7 @@ struct ControllerSettingsView: View {
     }
 
     private var primaryPlayButton: String {
-        switch padLabels {
+        switch effectivePadLabels {
         case "playstation": PolarL10n.string("apple_settings.padPlayPlaystation", defaultValue: "Cross (×) / Options")
         case "nintendo": PolarL10n.string("apple_settings.padPlayNintendo", defaultValue: "B / Plus (+)")
         default: PolarL10n.string("apple_settings.padPlayDefault", defaultValue: "A / Menu")
@@ -2329,15 +2709,39 @@ struct ControllerSettingsView: View {
     }
 
     private var primaryBackButton: String {
-        switch padLabels {
+        switch effectivePadLabels {
         case "playstation": PolarL10n.string("apple_settings.padBackPlaystation", defaultValue: "Circle (○)")
         case "nintendo": "A"
         default: "B"
         }
     }
 
+    private var skipIntroButton: String {
+        switch effectivePadLabels {
+        case "playstation": PolarL10n.string("apple_settings.padSkipIntroPlaystation", defaultValue: "Square (□)")
+        case "nintendo": "Y"
+        default: "X"
+        }
+    }
+
+    private var tracksButton: String {
+        switch effectivePadLabels {
+        case "playstation": PolarL10n.string("apple_settings.padTracksPlaystation", defaultValue: "Triangle (△)")
+        case "nintendo": "X"
+        default: "Y"
+        }
+    }
+
+    private var nextEpisodeButton: String {
+        switch effectivePadLabels {
+        case "playstation": "R2"
+        case "nintendo": "ZR"
+        default: "RT"
+        }
+    }
+
     private var seekBackButtons: String {
-        switch padLabels {
+        switch effectivePadLabels {
         case "playstation": PolarL10n.string("apple_settings.padSeekBackPlaystation", defaultValue: "L1 / D-Pad Left")
         case "nintendo": PolarL10n.string("apple_settings.padSeekBackNintendo", defaultValue: "L / D-Pad Left")
         default: PolarL10n.string("apple_settings.padSeekBackDefault", defaultValue: "LB / D-Pad Left")
@@ -2345,7 +2749,7 @@ struct ControllerSettingsView: View {
     }
 
     private var seekForwardButtons: String {
-        switch padLabels {
+        switch effectivePadLabels {
         case "playstation": PolarL10n.string("apple_settings.padSeekForwardPlaystation", defaultValue: "R1 / D-Pad Right")
         case "nintendo": PolarL10n.string("apple_settings.padSeekForwardNintendo", defaultValue: "R / D-Pad Right")
         default: PolarL10n.string("apple_settings.padSeekForwardDefault", defaultValue: "RB / D-Pad Right")
@@ -2353,6 +2757,7 @@ struct ControllerSettingsView: View {
     }
 
     private func refreshControllers() {
+        detectedAutoGlyphStyle = GameControllerMonitor.detectedGlyphStyle
         connectedControllers = GCController.controllers().enumerated().map { idx, c in
             ControllerSnapshot(
                 id: "\(idx)-\(c.vendorName ?? "pad")",
@@ -2666,8 +3071,8 @@ struct AdvancedSettingsView: View {
                     }
                 }
             }
-            .polarityPreferences(model.settings)
-            .preferredColorScheme(model.settings.resolvedColorScheme)
+            .polarPreferences(model.appearancePreferences)
+            .preferredColorScheme(model.appearancePreferences.resolvedColorScheme)
             .tint(PolarColors.ink)
         }
     }
@@ -2697,11 +3102,13 @@ struct AdvancedSettingsView: View {
         guard UserDefaults.standard.dictionary(forKey: "polarity.player.tune.v1") != nil else { return }
         isSyncingTune = true
         let synced = PolarSettingsDocument.syncVideoPreferencesFromTune()
-        hwdec = synced.hwdec
-        deband = synced.deband
-        bufferSize = synced.bufferSize
-        hdrOutput = synced.hdrOutput
-        isSyncingTune = false
+        if hwdec != synced.hwdec { hwdec = synced.hwdec }
+        if deband != synced.deband { deband = synced.deband }
+        if bufferSize != synced.bufferSize { bufferSize = synced.bufferSize }
+        if hdrOutput != synced.hdrOutput { hdrOutput = synced.hdrOutput }
+        Task { @MainActor in
+            isSyncingTune = false
+        }
     }
 
     private func syncVideoToPlayerTune() {
@@ -2734,7 +3141,11 @@ struct AdvancedSettingsView: View {
             "polarity.prefs.animeHideRecaps",
             "polarity.prefs.animeNo4k",
             "polarity.prefs.animeSpoilerTags",
-            "polar.animeHideRecaps",
+            "polarity.prefs.matureContent",
+            "polar.episodeRatingsView",
+            "polar.episodeRatingsAxis",
+            "polarity.playlists.viewMode",
+            "polarity.playlistDetail.viewMode",
             "polarity.prefs.controllerAlerts",
             "polarity.prefs.padLabels",
             "polarity.prefs.padHints",
@@ -2750,15 +3161,23 @@ struct AdvancedSettingsView: View {
         for key in keysToClear {
             defaults.removeObject(forKey: key)
         }
+        model.chooseProfileOnLaunch = false
         model.notifications.episodesEnabled = true
         model.notifications.downloadsEnabled = true
         model.notifications.syncPreferencesFromDefaults()
+        if let client = model.client {
+            Task {
+                await model.notifications.refreshUpcomingSchedule(using: client)
+            }
+        }
         isSyncingTune = true
         hwdec = true
         deband = "off"
         bufferSize = "normal"
         hdrOutput = "auto"
-        isSyncingTune = false
+        Task { @MainActor in
+            isSyncingTune = false
+        }
         notice = PolarL10n.string("apple_settings.allSettingsRestoredNotice", defaultValue: "All settings restored to defaults.")
     }
 
@@ -2814,7 +3233,7 @@ struct BundledLicenseDocument: Identifiable, Hashable {
 }
 
 struct AboutCreditsView: View {
-    var colorScheme: ColorScheme? = nil
+    var appearancePreferences: PolarAppearancePreferences = PolarAppearancePreferences()
     @Environment(\.colorScheme) private var activeColorScheme
     @Environment(\.polarL10n) private var polarL10n
 
@@ -3026,9 +3445,8 @@ struct AboutCreditsView: View {
                     }
                 }
             }
-            .environment(\.locale, PolarL10n.shared.locale)
-            .environment(\.layoutDirection, PolarL10n.shared.layoutDirection)
-            .preferredColorScheme(colorScheme)
+            .polarPreferences(appearancePreferences)
+            .preferredColorScheme(appearancePreferences.resolvedColorScheme)
             .tint(PolarColors.ink)
         }
     }

@@ -30,6 +30,13 @@ targets:
         - PolarityUITests
     sources:
       - path: Polarity
+      - path: ../LICENSE
+        group: Polarity/Resources
+        buildPhase: resources
+      - path: ../NOTICE
+        group: Polarity/Resources
+        buildPhase: resources
+        optional: true
     dependencies:
       - package: PolarKit
         product: PolarKit
@@ -176,6 +183,7 @@ targets:
           - OpenDyslexic-Bold.otf
         UIRequiredDeviceCapabilities: [arm64]
         UIBackgroundModes: [audio]
+        CADisableMinimumFrameDurationOnPhone: true
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft
@@ -190,6 +198,8 @@ targets:
             CFBundleURLSchemes:
               - polarity
               - stremio
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
         PolaritySupabaseURL: $(POLAR_SUPABASE_URL)
         PolaritySupabaseKey: $(POLAR_SUPABASE_KEY)
         PolarityTraktClientID: $(POLAR_TRAKT_CLIENT_ID)

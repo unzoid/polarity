@@ -50,7 +50,7 @@ export function SourcePicker({ picker }: { picker: SourcePickerState }) {
           onClose={close}
           title="Sources"
           subtitle={request?.subtitle}
-          request={request ? { type: request.type, videoId: request.videoId } : null}
+          request={request ? { type: request.type, metaId: request.metaId, videoId: request.videoId } : null}
           onPick={(s) => {
             close();
             if (request) play(request, s);
@@ -65,6 +65,7 @@ export function SourcePicker({ picker }: { picker: SourcePickerState }) {
         <StreamList
           key={request.videoId}
           type={request.type}
+          metaId={request.metaId}
           videoId={request.videoId}
           onPick={(s) => {
             close();

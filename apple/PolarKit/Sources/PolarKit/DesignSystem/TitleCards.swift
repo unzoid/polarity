@@ -18,13 +18,62 @@ private enum CardArtworkPalette {
     static var landscapeShade: LinearGradient {
         LinearGradient(
             stops: [
-                .init(color: Color.black.opacity(0.78), location: 0.00),
-                .init(color: Color.black.opacity(0.46), location: 0.28),
-                .init(color: Color.black.opacity(0.12), location: 0.56),
-                .init(color: .clear, location: 0.80),
+                .init(color: Color.black.opacity(0.82), location: 0.00),
+                .init(color: Color.black.opacity(0.52), location: 0.30),
+                .init(color: Color.black.opacity(0.16), location: 0.58),
+                .init(color: .clear, location: 0.82),
             ],
             startPoint: .bottom,
             endPoint: .top
+        )
+    }
+}
+
+/// Places a progress fill bar to an exact fraction of the available track width without `GeometryReader`.
+private struct ProportionalProgressFillLayout: Layout {
+    let fraction: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        proposal.replacingUnspecifiedDimensions(by: CGSize(width: 0, height: 3))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let subview = subviews.first else { return }
+        let fillWidth = bounds.width * min(max(fraction, 0), 1)
+        subview.place(
+            at: CGPoint(x: bounds.minX, y: bounds.minY),
+            anchor: .topLeading,
+            proposal: ProposedViewSize(width: fillWidth, height: bounds.height)
+        )
+    }
+}
+
+/// Constrains a bottom-leading landscape card overlay (title logo or display headline) to a fraction
+/// of the card's width without allocating a per-cell `GeometryReader`.
+private struct BottomLeadingFractionalWidthLayout: Layout {
+    let widthFraction: CGFloat
+    let maxHeight: CGFloat?
+    let horizontalInset: CGFloat
+    let bottomInset: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        proposal.replacingUnspecifiedDimensions(by: .zero)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let subview = subviews.first else { return }
+        let maxAvailableWidth = max(0, bounds.width - horizontalInset * 2)
+        let targetWidth = min(maxAvailableWidth, max(0, bounds.width * widthFraction))
+        let maxAvailableHeight = max(0, bounds.height - bottomInset)
+        let targetHeight = maxHeight.map { min(maxAvailableHeight, $0) }
+        let childProposal = ProposedViewSize(width: targetWidth, height: targetHeight)
+        let fitted = subview.sizeThatFits(childProposal)
+        let placedWidth = min(fitted.width, targetWidth)
+        let placedHeight = targetHeight.map { min(fitted.height, $0) } ?? min(fitted.height, maxAvailableHeight)
+        subview.place(
+            at: CGPoint(x: bounds.minX + horizontalInset, y: bounds.maxY - bottomInset),
+            anchor: .bottomLeading,
+            proposal: ProposedViewSize(width: placedWidth, height: placedHeight)
         )
     }
 }
@@ -208,20 +257,21 @@ public struct PosterCard: View {
                     .frame(maxWidth: .infinity)
                     .overlay {
                         if !((primaryPosterURL ?? "").isEmpty && (fallbackPosterURL ?? "").isEmpty) {
+                            let trackResolvedURL = overlayTitleOnTextlessArt
                             PolarImage(
                                 url: primaryPosterURL,
                                 fallbackURL: fallbackPosterURL,
-                                maxPixelSize: 420,
+                                maxPixelSize: 480,
                                 onResolvedURL: { resolved in
                                     if let resolved {
-                                        if resolvedPosterURL != resolved {
+                                        if trackResolvedURL, resolvedPosterURL != resolved {
                                             resolvedPosterURL = resolved
                                         }
                                         if failedArtKey == currentKey {
                                             failedArtKey = nil
                                         }
                                     } else {
-                                        if resolvedPosterURL != nil {
+                                        if trackResolvedURL, resolvedPosterURL != nil {
                                             resolvedPosterURL = nil
                                         }
                                         if failedArtKey != currentKey {
@@ -277,10 +327,10 @@ public struct PosterCard: View {
                     }
                     .overlay(alignment: .bottom) {
                         if let progress, progress > 0 {
-                            GeometryReader { geo in
-                                ZStack(alignment: .leading) {
-                                    Rectangle()
-                                        .fill(CardArtworkPalette.progressTrack)
+                            ZStack(alignment: .leading) {
+                                Rectangle()
+                                    .fill(CardArtworkPalette.progressTrack)
+                                ProportionalProgressFillLayout(fraction: min(max(progress, 0.02), 1.0)) {
                                     UnevenRoundedRectangle(
                                         topLeadingRadius: 0,
                                         bottomLeadingRadius: 0,
@@ -289,7 +339,6 @@ public struct PosterCard: View {
                                         style: .continuous
                                     )
                                     .fill(accent)
-                                    .frame(width: geo.size.width * min(max(progress, 0.02), 1.0))
                                 }
                             }
                             .frame(height: 3)
@@ -449,37 +498,42 @@ private struct PolarLandscapeCardCore<MenuContent: View>: View {
                 }
                 // Title logo / display title: ≤ 68% width × 52pt height, inset 14, bottom 30 above footer.
                 .overlay {
-                    GeometryReader { geo in
-                        VStack(alignment: .leading, spacing: 0) {
-                            Spacer(minLength: 0)
-                            if let logoURL, !logoURL.isEmpty {
-                                PolarTitleLogo(
-                                    logoURL: logoURL,
-                                    backdropURL: imageURL,
-                                    title: title,
-                                    spot: .landscapeCard,
-                                    maxHeight: 52,
-                                    alignment: .leading,
-                                    fallbackFont: .polar(17, weight: .bold, relativeTo: .headline)
-                                )
-                                .frame(maxWidth: geo.size.width * 0.68, maxHeight: 52, alignment: .bottomLeading)
-                            } else {
-                                Text(title)
-                                    .font(.polar(17, weight: .bold, relativeTo: .headline))
-                                    .tracking(PolarL10n.isArabicScriptActive ? 0 : -0.3)
-                                    .foregroundStyle(PolarColors.onArtworkInk)
-                                    .shadow(color: .black.opacity(0.72), radius: 6, y: 2)
-                                    .lineLimit(2)
-                                    .multilineTextAlignment(.leading)
-                                    .frame(maxWidth: geo.size.width * 0.78, alignment: .leading)
-                            }
+                    if let logoURL, !logoURL.isEmpty {
+                        BottomLeadingFractionalWidthLayout(
+                            widthFraction: 0.68,
+                            maxHeight: 52,
+                            horizontalInset: 14,
+                            bottomInset: hasFooter ? 30 : 12
+                        ) {
+                            PolarTitleLogo(
+                                logoURL: logoURL,
+                                backdropURL: imageURL,
+                                title: title,
+                                spot: .landscapeCard,
+                                maxHeight: 52,
+                                alignment: .leading,
+                                fallbackFont: .polar(17, weight: .bold, relativeTo: .headline)
+                            )
                         }
-                        .padding(.horizontal, 14)
-                        .padding(.bottom, hasFooter ? 30 : 12)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+                        .allowsHitTesting(false)
+                    } else {
+                        BottomLeadingFractionalWidthLayout(
+                            widthFraction: 0.78,
+                            maxHeight: nil,
+                            horizontalInset: 14,
+                            bottomInset: hasFooter ? 30 : 12
+                        ) {
+                            Text(title)
+                                .font(.polar(17, weight: .bold, relativeTo: .headline))
+                                .tracking(PolarL10n.isArabicScriptActive ? 0 : -0.3)
+                                .foregroundStyle(PolarColors.onArtworkInk)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.leading)
+                        }
+                        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+                        .allowsHitTesting(false)
                     }
-                    .dynamicTypeSize(...DynamicTypeSize.accessibility2)
-                    .allowsHitTesting(false)
                 }
                 // Footer row: CW play glyph + 44×3.5 white progress track + 12pt SemiBold label.
                 .overlay(alignment: .bottomLeading) {
@@ -509,7 +563,6 @@ private struct PolarLandscapeCardCore<MenuContent: View>: View {
                                     .lineLimit(1)
                             }
                         }
-                        .shadow(color: .black.opacity(0.6), radius: 2, y: 1)
                         .padding(.horizontal, 14)
                         .padding(.bottom, 11)
                         .dynamicTypeSize(...DynamicTypeSize.accessibility2)
@@ -560,7 +613,7 @@ private struct PolarLandscapeCardCore<MenuContent: View>: View {
         }
         .clipShape(shape)
         .overlay(
-            shape.strokeBorder(Color.white.opacity(0.10), lineWidth: 1)
+            shape.strokeBorder(PolarColors.ink.opacity(0.08), lineWidth: 1)
         )
         .polarCardHoverEffect(cornerRadius: PolarRadii.card)
         .drawerArt(cornerRadius: PolarRadii.card)

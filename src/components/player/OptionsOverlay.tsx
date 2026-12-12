@@ -4,7 +4,7 @@ import { os } from "../../lib/platform";
 import { isSettingsOpen } from "../../lib/settings";
 import { missMargin, prefersReducedMotion, useFormFactor, useLayer } from "../../lib/ui";
 import { nearest } from "../../tv/spatial";
-import { Check, Close, Info, Instant } from "../icons";
+import { Check, Close, Info, Instant, LastUsed } from "../icons";
 import { Segmented } from "../Segmented";
 import { useSourceRowPress } from "../SourceInfo";
 import { Still } from "../StillPlaceholder";
@@ -17,7 +17,7 @@ import { hasOpenPlayerBlockingDialog } from "./usePlayerKeyboard";
 import { VideoBackdrop } from "./VideoBackdrop";
 
 export interface OptionItem {
-  id: string; label: string; detail?: string; thumbnail?: string; unwatched?: boolean; progress?: number;
+  id: string; label: string; detail?: string; lastUsed?: string; thumbnail?: string; unwatched?: boolean; progress?: number;
   badge?: { text: string; tone?: "good" | "bad"; icon?: ReactNode }; icon?: ReactNode; heading?: string;
   disabled?: boolean; ready?: "yes" | "no"; note?: string;
   onInfo?: (anchor: HTMLElement) => void; onMenu?: (anchor: HTMLElement) => void;
@@ -245,20 +245,25 @@ function OptionRowsList({ title, options, value, onSelect }: { title: string; op
 function Row({ item: o, selected, onSelect }: { item: OptionItem; selected: boolean; onSelect: (id: string) => void }) {
   const t = useT();
   const press = useSourceRowPress({ onPick: () => onSelect(o.id), onInfo: (a) => o.onInfo?.(a), onMenu: o.onMenu });
+  const markedLastUsed = !selected && !!o.lastUsed;
   const row = (
     <button
       role="radio" aria-checked={selected} disabled={o.disabled} className="options-item"
-      data-rich={!!(o.detail || o.thumbnail)} data-ready={o.ready} data-hold-ok={o.onInfo && o.onMenu ? true : undefined}
+      data-rich={!!(o.detail || o.lastUsed || o.thumbnail)} data-ready={o.ready} data-last-used={markedLastUsed ? "" : undefined} data-hold-ok={o.onInfo && o.onMenu ? true : undefined}
       title={o.note} onClick={() => onSelect(o.id)} {...(o.onInfo ? press : {})}
     >
-      <span className="options-check" aria-hidden>{selected ? <Check size={20} strokeWidth={2.5} /> : o.ready === "yes" ? <Instant size={17} fill="currentColor" strokeWidth={0} /> : null}</span>
+      <span className="options-check" aria-hidden>{selected ? <Check size={20} strokeWidth={2.5} /> : markedLastUsed ? <LastUsed size={18} /> : o.ready === "yes" ? <Instant size={17} fill="currentColor" strokeWidth={0} /> : null}</span>
       {o.thumbnail !== undefined && (
         <span className="options-thumb" data-unwatched={o.unwatched || undefined} aria-hidden>
           <Still src={o.thumbnail} />
           {o.progress != null && o.progress > 0 && <span className="options-progress"><span style={{ transform: `scaleX(${o.progress})` }} /></span>}
         </span>
       )}
-      <span className="options-text"><span className="options-label">{o.label}</span>{o.detail && <span className="options-detail">{o.detail}</span>}</span>
+      <span className="options-text">
+        {markedLastUsed && <span className="options-overline">{o.lastUsed}</span>}
+        <span className="options-label">{o.label}</span>
+        {o.detail && <span className="options-detail">{o.detail}</span>}
+      </span>
       {o.badge && (
         <span className="options-badge" data-tone={o.badge.tone} data-icon={!!o.badge.icon} title={o.badge.icon ? o.badge.text : undefined} aria-label={o.badge.icon ? o.badge.text : undefined}>
           {o.badge.icon ?? o.badge.text}

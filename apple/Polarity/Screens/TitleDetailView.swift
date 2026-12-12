@@ -80,6 +80,7 @@ struct TitleDetailView: View {
     /// Where the tab just chosen sits from the last one, so its content slides in from that side.
     @State private var tabEdge: Edge = .trailing
     @Namespace private var tabUnderline
+    @Namespace private var stickyTabUnderline
     @State private var expandOverview = false
     @State private var expandCast = false
     @State private var sourceSheet: SourceSheetRequest?
@@ -120,34 +121,36 @@ struct TitleDetailView: View {
     @State private var computedAnimeIdentity: AnimeShowIdentity?
     @State private var episodeRatingsRevision: UInt64 = 0
     @State private var detailLoadTask: Task<Void, Never>?
+    @State private var didFinishFullDetailLoad = false
+    @State private var progressRefreshTask: Task<Void, Never>?
+    @State private var episodeOrderTask: Task<Void, Never>?
+    @State private var loadingFlagSeasons: Set<UInt32> = []
     @State private var ratingGridTask: Task<Void, Never>?
     @State private var ratingGridGeneration: UInt64 = 0
     @State private var trailerLoadTask: Task<Void, Never>?
 
-    // Scroll & drawer pull-to-dismiss state
-    @State private var overscrollY: CGFloat = 0
+    // Scroll & drawer pull-to-dismiss state (isolated out of `TitleDetailView.body`)
+    @State private var overscrollState = DetailOverscrollState()
+    @State private var dragCoordinator = DrawerScrollDragCoordinator()
     @State private var showPinnedBar = false
-    @State private var isScrollAtTop = true
-    @State private var isDraggingSheet = false
-    @State private var headerDragActive = false
-    @GestureState private var scrollDragLive = false
-    @GestureState private var headerDragLive = false
+    @State private var showStickyTabs = false
+    @State private var personCardOpenTask: Task<Void, Never>?
+    @State private var activeDetailLoadKey: String?
 
-    // Inline muted backdrop trailer preview
+    private nonisolated static let pinnedScrollBarHeight: CGFloat = 52.5
+
+    // Inline muted backdrop trailer preview (10Hz clock isolated in `TrailerClockState`)
+    @State private var trailerClock = TrailerClockState()
     @State private var backdropPlayer: AVPlayer?
     @State private var backdropTrailerMuted = true
     @State private var backdropTrailerEnded = false
+    @State private var backdropTrailerFailed = false
+    @State private var backdropAudioSessionExclusive = false
     @State private var trailerEndObserver: NSObjectProtocol?
+    @State private var trailerFailedToEndObserver: NSObjectProtocol?
+    @State private var trailerStatusObservation: NSKeyValueObservation?
     @State private var trailerTimeObserver: Any?
     @State private var trailerSessionId = UUID()
-    @State private var trailerCurrentTime: Double = 0
-    @State private var trailerDuration: Double = 0
-    @State private var isScrubbingTrailer = false
-    @State private var trailerScrubProgress: Double = 0
-    @State private var trailerWasPlayingBeforeScrub = false
-    @State private var trailerLastScrubSeekAt: ContinuousClock.Instant = .now
-    @State private var trailerSeekInFlight = false
-    @State private var trailerSeekGeneration: UInt64 = 0
     @State private var isDisappeared = false
     @State private var isClosing = false
 
@@ -235,10 +238,6 @@ struct TitleDetailView: View {
         trailer != nil || (richInfo?.trailerYtId?.isEmpty == false)
     }
 
-    private var showTrailerSeekBar: Bool {
-        backdropPlayer != nil && !backdropTrailerEnded && trailerDuration > 0
-    }
-
     private var hasTrailersTab: Bool {
         hasTrailerAction || !(richInfo?.extras.isEmpty ?? true)
     }
@@ -286,6 +285,11 @@ struct TitleDetailView: View {
             || showingRateSheet
             || selectedPersonRef != nil
             || showingWatchParty
+            || model.showingSettings
+            || model.showingProfileSwitcher
+            || model.showingWatchParty
+            || model.showingSignIn
+            || model.pendingLocalFilePlayback != nil
     }
 
     /// Prevents sending a bare series `metaId` (`tt…` without `:s:e`) before `playTarget` resolves or
@@ -392,6 +396,7 @@ struct TitleDetailView: View {
     private var detailStage: some View {
         GeometryReader { geo in
             let headerHeight = computedHeaderHeight(for: geo.size)
+            let _ = { dragCoordinator.stageTopGlobalY = geo.frame(in: .global).minY }()
 
             if activeViewingLimit.isRestricted && viewingLimitVerdict == .hide {
                 restrictedTitleView
@@ -428,17 +433,29 @@ struct TitleDetailView: View {
                     detailScrollView(containerSize: geo.size, headerHeight: headerHeight)
 
                     // Compact sticky pinned bar on scroll (`PinnedBar` parity, #19 P0.4)
+                    // with sticky text tabs directly below once scrolled past the inline tab bar.
                     if showPinnedBar {
-                        pinnedScrollBar
-                            .transition(motionReduced ? .opacity : .opacity.combined(with: .move(edge: .top)))
-                            .zIndex(20)
+                        VStack(spacing: 0) {
+                            pinnedScrollBar
+                            if showStickyTabs {
+                                tabsBar(underlineNamespace: stickyTabUnderline)
+                                    .padding(.horizontal, horizontalGutter)
+                                    .background {
+                                        PolarColors.titlePage.opacity(0.92)
+                                            .background(.ultraThinMaterial)
+                                            .ignoresSafeArea(edges: .horizontal)
+                                    }
+                            }
+                        }
+                        .transition(motionReduced ? .opacity : .opacity.combined(with: .move(edge: .top)))
+                        .zIndex(20)
                     } else if inDrawer || hasTrailerAction {
                         floatingDrawerChrome
                             .zIndex(20)
                     }
                 }
                 .animation(PolarMotion.adaptive(PolarMotion.quick, reduced: motionReduced), value: showPinnedBar)
-                .navigationTitle(inDrawer ? "" : (showPinnedBar ? displayedTitle : ""))
+                .navigationTitle("")
             }
         }
         .navigationBarTitleDisplayMode(.inline)
@@ -452,8 +469,9 @@ struct TitleDetailView: View {
                     openSettingsAfterSourcesDismiss = false
                     model.showingSettings = true
                 }
-                Task { await refreshProgressAndPlayTarget() }
+                scheduleProgressRefresh()
             }) { request in
+                let isAutoStartPlayer = request.autoStart && !sourceSheetDownloadOnly
                 SourcesOverlayView(
                     request: request,
                     model: model,
@@ -462,7 +480,7 @@ struct TitleDetailView: View {
                 )
                 .polarPreferences(model.settings)
                 .environment(\.polarToast, polarToast)
-                .preferredColorScheme(model.settings.resolvedColorScheme)
+                .preferredColorScheme(isAutoStartPlayer ? .dark : model.settings.resolvedColorScheme)
             }
             .fullScreenCover(isPresented: $showingRatings, onDismiss: {
                 if let ep = pendingRatingsEpisode {
@@ -533,11 +551,19 @@ struct TitleDetailView: View {
                     model: model
                 ) { tappedCard in
                     selectedPersonRef = nil
+                    personCardOpenTask?.cancel()
+                    personCardOpenTask = nil
                     if inDrawer {
                         drawer?.push(card: tappedCard)
                     } else {
-                        Task { @MainActor in
-                            try? await Task.sleep(for: .milliseconds(180))
+                        personCardOpenTask = Task { @MainActor in
+                            do {
+                                try await Task.sleep(for: .milliseconds(180))
+                            } catch {
+                                return
+                            }
+                            guard !Task.isCancelled, !isDisappeared, !isClosing, isTop else { return }
+                            personCardOpenTask = nil
                             drawer?.open(card: tappedCard)
                         }
                     }
@@ -548,7 +574,7 @@ struct TitleDetailView: View {
                 .presentationBackground(PolarColors.sheet)
             }
             .fullScreenCover(item: $offlinePlayback, onDismiss: {
-                Task { await refreshProgressAndPlayTarget() }
+                scheduleProgressRefresh()
             }) { playback in
                 PlayerView(request: playback, model: model)
                     .polarPreferences(model.settings)
@@ -566,19 +592,36 @@ struct TitleDetailView: View {
             }
     }
 
+    private var detailLoadKey: String {
+        "\(card.id)|\(model.client != nil)|\(model.accountStatus.activeProfileId ?? "")|\(activeViewingLimit.cacheKey)"
+    }
+
+    private func startDetailLoadIfNeeded(force: Bool = false, preserveLoadedTitle: Bool = false) {
+        guard model.client != nil else { return }
+        let key = detailLoadKey
+        if !force, activeDetailLoadKey == key, (detailLoadTask != nil || (title != nil && didFinishFullDetailLoad)) {
+            return
+        }
+        activeDetailLoadKey = key
+        detailLoadTask?.cancel()
+        detailLoadTask = Task {
+            await loadDetails(preserveLoadedTitle: preserveLoadedTitle)
+        }
+    }
+
+    private func scheduleProgressRefresh() {
+        guard !isClosing, !isDisappeared, model.client != nil else { return }
+        progressRefreshTask?.cancel()
+        progressRefreshTask = Task {
+            await refreshProgressAndPlayTarget()
+        }
+    }
+
     private func applyDataLifecycleModifiers<Content: View>(_ content: Content) -> some View {
         content
-            .task(id: "\(card.id)|\(model.accountStatus.activeProfileId ?? "")|\(activeViewingLimit.cacheKey)") {
-                detailLoadTask?.cancel()
-                let task = Task {
-                    await loadDetails()
-                }
-                detailLoadTask = task
-                await withTaskCancellationHandler {
-                    await task.value
-                } onCancel: {
-                    task.cancel()
-                }
+            .onChange(of: detailLoadKey) { _, _ in
+                guard !isDisappeared, !isClosing else { return }
+                startDetailLoadIfNeeded(force: true)
             }
             .task(id: headerArt ?? "") {
                 let extracted = await ArtTintExtractor.shared.tint(for: headerArt)
@@ -608,13 +651,17 @@ struct TitleDetailView: View {
                 guard title != nil, newIdentity != computedAnimeIdentity else { return }
                 recomputeContinuousChunks()
             }
+            .onChange(of: model.progressRevision) { _, _ in
+                guard isTop, !isClosing, !isDisappeared else { return }
+                scheduleProgressRefresh()
+            }
             .onChange(of: model.continueWatching) { _, _ in
                 guard isTop, !isClosing, !isDisappeared else { return }
-                Task { await refreshProgressAndPlayTarget() }
+                scheduleProgressRefresh()
             }
             .onChange(of: model.watchHistory) { _, _ in
                 guard isTop, !isClosing, !isDisappeared else { return }
-                Task { await refreshProgressAndPlayTarget() }
+                scheduleProgressRefresh()
             }
     }
 
@@ -623,25 +670,20 @@ struct TitleDetailView: View {
             .onChange(of: drawer?.isClosing ?? false) { _, closing in
                 if closing {
                     beginClosingCleanup()
+                } else {
+                    resumeFromCancelledClose()
                 }
             }
-            .onChange(of: scrollDragLive) { _, active in
-                if !active && isDraggingSheet {
-                    isDraggingSheet = false
-                    onDragEnded?(0, 0)
-                }
-            }
-            .onChange(of: headerDragLive) { _, active in
-                if !active && headerDragActive {
-                    headerDragActive = false
-                    onDragEnded?(0, 0)
-                }
+            .onChange(of: model.selectedTab) { _, _ in
+                personCardOpenTask?.cancel()
+                personCardOpenTask = nil
             }
             .onAppear(perform: handleViewAppear)
             .onChange(of: scenePhase) { _, phase in
                 if phase != .active {
-                    isScrubbingTrailer = false
-                    trailerWasPlayingBeforeScrub = false
+                    trailerClock.isScrubbing = false
+                    trailerClock.wasPlayingBeforeScrub = false
+                    detachTrailerTimeObserver(from: backdropPlayer)
                     backdropPlayer?.pause()
                 } else {
                     resumeBackdropTrailerIfEligible()
@@ -649,15 +691,21 @@ struct TitleDetailView: View {
             }
             .onChange(of: isTop) { _, nowTop in
                 if !nowTop {
+                    personCardOpenTask?.cancel()
+                    personCardOpenTask = nil
                     teardownBackdropTrailer()
                 } else {
+                    if title != nil && !isClosing && !isDisappeared {
+                        scheduleProgressRefresh()
+                    }
                     resumeBackdropTrailerIfEligible()
                 }
             }
             .onChange(of: anyModalPresented) { _, modalOpen in
                 if modalOpen {
-                    isScrubbingTrailer = false
-                    trailerWasPlayingBeforeScrub = false
+                    trailerClock.isScrubbing = false
+                    trailerClock.wasPlayingBeforeScrub = false
+                    detachTrailerTimeObserver(from: backdropPlayer)
                     backdropPlayer?.pause()
                 } else {
                     resumeBackdropTrailerIfEligible()
@@ -669,6 +717,7 @@ struct TitleDetailView: View {
     private func handleViewAppear() {
         isDisappeared = false
         isClosing = false
+        startDetailLoadIfNeeded()
         let hasTitle = title != nil
         if hasTitle && computedEpisodesRevision != episodesRevision {
             recomputeDerivedEpisodeCaches()
@@ -679,8 +728,15 @@ struct TitleDetailView: View {
 
     private func handleViewDisappear() {
         isDisappeared = true
+        personCardOpenTask?.cancel()
+        personCardOpenTask = nil
         detailLoadTask?.cancel()
         detailLoadTask = nil
+        progressRefreshTask?.cancel()
+        progressRefreshTask = nil
+        episodeOrderTask?.cancel()
+        episodeOrderTask = nil
+        loadingFlagSeasons.removeAll()
         ratingGridTask?.cancel()
         ratingGridTask = nil
         ratingGridGeneration &+= 1
@@ -870,8 +926,15 @@ struct TitleDetailView: View {
     private func beginClosingCleanup() {
         guard !isClosing else { return }
         isClosing = true
+        personCardOpenTask?.cancel()
+        personCardOpenTask = nil
         detailLoadTask?.cancel()
         detailLoadTask = nil
+        progressRefreshTask?.cancel()
+        progressRefreshTask = nil
+        episodeOrderTask?.cancel()
+        episodeOrderTask = nil
+        loadingFlagSeasons.removeAll()
         ratingGridTask?.cancel()
         ratingGridTask = nil
         ratingGridGeneration &+= 1
@@ -880,10 +943,27 @@ struct TitleDetailView: View {
         seasonDownloadTask?.cancel()
         seasonDownloadTask = nil
         batchDownloading = false
-        isScrubbingTrailer = false
-        trailerWasPlayingBeforeScrub = false
+        trailerClock.isScrubbing = false
+        trailerClock.wasPlayingBeforeScrub = false
         backdropPlayer?.pause()
         teardownBackdropTrailer()
+    }
+
+    private func resumeFromCancelledClose() {
+        guard isClosing else { return }
+        isClosing = false
+        guard !isDisappeared else { return }
+        if title == nil || !didFinishFullDetailLoad {
+            startDetailLoadIfNeeded(force: true, preserveLoadedTitle: title != nil)
+        } else {
+            if computedEpisodesRevision != episodesRevision {
+                recomputeDerivedEpisodeCaches()
+            } else if !episodeRatings.isEmpty && cachedRatingGrid.rows.isEmpty && ratingGridTask == nil {
+                recomputeRatingGrid()
+            }
+            scheduleProgressRefresh()
+            resumeBackdropTrailerIfEligible()
+        }
     }
 
     private func resumeBackdropTrailerIfEligible() {
@@ -893,11 +973,23 @@ struct TitleDetailView: View {
               scenePhase == .active,
               !anyModalPresented,
               !backdropTrailerEnded,
-              !isScrubbingTrailer,
+              !backdropTrailerFailed,
+              !trailerClock.isScrubbing,
               isViewingAllowed,
               model.settings.trailerAutoplay,
               !motionReduced else { return }
         if let backdropPlayer {
+            if dragCoordinator.isHeroOffScreen && backdropTrailerMuted {
+                trailerClock.pausedForOffScreen = true
+                return
+            }
+            trailerClock.pausedForOffScreen = false
+            if !dragCoordinator.isHeroOffScreen {
+                if let item = backdropPlayer.currentItem {
+                    handleBackdropTimeTick(time: backdropPlayer.currentTime(), item: item)
+                }
+                attachTrailerTimeObserver(player: backdropPlayer, sessionId: trailerSessionId)
+            }
             configureBackdropAudioSession(muted: backdropTrailerMuted)
             backdropPlayer.play()
         } else if trailerLoadTask == nil, let trailer {
@@ -910,19 +1002,22 @@ struct TitleDetailView: View {
     private var tabSwapTransition: AnyTransition {
         guard !motionReduced else { return .opacity.animation(PolarMotion.reduced) }
         let travel: CGFloat = tabEdge == .trailing ? 24 : -24
+        let anim = Animation.timingCurve(0.23, 1, 0.32, 1, duration: 0.24)
         return .asymmetric(
-            insertion: .opacity.combined(with: .offset(x: travel)).animation(PolarMotion.tabs),
-            removal: .identity
+            insertion: .opacity.combined(with: .offset(x: travel)).animation(anim),
+            removal: .opacity.combined(with: .offset(x: -travel)).animation(anim)
         )
     }
 
     @ViewBuilder
     private func detailScrollView(containerSize: CGSize, headerHeight: CGFloat) -> some View {
         let pinnedThreshold = max(64, headerHeight - 64)
-        let trackOverscroll = !motionReduced && !inDrawer
+        let heroOffScreenThreshold = max(64, headerHeight)
+        let trackOverscroll = inDrawer || !motionReduced
+        let inlineTabsHidden = showPinnedBar && showStickyTabs
 
         let baseScroll = ScrollView(showsIndicators: false) {
-            LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
+            LazyVStack(alignment: .leading, spacing: 0) {
                 if #unavailable(iOS 18.0) {
                     // Scroll offset tracker for iOS 17 fallback
                     Color.clear
@@ -946,107 +1041,107 @@ struct TitleDetailView: View {
                     .padding(.bottom, 12)
                     .zIndex(1)
 
-                Section {
-                    Group {
-                        if settled {
-                            Group {
-                                tabBody
-                                    .id(shownTab)
-                                    .transition(tabSwapTransition)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .topLeading)
-                            .transition(.opacity.animation(PolarMotion.adaptive(.easeOut(duration: 0.2), reduced: motionReduced)))
-                        } else {
-                            Color.clear.frame(height: 400)
+                tabsBar(underlineNamespace: tabUnderline)
+                    .padding(.horizontal, horizontalGutter)
+                    .background(PolarColors.titlePage)
+                    .opacity(inlineTabsHidden ? 0 : 1)
+                    .allowsHitTesting(!inlineTabsHidden)
+                    .accessibilityHidden(inlineTabsHidden)
+                    .onGeometryChange(for: Bool.self) { proxy in
+                        proxy.frame(in: .named("detailScroll")).minY <= Self.pinnedScrollBarHeight
+                    } action: { shouldPin in
+                        if shouldPin != showStickyTabs {
+                            showStickyTabs = shouldPin
                         }
                     }
-                    .padding(.horizontal, horizontalGutter)
-                    .padding(.top, 14)
-                    .padding(.bottom, max(44, drawerBottomInset + 28))
-                } header: {
-                    tabsBar
-                        .padding(.horizontal, horizontalGutter)
-                        .background(PolarColors.titlePage)
-                        .zIndex(5)
+                    .zIndex(5)
+
+                Group {
+                    if settled {
+                        ZStack(alignment: .topLeading) {
+                            tabBody
+                                .id(shownTab)
+                                .transition(tabSwapTransition)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                        .transition(.opacity.animation(PolarMotion.adaptive(.easeOut(duration: 0.2), reduced: motionReduced)))
+                    } else {
+                        Color.clear.frame(height: 400)
+                    }
                 }
+                .padding(.horizontal, horizontalGutter)
+                .padding(.top, 14)
+                .padding(.bottom, max(44, drawerBottomInset + 28))
+                .clipped()
             }
         }
+        .polarImmediateScrollTouches()
         .coordinateSpace(name: "detailScroll")
         .scrollDismissesKeyboard(.interactively)
 
+        let dismissModifier = DrawerPullToDismissModifier(
+            enabled: inDrawer,
+            coordinator: dragCoordinator,
+            trailerClock: trailerClock,
+            headerHeight: headerHeight,
+            onDragChanged: onDragChanged,
+            onDragEnded: onDragEnded
+        )
+
         if #available(iOS 18.0, *) {
-            let tracked = baseScroll
+            baseScroll
                 .onScrollGeometryChange(for: DetailScrollChromeState.self) { geo in
                     let offset = geo.contentOffset.y + geo.contentInsets.top
                     let nextOverscroll: CGFloat = (trackOverscroll && offset < 0)
                         ? (offset * 2).rounded() / 2
                         : 0
+                    let headerBucket: Int = if inDrawer && offset > 0 && offset < heroOffScreenThreshold {
+                        Int((offset / 8).rounded())
+                    } else if offset >= heroOffScreenThreshold {
+                        -1
+                    } else {
+                        0
+                    }
                     return DetailScrollChromeState(
                         showPinnedBar: offset > pinnedThreshold,
+                        isHeroOffScreen: offset >= heroOffScreenThreshold,
                         isAtTop: offset <= 2,
-                        overscrollY: nextOverscroll
+                        overscrollY: nextOverscroll,
+                        headerOffsetBucket: headerBucket
                     )
                 } action: { _, next in
                     if next.showPinnedBar != showPinnedBar {
                         showPinnedBar = next.showPinnedBar
                     }
-                    if next.isAtTop != isScrollAtTop {
-                        isScrollAtTop = next.isAtTop
-                    }
-                    if next.overscrollY != overscrollY {
-                        overscrollY = next.overscrollY
+                    dragCoordinator.isScrollAtTop = next.isAtTop
+                    dragCoordinator.scrollOffsetY = next.headerOffsetBucket < 0
+                        ? heroOffScreenThreshold
+                        : CGFloat(next.headerOffsetBucket) * 8
+                    handleHeroVisibilityChanged(isOffScreen: next.isHeroOffScreen)
+                    if next.overscrollY != overscrollState.overscrollY {
+                        overscrollState.overscrollY = next.overscrollY
                     }
                 }
-            if inDrawer {
-                tracked.simultaneousGesture(drawerScrollDismissGesture)
-            } else {
-                tracked
-            }
+                .modifier(dismissModifier)
         } else {
-            let tracked = baseScroll
+            baseScroll
                 .onPreferenceChange(DetailScrollOffsetKey.self) { offset in
                     let nextPinned = offset > pinnedThreshold
                     if nextPinned != showPinnedBar {
                         showPinnedBar = nextPinned
                     }
-                    let atTop = offset <= 2
-                    if atTop != isScrollAtTop {
-                        isScrollAtTop = atTop
-                    }
+                    dragCoordinator.isScrollAtTop = offset <= 2
+                    dragCoordinator.scrollOffsetY = max(0, min(heroOffScreenThreshold, offset))
+                    handleHeroVisibilityChanged(isOffScreen: offset >= heroOffScreenThreshold)
                     let nextOverscroll: CGFloat = (trackOverscroll && offset < 0)
                         ? (offset * 2).rounded() / 2
                         : 0
-                    if nextOverscroll != overscrollY {
-                        overscrollY = nextOverscroll
+                    if nextOverscroll != overscrollState.overscrollY {
+                        overscrollState.overscrollY = nextOverscroll
                     }
                 }
-            if inDrawer {
-                tracked.simultaneousGesture(drawerScrollDismissGesture)
-            } else {
-                tracked
-            }
+                .modifier(dismissModifier)
         }
-    }
-
-    private var drawerScrollDismissGesture: some Gesture {
-        DragGesture(minimumDistance: 12, coordinateSpace: .global)
-            .updating($scrollDragLive) { _, state, _ in
-                state = true
-            }
-            .onChanged { value in
-                let dx = value.translation.width
-                let dy = value.translation.height
-                if !isDraggingSheet {
-                    guard !isScrubbingTrailer, isScrollAtTop, dy > 10, abs(dy) > abs(dx) * 1.35 else { return }
-                    isDraggingSheet = true
-                }
-                onDragChanged?(max(0, dy))
-            }
-            .onEnded { value in
-                guard isDraggingSheet else { return }
-                isDraggingSheet = false
-                onDragEnded?(max(0, value.translation.height), value.predictedEndTranslation.height)
-            }
     }
 
     // MARK: Above-Tabs Content (1-col on Compact, 1.5fr / 1fr 2-col on Regular iPad)
@@ -1066,7 +1161,7 @@ struct TitleDetailView: View {
                     title: PolarL10n.string("apple_detail.couldntLoadDetailsTitle", defaultValue: "Couldn't Load Full Details"),
                     message: metaError,
                     retryTitle: PolarL10n.string("apple_detail.tryAgain", defaultValue: "Try Again"),
-                    onRetry: { Task { await loadDetails() } }
+                    onRetry: { startDetailLoadIfNeeded(force: true) }
                 )
                 .background(PolarColors.fill1, in: RoundedRectangle(cornerRadius: PolarRadii.card, style: .continuous))
             }
@@ -1179,15 +1274,21 @@ struct TitleDetailView: View {
                         .foregroundStyle(PolarColors.inkSecondary)
                 }
 
-                if let desc, !desc.isEmpty {
-                    overviewSection(desc)
-                } else if loadingMeta {
-                    VStack(alignment: .leading, spacing: 6) {
-                        PolarSkeleton(cornerRadius: 5).frame(height: 12)
-                        PolarSkeleton(cornerRadius: 5).frame(height: 12)
-                        PolarSkeleton(cornerRadius: 5).frame(height: 12).frame(maxWidth: 220)
+                let showingSynopsisSkeleton = (desc == nil || (desc?.isEmpty ?? true)) && loadingMeta
+                ZStack(alignment: .topLeading) {
+                    if let desc, !desc.isEmpty {
+                        overviewSection(desc)
+                            .transition(.opacity)
+                    } else if loadingMeta {
+                        VStack(alignment: .leading, spacing: 6) {
+                            PolarSkeleton(cornerRadius: 0, staggerIndex: 1).frame(height: 12)
+                            PolarSkeleton(cornerRadius: 0, staggerIndex: 2).frame(height: 12)
+                            PolarSkeleton(cornerRadius: 0, staggerIndex: 3).frame(height: 12).frame(maxWidth: 220)
+                        }
+                        .transition(.opacity)
                     }
                 }
+                .animation(PolarMotion.adaptive(PolarMotion.imageFade, reduced: motionReduced), value: showingSynopsisSkeleton)
             }
         }
     }
@@ -1272,45 +1373,25 @@ struct TitleDetailView: View {
     }
 
     private func stretchyMediaHeader(width: CGFloat, baseHeight: CGFloat) -> some View {
-        let reduced = motionReduced
-        let pullDown = (!reduced && !inDrawer && overscrollY < 0) ? abs(overscrollY) : 0
-        let maxParallax = baseHeight * 0.45
-        let mediaHeight = baseHeight + pullDown
         let logoInsetH: CGFloat = isRegular ? 24 : 20
         let logoMaxWidth = resolvedLogoURL != nil
             ? max(140, width * 0.46)
             : max(180, width - logoInsetH * 2)
+        let showingLogoSkeleton = displayedTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && loadingMeta
 
         return ZStack(alignment: .bottomLeading) {
             PolarColors.titlePage
 
-            PolarImage(url: headerArt, fallbackURL: headerArtFallback, maxPixelSize: 1200)
-                .frame(width: max(1, width), height: mediaHeight)
-                .offset(y: -pullDown)
-                .visualEffect { content, proxy in
-                    let minY = proxy.frame(in: .scrollView(axis: .vertical)).minY
-                    let parallax: CGFloat = (!reduced && minY < 0)
-                        ? min(maxParallax, -minY * 0.32)
-                        : 0
-                    return content.offset(y: parallax)
-                }
-                .clipped()
-
-            if let backdropPlayer, !backdropTrailerEnded {
-                BackdropVideoLayer(player: backdropPlayer)
-                    .frame(width: max(1, width), height: mediaHeight)
-                    .offset(y: -pullDown)
-                    .visualEffect { content, proxy in
-                        let minY = proxy.frame(in: .scrollView(axis: .vertical)).minY
-                        let parallax: CGFloat = (!reduced && minY < 0)
-                            ? min(maxParallax, -minY * 0.32)
-                            : 0
-                        return content.offset(y: parallax)
-                    }
-                    .clipped()
-                    .allowsHitTesting(false)
-                    .transition(.opacity.animation(PolarMotion.adaptive(.easeInOut(duration: 0.35), reduced: motionReduced)))
-            }
+            StretchyMediaBackdrop(
+                width: width,
+                baseHeight: baseHeight,
+                headerArt: headerArt,
+                headerArtFallback: headerArtFallback,
+                backdropPlayer: backdropPlayer,
+                backdropTrailerEnded: backdropTrailerEnded,
+                inDrawer: inDrawer,
+                overscrollState: overscrollState
+            )
 
             // Media fade into `PolarColors.titlePage` starting at 40% (light 26%) per #20 Sec 5.
             LinearGradient(
@@ -1337,39 +1418,12 @@ struct TitleDetailView: View {
             .frame(height: baseHeight)
             .allowsHitTesting(false)
 
-            // Dedicated drawer pull-down drag layer behind interactive controls.
-            if inDrawer {
-                Color.clear
-                    .frame(width: max(1, width), height: baseHeight)
-                    .contentShape(Rectangle())
-                    .accessibilityHidden(true)
-                    .gesture(
-                        DragGesture(minimumDistance: 8, coordinateSpace: .global)
-                            .updating($headerDragLive) { _, state, _ in
-                                state = true
-                            }
-                            .onChanged { value in
-                                let dx = value.translation.width
-                                let dy = value.translation.height
-                                if !headerDragActive {
-                                    guard !isScrubbingTrailer, dy > 6, abs(dy) > abs(dx) * 1.1 else { return }
-                                    headerDragActive = true
-                                }
-                                onDragChanged?(max(0, dy))
-                            }
-                            .onEnded { value in
-                                guard headerDragActive else { return }
-                                headerDragActive = false
-                                onDragEnded?(max(0, value.translation.height), value.predictedEndTranslation.height)
-                            }
-                    )
-            }
-
             // Bottom-left logo (`inset 24 / 20 compact, bottom 18, <= 46% x 108`, #20 Sec 5)
-            Group {
-                if displayedTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && loadingMeta {
-                    PolarSkeleton(cornerRadius: 6)
+            ZStack(alignment: .bottomLeading) {
+                if showingLogoSkeleton {
+                    PolarSkeleton(cornerRadius: 0, staggerIndex: 0)
                         .frame(width: 190, height: 28)
+                        .transition(.opacity)
                 } else {
                     PolarTitleLogo(
                         logoURL: resolvedLogoURL,
@@ -1381,33 +1435,25 @@ struct TitleDetailView: View {
                         fallbackFont: .polar(26, weight: .bold, relativeTo: .title2)
                     )
                     .frame(maxWidth: logoMaxWidth, alignment: .bottomLeading)
+                    .transition(.opacity)
                 }
             }
+            .animation(PolarMotion.adaptive(PolarMotion.imageFade, reduced: motionReduced), value: showingLogoSkeleton)
             .padding(.horizontal, logoInsetH)
             .padding(.bottom, isCompactHeight ? 14 : 18)
             .zIndex(10)
         }
-        .frame(height: baseHeight)
-        .clipped()
+        .frame(height: baseHeight, alignment: .bottom)
         .overlay(alignment: .bottom) {
-            if showTrailerSeekBar {
-                BackdropTrailerSeekBar(
-                    currentTime: trailerCurrentTime,
-                    duration: trailerDuration,
-                    isScrubbing: isScrubbingTrailer,
-                    scrubProgress: trailerScrubProgress,
-                    horizontalInset: logoInsetH,
-                    onScrubBegin: beginTrailerScrub(atFraction:),
-                    onScrubChange: updateTrailerScrub(toFraction:),
-                    onScrubEnd: commitTrailerScrub(toFraction:),
-                    onScrubCancel: cancelTrailerScrub
-                )
-                .offset(y: 6)
-                .allowsHitTesting(showTrailerSeekBar)
-                .transition(.opacity)
-            }
+            BackdropTrailerSeekBarHost(
+                clock: trailerClock,
+                horizontalInset: logoInsetH,
+                onScrubBegin: beginTrailerScrub(atFraction:),
+                onScrubChange: updateTrailerScrub(toFraction:),
+                onScrubEnd: commitTrailerScrub(toFraction:),
+                onScrubCancel: cancelTrailerScrub
+            )
         }
-        .animation(PolarMotion.adaptive(PolarMotion.imageFade, reduced: motionReduced), value: showTrailerSeekBar)
     }
 
     @ViewBuilder
@@ -1662,6 +1708,7 @@ struct TitleDetailView: View {
             }
             .lineLimit(1)
         }
+        .polarImmediateScrollTouches()
         .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
     }
 
@@ -1777,6 +1824,30 @@ struct TitleDetailView: View {
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    private var resolvedFillerEpisodeIDs: Set<String> {
+        guard isAnime, let episodes = title?.episodes, !episodes.isEmpty else { return [] }
+        let useAbs = cachedIsContinuousAnime
+        let absNums = cachedContinuousChunks.absoluteNumbers
+        let absFlags = continuousFlags ?? EpisodeFlagSet()
+        guard !(useAbs ? absFlags.filler.isEmpty : flagsBySeason.values.allSatisfy { $0.filler.isEmpty }) else {
+            return []
+        }
+        var out = Set<String>()
+        for ep in episodes where ep.season > 0 {
+            let flagNum = useAbs ? (absNums[ep.id] ?? ep.episode) : ep.episode
+            if EpisodeFlagLookup.isFiller(
+                episode: ep,
+                flagNumber: flagNum,
+                absoluteFlags: absFlags,
+                flagsBySeason: flagsBySeason,
+                useAbsoluteFlags: useAbs
+            ) {
+                out.insert(ep.id)
+            }
+        }
+        return out
+    }
+
     /// `play`: the Play button, which starts the best match by itself when Settings → Sources → Auto-Pick is
     /// on or when resuming (`primaryResumeAt > 0`); Download and Sources always list them.
     private func makePrimarySourceRequest(play: Bool = false) -> SourceSheetRequest {
@@ -1792,7 +1863,8 @@ struct TitleDetailView: View {
             runtimeSec: estimatedRuntimeSeconds,
             episodes: title?.episodes ?? [],
             isAnime: isAnime,
-            autoStart: play && (model.settings.autoPickSource || resumeAt > 0)
+            autoStart: play && (model.settings.autoPickSource || resumeAt > 0),
+            fillerEpisodeIDs: resolvedFillerEpisodeIDs
         )
     }
 
@@ -1805,7 +1877,8 @@ struct TitleDetailView: View {
                 resumeAt: primaryResumeAt,
                 episodes: title?.episodes ?? [],
                 isAnime: isAnime,
-                runtimeSec: estimatedRuntimeSeconds
+                runtimeSec: estimatedRuntimeSeconds,
+                fillerEpisodeIDs: resolvedFillerEpisodeIDs
             )
         } else {
             sourceSheetDownloadOnly = false
@@ -1988,7 +2061,8 @@ struct TitleDetailView: View {
                             resumeAt: primaryResumeAt,
                             episodes: title?.episodes ?? [],
                             isAnime: isAnime,
-                            runtimeSec: estimatedRuntimeSeconds
+                            runtimeSec: estimatedRuntimeSeconds,
+                            fillerEpisodeIDs: resolvedFillerEpisodeIDs
                         )
                     } label: {
                         Label(PolarL10n.string("apple_detail.playOffline", defaultValue: "Play Offline"), systemImage: "play.fill")
@@ -2070,6 +2144,7 @@ struct TitleDetailView: View {
     /// 3pt resume bar + `"32m left"` at `12pt ink2` (`#20` Sec 5).
     private func resumeIndicator(_ resume: Resume) -> some View {
         let remaining = max(1, Int(((resume.duration - resume.position) / 60).rounded()))
+        let progress = min(max(resume.progressFraction, 0.02), 1.0)
         return VStack(alignment: .leading, spacing: 6) {
             if let sub = primarySubtitle {
                 Text(sub)
@@ -2077,15 +2152,15 @@ struct TitleDetailView: View {
                     .foregroundStyle(PolarColors.ink)
             }
             HStack(spacing: 10) {
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(PolarColors.fill4)
+                Capsule()
+                    .fill(PolarColors.fill4)
+                    .overlay(alignment: .leading) {
                         Capsule()
                             .fill(accent)
-                            .frame(width: geo.size.width * min(max(resume.progressFraction, 0.02), 1.0))
+                            .scaleEffect(x: progress, y: 1, anchor: .leading)
                     }
-                }
-                .frame(height: 3)
+                    .clipShape(Capsule())
+                    .frame(height: 3)
 
                 Text(PolarL10n.format("apple_detail.minutesLeft", defaultValue: "%1$lldm left", Int64(remaining)))
                     .font(.polar(12, weight: .medium).monospacedDigit())
@@ -2159,6 +2234,7 @@ struct TitleDetailView: View {
                                 }
                             }
                         }
+                        .polarImmediateScrollTouches()
                     }
                 } else if !cast.isEmpty {
                     let shown = expandCast ? cast : Array(cast.prefix(3))
@@ -2465,7 +2541,7 @@ struct TitleDetailView: View {
 
     // MARK: Sticky Text Tabs (`#20` Sec 5: 15pt Medium ink3/ink, 2pt underline sliding 240ms)
 
-    private var tabsBar: some View {
+    private func tabsBar(underlineNamespace: Namespace.ID) -> some View {
         VStack(spacing: 0) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 24) {
@@ -2493,7 +2569,7 @@ struct TitleDetailView: View {
                                         if isSelected {
                                             Capsule()
                                                 .fill(accent)
-                                                .matchedGeometryEffect(id: "underline", in: tabUnderline)
+                                                .matchedGeometryEffect(id: "underline", in: underlineNamespace)
                                         }
                                     }
                             }
@@ -2507,6 +2583,7 @@ struct TitleDetailView: View {
                     }
                 }
             }
+            .polarImmediateScrollTouches()
             .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
 
             Rectangle()
@@ -2520,52 +2597,60 @@ struct TitleDetailView: View {
         switch shownTab {
         case .episodes:
             if isSeries {
-                if title == nil && loadingMeta {
-                    VStack(spacing: 12) {
-                        ForEach(0..<3, id: \.self) { _ in
-                            PolarSkeleton(cornerRadius: PolarRadii.episodeStill).frame(height: 82)
-                        }
-                    }
-                } else {
-                    TitleEpisodesSection(
-                        card: activeCard,
-                        seasons: cachedSeasons,
-                        selectedSeason: $selectedSeason,
-                        episodes: cachedIsContinuousAnime ? [] : seasonEpisodes,
-                        progress: progressByVideo,
-                        flags: cachedIsContinuousAnime ? (continuousFlags ?? EpisodeFlagSet()) : (flagsBySeason[selectedSeason] ?? EpisodeFlagSet()),
-                        flagsBySeason: flagsBySeason,
-                        onEnsureSeasonFlags: { neededSeasons in
-                            Task {
-                                for season in neededSeasons where flagsBySeason[season] == nil {
-                                    await loadFlags(for: season)
-                                }
+                let showingEpisodesSkeleton = title == nil && loadingMeta
+                ZStack(alignment: .topLeading) {
+                    if showingEpisodesSkeleton {
+                        VStack(spacing: 12) {
+                            ForEach(0..<3, id: \.self) { idx in
+                                PolarSkeleton(cornerRadius: 0, staggerIndex: idx)
+                                    .frame(height: 82)
                             }
-                        },
-                        ratings: cachedRatingsByKey,
-                        runtime: runtimeLabel,
-                        runtimeSeconds: estimatedRuntimeSeconds,
-                        upNextId: playTarget?.videoId,
-                        isAnime: isAnime,
-                        allEpisodes: title?.episodes ?? [],
-                        onShowRatings: hasRatingsGrid ? { showingRatings = true } : nil,
-                        model: model,
-                        onPlay: openEpisode,
-                        onChooseSource: chooseSourceForEpisode,
-                        onDownload: downloadEpisode,
-                        onToggleWatched: toggleEpisodeWatched,
-                        onMarkSeasonWatched: markSeasonWatched,
-                        onMarkSeasonUnwatched: markSeasonUnwatched,
-                        episodeOrderOptions: episodeOrderOptions,
-                        activeOrderResult: activeOrderResult,
-                        onSelectEpisodeOrder: { groupId in
-                            Task { await selectEpisodeOrder(groupId) }
-                        },
-                        isContinuousAnime: cachedIsContinuousAnime,
-                        useAbsoluteFlags: cachedIsContinuousAnime,
-                        selectedChunkId: $selectedChunkId
-                    )
+                        }
+                        .transition(.opacity)
+                    } else {
+                        TitleEpisodesSection(
+                            card: activeCard,
+                            seasons: cachedSeasons,
+                            selectedSeason: $selectedSeason,
+                            episodes: cachedIsContinuousAnime ? [] : seasonEpisodes,
+                            progress: progressByVideo,
+                            flags: cachedIsContinuousAnime ? (continuousFlags ?? EpisodeFlagSet()) : (flagsBySeason[selectedSeason] ?? EpisodeFlagSet()),
+                            flagsBySeason: flagsBySeason,
+                            onEnsureSeasonFlags: { neededSeasons in
+                                Task {
+                                    for season in neededSeasons where flagsBySeason[season] == nil {
+                                        await loadFlags(for: season)
+                                    }
+                                }
+                            },
+                            ratings: cachedRatingsByKey,
+                            runtime: runtimeLabel,
+                            runtimeSeconds: estimatedRuntimeSeconds,
+                            upNextId: playTarget?.videoId,
+                            isAnime: isAnime,
+                            allEpisodes: title?.episodes ?? [],
+                            onShowRatings: hasRatingsGrid ? { showingRatings = true } : nil,
+                            model: model,
+                            onPlay: openEpisode,
+                            onChooseSource: chooseSourceForEpisode,
+                            onDownload: downloadEpisode,
+                            onToggleWatched: toggleEpisodeWatched,
+                            onMarkSeasonWatched: markSeasonWatched,
+                            onMarkSeasonUnwatched: markSeasonUnwatched,
+                            episodeOrderOptions: episodeOrderOptions,
+                            activeOrderResult: activeOrderResult,
+                            onSelectEpisodeOrder: { groupId in
+                                startSelectEpisodeOrder(groupId)
+                            },
+                            isContinuousAnime: cachedIsContinuousAnime,
+                            useAbsoluteFlags: cachedIsContinuousAnime,
+                            selectedChunkId: $selectedChunkId,
+                            precomputedChunks: cachedIsContinuousAnime ? cachedContinuousChunks : nil
+                        )
+                        .transition(.opacity)
+                    }
                 }
+                .animation(PolarMotion.adaptive(PolarMotion.imageFade, reduced: motionReduced), value: showingEpisodesSkeleton)
             }
         case .collection:
             collectionGrid
@@ -2598,44 +2683,52 @@ struct TitleDetailView: View {
                     .polarText(.section)
                     .foregroundStyle(PolarColors.ink)
             }
-            if items.isEmpty && loadingMeta {
-                LazyVGrid(columns: cols, spacing: isRegular ? 14 : 10) {
-                    ForEach(0..<6, id: \.self) { _ in
-                        PolarSkeleton(cornerRadius: PolarRadii.poster).aspectRatio(2.0 / 3.0, contentMode: .fit)
-                    }
-                }
-            } else if items.isEmpty {
-                PolarEmptyState(
-                    icon: "square.stack.3d.down.right",
-                    title: PolarL10n.string("apple_detail.noOtherCollectionTitlesTitle", defaultValue: "No Other Titles in Collection"),
-                    message: PolarL10n.string(
-                        "apple_detail.noOtherCollectionTitlesMessage",
-                        defaultValue: "Additional entries in this collection will appear here when available."
-                    ),
-                    compact: true
-                )
-            } else {
-                LazyVGrid(columns: cols, spacing: isRegular ? 14 : 10) {
-                    ForEach(items, id: \.id) { item in
-                        Button {
-                            if inDrawer { drawer?.push(card: item) } else { drawer?.open(card: item) }
-                        } label: {
-                            PolarImage(url: item.poster ?? item.background, maxPixelSize: 340)
-                                .aspectRatio(2.0 / 3.0, contentMode: .fill)
-                                .clipShape(RoundedRectangle(cornerRadius: PolarRadii.poster, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: PolarRadii.poster, style: .continuous)
-                                        .strokeBorder(PolarColors.ink.opacity(0.07), lineWidth: 0.5)
-                                )
+            let showingCollectionSkeleton = items.isEmpty && loadingMeta
+            ZStack(alignment: .topLeading) {
+                if showingCollectionSkeleton {
+                    LazyVGrid(columns: cols, spacing: isRegular ? 14 : 10) {
+                        ForEach(0..<6, id: \.self) { idx in
+                            PolarSkeleton(cornerRadius: 0, staggerIndex: idx)
+                                .aspectRatio(2.0 / 3.0, contentMode: .fit)
                         }
-                        .buttonStyle(PosterPressStyle())
-                        #if os(iOS)
-                        .hoverEffect(.highlight)
-                        #endif
-                        .accessibilityLabel(item.name)
                     }
+                    .transition(.opacity)
+                } else if items.isEmpty {
+                    PolarEmptyState(
+                        icon: "square.stack.3d.down.right",
+                        title: PolarL10n.string("apple_detail.noOtherCollectionTitlesTitle", defaultValue: "No Other Titles in Collection"),
+                        message: PolarL10n.string(
+                            "apple_detail.noOtherCollectionTitlesMessage",
+                            defaultValue: "Additional entries in this collection will appear here when available."
+                        ),
+                        compact: true
+                    )
+                    .transition(.opacity)
+                } else {
+                    LazyVGrid(columns: cols, spacing: isRegular ? 14 : 10) {
+                        ForEach(items, id: \.id) { item in
+                            Button {
+                                if inDrawer { drawer?.push(card: item) } else { drawer?.open(card: item) }
+                            } label: {
+                                PolarImage(url: item.poster ?? item.background, maxPixelSize: 340)
+                                    .aspectRatio(2.0 / 3.0, contentMode: .fill)
+                                    .clipShape(RoundedRectangle(cornerRadius: PolarRadii.poster, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: PolarRadii.poster, style: .continuous)
+                                            .strokeBorder(PolarColors.ink.opacity(0.07), lineWidth: 0.5)
+                                    )
+                            }
+                            .buttonStyle(PosterPressStyle())
+                            #if os(iOS)
+                            .hoverEffect(.highlight)
+                            #endif
+                            .accessibilityLabel(item.name)
+                        }
+                    }
+                    .transition(.opacity)
                 }
             }
+            .animation(PolarMotion.adaptive(PolarMotion.imageFade, reduced: motionReduced), value: showingCollectionSkeleton)
         }
     }
 
@@ -2786,7 +2879,8 @@ struct TitleDetailView: View {
             runtimeSec: estimatedRuntimeSeconds,
             episodes: title?.episodes ?? [],
             isAnime: isAnime,
-            autoStart: autoStart
+            autoStart: autoStart,
+            fillerEpisodeIDs: resolvedFillerEpisodeIDs
         )
     }
 
@@ -2800,7 +2894,8 @@ struct TitleDetailView: View {
                 resumeAt: resumeAt,
                 episodes: title?.episodes ?? [],
                 isAnime: isAnime,
-                runtimeSec: estimatedRuntimeSeconds
+                runtimeSec: estimatedRuntimeSeconds,
+                fillerEpisodeIDs: resolvedFillerEpisodeIDs
             )
         } else {
             sourceSheetDownloadOnly = false
@@ -2832,7 +2927,7 @@ struct TitleDetailView: View {
                 duration: 7.0
             ) {
                 model.restoreResumes(snapshots)
-                Task { await refreshProgressAndPlayTarget() }
+                scheduleProgressRefresh()
             }
         } else {
             let dur = estimatedRuntimeSeconds ?? 5400
@@ -2875,10 +2970,10 @@ struct TitleDetailView: View {
                 duration: 7.0
             ) {
                 model.restoreResumes(undoSnapshot)
-                Task { await refreshProgressAndPlayTarget() }
+                scheduleProgressRefresh()
             }
         }
-        Task { await refreshProgressAndPlayTarget() }
+        scheduleProgressRefresh()
     }
 
     private func toggleEpisodeWatched(_ ep: Episode, watched: Bool) {
@@ -2891,7 +2986,7 @@ struct TitleDetailView: View {
                 duration: 7.0
             ) {
                 model.restoreResumes(snapshots)
-                Task { await refreshProgressAndPlayTarget() }
+                scheduleProgressRefresh()
             }
         } else {
             let snapshots = model.markEpisodesUnwatched([ep.id])
@@ -2902,10 +2997,10 @@ struct TitleDetailView: View {
                 duration: 7.0
             ) {
                 model.restoreResumes(snapshots)
-                Task { await refreshProgressAndPlayTarget() }
+                scheduleProgressRefresh()
             }
         }
-        Task { await refreshProgressAndPlayTarget() }
+        scheduleProgressRefresh()
     }
 
     private func markSeasonWatched(_ eps: [Episode]) {
@@ -2918,13 +3013,15 @@ struct TitleDetailView: View {
         let count = eps.count
         polarToast?.showUndo(
             PolarL10n.format("apple_detail.markedEpisodesWatched", defaultValue: "Marked %1$lld episodes as watched", Int64(count)),
+            tone: .success,
+            icon: "checkmark.circle.fill",
             actionTitle: PolarL10n.string("apple_detail.undo", defaultValue: "Undo"),
             duration: 7.0
         ) {
             model.restoreResumes(snapshots)
-            Task { await refreshProgressAndPlayTarget() }
+            scheduleProgressRefresh()
         }
-        Task { await refreshProgressAndPlayTarget() }
+        scheduleProgressRefresh()
     }
 
     private func markSeasonUnwatched(_ eps: [Episode]) {
@@ -2933,13 +3030,15 @@ struct TitleDetailView: View {
         let count = eps.count
         polarToast?.showUndo(
             PolarL10n.format("apple_detail.markedEpisodesUnwatched", defaultValue: "Marked %1$lld episodes as unwatched", Int64(count)),
+            tone: .info,
+            icon: "arrow.uturn.backward.circle.fill",
             actionTitle: PolarL10n.string("apple_detail.undo", defaultValue: "Undo"),
             duration: 7.0
         ) {
             model.restoreResumes(snapshots)
-            Task { await refreshProgressAndPlayTarget() }
+            scheduleProgressRefresh()
         }
-        Task { await refreshProgressAndPlayTarget() }
+        scheduleProgressRefresh()
     }
 
     // MARK: More Like This
@@ -2947,13 +3046,16 @@ struct TitleDetailView: View {
     private var moreLikeThisGrid: some View {
         let cols = adaptivePosterColumns
         let items = related.filter { $0.id != card.id }
-        return Group {
-            if items.isEmpty && loadingMeta {
+        let showingRelatedSkeleton = items.isEmpty && loadingMeta
+        return ZStack(alignment: .topLeading) {
+            if showingRelatedSkeleton {
                 LazyVGrid(columns: cols, spacing: isRegular ? 14 : 10) {
-                    ForEach(0..<9, id: \.self) { _ in
-                        PolarSkeleton(cornerRadius: PolarRadii.poster).aspectRatio(2.0 / 3.0, contentMode: .fit)
+                    ForEach(0..<9, id: \.self) { idx in
+                        PolarSkeleton(cornerRadius: 0, staggerIndex: idx)
+                            .aspectRatio(2.0 / 3.0, contentMode: .fit)
                     }
                 }
+                .transition(.opacity)
             } else if items.isEmpty {
                 PolarEmptyState(
                     icon: "sparkles.tv",
@@ -2964,6 +3066,7 @@ struct TitleDetailView: View {
                     ),
                     compact: true
                 )
+                .transition(.opacity)
             } else {
                 LazyVGrid(columns: cols, spacing: isRegular ? 14 : 10) {
                     ForEach(items.prefix(18), id: \.id) { item in
@@ -3006,22 +3109,92 @@ struct TitleDetailView: View {
                         .accessibilityLabel(item.name)
                     }
                 }
+                .transition(.opacity)
             }
         }
+        .animation(PolarMotion.adaptive(PolarMotion.imageFade, reduced: motionReduced), value: showingRelatedSkeleton)
     }
 
     // MARK: Loading & Backdrop Trailer (`#19` P0.5, P1.10, P1.11)
 
+    private nonisolated static func loadLocalProgressAndMovieTarget(
+        client: PolarClient,
+        metaId: String,
+        isMovie: Bool
+    ) async -> (progressByVideo: [String: Resume], movieTarget: PlayTargetInfo?) {
+        let work = Task.detached(priority: .userInitiated) { () -> ([String: Resume], PlayTargetInfo?) in
+            let localProgress = client.progressFor(metaId: metaId)
+            let map = Dictionary(localProgress.map { ($0.videoId, $0) }, uniquingKeysWith: { a, _ in a })
+            let target = isMovie ? client.playTargetForMovie(metaId: metaId) : nil
+            return (map, target)
+        }
+        return await withTaskCancellationHandler {
+            await work.value
+        } onCancel: {
+            work.cancel()
+        }
+    }
+
+    private nonisolated static func loadMoviePlayTarget(
+        client: PolarClient,
+        metaId: String
+    ) async -> PlayTargetInfo {
+        let work = Task.detached(priority: .userInitiated) { () -> PlayTargetInfo in
+            client.playTargetForMovie(metaId: metaId)
+        }
+        return await withTaskCancellationHandler {
+            await work.value
+        } onCancel: {
+            work.cancel()
+        }
+    }
+
+    private func fallbackSeriesPlayTarget(in episodes: [Episode]) -> PlayTargetInfo? {
+        guard !episodes.isEmpty else { return nil }
+        let regular = episodes
+            .filter { $0.season > 0 }
+            .sorted { ($0.season, $0.episode) < ($1.season, $1.episode) }
+        let chosen: Episode?
+        if let hint = anime?.seasonHint, hint > 0,
+           let hinted = regular.first(where: { $0.season == hint }) {
+            chosen = hinted
+        } else {
+            chosen = regular.first ?? episodes.sorted { ($0.season, $0.episode) < ($1.season, $1.episode) }.first
+        }
+        guard let ep = chosen else { return nil }
+        let epResume = progressByVideo[ep.id]
+        let resumable = isResumable(epResume)
+        let code = "S\(ep.season):E\(ep.episode)"
+        return PlayTargetInfo(
+            videoId: ep.id,
+            season: ep.season,
+            episode: ep.episode,
+            episodeTitle: ep.title.isEmpty ? nil : ep.title,
+            resumeAt: resumable ? epResume?.position : nil,
+            kind: resumable ? .resume : .start,
+            label: resumable
+                ? PolarL10n.format("apple_detail.resumeCode", defaultValue: "Resume %1$@", code)
+                : PolarL10n.format("apple_detail.playCode", defaultValue: "Play %1$@", code)
+        )
+    }
+
     private func refreshProgressAndPlayTarget() async {
         guard !isClosing, !isDisappeared, let client = model.client else { return }
-        let localProgress = client.progressFor(metaId: card.id)
+        let isMovie = activeCard.kind != "series"
+        let localSnapshot = await Self.loadLocalProgressAndMovieTarget(
+            client: client,
+            metaId: card.id,
+            isMovie: isMovie
+        )
         guard !Task.isCancelled, !isClosing, !isDisappeared else { return }
-        progressByVideo = Dictionary(localProgress.map { ($0.videoId, $0) }, uniquingKeysWith: { a, _ in a })
-        if activeCard.kind != "series" {
-            playTarget = client.playTargetForMovie(metaId: card.id)
+        progressByVideo = localSnapshot.progressByVideo
+        if isMovie {
+            playTarget = localSnapshot.movieTarget
         } else if let target = try? await client.playTargetForSeries(metaId: card.id) {
             guard !Task.isCancelled, !isClosing, !isDisappeared else { return }
             playTarget = alignPlayTargetForSeasonHint(target, episodes: title?.episodes ?? [])
+        } else if playTarget == nil, let episodes = title?.episodes, !episodes.isEmpty {
+            playTarget = fallbackSeriesPlayTarget(in: episodes)
         }
     }
 
@@ -3069,48 +3242,76 @@ struct TitleDetailView: View {
         return nil
     }
 
-    private func loadDetails() async {
-        guard let client = model.client else { return }
-        loadingMeta = true
-        metaError = nil
-        inlineNotice = nil
-        activeOrderResult = nil
-        flagsBySeason = [:]
-        continuousFlags = nil
-
-        let localProgress = client.progressFor(metaId: card.id)
-        progressByVideo = Dictionary(localProgress.map { ($0.videoId, $0) }, uniquingKeysWith: { a, _ in a })
-        if card.kind != "series" {
-            playTarget = client.playTargetForMovie(metaId: card.id)
-        } else {
-            playTarget = nil
-        }
-
-        // Start immediate parallel tasks when `card.id` already carries an IMDb ID (`#19` P1.11).
-        let immediateImdbId: String? = card.id.hasPrefix("tt") ? card.id : nil
-        async let identityTask = client.animeShowInfo(id: card.id)
-        async let relatedTask = try? client.recommend(kind: card.kind, id: card.id)
-        async let earlyRatingsTask = Self.fetchRatings(client, imdbId: immediateImdbId, kind: card.kind)
-        async let earlyEpisodeRatingsTask = Self.fetchEpisodeRatings(client, imdbId: card.kind == "series" ? immediateImdbId : nil)
-        async let earlyTrailerTask = Self.fetchTrailer(client, imdbId: immediateImdbId)
-        async let earlyOrdersTask = Self.fetchEpisodeOrders(client, imdbId: card.kind == "series" ? immediateImdbId : nil)
-
-        var loadedMeta: Title?
-        var loadedRich: TitleRichInfo?
+    private nonisolated static func fetchMetaWithFallback(
+        client: PolarClient,
+        kind: String,
+        id: String
+    ) async -> (rich: TitleRichInfo?, meta: Title?, error: String?) {
         do {
-            let rich = try await client.metaRich(kind: card.kind, id: card.id)
-            loadedRich = rich
-            loadedMeta = rich.title
+            let rich = try await client.metaRich(kind: kind, id: id)
+            return (rich, rich.title, nil)
         } catch {
             do {
-                loadedMeta = try await client.meta(kind: card.kind, id: card.id)
+                let meta = try await client.meta(kind: kind, id: id)
+                return (nil, meta, nil)
             } catch {
-                if !Task.isCancelled {
-                    metaError = error.localizedDescription
-                }
+                return (nil, nil, Task.isCancelled ? nil : error.localizedDescription)
             }
         }
+    }
+
+    private func loadDetails(preserveLoadedTitle: Bool = false) async {
+        guard let client = model.client else { return }
+        didFinishFullDetailLoad = false
+        if !preserveLoadedTitle {
+            loadingMeta = true
+            metaError = nil
+            inlineNotice = nil
+            activeOrderResult = nil
+            episodeOrderTask?.cancel()
+            episodeOrderTask = nil
+            flagsBySeason = [:]
+            continuousFlags = nil
+            loadingFlagSeasons.removeAll()
+            backdropTrailerFailed = false
+            if card.kind == "series" {
+                playTarget = nil
+            }
+        }
+
+        // Start ALL async network + off-main local SQLite tasks immediately on appear
+        // (before the drawer settle animation finishes) so metadata & episodes arrive without waiting.
+        let cardId = card.id
+        let cardKind = card.kind
+        let immediateImdbId: String? = cardId.hasPrefix("tt") ? cardId : nil
+
+        async let localSnapshotTask = Self.loadLocalProgressAndMovieTarget(
+            client: client,
+            metaId: cardId,
+            isMovie: cardKind != "series"
+        )
+        async let metaResultTask = Self.fetchMetaWithFallback(client: client, kind: cardKind, id: cardId)
+        async let identityTask = client.animeShowInfo(id: cardId)
+        async let relatedTask = try? client.recommend(kind: cardKind, id: cardId)
+        async let earlyRatingsTask = Self.fetchRatings(client, imdbId: immediateImdbId, kind: cardKind)
+        async let earlyEpisodeRatingsTask = Self.fetchEpisodeRatings(client, imdbId: cardKind == "series" ? immediateImdbId : nil)
+        async let earlyTrailerTask = Self.fetchTrailer(client, imdbId: immediateImdbId)
+        async let earlyOrdersTask = Self.fetchEpisodeOrders(client, imdbId: cardKind == "series" ? immediateImdbId : nil)
+
+        let localSnapshot = await localSnapshotTask
         guard !Task.isCancelled, !isClosing, !isDisappeared else { return }
+        progressByVideo = localSnapshot.progressByVideo
+        if let movieTarget = localSnapshot.movieTarget {
+            playTarget = movieTarget
+        }
+
+        let metaResult = await metaResultTask
+        guard !Task.isCancelled, !isClosing, !isDisappeared else { return }
+        let loadedRich = metaResult.rich ?? (preserveLoadedTitle ? richInfo : nil)
+        let loadedMeta = metaResult.meta ?? (preserveLoadedTitle ? title : nil)
+        if let err = metaResult.error, loadedMeta == nil {
+            metaError = err
+        }
         richInfo = loadedRich
 
         // Await anime identity BEFORE exposing `title` so continuous long-running anime
@@ -3145,44 +3346,46 @@ struct TitleDetailView: View {
 
             let chunks = derived.isContinuousAnime ? derived.continuousChunks : nil
             let deepLinked = focusedDeepLinkEpisode(in: loadedMeta.episodes)
+            let fallbackSeason = loadedMeta.episodes.first(where: { $0.season > 0 })?.season ?? loadedMeta.episodes.first?.season
 
-            if let target {
-                if let deepLinked {
-                    selectedSeason = deepLinked.season
-                    if let chunks {
-                        selectedChunkId = chunks.groupOf[deepLinked.id] ?? chunks.groups.first?.id ?? 1
-                    }
-                    if initialEpisode != nil || (initialVideoId?.isEmpty == false) {
-                        let epResume = progressByVideo[deepLinked.id]
-                        let resumable = isResumable(epResume)
-                        let code = "S\(deepLinked.season):E\(deepLinked.episode)"
-                        playTarget = PlayTargetInfo(
-                            videoId: deepLinked.id,
-                            season: deepLinked.season,
-                            episode: deepLinked.episode,
-                            episodeTitle: deepLinked.title.isEmpty ? nil : deepLinked.title,
-                            resumeAt: resumable ? epResume?.position : nil,
-                            kind: resumable ? .resume : .start,
-                            label: resumable
-                                ? PolarL10n.format("apple_detail.resumeCode", defaultValue: "Resume %1$@", code)
-                                : PolarL10n.format("apple_detail.playCode", defaultValue: "Play %1$@", code)
-                        )
+            if !preserveLoadedTitle || playTarget == nil {
+                if let target {
+                    if let deepLinked {
+                        selectedSeason = deepLinked.season
+                        if let chunks {
+                            selectedChunkId = chunks.groupOf[deepLinked.id] ?? chunks.groups.first?.id ?? 1
+                        }
+                        if initialEpisode != nil || (initialVideoId?.isEmpty == false) {
+                            let epResume = progressByVideo[deepLinked.id]
+                            let resumable = isResumable(epResume)
+                            let code = "S\(deepLinked.season):E\(deepLinked.episode)"
+                            playTarget = PlayTargetInfo(
+                                videoId: deepLinked.id,
+                                season: deepLinked.season,
+                                episode: deepLinked.episode,
+                                episodeTitle: deepLinked.title.isEmpty ? nil : deepLinked.title,
+                                resumeAt: resumable ? epResume?.position : nil,
+                                kind: resumable ? .resume : .start,
+                                label: resumable
+                                    ? PolarL10n.format("apple_detail.resumeCode", defaultValue: "Resume %1$@", code)
+                                    : PolarL10n.format("apple_detail.playCode", defaultValue: "Play %1$@", code)
+                            )
+                        } else {
+                            playTarget = alignPlayTargetForSeasonHint(target, episodes: loadedMeta.episodes)
+                        }
                     } else {
-                        playTarget = alignPlayTargetForSeasonHint(target, episodes: loadedMeta.episodes)
+                        let alignedTarget = alignPlayTargetForSeasonHint(target, episodes: loadedMeta.episodes)
+                        playTarget = alignedTarget
+                        if let chunks {
+                            selectedChunkId = chunks.groupOf[alignedTarget.videoId] ?? chunks.groups.first?.id ?? 1
+                        }
+                        if let targetSeason = alignedTarget.season {
+                            selectedSeason = targetSeason
+                        } else if let fallbackSeason {
+                            selectedSeason = fallbackSeason
+                        }
                     }
-                } else {
-                    let alignedTarget = alignPlayTargetForSeasonHint(target, episodes: loadedMeta.episodes)
-                    playTarget = alignedTarget
-                    if let chunks {
-                        selectedChunkId = chunks.groupOf[alignedTarget.videoId] ?? chunks.groups.first?.id ?? 1
-                    } else if let targetSeason = alignedTarget.season {
-                        selectedSeason = targetSeason
-                    } else if let firstSeason = loadedMeta.episodes.first(where: { $0.season > 0 })?.season ?? loadedMeta.episodes.first?.season {
-                        selectedSeason = firstSeason
-                    }
-                }
-            } else {
-                if let deepLinked {
+                } else if let deepLinked {
                     selectedSeason = deepLinked.season
                     if let chunks {
                         selectedChunkId = chunks.groupOf[deepLinked.id] ?? chunks.groups.first?.id ?? 1
@@ -3201,24 +3404,39 @@ struct TitleDetailView: View {
                             ? PolarL10n.format("apple_detail.resumeCode", defaultValue: "Resume %1$@", code)
                             : PolarL10n.format("apple_detail.playCode", defaultValue: "Play %1$@", code)
                     )
-                } else if let chunks {
-                    selectedChunkId = chunks.groups.first?.id ?? 1
-                } else if let firstSeason = loadedMeta.episodes.first(where: { $0.season > 0 })?.season ?? loadedMeta.episodes.first?.season {
-                    selectedSeason = firstSeason
+                } else if let fallbackTarget = fallbackSeriesPlayTarget(in: loadedMeta.episodes) {
+                    playTarget = fallbackTarget
+                    if let chunks {
+                        selectedChunkId = chunks.groupOf[fallbackTarget.videoId] ?? chunks.groups.first?.id ?? 1
+                    }
+                    if let targetSeason = fallbackTarget.season {
+                        selectedSeason = targetSeason
+                    } else if let fallbackSeason {
+                        selectedSeason = fallbackSeason
+                    }
+                } else {
+                    if let chunks {
+                        selectedChunkId = chunks.groups.first?.id ?? 1
+                    }
+                    if let fallbackSeason {
+                        selectedSeason = fallbackSeason
+                    }
                 }
             }
         } else {
             derived = .empty
-            if !resolvedIsSeries {
-                playTarget = client.playTargetForMovie(metaId: card.id)
+            if !resolvedIsSeries && playTarget == nil {
+                playTarget = await Self.loadMoviePlayTarget(client: client, metaId: cardId)
             }
         }
 
         guard !Task.isCancelled, !isClosing, !isDisappeared else { return }
-        if resolvedIsSeries {
-            selectedTab = .episodes
-        } else if selectedTab == .episodes {
-            selectedTab = .moreLikeThis
+        if !preserveLoadedTitle {
+            if resolvedIsSeries {
+                selectedTab = .episodes
+            } else if selectedTab == .episodes {
+                selectedTab = .moreLikeThis
+            }
         }
 
         animeIdentity = identity
@@ -3226,6 +3444,29 @@ struct TitleDetailView: View {
         episodesRevision &+= 1
         applyDerivedEpisodeCaches(derived, forRevision: episodesRevision, identity: identity)
         loadingMeta = false
+
+        if resolvedIsSeries {
+            let initialEpisodes: [Episode] = derived.isContinuousAnime
+                ? (derived.continuousChunks.groups.first(where: { $0.id == selectedChunkId })?.episodes ?? [])
+                : (derived.episodesBySeason[selectedSeason] ?? [])
+            if !initialEpisodes.isEmpty {
+                let startIdx: Int
+                if let upNextId = playTarget?.videoId, let idx = initialEpisodes.firstIndex(where: { $0.id == upNextId }) {
+                    startIdx = max(0, idx - 2)
+                } else {
+                    startIdx = 0
+                }
+                let endIdx = min(initialEpisodes.count, startIdx + 10)
+                let fallbackArt = loadedMeta?.card.background ?? card.background
+                let stillURLs = initialEpisodes[startIdx..<endIdx].compactMap { $0.thumbnail ?? fallbackArt }
+                if !stillURLs.isEmpty {
+                    let pixelSize = model.settings.episodeLayout == EpisodeLayoutChoice.list.rawValue
+                        ? (isRegular ? 480 : 320)
+                        : 640
+                    await ImagePipeline.shared.prefetch(urls: stillURLs, maxPixelSize: pixelSize)
+                }
+            }
+        }
 
         let imdbId = immediateImdbId ?? (loadedMeta?.card.id.hasPrefix("tt") == true ? loadedMeta?.card.id : identity.imdbId)
         let wantsDetails = anime != nil || identity.isAnime
@@ -3302,11 +3543,12 @@ struct TitleDetailView: View {
         episodeOrderOptions = deferredOrders.isEmpty ? earlyOrders : deferredOrders
 
         await evaluateViewingLimit()
+        guard !Task.isCancelled, !isClosing, !isDisappeared else { return }
+        didFinishFullDetailLoad = true
+        detailLoadTask = nil
 
         if let loadedTrailer,
-           !Task.isCancelled,
-           !isClosing,
-           !isDisappeared,
+           !backdropTrailerFailed,
            scenePhase == .active,
            isTop,
            isViewingAllowed,
@@ -3382,16 +3624,41 @@ struct TitleDetailView: View {
         }
     }
 
-    private func selectEpisodeOrder(_ groupId: String?) async {
+    private func startSelectEpisodeOrder(_ groupId: String?) {
+        episodeOrderTask?.cancel()
+        episodeOrderTask = nil
         guard let groupId else {
             activeOrderResult = nil
             return
         }
-        guard let client = model.client else { return }
-        guard let imdbId = resolvedImdbId else { return }
-        let order = try? await client.episodeOrder(imdbId: imdbId, groupId: groupId)
-        guard !Task.isCancelled else { return }
-        activeOrderResult = order
+        episodeOrderTask = Task {
+            await selectEpisodeOrder(groupId)
+        }
+    }
+
+    private func selectEpisodeOrder(_ groupId: String) async {
+        guard let client = model.client, let imdbId = resolvedImdbId else {
+            episodeOrderTask = nil
+            return
+        }
+        do {
+            let order = try await client.episodeOrder(imdbId: imdbId, groupId: groupId)
+            guard !Task.isCancelled, !isClosing, !isDisappeared else { return }
+            activeOrderResult = order
+            episodeOrderTask = nil
+        } catch {
+            guard !Task.isCancelled, !isClosing, !isDisappeared else { return }
+            episodeOrderTask = nil
+            let message = PolarL10n.string(
+                "apple_detail.couldntLoadEpisodeOrder",
+                defaultValue: "Couldn't load episode order."
+            )
+            if let polarToast {
+                polarToast.show(message, tone: .warning)
+            } else {
+                inlineNotice = message
+            }
+        }
     }
 
     private nonisolated static let backdropAudioSessionQueue = DispatchQueue(
@@ -3400,11 +3667,16 @@ struct TitleDetailView: View {
     )
 
     private func configureBackdropAudioSession(muted: Bool) {
+        let wasExclusive = backdropAudioSessionExclusive
+        backdropAudioSessionExclusive = !muted
         #if os(iOS)
         Self.backdropAudioSessionQueue.async {
             let session = AVAudioSession.sharedInstance()
             if muted {
                 try? session.setCategory(.ambient, mode: .default, options: [.mixWithOthers])
+                if wasExclusive {
+                    try? session.setActive(false, options: [.notifyOthersOnDeactivation])
+                }
             } else {
                 try? session.setCategory(.playback, mode: .moviePlayback, options: [])
                 try? session.setActive(true)
@@ -3413,22 +3685,79 @@ struct TitleDetailView: View {
         #endif
     }
 
+    private func restoreBackdropAudioSessionIfNeeded() {
+        let hasActiveVideoModal = sourceSheet != nil || offlinePlayback != nil || fullTrailerSheet != nil
+        guard backdropAudioSessionExclusive || !backdropTrailerMuted else { return }
+        backdropAudioSessionExclusive = false
+        guard !hasActiveVideoModal else { return }
+        #if os(iOS)
+        Self.backdropAudioSessionQueue.async {
+            let session = AVAudioSession.sharedInstance()
+            try? session.setCategory(.ambient, mode: .default, options: [.mixWithOthers])
+            try? session.setActive(false, options: [.notifyOthersOnDeactivation])
+        }
+        #endif
+    }
+
+    private func attachTrailerTimeObserver(player: AVPlayer, sessionId: UUID) {
+        guard trailerTimeObserver == nil else { return }
+        let interval = CMTime(seconds: 0.1, preferredTimescale: 600)
+        trailerTimeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { time in
+            Task { @MainActor in
+                guard trailerSessionId == sessionId,
+                      !isClosing,
+                      !isDisappeared,
+                      let currentItem = backdropPlayer?.currentItem else { return }
+                handleBackdropTimeTick(time: time, item: currentItem)
+            }
+        }
+    }
+
+    private func detachTrailerTimeObserver(from player: AVPlayer?) {
+        if let timeObserver = trailerTimeObserver, let player {
+            player.removeTimeObserver(timeObserver)
+        }
+        trailerTimeObserver = nil
+    }
+
+    private func handleHeroVisibilityChanged(isOffScreen: Bool) {
+        guard dragCoordinator.isHeroOffScreen != isOffScreen else { return }
+        dragCoordinator.isHeroOffScreen = isOffScreen
+        trailerClock.isHeroVisible = !isOffScreen
+        guard let player = backdropPlayer, !backdropTrailerEnded else { return }
+        if isOffScreen {
+            detachTrailerTimeObserver(from: player)
+            if backdropTrailerMuted && !trailerClock.isScrubbing {
+                trailerClock.pausedForOffScreen = true
+                player.pause()
+            }
+        } else {
+            if let item = player.currentItem {
+                handleBackdropTimeTick(time: player.currentTime(), item: item)
+            }
+            if !isClosing, !isDisappeared, scenePhase == .active, !anyModalPresented {
+                attachTrailerTimeObserver(player: player, sessionId: trailerSessionId)
+            }
+            if trailerClock.pausedForOffScreen {
+                trailerClock.pausedForOffScreen = false
+                resumeBackdropTrailerIfEligible()
+            }
+        }
+    }
+
     private func startBackdropTrailer(_ video: TrailerVideo) {
         guard !isClosing, !isDisappeared, isTop, scenePhase == .active else { return }
         guard let url = URL(string: video.url), url.scheme == "https" || url.scheme == "http" else { return }
-        teardownBackdropTrailer()
+        teardownBackdropTrailer(restoreAudioSession: false)
         let sessionId = UUID()
         trailerSessionId = sessionId
         backdropTrailerMuted = !model.settings.trailerSound
+        backdropTrailerFailed = false
         let muted = backdropTrailerMuted
         configureBackdropAudioSession(muted: muted)
         backdropTrailerEnded = false
-        trailerCurrentTime = 0
-        trailerDuration = 0
-        isScrubbingTrailer = false
-        trailerScrubProgress = 0
-        trailerWasPlayingBeforeScrub = false
-        trailerSeekInFlight = false
+        trailerClock.reset()
+        trailerClock.isHeroVisible = !dragCoordinator.isHeroOffScreen
 
         trailerLoadTask = Task { @MainActor in
             let work = Task.detached(priority: .userInitiated) { () -> UncheckedTrailerPlayerBox? in
@@ -3460,6 +3789,10 @@ struct TitleDetailView: View {
                         _ = built.player
                     }
                 }
+                if trailerSessionId == sessionId {
+                    trailerLoadTask = nil
+                    restoreBackdropAudioSessionIfNeeded()
+                }
                 return
             }
 
@@ -3467,16 +3800,28 @@ struct TitleDetailView: View {
             let item = built.item
             player.isMuted = backdropTrailerMuted
             backdropPlayer = player
+            trailerClock.isVisible = true
             trailerLoadTask = nil
 
-            let interval = CMTime(seconds: 0.1, preferredTimescale: 600)
-            trailerTimeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { time in
+            trailerStatusObservation = item.observe(\.status, options: [.initial, .new]) { observed, _ in
+                if observed.status == .failed {
+                    Task { @MainActor in
+                        guard trailerSessionId == sessionId, !isClosing, !isDisappeared else { return }
+                        backdropTrailerFailed = true
+                        teardownBackdropTrailer()
+                    }
+                }
+            }
+
+            trailerFailedToEndObserver = NotificationCenter.default.addObserver(
+                forName: .AVPlayerItemFailedToPlayToEndTime,
+                object: item,
+                queue: .main
+            ) { _ in
                 Task { @MainActor in
-                    guard trailerSessionId == sessionId,
-                          !isClosing,
-                          !isDisappeared,
-                          let currentItem = backdropPlayer?.currentItem else { return }
-                    handleBackdropTimeTick(time: time, item: currentItem)
+                    guard trailerSessionId == sessionId, !isClosing, !isDisappeared else { return }
+                    backdropTrailerFailed = true
+                    teardownBackdropTrailer()
                 }
             }
 
@@ -3489,29 +3834,47 @@ struct TitleDetailView: View {
                     guard trailerSessionId == sessionId,
                           !isClosing,
                           !isDisappeared,
-                          !isScrubbingTrailer else { return }
+                          !trailerClock.isScrubbing else { return }
                     backdropTrailerEnded = true
-                    if trailerDuration > 0 {
-                        trailerCurrentTime = trailerDuration
+                    trailerClock.isVisible = false
+                    trailerClock.pausedForOffScreen = false
+                    detachTrailerTimeObserver(from: backdropPlayer)
+                    if trailerClock.duration > 0 {
+                        trailerClock.currentTime = trailerClock.duration
                     }
+                    restoreBackdropAudioSessionIfNeeded()
                 }
             }
-            player.play()
+
+            if dragCoordinator.isHeroOffScreen {
+                if backdropTrailerMuted {
+                    trailerClock.pausedForOffScreen = true
+                } else {
+                    player.play()
+                }
+            } else {
+                trailerClock.pausedForOffScreen = false
+                attachTrailerTimeObserver(player: player, sessionId: sessionId)
+                player.play()
+            }
         }
     }
 
-    private func teardownBackdropTrailer() {
+    private func teardownBackdropTrailer(restoreAudioSession: Bool = true) {
         trailerLoadTask?.cancel()
         trailerLoadTask = nil
         trailerSessionId = UUID()
+        trailerStatusObservation?.invalidate()
+        trailerStatusObservation = nil
         let oldPlayer = backdropPlayer
-        if let timeObserver = trailerTimeObserver, let oldPlayer {
-            oldPlayer.removeTimeObserver(timeObserver)
-        }
-        trailerTimeObserver = nil
+        detachTrailerTimeObserver(from: oldPlayer)
         if let observer = trailerEndObserver {
             NotificationCenter.default.removeObserver(observer)
             trailerEndObserver = nil
+        }
+        if let observer = trailerFailedToEndObserver {
+            NotificationCenter.default.removeObserver(observer)
+            trailerFailedToEndObserver = nil
         }
         oldPlayer?.pause()
         backdropPlayer = nil
@@ -3521,12 +3884,11 @@ struct TitleDetailView: View {
                 _ = box.player
             }
         }
-        trailerCurrentTime = 0
-        trailerDuration = 0
-        isScrubbingTrailer = false
-        trailerScrubProgress = 0
-        trailerWasPlayingBeforeScrub = false
-        trailerSeekInFlight = false
+        trailerClock.reset()
+        trailerClock.pausedForOffScreen = false
+        if restoreAudioSession {
+            restoreBackdropAudioSessionIfNeeded()
+        }
     }
 
     private func handleBackdropTimeTick(time: CMTime, item: AVPlayerItem) {
@@ -3534,39 +3896,44 @@ struct TitleDetailView: View {
         if rawDuration.isNumeric {
             let durationSeconds = rawDuration.seconds
             if durationSeconds.isFinite && durationSeconds > 0 {
-                if abs(trailerDuration - durationSeconds) >= 0.05 {
-                    trailerDuration = durationSeconds
+                if abs(trailerClock.duration - durationSeconds) >= 0.05 {
+                    trailerClock.duration = durationSeconds
                 }
             }
         }
-        guard !isScrubbingTrailer, !trailerSeekInFlight, time.isNumeric else { return }
+        guard !trailerClock.isScrubbing, !trailerClock.seekInFlight, time.isNumeric else { return }
         let seconds = time.seconds
         guard seconds.isFinite else { return }
-        let clamped = trailerDuration > 0 ? min(max(seconds, 0), trailerDuration) : max(seconds, 0)
-        if abs(trailerCurrentTime - clamped) >= 0.02 {
-            trailerCurrentTime = clamped
+        let clamped = trailerClock.duration > 0 ? min(max(seconds, 0), trailerClock.duration) : max(seconds, 0)
+        if abs(trailerClock.currentTime - clamped) >= 0.02 {
+            trailerClock.currentTime = clamped
         }
     }
 
     private func replayBackdropTrailer() {
         guard let player = backdropPlayer else { return }
-        isScrubbingTrailer = false
-        trailerScrubProgress = 0
-        trailerCurrentTime = 0
+        trailerClock.isScrubbing = false
+        trailerClock.scrubProgress = 0
+        trailerClock.currentTime = 0
+        trailerClock.isVisible = true
+        trailerClock.pausedForOffScreen = false
         backdropTrailerEnded = false
         let sessionId = trailerSessionId
-        let seekGeneration = trailerSeekGeneration &+ 1
-        trailerSeekGeneration = seekGeneration
-        trailerSeekInFlight = true
+        let seekGeneration = trailerClock.seekGeneration &+ 1
+        trailerClock.seekGeneration = seekGeneration
+        trailerClock.seekInFlight = true
+        if !dragCoordinator.isHeroOffScreen {
+            attachTrailerTimeObserver(player: player, sessionId: sessionId)
+        }
         configureBackdropAudioSession(muted: backdropTrailerMuted)
         player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero) { finished in
             Task { @MainActor in
                 guard trailerSessionId == sessionId else { return }
-                if trailerSeekGeneration == seekGeneration {
-                    trailerSeekInFlight = false
+                if trailerClock.seekGeneration == seekGeneration {
+                    trailerClock.seekInFlight = false
                 }
                 if finished,
-                   !isScrubbingTrailer,
+                   !trailerClock.isScrubbing,
                    !backdropTrailerEnded,
                    isTop,
                    !isClosing,
@@ -3580,29 +3947,30 @@ struct TitleDetailView: View {
     }
 
     private func beginTrailerScrub(atFraction fraction: Double) {
-        guard let player = backdropPlayer, trailerDuration > 0, !backdropTrailerEnded else { return }
-        if !isScrubbingTrailer {
-            trailerWasPlayingBeforeScrub = trailerSeekInFlight || player.timeControlStatus != .paused || player.rate > 0
+        guard let player = backdropPlayer, trailerClock.duration > 0, !backdropTrailerEnded else { return }
+        if !trailerClock.isScrubbing {
+            trailerClock.wasPlayingBeforeScrub = trailerClock.seekInFlight || player.timeControlStatus != .paused || player.rate > 0
             player.pause()
-            isScrubbingTrailer = true
-            trailerSeekInFlight = false
-            trailerLastScrubSeekAt = .now
+            trailerClock.isScrubbing = true
+            trailerClock.seekInFlight = false
+            trailerClock.lastScrubSeekAt = .now
             PolarHaptics.impact(.light, intensity: 0.45)
-            trailerScrubProgress = min(max(fraction, 0), 1)
+            trailerClock.scrubProgress = min(max(fraction, 0), 1)
         } else {
             updateTrailerScrub(toFraction: fraction)
         }
     }
 
     private func updateTrailerScrub(toFraction fraction: Double) {
-        guard let player = backdropPlayer, trailerDuration > 0 else { return }
+        guard let player = backdropPlayer, trailerClock.duration > 0 else { return }
         let clamped = min(max(fraction, 0), 1)
-        trailerScrubProgress = clamped
+        trailerClock.scrubProgress = clamped
         let now = ContinuousClock.now
-        if now - trailerLastScrubSeekAt >= .milliseconds(140) {
-            trailerLastScrubSeekAt = now
-            let maxSeekTime = trailerDuration > 0.5 ? max(0, trailerDuration - 0.15) : trailerDuration
-            let targetSeconds = min(clamped * trailerDuration, maxSeekTime)
+        if now - trailerClock.lastScrubSeekAt >= .milliseconds(140) {
+            trailerClock.lastScrubSeekAt = now
+            let dur = trailerClock.duration
+            let maxSeekTime = dur > 0.5 ? max(0, dur - 0.15) : dur
+            let targetSeconds = min(clamped * dur, maxSeekTime)
             let targetTime = CMTime(seconds: targetSeconds, preferredTimescale: 600)
             let tolerance = CMTime(seconds: 0.2, preferredTimescale: 600)
             player.seek(to: targetTime, toleranceBefore: tolerance, toleranceAfter: tolerance)
@@ -3610,35 +3978,36 @@ struct TitleDetailView: View {
     }
 
     private func commitTrailerScrub(toFraction fraction: Double) {
-        guard let player = backdropPlayer, trailerDuration > 0 else {
-            isScrubbingTrailer = false
-            trailerWasPlayingBeforeScrub = false
+        guard let player = backdropPlayer, trailerClock.duration > 0 else {
+            trailerClock.isScrubbing = false
+            trailerClock.wasPlayingBeforeScrub = false
             return
         }
         let clamped = min(max(fraction, 0), 1)
-        let maxSeekTime = trailerDuration > 0.5 ? max(0, trailerDuration - 0.15) : trailerDuration
-        let targetSeconds = min(clamped * trailerDuration, maxSeekTime)
-        trailerCurrentTime = targetSeconds
-        trailerScrubProgress = trailerDuration > 0 ? targetSeconds / trailerDuration : 0
-        isScrubbingTrailer = false
+        let dur = trailerClock.duration
+        let maxSeekTime = dur > 0.5 ? max(0, dur - 0.15) : dur
+        let targetSeconds = min(clamped * dur, maxSeekTime)
+        trailerClock.currentTime = targetSeconds
+        trailerClock.scrubProgress = dur > 0 ? targetSeconds / dur : 0
+        trailerClock.isScrubbing = false
 
-        let shouldResume = trailerWasPlayingBeforeScrub
-        trailerWasPlayingBeforeScrub = false
+        let shouldResume = trailerClock.wasPlayingBeforeScrub
+        trailerClock.wasPlayingBeforeScrub = false
         let sessionId = trailerSessionId
-        let seekGeneration = trailerSeekGeneration &+ 1
-        trailerSeekGeneration = seekGeneration
-        trailerSeekInFlight = true
+        let seekGeneration = trailerClock.seekGeneration &+ 1
+        trailerClock.seekGeneration = seekGeneration
+        trailerClock.seekInFlight = true
 
         let targetTime = CMTime(seconds: targetSeconds, preferredTimescale: 600)
         player.seek(to: targetTime, toleranceBefore: .zero, toleranceAfter: .zero) { finished in
             Task { @MainActor in
                 guard trailerSessionId == sessionId else { return }
-                if trailerSeekGeneration == seekGeneration {
-                    trailerSeekInFlight = false
+                if trailerClock.seekGeneration == seekGeneration {
+                    trailerClock.seekInFlight = false
                 }
                 if finished,
                    shouldResume,
-                   !isScrubbingTrailer,
+                   !trailerClock.isScrubbing,
                    !backdropTrailerEnded,
                    isTop,
                    !isClosing,
@@ -3652,8 +4021,8 @@ struct TitleDetailView: View {
     }
 
     private func cancelTrailerScrub() {
-        guard isScrubbingTrailer else { return }
-        commitTrailerScrub(toFraction: trailerScrubProgress)
+        guard trailerClock.isScrubbing else { return }
+        commitTrailerScrub(toFraction: trailerClock.scrubProgress)
     }
 
     private static func fetchRatings(_ client: PolarClient, imdbId: String?, kind: String) async -> TitleRatings? {
@@ -3686,6 +4055,29 @@ struct TitleDetailView: View {
         return (try? await client.episodeOrders(imdbId: imdbId)) ?? []
     }
 
+    /// Maps series-wide absolute episode numbers (e.g. `animefillerlist`) to per-season
+    /// episode numbers for `season`, discarding episodes belonging to other seasons.
+    private func seasonRelativeNumbers(fromSeriesWide numbers: [UInt32], season: UInt32) -> [UInt32] {
+        guard !numbers.isEmpty, season > 0 else { return [] }
+        let regularSorted = (title?.episodes ?? [])
+            .filter { $0.season > 0 }
+            .sorted { ($0.season, $0.episode) < ($1.season, $1.episode) }
+        if !regularSorted.isEmpty {
+            var episodeForAbs: [UInt32: UInt32] = [:]
+            for (idx, ep) in regularSorted.enumerated() where ep.season == season {
+                episodeForAbs[UInt32(idx + 1)] = ep.episode
+            }
+            return numbers.compactMap { episodeForAbs[$0] }
+        }
+        let priorRegularCount = UInt32(
+            cachedEpisodesBySeason
+                .filter { $0.key > 0 && $0.key < season }
+                .values
+                .reduce(0) { $0 + $1.count }
+        )
+        return numbers.compactMap { $0 > priorRegularCount ? ($0 - priorRegularCount) : nil }
+    }
+
     /// Filler and recap marks for `season`, supporting multi-cour mappings and `animefillerlist` absolute numbers (`#19` P1.8).
     private func loadFlags(for season: UInt32) async {
         guard !isClosing, !isDisappeared, let client = model.client else { return }
@@ -3704,7 +4096,10 @@ struct TitleDetailView: View {
             return
         }
 
-        guard flagsBySeason[season] == nil else { return }
+        guard flagsBySeason[season] == nil, !loadingFlagSeasons.contains(season) else { return }
+        loadingFlagSeasons.insert(season)
+        defer { loadingFlagSeasons.remove(season) }
+
         let matchedMappings = identity.seasons.filter { ($0.tmdbSeason ?? $0.season) == season }
         let mappings = matchedMappings.isEmpty
             ? identity.seasons.filter { $0.season == season }
@@ -3719,9 +4114,14 @@ struct TitleDetailView: View {
                 let flags = await client.animeEpisodeFlags(malId: malId, titles: titles)
                 guard !Task.isCancelled, !isClosing, !isDisappeared else { return }
                 let isSeriesWide = flags.source?.lowercased() == "animefillerlist"
-                let offset = isSeriesWide ? 0 : (mapping.episodeOffset ?? 0)
-                for n in flags.filler { mergedFiller.insert(n + offset) }
-                for n in flags.recap { mergedRecap.insert(n + offset) }
+                if isSeriesWide {
+                    mergedFiller.formUnion(seasonRelativeNumbers(fromSeriesWide: flags.filler, season: season))
+                    mergedRecap.formUnion(seasonRelativeNumbers(fromSeriesWide: flags.recap, season: season))
+                } else {
+                    let offset = mapping.episodeOffset ?? 0
+                    for n in flags.filler { mergedFiller.insert(n + offset) }
+                    for n in flags.recap { mergedRecap.insert(n + offset) }
+                }
             }
             flagsBySeason[season] = EpisodeFlagSet(filler: mergedFiller, recap: mergedRecap)
             return
@@ -3731,7 +4131,14 @@ struct TitleDetailView: View {
         guard let malId = fallback else { return }
         let flags = await client.animeEpisodeFlags(malId: malId, titles: titles)
         guard !Task.isCancelled, !isClosing, !isDisappeared else { return }
-        flagsBySeason[season] = EpisodeFlagSet(filler: Set(flags.filler), recap: Set(flags.recap))
+        if flags.source?.lowercased() == "animefillerlist" {
+            flagsBySeason[season] = EpisodeFlagSet(
+                filler: Set(seasonRelativeNumbers(fromSeriesWide: flags.filler, season: season)),
+                recap: Set(seasonRelativeNumbers(fromSeriesWide: flags.recap, season: season))
+            )
+        } else {
+            flagsBySeason[season] = EpisodeFlagSet(filler: Set(flags.filler), recap: Set(flags.recap))
+        }
     }
 
     private func startSeasonDownload() {
@@ -3768,27 +4175,41 @@ struct TitleDetailView: View {
                 animeNo4k: false
             )
             if Task.isCancelled { break }
-            let eligible = response.sources.filter { !$0.source.otherEpisode }
-            let picked: ScoredSourceItem? = if hideAnime4k {
-                eligible.first(where: { SourceFilterState.resolutionOf($0.quality) != .uhd }) ?? eligible.first
-            } else {
-                eligible.first
+            let eligible = response.sources.filter { item in
+                guard !item.source.otherEpisode,
+                      let url = URL(string: item.source.url),
+                      let scheme = url.scheme?.lowercased(),
+                      scheme == "http" || scheme == "https" else {
+                    return false
+                }
+                return true
             }
-            if let best = picked?.source {
-                let code = episodeDisplayCode(season: ep.season, episode: ep.episode, videoId: ep.id)
-                let req = SourceSheetRequest(
-                    card: activeCard,
-                    videoId: ep.id,
-                    subtitle: ep.title.isEmpty ? code : "\(code) · \(ep.title)",
-                    season: ep.season,
-                    episode: ep.episode,
-                    episodeTitle: ep.title,
-                    runtimeSec: estimatedRuntimeSeconds,
-                    episodes: title?.episodes ?? [],
-                    isAnime: isAnime
-                )
-                if (try? model.startDownload(source: best, request: req)) != nil {
+            let orderedCandidates: [ScoredSourceItem]
+            if hideAnime4k {
+                let non4k = eligible.filter { SourceFilterState.resolutionOf($0.quality) != .uhd }
+                let uhd = eligible.filter { SourceFilterState.resolutionOf($0.quality) == .uhd }
+                orderedCandidates = non4k + uhd
+            } else {
+                orderedCandidates = eligible
+            }
+            guard !orderedCandidates.isEmpty else { continue }
+            let code = episodeDisplayCode(season: ep.season, episode: ep.episode, videoId: ep.id)
+            let req = SourceSheetRequest(
+                card: activeCard,
+                videoId: ep.id,
+                subtitle: ep.title.isEmpty ? code : "\(code) · \(ep.title)",
+                season: ep.season,
+                episode: ep.episode,
+                episodeTitle: ep.title,
+                runtimeSec: estimatedRuntimeSeconds,
+                episodes: title?.episodes ?? [],
+                isAnime: isAnime,
+                fillerEpisodeIDs: resolvedFillerEpisodeIDs
+            )
+            for candidate in orderedCandidates {
+                if (try? model.startDownload(source: candidate.source, request: req)) != nil {
                     queued += 1
+                    break
                 }
             }
         }
@@ -3815,8 +4236,229 @@ struct TitleDetailView: View {
 
 private struct DetailScrollChromeState: Equatable, Sendable {
     let showPinnedBar: Bool
+    let isHeroOffScreen: Bool
     let isAtTop: Bool
     let overscrollY: CGFloat
+    let headerOffsetBucket: Int
+}
+
+/// Isolated 10Hz trailer clock & scrub state read ONLY by `BackdropTrailerSeekBarHost` / `BackdropTrailerSeekBar`
+/// so trailer time ticks never invalidate `TitleDetailView.body`.
+@MainActor
+@Observable
+private final class TrailerClockState {
+    var currentTime: Double = 0
+    var duration: Double = 0
+    var isScrubbing: Bool = false
+    var scrubProgress: Double = 0
+    var isVisible: Bool = false
+
+    @ObservationIgnored var isHeroVisible: Bool = true
+    @ObservationIgnored var pausedForOffScreen: Bool = false
+    @ObservationIgnored var wasPlayingBeforeScrub: Bool = false
+    @ObservationIgnored var lastScrubSeekAt: ContinuousClock.Instant = .now
+    @ObservationIgnored var seekInFlight: Bool = false
+    @ObservationIgnored var seekGeneration: UInt64 = 0
+
+    func reset() {
+        currentTime = 0
+        duration = 0
+        isScrubbing = false
+        scrubProgress = 0
+        isVisible = false
+        wasPlayingBeforeScrub = false
+        seekInFlight = false
+    }
+}
+
+/// Isolated pull-down overscroll offset read ONLY by `StretchyMediaBackdrop`.
+@MainActor
+@Observable
+private final class DetailOverscrollState {
+    var overscrollY: CGFloat = 0
+}
+
+/// Non-observable scroll/drag tracker so crossing scroll boundaries or dragging never invalidates `TitleDetailView.body`.
+@MainActor
+private final class DrawerScrollDragCoordinator {
+    var isScrollAtTop: Bool = true
+    var isDraggingSheet: Bool = false
+    var isHeroOffScreen: Bool = false
+    var scrollOffsetY: CGFloat = 0
+    var stageTopGlobalY: CGFloat = 0
+
+    // Per-gesture initial state preventing mid-scroll hijacks and teleport jumps.
+    var gestureActive: Bool = false
+    var gestureStartedAtTop: Bool = false
+    var gestureLockedOut: Bool = false
+    var latchStartDy: CGFloat = 0
+
+    func resetGesture() {
+        isDraggingSheet = false
+        gestureActive = false
+        gestureStartedAtTop = false
+        gestureLockedOut = false
+        latchStartDy = 0
+    }
+}
+
+/// Single unified pull-to-dismiss gesture for the drawer detail scroll view (isolates `@GestureState`
+/// from `TitleDetailView.body` and eliminates duplicate concurrent drag gestures on the media header).
+private struct DrawerPullToDismissModifier: ViewModifier {
+    let enabled: Bool
+    let coordinator: DrawerScrollDragCoordinator
+    let trailerClock: TrailerClockState
+    let headerHeight: CGFloat
+    let onDragChanged: ((CGFloat) -> Void)?
+    let onDragEnded: ((CGFloat, CGFloat) -> Void)?
+
+    @GestureState private var dragLive = false
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 8, coordinateSpace: .global)
+                        .updating($dragLive) { _, state, _ in
+                            state = true
+                        }
+                        .onChanged { value in
+                            let dx = value.translation.width
+                            let dy = value.translation.height
+                            if !coordinator.isDraggingSheet {
+                                if !coordinator.gestureActive {
+                                    coordinator.gestureActive = true
+                                    coordinator.gestureStartedAtTop = coordinator.isScrollAtTop
+                                    if !coordinator.gestureStartedAtTop || trailerClock.isScrubbing {
+                                        coordinator.gestureLockedOut = true
+                                    }
+                                }
+                                if coordinator.gestureLockedOut { return }
+                                if trailerClock.isScrubbing || !coordinator.isScrollAtTop || dy < -4 || abs(dx) > abs(dy) {
+                                    coordinator.gestureLockedOut = true
+                                    return
+                                }
+                                let visibleHeaderHeight = max(0, headerHeight - coordinator.scrollOffsetY)
+                                let localStartY = value.startLocation.y - coordinator.stageTopGlobalY
+                                let startedInHeader = !coordinator.isHeroOffScreen
+                                    && localStartY >= 0
+                                    && localStartY <= visibleHeaderHeight
+                                if startedInHeader {
+                                    guard dy > 6, abs(dy) > abs(dx) * 1.1 else { return }
+                                } else {
+                                    guard dy > 10, abs(dy) > abs(dx) * 1.35 else { return }
+                                }
+                                coordinator.latchStartDy = dy
+                                coordinator.isDraggingSheet = true
+                            }
+                            onDragChanged?(max(0, dy - coordinator.latchStartDy))
+                        }
+                        .onEnded { value in
+                            let wasDragging = coordinator.isDraggingSheet
+                            let latchDy = coordinator.latchStartDy
+                            coordinator.resetGesture()
+                            guard wasDragging else { return }
+                            let adjustedDy = max(0, value.translation.height - latchDy)
+                            let adjustedPredicted = max(0, value.predictedEndTranslation.height - latchDy)
+                            onDragEnded?(adjustedDy, adjustedPredicted)
+                        }
+                )
+                .onChange(of: dragLive) { _, active in
+                    if !active {
+                        let wasDragging = coordinator.isDraggingSheet
+                        coordinator.resetGesture()
+                        if wasDragging {
+                            onDragEnded?(0, 0)
+                        }
+                    }
+                }
+        } else {
+            content
+        }
+    }
+}
+
+/// Leaf view owning the stretchy 16:9 media artwork & backdrop trailer video so `overscrollY`
+/// invalidates ONLY this backdrop instead of the entire `TitleDetailView.body`.
+private struct StretchyMediaBackdrop: View {
+    let width: CGFloat
+    let baseHeight: CGFloat
+    let headerArt: String?
+    let headerArtFallback: String?
+    let backdropPlayer: AVPlayer?
+    let backdropTrailerEnded: Bool
+    let inDrawer: Bool
+    let overscrollState: DetailOverscrollState
+
+    @Environment(\.motionReduced) private var motionReduced
+
+    var body: some View {
+        let reduced = motionReduced
+        let overscroll = overscrollState.overscrollY
+        let pullDown = ((inDrawer || !reduced) && overscroll < 0) ? abs(overscroll) : 0
+        let maxParallax = baseHeight * 0.45
+        let mediaHeight = baseHeight + pullDown
+
+        ZStack(alignment: .bottomLeading) {
+            PolarImage(url: headerArt, fallbackURL: headerArtFallback, maxPixelSize: 1200)
+                .frame(width: max(1, width), height: mediaHeight)
+                .visualEffect { content, proxy in
+                    let minY = proxy.frame(in: .scrollView(axis: .vertical)).minY
+                    let parallax: CGFloat = (!reduced && minY < 0)
+                        ? min(maxParallax, -minY * 0.32)
+                        : 0
+                    return content.offset(y: parallax)
+                }
+                .clipped()
+
+            if let backdropPlayer, !backdropTrailerEnded {
+                BackdropVideoLayer(player: backdropPlayer)
+                    .frame(width: max(1, width), height: mediaHeight)
+                    .visualEffect { content, proxy in
+                        let minY = proxy.frame(in: .scrollView(axis: .vertical)).minY
+                        let parallax: CGFloat = (!reduced && minY < 0)
+                            ? min(maxParallax, -minY * 0.32)
+                            : 0
+                        return content.offset(y: parallax)
+                    }
+                    .clipped()
+                    .allowsHitTesting(false)
+                    .transition(.opacity.animation(PolarMotion.adaptive(.easeInOut(duration: 0.35), reduced: motionReduced)))
+            }
+        }
+    }
+}
+
+/// Leaf host that observes `clock.isVisible` and `clock.duration` so `TitleDetailView.body` never observes trailer clock state.
+private struct BackdropTrailerSeekBarHost: View {
+    let clock: TrailerClockState
+    let horizontalInset: CGFloat
+    let onScrubBegin: (Double) -> Void
+    let onScrubChange: (Double) -> Void
+    let onScrubEnd: (Double) -> Void
+    let onScrubCancel: () -> Void
+
+    @Environment(\.motionReduced) private var motionReduced
+
+    var body: some View {
+        let visible = clock.isVisible && clock.duration > 0
+        ZStack {
+            if visible {
+                BackdropTrailerSeekBar(
+                    clock: clock,
+                    horizontalInset: horizontalInset,
+                    onScrubBegin: onScrubBegin,
+                    onScrubChange: onScrubChange,
+                    onScrubEnd: onScrubEnd,
+                    onScrubCancel: onScrubCancel
+                )
+                .offset(y: 6)
+                .allowsHitTesting(true)
+                .transition(.opacity)
+            }
+        }
+        .animation(PolarMotion.adaptive(PolarMotion.imageFade, reduced: motionReduced), value: visible)
+    }
 }
 
 private struct DetailScrollOffsetKey: PreferenceKey {
@@ -4048,10 +4690,7 @@ private struct BackdropVideoLayer: UIViewRepresentable {
 
 /// Low-profile, cinema-grade scrubbable progress bar anchored directly under the backdrop trailer.
 private struct BackdropTrailerSeekBar: View {
-    let currentTime: Double
-    let duration: Double
-    let isScrubbing: Bool
-    let scrubProgress: Double
+    let clock: TrailerClockState
     let horizontalInset: CGFloat
     let onScrubBegin: (Double) -> Void
     let onScrubChange: (Double) -> Void
@@ -4063,6 +4702,11 @@ private struct BackdropTrailerSeekBar: View {
     @Environment(\.motionReduced) private var motionReduced
     @GestureState private var dragGestureLive = false
     @State private var measuredPillWidth: CGFloat = 86
+
+    private var currentTime: Double { clock.currentTime }
+    private var duration: Double { clock.duration }
+    private var isScrubbing: Bool { clock.isScrubbing }
+    private var scrubProgress: Double { clock.scrubProgress }
 
     private var displayedProgress: Double {
         if isScrubbing {
@@ -4285,6 +4929,8 @@ private struct TrailerPlayerSheet: View {
             ZStack {
                 Color.black.ignoresSafeArea()
                 if failed {
+                    let validYouTubeKey = youtubeFallbackKey?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let hasYouTubeFallback = !(validYouTubeKey?.isEmpty ?? true)
                     PolarEmptyState(
                         icon: "play.slash",
                         title: PolarL10n.string("apple_detail.couldntPlayTrailerTitle", defaultValue: "Couldn't Play Trailer"),
@@ -4292,12 +4938,12 @@ private struct TrailerPlayerSheet: View {
                             "apple_detail.couldntPlayTrailerMessage",
                             defaultValue: "This trailer video couldn't be played inline."
                         ),
-                        actionTitle: youtubeFallbackKey != nil
+                        actionTitle: hasYouTubeFallback
                             ? PolarL10n.string("apple_detail.openOnYouTube", defaultValue: "Open on YouTube")
                             : L10n.Common.close,
-                        actionIcon: youtubeFallbackKey != nil ? "arrow.up.right" : "xmark",
+                        actionIcon: hasYouTubeFallback ? "arrow.up.right" : "xmark",
                         action: {
-                            if let key = youtubeFallbackKey,
+                            if let key = validYouTubeKey, !key.isEmpty,
                                let url = URL(string: "https://www.youtube.com/watch?v=\(key)") {
                                 openURL(url)
                             }
@@ -4464,6 +5110,7 @@ private struct TitleRateSheet: View {
                 .padding(.top, isCompactHeight ? 6 : 12)
                 .padding(.bottom, 16)
             }
+            .polarImmediateScrollTouches()
             .background(PolarColors.sheet.ignoresSafeArea())
             .navigationTitle(PolarL10n.string("apple_detail.rateTitle", defaultValue: "Rate Title"))
             .navigationBarTitleDisplayMode(.inline)
@@ -4584,137 +5231,151 @@ private struct PersonDetailSheet: View {
     }
 
     var body: some View {
+        let showingPersonSkeleton = loading && info == nil
         NavigationStack {
             ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 18) {
-                    if loading && info == nil {
-                        HStack(spacing: 14) {
-                            PolarSkeleton(cornerRadius: 42).frame(width: 84, height: 84)
-                            VStack(alignment: .leading, spacing: 8) {
-                                PolarSkeleton(cornerRadius: 6).frame(width: 180, height: 18)
-                                PolarSkeleton(cornerRadius: 5).frame(width: 120, height: 12)
+                ZStack(alignment: .topLeading) {
+                    if showingPersonSkeleton {
+                        VStack(alignment: .leading, spacing: 18) {
+                            HStack(spacing: 14) {
+                                PolarSkeleton(cornerRadius: 42, staggerIndex: 0).frame(width: 84, height: 84)
+                                VStack(alignment: .leading, spacing: 8) {
+                                    PolarSkeleton(cornerRadius: 0, staggerIndex: 1).frame(width: 180, height: 18)
+                                    PolarSkeleton(cornerRadius: 0, staggerIndex: 2).frame(width: 120, height: 12)
+                                }
                             }
+                            PolarSkeleton(cornerRadius: 0, staggerIndex: 3).frame(height: 70)
                         }
-                        PolarSkeleton(cornerRadius: 8).frame(height: 70)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .transition(.opacity)
                     } else if let errorMessage, info == nil {
                         PolarErrorState(
                             title: PolarL10n.string("apple_detail.couldntLoadPersonTitle", defaultValue: "Couldn't Load Person"),
                             message: errorMessage,
                             onRetry: { Task { await load() } }
                         )
+                        .transition(.opacity)
                     } else if let info {
                         let roles = roleMap(for: info)
                         let depts = availableDepartments(for: info)
 
-                        HStack(alignment: .top, spacing: 14) {
-                            PortraitAvatarView(
-                                url: info.photo,
-                                size: 84,
-                                fallbackInitial: String(info.name.prefix(1)).uppercased()
-                            )
+                        VStack(alignment: .leading, spacing: 18) {
+                            HStack(alignment: .top, spacing: 14) {
+                                PortraitAvatarView(
+                                    url: info.photo,
+                                    size: 84,
+                                    fallbackInitial: String(info.name.prefix(1)).uppercased()
+                                )
 
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(info.name)
-                                    .font(.polar(22, weight: .bold))
-                                    .foregroundStyle(PolarColors.ink)
-                                if let dept = info.knownFor, !dept.isEmpty {
-                                    Text(Self.knownForDepartmentLabel(dept))
-                                        .font(.polar(.subheadline, weight: .semibold))
-                                        .foregroundStyle(PolarColors.inkSecondary)
-                                }
-                                let dates: String? = {
-                                    switch (info.born?.isEmpty == false ? info.born : nil, info.died?.isEmpty == false ? info.died : nil) {
-                                    case let (b?, d?): return "\(b) – \(d)"
-                                    case let (b?, nil): return PolarL10n.format("apple_detail.personBorn", defaultValue: "Born %1$@", b)
-                                    case let (nil, d?): return PolarL10n.format("apple_detail.personDied", defaultValue: "Died %1$@", d)
-                                    case (nil, nil): return nil
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(info.name)
+                                        .font(.polar(22, weight: .bold))
+                                        .foregroundStyle(PolarColors.ink)
+                                    if let dept = info.knownFor, !dept.isEmpty {
+                                        Text(Self.knownForDepartmentLabel(dept))
+                                            .font(.polar(.subheadline, weight: .semibold))
+                                            .foregroundStyle(PolarColors.inkSecondary)
                                     }
-                                }()
-                                let life = [dates, info.birthplace].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
-                                if !life.isEmpty {
-                                    Text(life)
-                                        .font(.polar(.caption))
-                                        .foregroundStyle(PolarColors.inkSecondary)
+                                    let dates: String? = {
+                                        switch (info.born?.isEmpty == false ? info.born : nil, info.died?.isEmpty == false ? info.died : nil) {
+                                        case let (b?, d?): return "\(b) – \(d)"
+                                        case let (b?, nil): return PolarL10n.format("apple_detail.personBorn", defaultValue: "Born %1$@", b)
+                                        case let (nil, d?): return PolarL10n.format("apple_detail.personDied", defaultValue: "Died %1$@", d)
+                                        case (nil, nil): return nil
+                                        }
+                                    }()
+                                    let life = [dates, info.birthplace].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+                                    if !life.isEmpty {
+                                        Text(life)
+                                            .font(.polar(.caption))
+                                            .foregroundStyle(PolarColors.inkSecondary)
+                                    }
                                 }
                             }
-                        }
 
-                        if let bio = info.biography, !bio.isEmpty {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(bio)
-                                    .polarText(.body)
-                                    .foregroundStyle(PolarColors.ink.opacity(0.9))
-                                    .lineLimit(expandBio ? nil : 4)
-                                if bio.count > 180 {
-                                    Button(
-                                        expandBio
-                                            ? PolarL10n.string("apple_detail.less", defaultValue: "Less")
-                                            : PolarL10n.string("apple_detail.ellipsisMore", defaultValue: "… more")
-                                    ) {
-                                        withAnimation(reduceMotion ? nil : PolarMotion.quick) { expandBio.toggle() }
+                            if let bio = info.biography, !bio.isEmpty {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(bio)
+                                        .polarText(.body)
+                                        .foregroundStyle(PolarColors.ink.opacity(0.9))
+                                        .lineLimit(expandBio ? nil : 4)
+                                    if bio.count > 180 {
+                                        Button(
+                                            expandBio
+                                                ? PolarL10n.string("apple_detail.less", defaultValue: "Less")
+                                                : PolarL10n.string("apple_detail.ellipsisMore", defaultValue: "… more")
+                                        ) {
+                                            withAnimation(reduceMotion ? nil : PolarMotion.quick) { expandBio.toggle() }
+                                        }
+                                        .font(.polar(13, weight: .semibold))
+                                        .foregroundStyle(PolarColors.inkSecondary)
+                                        .frame(minHeight: 44, alignment: .leading)
+                                        .contentShape(Rectangle())
                                     }
-                                    .font(.polar(13, weight: .semibold))
-                                    .foregroundStyle(PolarColors.inkSecondary)
-                                    .frame(minHeight: 44, alignment: .leading)
-                                    .contentShape(Rectangle())
                                 }
                             }
-                        }
 
-                        if depts.count > 2 || !(info.acting.isEmpty && info.directing.isEmpty && info.writing.isEmpty) {
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 8) {
-                                    if depts.count > 2 {
-                                        ForEach(depts) { dept in
-                                            PolarChip(dept.localizedLabel, selected: department == dept) {
-                                                withAnimation(reduceMotion ? nil : PolarMotion.snappy) { department = dept }
+                            if depts.count > 2 || !(info.acting.isEmpty && info.directing.isEmpty && info.writing.isEmpty) {
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: 8) {
+                                        if depts.count > 2 {
+                                            ForEach(depts) { dept in
+                                                PolarChip(dept.localizedLabel, selected: department == dept) {
+                                                    withAnimation(reduceMotion ? nil : PolarMotion.snappy) { department = dept }
+                                                }
+                                            }
+                                            Rectangle().fill(PolarColors.hairline).frame(width: 1, height: 22).padding(.horizontal, 2)
+                                        }
+                                        ForEach(KindFilter.allCases) { kind in
+                                            PolarChip(kind.localizedLabel, selected: kindFilter == kind) {
+                                                withAnimation(reduceMotion ? nil : PolarMotion.snappy) { kindFilter = kind }
                                             }
                                         }
-                                        Rectangle().fill(PolarColors.hairline).frame(width: 1, height: 22).padding(.horizontal, 2)
                                     }
-                                    ForEach(KindFilter.allCases) { kind in
-                                        PolarChip(kind.localizedLabel, selected: kindFilter == kind) {
-                                            withAnimation(reduceMotion ? nil : PolarMotion.snappy) { kindFilter = kind }
-                                        }
+                                }
+                                .polarImmediateScrollTouches()
+                            }
+
+                            let acting = (department == .all || department == .acting) ? filtered(info.acting) : []
+                            let directing = (department == .all || department == .directing) ? filtered(info.directing) : []
+                            let writing = (department == .all || department == .writing) ? filtered(info.writing) : []
+
+                            if acting.isEmpty && directing.isEmpty && writing.isEmpty {
+                                PolarEmptyState(
+                                    icon: "film",
+                                    title: PolarL10n.string("apple_detail.noMatchingCreditsTitle", defaultValue: "No Matching Credits"),
+                                    message: PolarL10n.string(
+                                        "apple_detail.noMatchingCreditsMessage",
+                                        defaultValue: "Try clearing the department or type filter to see all credits."
+                                    ),
+                                    compact: true,
+                                    actionTitle: PolarL10n.string("apple_detail.showAll", defaultValue: "Show All"),
+                                    action: {
+                                        department = .all
+                                        kindFilter = .all
                                     }
+                                )
+                            } else {
+                                if !acting.isEmpty {
+                                    filmographySection(DepartmentFilter.acting.localizedLabel, listKey: "acting", cards: acting, roles: roles)
+                                }
+                                if !directing.isEmpty {
+                                    filmographySection(DepartmentFilter.directing.localizedLabel, listKey: "directing", cards: directing, roles: roles)
+                                }
+                                if !writing.isEmpty {
+                                    filmographySection(DepartmentFilter.writing.localizedLabel, listKey: "writing", cards: writing, roles: roles)
                                 }
                             }
                         }
-
-                        let acting = (department == .all || department == .acting) ? filtered(info.acting) : []
-                        let directing = (department == .all || department == .directing) ? filtered(info.directing) : []
-                        let writing = (department == .all || department == .writing) ? filtered(info.writing) : []
-
-                        if acting.isEmpty && directing.isEmpty && writing.isEmpty {
-                            PolarEmptyState(
-                                icon: "film",
-                                title: PolarL10n.string("apple_detail.noMatchingCreditsTitle", defaultValue: "No Matching Credits"),
-                                message: PolarL10n.string(
-                                    "apple_detail.noMatchingCreditsMessage",
-                                    defaultValue: "Try clearing the department or type filter to see all credits."
-                                ),
-                                compact: true,
-                                actionTitle: PolarL10n.string("apple_detail.showAll", defaultValue: "Show All"),
-                                action: {
-                                    department = .all
-                                    kindFilter = .all
-                                }
-                            )
-                        } else {
-                            if !acting.isEmpty {
-                                filmographySection(DepartmentFilter.acting.localizedLabel, listKey: "acting", cards: acting, roles: roles)
-                            }
-                            if !directing.isEmpty {
-                                filmographySection(DepartmentFilter.directing.localizedLabel, listKey: "directing", cards: directing, roles: roles)
-                            }
-                            if !writing.isEmpty {
-                                filmographySection(DepartmentFilter.writing.localizedLabel, listKey: "writing", cards: writing, roles: roles)
-                            }
-                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .transition(.opacity)
                     }
                 }
+                .animation(PolarMotion.adaptive(PolarMotion.imageFade, reduced: reduceMotion), value: showingPersonSkeleton)
                 .padding(isRegular ? 24 : 16)
             }
+            .scrollDisabled(showingPersonSkeleton)
+            .polarImmediateScrollTouches()
             .background(PolarColors.sheet.ignoresSafeArea())
             .navigationTitle(info?.name ?? fallbackName)
             .navigationBarTitleDisplayMode(.inline)
@@ -4909,166 +5570,175 @@ struct AnimeDetailsPanel: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 22) {
-            if loading && details == nil {
+        let showingDetailsSkeleton = loading && details == nil
+        ZStack(alignment: .topLeading) {
+            if showingDetailsSkeleton {
                 VStack(alignment: .leading, spacing: 12) {
-                    PolarSkeleton(cornerRadius: 6).frame(width: 180, height: 18)
+                    PolarSkeleton(cornerRadius: 0, staggerIndex: 0).frame(width: 180, height: 18)
                     HStack(spacing: 12) {
-                        ForEach(0..<3, id: \.self) { _ in
-                            PolarSkeleton(cornerRadius: PolarRadii.poster).frame(width: 92, height: 124)
+                        ForEach(0..<3, id: \.self) { idx in
+                            PolarSkeleton(cornerRadius: 0, staggerIndex: 1 + idx).frame(width: 92, height: 124)
                         }
                     }
-                    PolarSkeleton(cornerRadius: 8).frame(height: 110)
+                    PolarSkeleton(cornerRadius: 0, staggerIndex: 4).frame(height: 110)
                 }
-            }
-
-            if let chars = details?.characters, !chars.isEmpty {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(alignment: .center) {
-                        Text(PolarL10n.string("apple_detail.charactersAndVoiceActors", defaultValue: "Characters & Voice Actors"))
-                            .font(.polar(17, weight: .bold))
-                            .foregroundStyle(PolarColors.ink)
-                        Spacer()
-                        if hasBothVoiceLanguages {
-                            HStack(spacing: 4) {
-                                vaLangChip(
-                                    "JA",
-                                    accessibilityLabel: PolarL10n.shared.languageDisplayName(for: "ja"),
-                                    selected: !preferEnglishVA
-                                ) {
-                                    withAnimation(reduceMotion ? nil : PolarMotion.quick) { preferEnglishVA = false }
-                                }
-                                vaLangChip(
-                                    "EN",
-                                    accessibilityLabel: PolarL10n.shared.languageDisplayName(for: "en"),
-                                    selected: preferEnglishVA
-                                ) {
-                                    withAnimation(reduceMotion ? nil : PolarMotion.quick) { preferEnglishVA = true }
-                                }
-                            }
-                        }
-                    }
-
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        LazyHStack(alignment: .top, spacing: 12) {
-                            ForEach(chars.prefix(24), id: \.id) { ch in
-                                let vaImage = preferEnglishVA ? (ch.voiceEnImage ?? ch.voiceJaImage) : (ch.voiceJaImage ?? ch.voiceEnImage)
-                                let vaName = preferEnglishVA ? (ch.voiceEnName ?? ch.voiceJaName) : (ch.voiceJaName ?? ch.voiceEnName)
-                                VStack(alignment: .leading, spacing: 4) {
-                                    ZStack(alignment: .bottomTrailing) {
-                                        PortraitCardImageView(
-                                            url: ch.image,
-                                            width: 92,
-                                            height: 124,
-                                            cornerRadius: PolarRadii.poster
-                                        )
-                                        if let vaImage {
-                                            PortraitAvatarView(
-                                                url: vaImage,
-                                                size: 32,
-                                                fallbackInitial: String((vaName ?? "?").prefix(1)).uppercased()
-                                            )
-                                            .overlay(Circle().strokeBorder(PolarColors.titlePage, lineWidth: 2))
-                                            .padding(4)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .transition(.opacity)
+            } else {
+                VStack(alignment: .leading, spacing: 22) {
+                    if let chars = details?.characters, !chars.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack(alignment: .center) {
+                                Text(PolarL10n.string("apple_detail.charactersAndVoiceActors", defaultValue: "Characters & Voice Actors"))
+                                    .font(.polar(17, weight: .bold))
+                                    .foregroundStyle(PolarColors.ink)
+                                Spacer()
+                                if hasBothVoiceLanguages {
+                                    HStack(spacing: 4) {
+                                        vaLangChip(
+                                            "JA",
+                                            accessibilityLabel: PolarL10n.shared.languageDisplayName(for: "ja"),
+                                            selected: !preferEnglishVA
+                                        ) {
+                                            withAnimation(reduceMotion ? nil : PolarMotion.quick) { preferEnglishVA = false }
+                                        }
+                                        vaLangChip(
+                                            "EN",
+                                            accessibilityLabel: PolarL10n.shared.languageDisplayName(for: "en"),
+                                            selected: preferEnglishVA
+                                        ) {
+                                            withAnimation(reduceMotion ? nil : PolarMotion.quick) { preferEnglishVA = true }
                                         }
                                     }
-                                    Text(ch.name)
-                                        .font(.polar(12, weight: .semibold))
-                                        .foregroundStyle(PolarColors.ink)
-                                        .lineLimit(1)
-                                        .padding(.top, 2)
-                                    if let vaName {
-                                        Text(vaName)
-                                            .font(.polar(11))
-                                            .foregroundStyle(PolarColors.inkSecondary)
-                                            .lineLimit(1)
+                                }
+                            }
+
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                LazyHStack(alignment: .top, spacing: 12) {
+                                    ForEach(chars.prefix(24), id: \.id) { ch in
+                                        let vaImage = preferEnglishVA ? (ch.voiceEnImage ?? ch.voiceJaImage) : (ch.voiceJaImage ?? ch.voiceEnImage)
+                                        let vaName = preferEnglishVA ? (ch.voiceEnName ?? ch.voiceJaName) : (ch.voiceJaName ?? ch.voiceEnName)
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            ZStack(alignment: .bottomTrailing) {
+                                                PortraitCardImageView(
+                                                    url: ch.image,
+                                                    width: 92,
+                                                    height: 124,
+                                                    cornerRadius: PolarRadii.poster
+                                                )
+                                                if let vaImage {
+                                                    PortraitAvatarView(
+                                                        url: vaImage,
+                                                        size: 32,
+                                                        fallbackInitial: String((vaName ?? "?").prefix(1)).uppercased()
+                                                    )
+                                                    .overlay(Circle().strokeBorder(PolarColors.titlePage, lineWidth: 2))
+                                                    .padding(4)
+                                                }
+                                            }
+                                            Text(ch.name)
+                                                .font(.polar(12, weight: .semibold))
+                                                .foregroundStyle(PolarColors.ink)
+                                                .lineLimit(1)
+                                                .padding(.top, 2)
+                                            if let vaName {
+                                                Text(vaName)
+                                                    .font(.polar(11))
+                                                    .foregroundStyle(PolarColors.inkSecondary)
+                                                    .lineLimit(1)
+                                            }
+                                            Text(Self.characterRoleLabel(ch.role))
+                                                .font(.polar(10, weight: .semibold))
+                                                .foregroundStyle(PolarColors.inkTertiary)
+                                        }
+                                        .frame(width: 92, alignment: .leading)
                                     }
-                                    Text(Self.characterRoleLabel(ch.role))
-                                        .font(.polar(10, weight: .semibold))
-                                        .foregroundStyle(PolarColors.inkTertiary)
                                 }
-                                .frame(width: 92, alignment: .leading)
+                            }
+                            .polarImmediateScrollTouches()
+                        }
+                    }
+
+                    let facts = factRows
+                    if !facts.isEmpty {
+                        VStack(alignment: .leading, spacing: 0) {
+                            ForEach(facts, id: \.0) { label, value in
+                                HStack(alignment: .firstTextBaseline) {
+                                    Text(label)
+                                        .font(.polar(14))
+                                        .foregroundStyle(PolarColors.inkSecondary)
+                                    Spacer(minLength: 12)
+                                    Text(value)
+                                        .font(.polar(14, weight: .semibold).monospacedDigit())
+                                        .foregroundStyle(PolarColors.ink)
+                                        .multilineTextAlignment(.trailing)
+                                }
+                                .padding(.vertical, 10)
+                                Rectangle().fill(PolarColors.hairline).frame(height: 0.5)
                             }
                         }
                     }
-                }
-            }
 
-            let facts = factRows
-            if !facts.isEmpty {
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(facts, id: \.0) { label, value in
-                        HStack(alignment: .firstTextBaseline) {
-                            Text(label)
-                                .font(.polar(14))
-                                .foregroundStyle(PolarColors.inkSecondary)
-                            Spacer(minLength: 12)
-                            Text(value)
-                                .font(.polar(14, weight: .semibold).monospacedDigit())
-                                .foregroundStyle(PolarColors.ink)
-                                .multilineTextAlignment(.trailing)
-                        }
-                        .padding(.vertical, 10)
-                        Rectangle().fill(PolarColors.hairline).frame(height: 0.5)
-                    }
-                }
-            }
-
-            if let tags = details?.tags, !tags.isEmpty {
-                let showingAll = showAllTags || revealTags
-                let shownTags = showingAll ? tags : Array(tags.prefix(8))
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        Text(PolarL10n.string("apple_detail.tags", defaultValue: "Tags"))
-                            .font(.polar(17, weight: .bold))
-                            .foregroundStyle(PolarColors.ink)
-                        Spacer()
-                        if tags.count > 8 && !showAllTags {
-                            Button(
-                                revealTags
-                                    ? PolarL10n.string("apple_detail.showFewerLower", defaultValue: "Show fewer")
-                                    : PolarL10n.format("apple_detail.showAllLowerParensCount", defaultValue: "Show all (%1$lld)", Int64(tags.count))
-                            ) {
-                                withAnimation(reduceMotion ? nil : PolarMotion.quick) {
-                                    revealTags.toggle()
+                    if let tags = details?.tags, !tags.isEmpty {
+                        let showingAll = showAllTags || revealTags
+                        let shownTags = showingAll ? tags : Array(tags.prefix(8))
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack {
+                                Text(PolarL10n.string("apple_detail.tags", defaultValue: "Tags"))
+                                    .font(.polar(17, weight: .bold))
+                                    .foregroundStyle(PolarColors.ink)
+                                Spacer()
+                                if tags.count > 8 && !showAllTags {
+                                    Button(
+                                        revealTags
+                                            ? PolarL10n.string("apple_detail.showFewerLower", defaultValue: "Show fewer")
+                                            : PolarL10n.format("apple_detail.showAllLowerParensCount", defaultValue: "Show all (%1$lld)", Int64(tags.count))
+                                    ) {
+                                        withAnimation(reduceMotion ? nil : PolarMotion.quick) {
+                                            revealTags.toggle()
+                                        }
+                                    }
+                                    .font(.polar(13, weight: .semibold))
+                                    .foregroundStyle(PolarColors.inkSecondary)
+                                    .frame(minHeight: 44)
+                                    .contentShape(Rectangle())
                                 }
                             }
-                            .font(.polar(13, weight: .semibold))
-                            .foregroundStyle(PolarColors.inkSecondary)
-                            .frame(minHeight: 44)
-                            .contentShape(Rectangle())
+                            FlowLayout(spacing: 6) {
+                                ForEach(shownTags, id: \.self) { tag in
+                                    Text(tag)
+                                        .font(.polar(12, weight: .medium))
+                                        .foregroundStyle(PolarColors.ink.opacity(0.85))
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 5)
+                                        .background(PolarColors.fill2, in: Capsule())
+                                }
+                            }
                         }
                     }
-                    FlowLayout(spacing: 6) {
-                        ForEach(shownTags, id: \.self) { tag in
-                            Text(tag)
-                                .font(.polar(12, weight: .medium))
-                                .foregroundStyle(PolarColors.ink.opacity(0.85))
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(PolarColors.fill2, in: Capsule())
+
+                    let externalLinks = animeExternalLinks
+                    if !externalLinks.isEmpty {
+                        HStack(spacing: 8) {
+                            ForEach(externalLinks, id: \.label) { item in
+                                PolarChip(item.label, systemImage: "arrow.up.right") {
+                                    openURL(item.url)
+                                }
+                            }
                         }
+                    }
+
+                    if details == nil && anime == nil && !loading {
+                        Text(PolarL10n.string("apple_detail.noDetailsKnownYet", defaultValue: "No details known yet."))
+                            .font(.polar(.subheadline))
+                            .foregroundStyle(PolarColors.inkTertiary)
                     }
                 }
-            }
-
-            let externalLinks = animeExternalLinks
-            if !externalLinks.isEmpty {
-                HStack(spacing: 8) {
-                    ForEach(externalLinks, id: \.label) { item in
-                        PolarChip(item.label, systemImage: "arrow.up.right") {
-                            openURL(item.url)
-                        }
-                    }
-                }
-            }
-
-            if details == nil && anime == nil && !loading {
-                Text(PolarL10n.string("apple_detail.noDetailsKnownYet", defaultValue: "No details known yet."))
-                    .font(.polar(.subheadline))
-                    .foregroundStyle(PolarColors.inkTertiary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .transition(.opacity)
             }
         }
+        .animation(PolarMotion.adaptive(PolarMotion.imageFade, reduced: reduceMotion), value: showingDetailsSkeleton)
     }
 
     private func vaLangChip(_ label: String, accessibilityLabel: String, selected: Bool, action: @escaping () -> Void) -> some View {

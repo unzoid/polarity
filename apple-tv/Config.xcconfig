@@ -1,0 +1,9 @@
+// Default empty account server settings for CI and local-only builds.
+// To enable live Supabase account sync locally without committing secrets, create a gitignored
+// apple-tv/Local.xcconfig (escaping "://" as ":/$()/" per xcconfig rules) or configure the repo
+// root .env (injected automatically at build time by the "Inject local .env backend configuration"
+// build phase in apple-tv/project.yml).
+POLAR_SUPABASE_URL =
+POLAR_SUPABASE_KEY =
+
+#include? "Local.xcconfig"

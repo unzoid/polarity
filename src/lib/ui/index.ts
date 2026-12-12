@@ -31,6 +31,7 @@ export * from "./reducedMotion";
 export * from "./score";
 export * from "./shaderWarmup";
 export * from "./shelfScroll";
+export * from "./skeletonSync";
 export * from "./systemBack";
 export * from "./together";
 export * from "./useFoldSnap";

@@ -29,7 +29,7 @@ export function SourcesOverlay({
   onClose: () => void;
   title?: string;
   subtitle?: string;
-  request: { type: ContentType; videoId: string } | null;
+  request: { type: ContentType; metaId?: string; videoId: string } | null;
   currentKey?: string;
   onPick: (s: RankedStream) => void;
 }) {
@@ -87,6 +87,7 @@ export function SourcesOverlay({
       <SourcesOverlayBody
         key={request.videoId}
         type={request.type}
+        metaId={request.metaId}
         videoId={request.videoId}
         title={heading}
         subtitle={subtitle}
@@ -103,6 +104,7 @@ export function SourcesOverlay({
 
 function SourcesOverlayBody({
   type,
+  metaId,
   videoId,
   title,
   subtitle,
@@ -113,6 +115,7 @@ function SourcesOverlayBody({
   onClose,
 }: {
   type: ContentType;
+  metaId?: string;
   videoId: string;
   title: string;
   subtitle?: string;
@@ -125,7 +128,7 @@ function SourcesOverlayBody({
   const t = useT();
   const scrollRef = useRef<HTMLDivElement>(null);
   const addonScrollRef = useRef<HTMLDivElement>(null);
-  const ctrl = useSourcesController({ type, videoId, onPick, scrollRef, paginate: view === "list" });
+  const ctrl = useSourcesController({ type, metaId, videoId, onPick, scrollRef, paginate: view === "list" });
   const { f, data, isLoading, hidden } = ctrl;
   const showSettings = (page: PageId) => (onClose(), openSettings(page));
 

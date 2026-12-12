@@ -1,5 +1,5 @@
 import "./storageStub";
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { filmography } from "../src/lib/catalog/people";
 import { todaysShelves } from "../src/lib/catalog/shelves";
 import { buildTasteProfile, pickForMe } from "../src/lib/catalog/taste";
@@ -15,7 +15,10 @@ const watched = (metaId: string, type: "movie" | "series", updatedAt: number): P
 const saved = (id: string, type: "movie" | "series", addedAt: number): LibraryItem => ({ id, type, name: `Saved ${id}`, addedAt });
 
 describe("Tier 2: Taste engine & honest personalization", () => {
+  // todaysShelves mixes a per-day noise into the genre order; pin the day so the taste-led order is what's checked.
+  afterEach(() => setSystemTime());
   test("buildTasteProfile, todaysShelves, pickForMe, and writer filmography", () => {
+    setSystemTime(new Date("2026-12-01T12:00:00Z"));
     const g1 = new Map([["tt0000001", ["Sci-Fi", "Thriller"]], ["tt0000002", ["Sci-Fi", "Mystery"]], ["tt0000003", ["Comedy"]], ["tt0000004", ["Horror"]], ["tt0000005", ["Horror"]]]);
     const t1 = buildTasteProfile({ history: [watched("tt0000001", "movie", 2000), watched("tt0000002", "movie", 1900)], library: [saved("tt0000003", "series", 1800)], hidden: new Set(["tt0000004", "tt0000005"]), genresOf: (id) => g1.get(id) });
     expect(t1.sampleSize).toBe(5);

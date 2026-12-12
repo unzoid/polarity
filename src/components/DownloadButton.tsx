@@ -127,13 +127,13 @@ function DownloadPickerSheet({
   if (phone) {
     return (
       <Suspense fallback={null}>
-        <SourcesOverlay open={open} onClose={onClose} title={t("library.dl.download")} subtitle={subtitle} request={{ type: item.type, videoId }} onPick={onPick} />
+        <SourcesOverlay open={open} onClose={onClose} title={t("library.dl.download")} subtitle={subtitle} request={{ type: item.type, metaId: item.id, videoId }} onPick={onPick} />
       </Suspense>
     );
   }
   return createPortal(
     <Sheet open={open} onClose={onClose} title={t("library.dl.download")} subtitle={subtitle}>
-      <StreamList type={item.type} videoId={videoId} onPick={onPick} />
+      <StreamList type={item.type} metaId={item.id} videoId={videoId} onPick={onPick} />
     </Sheet>,
     document.body,
   );

@@ -476,6 +476,8 @@
   "apple_player.tvSimilarTo": "คล้ายกับ {title}",
   "apple_player.tvSourceCouldntPlay": "ไม่สามารถเล่นแหล่งเล่นนี้ได้: {reason}",
   "apple_player.tvSourceDidntPlay": "ไม่สามารถเล่นแหล่งเล่นนี้ได้",
+  "apple_player.tvSourceLastUsed": "ใช้ล่าสุด",
+  "apple_player.tvSourceUsedOn": "ใช้ใน {episode}",
   "apple_player.tvStarringLine": "นำแสดงโดย: {cast}",
   "apple_player.tvStorageProblemNotice": "ไม่สามารถอ่านความคืบหน้าการดูได้ ({reason}) จึงจะไม่ถูกบันทึกลงดิสก์ในรอบนี้",
   "apple_player.tvSyncFailed": "ไม่สามารถซิงค์การตั้งค่าของโปรไฟล์นี้ได้ในขณะนี้ {reason}",

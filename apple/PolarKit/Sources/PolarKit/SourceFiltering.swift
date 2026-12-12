@@ -106,34 +106,63 @@ public struct SourceFilterState: Sendable, Equatable {
     public init() {}
 
     /// Builds the default filter state from user settings (`sources.ts::defaultFilter`), honoring
-    /// `audioLanguage` (when non-English and present in `items`) and `sourceAutoTags` only while at
-    /// least one source remains playable.
+    /// `animeAudioLanguage` (when `isAnime == true`) or `audioLanguage` (when non-English and present
+    /// in non-`otherEpisode` items) and `sourceAutoTags` only while at least one source remains playable.
     public static func defaultFilter(
         for items: [ScoredSourceItem],
-        settings: PolarSettingsDocument
+        settings: PolarSettingsDocument,
+        isAnime: Bool = false
     ) -> SourceFilterState {
         var state = SourceFilterState()
         state.sort = sort(fromSetting: settings.sourceSort)
         state.hideNonMatching = settings.sourceFiltersHide
-        guard !items.isEmpty else { return state }
+        let candidates = items.filter { !$0.source.otherEpisode }
+        guard !candidates.isEmpty else { return state }
 
-        var remaining = items
-        let rawPref = settings.audioLanguage.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let prefBase = (rawPref.isEmpty || rawPref == "original" || rawPref == "same")
-            ? ""
-            : PlayerPreferences.base(rawPref)
+        var remaining = candidates
+        let rawAudio: String
+        if isAnime {
+            let animePref = settings.animeAudioLanguage.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if animePref == "same" {
+                rawAudio = settings.audioLanguage.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            } else {
+                rawAudio = animePref
+            }
+        } else {
+            rawAudio = settings.audioLanguage.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        }
+        let effectiveAudio: String
+        if rawAudio.isEmpty || rawAudio == "same" {
+            effectiveAudio = ""
+        } else if rawAudio == "original" {
+            effectiveAudio = isAnime ? "ja" : ""
+        } else {
+            effectiveAudio = rawAudio.replacingOccurrences(of: "_", with: "-")
+        }
+        let prefBase = effectiveAudio.isEmpty ? "" : PlayerPreferences.base(effectiveAudio)
         if !prefBase.isEmpty && prefBase != "en" {
-            var matchedKey: String?
-            outer: for item in items {
+            var exactMatch: String?
+            var bareBaseMatch: String?
+            var fallbackMatch: String?
+            outer: for item in candidates {
                 for lang in item.quality.languages {
-                    if PlayerPreferences.base(lang) == prefBase {
-                        matchedKey = lang
+                    let normalized = lang.trimmingCharacters(in: .whitespacesAndNewlines)
+                        .lowercased()
+                        .replacingOccurrences(of: "_", with: "-")
+                    guard !normalized.isEmpty else { continue }
+                    if normalized == effectiveAudio {
+                        exactMatch = lang
                         break outer
+                    }
+                    if bareBaseMatch == nil && normalized == prefBase {
+                        bareBaseMatch = lang
+                    } else if fallbackMatch == nil && PlayerPreferences.base(normalized) == prefBase {
+                        fallbackMatch = lang
                     }
                 }
             }
-            if let langKey = matchedKey {
-                let matched = items.filter { item in
+            if let langKey = exactMatch ?? bareBaseMatch ?? fallbackMatch {
+                let matched = candidates.filter { item in
                     let langs = languagesOf(item.quality)
                     return langs.contains(langKey) || (langKey != "multi" && langs.contains("multi"))
                 }
@@ -308,7 +337,6 @@ public struct SourceFilterState: Sendable, Equatable {
     /// emitting both `Atmos` and `TrueHD` on TrueHD Atmos remuxes and including `AV2`, `10-bit`, and `3D`.
     public static func badges(
         for quality: SourceQualityInfo,
-        isSaved: Bool = false,
         maxCount: Int = 5
     ) -> [SourceBadge] {
         let has = Set(tagsOf(quality))
@@ -348,18 +376,7 @@ public struct SourceFilterState: Sendable, Equatable {
         if has.contains("3d") { out.append(SourceBadge(key: "3d", label: "3D", kind: .edition)) }
         if quality.lowQualitySource { out.append(SourceBadge(key: "cam", label: "CAM", kind: .warning)) }
 
-        let limit = max(0, isSaved ? maxCount - 1 : maxCount)
-        var capped = Array(out.prefix(limit))
-        if isSaved {
-            capped.append(
-                SourceBadge(
-                    key: "saved",
-                    label: PolarL10n.string("apple_detail.sourceLastPlayed", defaultValue: "Last Played"),
-                    kind: .saved
-                )
-            )
-        }
-        return capped
+        return Array(out.prefix(max(0, maxCount)))
     }
 
     /// A language code as its name ("Multi-audio" for "multi"), localized to the active display language.
@@ -460,14 +477,13 @@ public struct SourceBadge: Sendable, Equatable, Hashable, Identifiable {
         case codec
         case edition
         case warning
-        case saved
     }
 
     public let key: String
     public let label: String
     public let kind: Kind
     public var id: String { key }
-    public var isHighlighted: Bool { kind == .range || kind == .saved }
+    public var isHighlighted: Bool { kind == .range }
     public var isWarning: Bool { kind == .warning }
 
     public init(key: String, label: String, kind: Kind) {
@@ -491,6 +507,12 @@ public enum SourceRedactor {
     private static let uuidRegex = try! NSRegularExpression(
         pattern: #"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b"#
     )
+    private static let jwtRegex = try! NSRegularExpression(
+        pattern: #"(?<![A-Za-z0-9])eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_=-]*"#
+    )
+    private static let emailRegex = try! NSRegularExpression(
+        pattern: #"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"#
+    )
     private static let hex16Regex = try! NSRegularExpression(pattern: #"^[0-9a-fA-F]{16,}$"#)
     private static let digitRegex = try! NSRegularExpression(pattern: #"\d"#)
     private static let letterRegex = try! NSRegularExpression(pattern: #"[A-Za-z]"#)
@@ -506,14 +528,29 @@ public enum SourceRedactor {
         let decoded = segment.removingPercentEncoding ?? segment
         if decoded.contains("{") || decoded.contains("}") { return true }
         if matches(uuidRegex, in: decoded) { return true }
-        if decoded.count >= 24 && !decoded.contains(".") && !decoded.contains(" ") { return true }
+        if matches(jwtRegex, in: decoded) { return true }
+        if decoded.contains("@") && matches(emailRegex, in: decoded) { return true }
         if matches(hex16Regex, in: decoded) { return true }
-        if decoded.count >= 16
-            && matches(digitRegex, in: decoded)
-            && matches(letterRegex, in: decoded)
-            && !decoded.contains(" ")
-            && !decoded.contains(".") {
-            return true
+        if !decoded.contains(".") {
+            if decoded.count >= 24 && !decoded.contains(" ") { return true }
+            if decoded.count >= 16
+                && matches(digitRegex, in: decoded)
+                && matches(letterRegex, in: decoded)
+                && !decoded.contains(" ") {
+                return true
+            }
+            return false
+        }
+        if !decoded.contains(" ") {
+            for part in decoded.split(separator: ".") where part.count >= 16 {
+                let token = String(part)
+                if matches(hex16Regex, in: token) { return true }
+                if token.count >= 24
+                    && matches(digitRegex, in: token)
+                    && matches(letterRegex, in: token) {
+                    return true
+                }
+            }
         }
         return false
     }
@@ -577,6 +614,16 @@ public enum SourceRedactor {
             in: out,
             range: NSRange(out.startIndex..., in: out),
             withTemplate: "~"
+        )
+        out = jwtRegex.stringByReplacingMatches(
+            in: out,
+            range: NSRange(out.startIndex..., in: out),
+            withTemplate: mask
+        )
+        out = emailRegex.stringByReplacingMatches(
+            in: out,
+            range: NSRange(out.startIndex..., in: out),
+            withTemplate: mask
         )
         return out
     }

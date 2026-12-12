@@ -1,3 +1,4 @@
+import QuartzCore
 import SwiftUI
 import UIKit
 
@@ -301,6 +302,24 @@ public enum PolarColors {
         guard let (r, g, b) = rgbChannels(hex) else { return .white }
         let luma = (0.299 * Double(r) + 0.587 * Double(g) + 0.114 * Double(b)) / 255.0
         return luma > 0.62 ? Color(red: 11.0 / 255.0, green: 11.0 / 255.0, blue: 11.0 / 255.0) : .white
+    }
+
+    /// Luminous accent tone for the cardless "Last used" micro-overline & resume-play glyph:
+    /// mirrors CSS `color-mix(in srgb, var(--accent) 62%, white)` on dark surfaces and
+    /// `color-mix(in srgb, var(--accent) 88%, black)` on light surfaces.
+    public static func lastUsedAccent(forHex hex: String = accentHex, lightBackground: Bool) -> Color {
+        let (r8, g8, b8) = rgbChannels(hex) ?? (94, 92, 230)
+        let r = Double(r8) / 255.0
+        let g = Double(g8) / 255.0
+        let b = Double(b8) / 255.0
+        if lightBackground {
+            return Color(red: r * 0.88, green: g * 0.88, blue: b * 0.88)
+        }
+        return Color(
+            red: r * 0.62 + 0.38,
+            green: g * 0.62 + 0.38,
+            blue: b * 0.62 + 0.38
+        )
     }
 
     /// Analogous 3-stop optical spectrum `[cool, mid, bright]` matching `accentSpectrum` in `themes.ts`.
@@ -1143,83 +1162,230 @@ private struct PolarFallbackPressStyle: ButtonStyle {
 
 // MARK: - Loading Skeletons
 
-/// Animated shimmer loading skeleton placeholder (`ink 0.08` base; static block when Reduce Motion is enabled).
+/// Solid neutral loading skeleton block driven by a render-server `CABasicAnimation` on `CALayer.opacity`.
+/// Pulses symmetrically on a 1.80s cycle (`0.90s` rise + `0.90s` fall) with a `+35ms` per-block
+/// phase stagger locked to a single shared `CACurrentMediaTime()` epoch, consuming zero main-thread CPU
+/// at 120Hz. Falls back to a calm static surface when Reduce Motion is active.
 public struct PolarSkeleton: View {
     private let cornerRadius: CGFloat
-    @State private var phase: CGFloat = -1
+    private let staggerIndex: Int
     @Environment(\.motionReduced) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
 
-    public init(cornerRadius: CGFloat = PolarRadii.card) {
+    public init(cornerRadius: CGFloat = 0, staggerIndex: Int = 0) {
         self.cornerRadius = cornerRadius
+        self.staggerIndex = staggerIndex
     }
 
     public var body: some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        let highlight = colorScheme == .light ? Color.white.opacity(0.65) : Color.white.opacity(0.07)
-        shape
-            .fill(PolarColors.ink.opacity(0.08))
-            .overlay {
-                if !reduceMotion {
-                    GeometryReader { geo in
-                        let band = max(geo.size.width * 0.75, 110)
-                        LinearGradient(
-                            stops: [
-                                .init(color: .clear, location: 0),
-                                .init(color: highlight, location: 0.5),
-                                .init(color: .clear, location: 1),
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
+        let isReduced = reduceMotion
+        let isLight = colorScheme == .light
+
+        Group {
+            if isReduced {
+                let staticColor = isLight
+                    ? Color.black.opacity(0.06)
+                    : Color.white.opacity((20.0 / 255.0) * 0.65)
+                if cornerRadius > 0 {
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .fill(staticColor)
+                } else {
+                    Rectangle()
+                        .fill(staticColor)
+                }
+            } else {
+                Color.clear
+                    .overlay {
+                        PolarSkeletonPulseView(
+                            cornerRadius: cornerRadius,
+                            staggerIndex: staggerIndex,
+                            isLight: isLight
                         )
-                        .frame(width: band, height: max(geo.size.height * 1.4, 40))
-                        .offset(x: phase * (geo.size.width + band) - band * 0.5)
                     }
-                    .allowsHitTesting(false)
-                }
             }
-            .clipShape(shape)
-            .task(id: reduceMotion) {
-                guard !reduceMotion else {
-                    phase = -1
-                    return
-                }
-                phase = -1
-                withAnimation(.linear(duration: 1.35).repeatForever(autoreverses: false)) {
-                    phase = 1.25
-                }
-            }
-            .accessibilityHidden(true)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 
-/// Horizontal poster shelf loading skeleton matching `PosterCard` geometry.
+private struct PolarSkeletonPulseView: UIViewRepresentable {
+    let cornerRadius: CGFloat
+    let staggerIndex: Int
+    let isLight: Bool
+
+    func makeUIView(context: Context) -> PolarSkeletonLayerView {
+        let view = PolarSkeletonLayerView()
+        view.configure(cornerRadius: cornerRadius, staggerIndex: staggerIndex, isLight: isLight)
+        return view
+    }
+
+    func updateUIView(_ uiView: PolarSkeletonLayerView, context: Context) {
+        uiView.configure(cornerRadius: cornerRadius, staggerIndex: staggerIndex, isLight: isLight)
+    }
+}
+
+@MainActor
+private final class PolarSkeletonLayerView: UIView {
+    private static let pulseAnimationKey = "polarSkeletonPulse"
+    private static let sharedGlobalEpoch: CFTimeInterval = CACurrentMediaTime()
+    private static let halfCycleDuration: CFTimeInterval = 0.90
+    private static let fullCycleDuration: CFTimeInterval = 1.80
+    private static let staggerStep: CFTimeInterval = 0.035
+    private static let timingCurve = CAMediaTimingFunction(controlPoints: 0.30, 0.30, 0.50, 0.80)
+
+    /// Dedicated child layer so SwiftUI opacity transitions on the hosting view compose cleanly
+    /// without colliding with the infinite CoreAnimation opacity pulse.
+    private let pulseLayer = CALayer()
+    private var appliedCornerRadius: CGFloat = -1
+    private var appliedStaggerIndex: Int = Int.min
+    private var appliedIsLight: Bool?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        backgroundColor = .clear
+        isOpaque = false
+        pulseLayer.cornerCurve = .continuous
+        layer.addSublayer(pulseLayer)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if pulseLayer.frame != bounds {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            pulseLayer.frame = bounds
+            CATransaction.commit()
+        }
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil {
+            if let isLight = appliedIsLight, appliedStaggerIndex != Int.min,
+               pulseLayer.animation(forKey: Self.pulseAnimationKey) == nil {
+                installPulseAnimation(staggerIndex: appliedStaggerIndex, isLight: isLight)
+            }
+        } else {
+            pulseLayer.removeAnimation(forKey: Self.pulseAnimationKey)
+        }
+    }
+
+    func configure(cornerRadius: CGFloat, staggerIndex: Int, isLight: Bool) {
+        let clampedRadius = max(0, cornerRadius)
+        let clampedIndex = max(0, staggerIndex)
+
+        if appliedCornerRadius != clampedRadius {
+            appliedCornerRadius = clampedRadius
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            pulseLayer.cornerRadius = clampedRadius
+            CATransaction.commit()
+        }
+
+        let needsAnimationUpdate = appliedStaggerIndex != clampedIndex
+            || appliedIsLight != isLight
+            || (window != nil && pulseLayer.animation(forKey: Self.pulseAnimationKey) == nil)
+
+        appliedStaggerIndex = clampedIndex
+        appliedIsLight = isLight
+
+        if needsAnimationUpdate {
+            if window != nil {
+                installPulseAnimation(staggerIndex: clampedIndex, isLight: isLight)
+            } else {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                pulseLayer.backgroundColor = (isLight ? UIColor.black : UIColor.white).cgColor
+                pulseLayer.opacity = isLight ? 0.025 : 0.0
+                CATransaction.commit()
+            }
+        }
+    }
+
+    private func installPulseAnimation(staggerIndex: Int, isLight: Bool) {
+        let minOpacity: Float = isLight ? 0.025 : 0.0
+        let maxOpacity: Float = isLight ? 0.09 : Float(20.0 / 255.0)
+
+        let now = CACurrentMediaTime()
+        var targetGlobalBegin = Self.sharedGlobalEpoch + Double(staggerIndex) * Self.staggerStep
+        // Keep high-index blocks immediately active while preserving exact modulo-1.80s phase lock.
+        if targetGlobalBegin > now {
+            let cyclesAhead = ceil((targetGlobalBegin - now) / Self.fullCycleDuration)
+            targetGlobalBegin -= cyclesAhead * Self.fullCycleDuration
+        }
+        let localBegin = pulseLayer.convertTime(targetGlobalBegin, from: nil)
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        pulseLayer.backgroundColor = (isLight ? UIColor.black : UIColor.white).cgColor
+        pulseLayer.opacity = minOpacity
+        CATransaction.commit()
+
+        let pulse = CABasicAnimation(keyPath: "opacity")
+        pulse.fromValue = minOpacity
+        pulse.toValue = maxOpacity
+        pulse.duration = Self.halfCycleDuration
+        pulse.autoreverses = true
+        pulse.repeatCount = .infinity
+        pulse.timingFunction = Self.timingCurve
+        pulse.fillMode = .both
+        pulse.isRemovedOnCompletion = false
+        pulse.beginTime = localBegin
+        pulseLayer.add(pulse, forKey: Self.pulseAnimationKey)
+    }
+}
+
+/// Horizontal poster shelf loading skeleton matching `PosterCard` geometry with reading-order stagger.
 public struct PolarPosterRowSkeleton: View {
     private let count: Int
     private let showTitle: Bool
+    private let showTitles: Bool
+    private let staggerOffset: Int
     @Environment(\.polarCardStyle) private var style
 
-    public init(count: Int = 5, showTitle: Bool = true) {
+    public init(
+        count: Int = 5,
+        showTitle: Bool = true,
+        showTitles: Bool = false,
+        staggerOffset: Int = 0
+    ) {
         self.count = count
         self.showTitle = showTitle
+        self.showTitles = showTitles
+        self.staggerOffset = staggerOffset
     }
 
     public var body: some View {
+        let cardBaseStagger = staggerOffset + (showTitle ? 1 : 0)
         VStack(alignment: .leading, spacing: 10) {
             if showTitle {
-                PolarSkeleton(cornerRadius: 6)
-                    .frame(width: 140, height: 18)
+                PolarSkeleton(cornerRadius: 0, staggerIndex: staggerOffset)
+                    .frame(width: 165, height: 22)
                     .padding(.horizontal, PolarSpacing.sm)
             }
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: PolarSpacing.xs) {
-                    ForEach(0..<count, id: \.self) { _ in
+                HStack(alignment: .top, spacing: PolarSpacing.xs) {
+                    ForEach(0..<count, id: \.self) { index in
+                        let cardStagger = cardBaseStagger + index
                         VStack(alignment: .leading, spacing: 6) {
-                            PolarSkeleton(cornerRadius: PolarRadii.poster)
+                            PolarSkeleton(cornerRadius: 0, staggerIndex: cardStagger)
                                 .frame(width: style.posterWidth, height: style.posterWidth * 1.5)
-                            if style.showTitles {
-                                PolarSkeleton(cornerRadius: 4)
-                                    .frame(width: style.posterWidth * 0.78, height: 11)
+                            if showTitles {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    PolarSkeleton(cornerRadius: 0, staggerIndex: cardStagger)
+                                        .frame(width: style.posterWidth * 0.78, height: 14)
+                                    if style.showDetails {
+                                        PolarSkeleton(cornerRadius: 0, staggerIndex: cardStagger)
+                                            .frame(width: style.posterWidth * 0.48, height: 12)
+                                    }
+                                }
                             }
                         }
                     }
@@ -1236,22 +1402,42 @@ public struct PolarPosterRowSkeleton: View {
 public struct PolarCardGridSkeleton: View {
     private let count: Int
     private let minItemWidth: CGFloat
+    private let showTitles: Bool
+    private let staggerOffset: Int
+    @Environment(\.polarCardStyle) private var style
 
-    public init(count: Int = 9, minItemWidth: CGFloat = 108) {
+    public init(
+        count: Int = 9,
+        minItemWidth: CGFloat = 108,
+        showTitles: Bool = false,
+        staggerOffset: Int = 0
+    ) {
         self.count = count
         self.minItemWidth = minItemWidth
+        self.showTitles = showTitles
+        self.staggerOffset = staggerOffset
     }
 
     public var body: some View {
         let columns = [GridItem(.adaptive(minimum: minItemWidth, maximum: 170), spacing: PolarSpacing.sm)]
         LazyVGrid(columns: columns, spacing: PolarSpacing.md) {
-            ForEach(0..<count, id: \.self) { _ in
+            ForEach(0..<count, id: \.self) { index in
+                let itemStagger = staggerOffset + index
                 VStack(alignment: .leading, spacing: 6) {
-                    PolarSkeleton(cornerRadius: PolarRadii.poster)
+                    PolarSkeleton(cornerRadius: 0, staggerIndex: itemStagger)
                         .aspectRatio(2.0 / 3.0, contentMode: .fit)
-                    PolarSkeleton(cornerRadius: 4)
-                        .frame(height: 11)
-                        .padding(.trailing, 24)
+                    if showTitles {
+                        VStack(alignment: .leading, spacing: 2) {
+                            PolarSkeleton(cornerRadius: 0, staggerIndex: itemStagger)
+                                .frame(height: 14)
+                                .padding(.trailing, 20)
+                            if style.showDetails {
+                                PolarSkeleton(cornerRadius: 0, staggerIndex: itemStagger)
+                                    .frame(height: 12)
+                                    .padding(.trailing, 52)
+                            }
+                        }
+                    }
                 }
             }
         }

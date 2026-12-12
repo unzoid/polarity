@@ -390,7 +390,7 @@
   }
 }
 :root:not([data-engine="chromium"]) {
-  & .edge-blur:not(.navbar-fade) i { background: rgb(0 0 0 / 0.001); -webkit-transform: translateZ(0); transform: translateZ(0); }
+  & .edge-blur:not(.navbar-fade, .dk-nav-blur) i { background: rgb(0 0 0 / 0.001); -webkit-transform: translateZ(0); transform: translateZ(0); }
   & .row-paddle .edge-blur i { background: none; -webkit-transform: none; transform: none; }
 }
 @media (hover: hover) and (pointer: fine) {

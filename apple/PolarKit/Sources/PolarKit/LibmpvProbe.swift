@@ -27,8 +27,20 @@ public enum LibmpvProbeResult: Sendable, Equatable {
 public enum LibmpvProbe {
     private typealias MpvClientAPIVersionFn = @convention(c) () -> UInt
 
+    /// Process-wide cached probe result for `Bundle.main` so SwiftUI `body` renders never repeat
+    /// `dlopen`/`dlclose` or disk lookups on `@MainActor`.
+    public static let cached: LibmpvProbeResult = probeUncached(bundle: .main)
+
     /// Attempts to open `Libmpv.framework/Libmpv` inside `bundle` and query `mpv_client_api_version`.
+    /// Results for `Bundle.main` are served from `cached` without repeated `dlopen`/`dlclose` I/O.
     public static func probe(bundle: Bundle = .main) -> LibmpvProbeResult {
+        if bundle === Bundle.main {
+            return cached
+        }
+        return probeUncached(bundle: bundle)
+    }
+
+    private static func probeUncached(bundle: Bundle) -> LibmpvProbeResult {
         guard let frameworksURL = bundle.privateFrameworksURL else {
             return .unavailable(
                 reason: "Bundle has no private Frameworks directory.",

@@ -10,6 +10,7 @@ struct SmokeView: View {
 
     @Environment(\.polarToast) private var toast
     @Environment(\.polarFontFamily) private var fontFamily
+    @Environment(\.polarL10n) private var polarL10n
 
     private var diagnostics: SmokeDiagnostics {
         externalDiagnostics ?? ownedDiagnostics
@@ -43,9 +44,9 @@ struct SmokeView: View {
             if let error = diagnostics.loadError {
                 Section {
                     PolarErrorState(
-                        title: "Diagnostics Unavailable",
+                        title: PolarL10n.string("apple_diagnostics.unavailableTitle", defaultValue: "Diagnostics Unavailable"),
                         message: CoreDiagnostics.redact(error),
-                        retryTitle: "Try Again",
+                        retryTitle: L10n.Common.tryAgain,
                         isRetrying: diagnostics.isLoading,
                         onRetry: {
                             diagnostics.refresh(client: client)
@@ -54,80 +55,136 @@ struct SmokeView: View {
                     )
                     .accessibilityIdentifier("smoke.error")
                 } header: {
-                    PolarGroupedSectionHeader("Startup Error")
+                    PolarGroupedSectionHeader(PolarL10n.string("apple_diagnostics.startupErrorHeader", defaultValue: "Startup Error"))
                 }
             } else if let snapshot = diagnostics.snapshot {
                 Section {
-                    diagnosticRow("Version", value: snapshot.version, monospaced: true)
+                    diagnosticRow(
+                        PolarL10n.string("apple_diagnostics.versionLabel", defaultValue: "Version"),
+                        value: snapshot.version,
+                        monospaced: true
+                    )
                         .accessibilityIdentifier("smoke.core.version")
-                    diagnosticRow("Target", value: "\(snapshot.targetOS) / \(snapshot.targetArch)")
+                    diagnosticRow(
+                        PolarL10n.string("apple_diagnostics.targetLabel", defaultValue: "Target"),
+                        value: "\(snapshot.targetOS) / \(snapshot.targetArch)"
+                    )
                         .accessibilityIdentifier("smoke.core.target")
-                    diagnosticRow("Index Source", value: snapshot.indexSource)
-                    diagnosticRow("Home Shelves", value: "\(snapshot.shelfCount)", monospaced: true)
-                    diagnosticRow("Secrets Vault", value: snapshot.secretsPlace)
-                    diagnosticRow("Player Options", value: "\(snapshot.playerOptionCount)", monospaced: true)
-                    diagnosticRow("Crates", value: snapshot.crates.joined(separator: ", "))
+                    diagnosticRow(
+                        PolarL10n.string("apple_diagnostics.indexSourceLabel", defaultValue: "Index Source"),
+                        value: snapshot.indexSource
+                    )
+                    diagnosticRow(
+                        PolarL10n.string("apple_diagnostics.homeShelvesLabel", defaultValue: "Home Shelves"),
+                        value: PolarL10n.shared.formatNumber(snapshot.shelfCount),
+                        monospaced: true
+                    )
+                    diagnosticRow(
+                        PolarL10n.string("apple_diagnostics.secretsVaultLabel", defaultValue: "Secrets Vault"),
+                        value: snapshot.secretsPlace
+                    )
+                    diagnosticRow(
+                        PolarL10n.string("apple_diagnostics.playerOptionsLabel", defaultValue: "Player Options"),
+                        value: PolarL10n.shared.formatNumber(snapshot.playerOptionCount),
+                        monospaced: true
+                    )
+                    diagnosticRow(
+                        PolarL10n.string("apple_diagnostics.cratesLabel", defaultValue: "Crates"),
+                        value: snapshot.crates.joined(separator: ", ")
+                    )
                         .accessibilityIdentifier("smoke.core.crates")
                     if let problem = snapshot.storageProblem, !problem.isEmpty {
-                        diagnosticRow("Storage Warning", value: "Reported", valueColor: PolarColors.warning)
-                            .accessibilityHint("Storage issue reported")
+                        diagnosticRow(
+                            PolarL10n.string("apple_diagnostics.storageWarningLabel", defaultValue: "Storage Warning"),
+                            value: PolarL10n.string("apple_diagnostics.reportedValue", defaultValue: "Reported"),
+                            valueColor: PolarColors.warning
+                        )
+                            .accessibilityHint(PolarL10n.string("apple_diagnostics.storageIssueHint", defaultValue: "Storage issue reported"))
                         Text(CoreDiagnostics.redact(problem))
                             .polarText(.caption)
                             .foregroundStyle(PolarColors.warning)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 } header: {
-                    PolarGroupedSectionHeader("Rust Core (UniFFI)")
+                    PolarGroupedSectionHeader(PolarL10n.string("apple_diagnostics.rustCoreHeader", defaultValue: "Rust Core (UniFFI)"))
                 }
 
                 Section {
-                    diagnosticRow("Status", value: snapshot.libmpv.summary)
+                    diagnosticRow(
+                        PolarL10n.string("apple_diagnostics.statusLabel", defaultValue: "Status"),
+                        value: snapshot.libmpv.summary
+                    )
                         .accessibilityIdentifier("smoke.mpv.status")
                     switch snapshot.libmpv {
                     case let .loaded(apiVersion, _, hasLicenseBundle):
-                        diagnosticRow("libmpv API", value: apiVersion, monospaced: true)
                         diagnosticRow(
-                            "LGPL Notices",
-                            value: hasLicenseBundle ? "Present" : "Missing",
+                            PolarL10n.string("apple_diagnostics.libmpvApiLabel", defaultValue: "libmpv API"),
+                            value: apiVersion,
+                            monospaced: true
+                        )
+                        diagnosticRow(
+                            PolarL10n.string("apple_diagnostics.lgplNoticesLabel", defaultValue: "LGPL Notices"),
+                            value: hasLicenseBundle
+                                ? PolarL10n.string("apple_diagnostics.presentValue", defaultValue: "Present")
+                                : PolarL10n.string("apple_diagnostics.missingValue", defaultValue: "Missing"),
                             valueColor: hasLicenseBundle ? PolarColors.good : PolarColors.warning
                         )
                     case let .unavailable(reason, fallback):
-                        diagnosticRow("Fallback", value: fallback)
+                        diagnosticRow(
+                            PolarL10n.string("apple_diagnostics.fallbackLabel", defaultValue: "Fallback"),
+                            value: fallback
+                        )
                         Text(CoreDiagnostics.redact(reason))
                             .polarText(.caption)
                             .foregroundStyle(PolarColors.inkSecondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 } header: {
-                    PolarGroupedSectionHeader("Video Engine (LGPL libmpv)")
+                    PolarGroupedSectionHeader(PolarL10n.string("apple_diagnostics.videoEngineHeader", defaultValue: "Video Engine (LGPL libmpv)"))
                 }
 
                 Section {
                     diagnosticRow(
                         "Polarity Sans",
-                        value: "\(polaritySansLoadedCount)/\(PolarFont.faces.count) weights",
+                        value: PolarL10n.format(
+                            "apple_diagnostics.fontWeightsRatio",
+                            defaultValue: "%1$lld/%2$lld weights",
+                            Int64(polaritySansLoadedCount),
+                            Int64(PolarFont.faces.count)
+                        ),
                         monospaced: true
                     )
                     diagnosticRow(
                         "OpenDyslexic",
-                        value: "\(openDyslexicLoadedCount)/\(PolarFont.openDyslexicFaces.count) weights",
+                        value: PolarL10n.format(
+                            "apple_diagnostics.fontWeightsRatio",
+                            defaultValue: "%1$lld/%2$lld weights",
+                            Int64(openDyslexicLoadedCount),
+                            Int64(PolarFont.openDyslexicFaces.count)
+                        ),
                         monospaced: true
                     )
                     diagnosticRow(
-                        "Active UI Font",
-                        value: fontFamily == .system ? "System" : "Polarity Sans"
+                        PolarL10n.string("apple_diagnostics.activeUiFontLabel", defaultValue: "Active UI Font"),
+                        value: fontFamily == .system ? L10n.Common.system : "Polarity Sans"
                     )
                 } header: {
-                    PolarGroupedSectionHeader("Typography & Bundle")
+                    PolarGroupedSectionHeader(PolarL10n.string("apple_diagnostics.typographyBundleHeader", defaultValue: "Typography & Bundle"))
                 }
 
                 Section {
                     Button {
                         UIPasteboard.general.string = redactedSummary(snapshot)
                         PolarHaptics.success()
-                        toast?.show("Redacted diagnostics copied.", tone: .success)
+                        toast?.show(
+                            PolarL10n.string("apple_settings.diagnosticsCopiedNotice", defaultValue: "Redacted diagnostics copied to clipboard."),
+                            tone: .success
+                        )
                     } label: {
-                        Label("Copy Redacted Diagnostics", systemImage: "doc.on.doc")
+                        Label(
+                            PolarL10n.string("apple_diagnostics.copyRedactedAction", defaultValue: "Copy Redacted Diagnostics"),
+                            systemImage: "doc.on.doc"
+                        )
                             .polarText(.headline)
                             .foregroundStyle(PolarColors.ink)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -138,7 +195,7 @@ struct SmokeView: View {
                 Section {
                     HStack(spacing: 12) {
                         PolarSpinner(controlSize: .regular)
-                        Text("Initializing Polarity Core…")
+                        Text(PolarL10n.string("apple_diagnostics.initializingCore", defaultValue: "Initializing Polarity Core…"))
                             .polarText(.body)
                             .foregroundStyle(PolarColors.inkSecondary)
                     }
@@ -149,11 +206,12 @@ struct SmokeView: View {
         }
         .listStyle(.insetGrouped)
         .polarGroupedList()
-        .navigationTitle("Diagnostics")
+        .environment(\.layoutDirection, polarL10n.layoutDirection)
+        .navigationTitle(PolarL10n.string("apple_settings.diagnosticsHeader", defaultValue: "Diagnostics"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button("Refresh") {
+                Button(PolarL10n.string("apple_settings.refreshAction", defaultValue: "Refresh")) {
                     PolarHaptics.selection()
                     diagnostics.refresh(client: client)
                 }

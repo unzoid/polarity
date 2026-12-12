@@ -31,7 +31,7 @@ import { DeskPlayerChrome, type DeskPlayerChromeProps } from "../desk/DeskPlayer
 import { IconLoop } from "../desk/DeskPlayerIcons";
 import { DeskPlayerSheets, type DeskPlayerSheetsProps, type DeskSheetKind } from "../desk/DeskPlayerSheets";
 import { DeskPartyPanel } from "../desk/DeskParty";
-import { appWindow, canEmbedOtherSites, isDesktop, isMac, isTvDevice, keepScreenOn, os, setImmersive, setPlayerCursorHidden } from "../lib/platform";
+import { appWindow, canEmbedOtherSites, isDesktop, isMac, isTvDevice, keepScreenOn, os, setImmersive, setPlayerCursorHidden, torrentsPlayHere } from "../lib/platform";
 import { memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { BackButton } from "../components/BackButton";
 import { Img } from "../components/Img";
@@ -51,7 +51,11 @@ import {
   warmLinks,
   countAutoplay,
   describeStream,
+  lastUsedInfoValue,
+  lastUsedLabel,
+  lastUsedSource,
   requestHeaders,
+  savedDownload,
   videoFile,
   READY_CHECKS,
   readinessNote,
@@ -158,6 +162,7 @@ import { api } from "../lib/api";
 import { useAccount } from "../lib/account";
 import { airLabel, episodeCode, formatRemaining, formatTime, runtimeSeconds } from "../lib/format";
 import { applyAnimeStreamsTransform, cachedStreams, keys, loadCoordinator, prefetchStreams, queryClient, useMeta, usePartialStreams, useProgress, useStreams, useUpdateSettings } from "../lib/net";
+import { useLocale, useT } from "../lib/i18n";
 import { useNavigation } from "../lib/router";
 import type { ContentType, Meta, Progress, RankedStream, Settings, Stream, SubtitleStyle, Video, VideoFile } from "../lib/types";
 import { playContext, stillFor } from "../lib/anime";
@@ -2870,6 +2875,7 @@ export function Player({
           playVideo={playVideo}
           pickEpisode={pickEpisode}
           currentKey={currentKey}
+          savedProgress={source.savedProgress}
           tv={tv}
           sourceInfoShow={sourceInfo.show}
           showSourceInfoRef={showSourceInfoRef}
@@ -3161,6 +3167,7 @@ export function Player({
           meta={meta}
           settings={settings}
           currentKey={currentKey}
+          savedProgress={source.savedProgress}
           tv={tv}
           playVideo={playVideo}
           sourceInfoShow={sourceInfo.show}
@@ -4214,6 +4221,7 @@ function usePlayerSources({
   meta,
   settings,
   currentKey,
+  savedProgress,
   media,
   tv,
   playVideo,
@@ -4228,6 +4236,7 @@ function usePlayerSources({
   meta: Meta | undefined;
   settings: Settings | undefined;
   currentKey: string | undefined;
+  savedProgress: readonly Progress[] | undefined;
   media: MediaLike | null;
   tv: boolean;
   playVideo: (id: string, s?: Stream, keepShuffle?: boolean) => void;
@@ -4235,6 +4244,8 @@ function usePlayerSources({
   showSourceInfoRef: React.MutableRefObject<(r: RankedStream, anchor: HTMLElement) => void>;
   setSourceMenu: React.Dispatch<React.SetStateAction<{ r: RankedStream; anchor: HTMLElement } | null>>;
 }) {
+  const tr = useT();
+  const { locale } = useLocale();
   const streams = useStreams(type, active ? videoId : undefined);
   const partial = usePartialStreams(type, active ? videoId : undefined);
   const staleRefetch = streams.isFetching && (streams.isStale || !streams.data?.streams.length);
@@ -4253,6 +4264,12 @@ function usePlayerSources({
     meta?.details?.originalLanguage,
     wantedTitle,
   );
+  const orderedView = useMemo(() => sourceFilters.view.map((x) => x.r), [sourceFilters.view]);
+  const lastUsed = useMemo(
+    () => lastUsedSource(savedProgress, { type, metaId, videoId }, orderedView, (r) => !r.otherEpisode && !sourceFilters.wrongTitle(r)),
+    [savedProgress, type, metaId, videoId, orderedView, sourceFilters.wrongTitle],
+  );
+  const lastUsedText = useMemo(() => (lastUsed ? lastUsedLabel(lastUsed, videoId) : undefined), [lastUsed, videoId, locale]);
   const hiddenSources = effectiveStreams?.hidden ?? 0;
   const readinessTargets = useMemo(
     () => (active ? sourceFilters.view.slice(0, Math.min(sourceFilters.matched, READY_CHECKS)).map(({ r }) => r) : EMPTY_RANKED),
@@ -4262,6 +4279,7 @@ function usePlayerSources({
 
   showSourceInfoRef.current = (r, anchor) => {
     const playing = currentKey !== undefined && streamKey(r) === currentKey;
+    const matchedLastUsed = lastUsed && !r.otherEpisode && !sourceFilters.wrongTitle(r) && streamKey(r) === lastUsed.key ? lastUsed : undefined;
     void (playing ? playingReport(media) : Promise.resolve(undefined)).then((report) =>
       sourceInfoShow(
         r,
@@ -4273,6 +4291,7 @@ function usePlayerSources({
           wrongTitle: sourceFilters.wrongTitle(r),
           best: sourceFilters.bestMatch,
           playing: report,
+          ...(matchedLastUsed ? { lastUsed: { label: tr("player.sources.lastUsed"), value: lastUsedInfoValue(matchedLastUsed, videoId) } } : {}),
         },
         anchor,
       ),
@@ -4286,16 +4305,41 @@ function usePlayerSources({
     const tailHasEp = tail.some(({ r }) => r.otherEpisode);
     const tailHasTitle = tail.some(({ r }) => !!sourceFilters.wrongTitle(r));
     const tailHeading = tailHasEp && tailHasTitle ? "Other episodes & titles" : tailHasTitle ? "Other titles" : "Other episodes";
-    return sourceFilters.view.map(({ r, match }, n) => {
+
+    let displayView = sourceFilters.view;
+    if (sourceFilters.sort === "best" && lastUsed && sourceFilters.matched > 1) {
+      const luIdx = displayView.findIndex(
+        (entry, i) =>
+          i > 0 &&
+          i < sourceFilters.matched &&
+          streamKey(entry.r) === lastUsed.key &&
+          !(entry.r.stream.infoHash && !torrentsPlayHere) &&
+          readiness.get(lastUsed.key)?.state !== "notReady",
+      );
+      if (luIdx > 1) {
+        const copy = displayView.slice();
+        const [lifted] = copy.splice(luIdx, 1);
+        copy.splice(1, 0, lifted);
+        displayView = copy;
+      }
+    }
+
+    let markedLastUsed = false;
+    return displayView.map(({ r, match }, n) => {
       const row = sourceRow(r);
-      const ready = readiness.get(streamKey(r));
+      const key = streamKey(r);
+      const ready = readiness.get(key);
       const note = ready && readinessNote(ready);
       const wrong = sourceFilters.wrongTitle(r);
+      const eligible = !r.otherEpisode && !wrong;
+      const isLastUsed = eligible && !markedLastUsed && !!lastUsed && key === lastUsed.key;
+      if (isLastUsed) markedLastUsed = true;
       return {
         id: String(rank.get(r) ?? -1),
         label: n === 0 && match && !r.otherEpisode && !wrong && sourceFilters.sort === "best" ? `${row.title} · Best Match` : row.title,
         heading:
           n === sourceFilters.otherEpisodes ? tailHeading : n === sourceFilters.matched && n < sourceFilters.otherEpisodes ? "Other sources" : undefined,
+        lastUsed: isLastUsed && key !== currentKey ? lastUsedText : undefined,
         detail: [note?.short, row.size, r.otherEpisode ? r.fileEpisode : null, wrong, row.detail].filter(Boolean).join(" · "),
         badge: r.quality.lowQualitySource ? { text: "CAM", tone: "bad" as const } : undefined,
         ready: ready?.state === "ready" ? "yes" : ready?.state === "notReady" ? "no" : undefined,
@@ -4304,17 +4348,32 @@ function usePlayerSources({
         onMenu: tv ? (anchor: HTMLElement) => setSourceMenu({ r, anchor }) : undefined,
       };
     });
-  }, [active, rankedStreams, sourceFilters.view, sourceFilters.matched, sourceFilters.otherEpisodes, sourceFilters.sort, sourceFilters.wrongTitle, readiness, tv, showSourceInfoRef, setSourceMenu]);
+  }, [active, rankedStreams, sourceFilters.view, sourceFilters.matched, sourceFilters.otherEpisodes, sourceFilters.sort, sourceFilters.wrongTitle, readiness, tv, showSourceInfoRef, setSourceMenu, lastUsed, lastUsedText, currentKey]);
+
+  const savedForVideo = useMemo(
+    () => savedProgress?.find((p) => p.metaId === metaId && p.videoId === videoId),
+    [savedProgress, metaId, videoId],
+  );
+  const downloadedWasLastUsed = useMemo(
+    () => !!downloaded && !!savedDownload(savedForVideo, { metaId, videoId }, downloaded) && currentKey !== downloaded.url,
+    [downloaded, savedForVideo, metaId, videoId, currentKey],
+  );
 
   const sourceOptions = useMemo<OptionItem[]>(
     () =>
       downloaded
         ? [
-            { id: DOWNLOADED, label: "Downloaded copy", detail: [downloaded.title, "On this device"].filter(Boolean).join(" · "), badge: { text: "Downloaded", tone: "good" } },
+            {
+              id: DOWNLOADED,
+              label: "Downloaded copy",
+              lastUsed: downloadedWasLastUsed ? tr("player.sources.lastUsed") : undefined,
+              detail: [downloaded.title, "On this device"].filter(Boolean).join(" · "),
+              badge: { text: "Downloaded", tone: "good" },
+            },
             ...sourceItems,
           ]
         : sourceItems,
-    [downloaded, sourceItems],
+    [downloaded, downloadedWasLastUsed, sourceItems, tr],
   );
   const currentSourceIndex = useMemo(() => rankedStreams.findIndex((r) => streamKey(r) === currentKey), [rankedStreams, currentKey]);
   const currentSource = downloaded && currentKey === downloaded.url ? DOWNLOADED : currentSourceIndex >= 0 ? String(currentSourceIndex) : undefined;
@@ -4384,6 +4443,7 @@ const DeskPlayerSheetsHost = memo(function DeskPlayerSheetsHost({
   playVideo,
   pickEpisode,
   currentKey,
+  savedProgress,
   tv,
   sourceInfoShow,
   showSourceInfoRef,
@@ -4446,6 +4506,7 @@ const DeskPlayerSheetsHost = memo(function DeskPlayerSheetsHost({
   playVideo: (id: string, s?: Stream, keepShuffle?: boolean) => void;
   pickEpisode: (id: string) => void;
   currentKey: string | undefined;
+  savedProgress: readonly Progress[] | undefined;
   tv: boolean;
   sourceInfoShow: ReturnType<typeof useSourceInfo>["show"];
   showSourceInfoRef: React.MutableRefObject<(r: RankedStream, anchor: HTMLElement) => void>;
@@ -4479,6 +4540,7 @@ const DeskPlayerSheetsHost = memo(function DeskPlayerSheetsHost({
     meta,
     settings,
     currentKey,
+    savedProgress,
     media,
     tv,
     playVideo,
@@ -5761,6 +5823,7 @@ function ClassicSourcesOverlay({
   meta,
   settings,
   currentKey,
+  savedProgress,
   tv,
   playVideo,
   sourceInfoShow,
@@ -5777,6 +5840,7 @@ function ClassicSourcesOverlay({
   meta: Meta | undefined;
   settings: Settings | undefined;
   currentKey: string | undefined;
+  savedProgress: readonly Progress[] | undefined;
   tv: boolean;
   playVideo: (id: string, s?: Stream, keepShuffle?: boolean) => void;
   sourceInfoShow: ReturnType<typeof useSourceInfo>["show"];
@@ -5792,6 +5856,7 @@ function ClassicSourcesOverlay({
     meta,
     settings,
     currentKey,
+    savedProgress,
     media,
     tv,
     playVideo,

@@ -7,9 +7,10 @@ import UIKit
 /// - `impact(.rigid)`: double-tap seek
 /// - `success` / `warning` / `error`: install/sign-in/download complete, destructive confirmation, playback failure
 ///
-/// One-shot calls fire without leaving the Taptic Engine spun up afterward. Call `prepareSelection()`,
-/// `prepareImpact(_:)`, or `prepareNotification()` at gesture start and `endGesture()` on gesture end
-/// for zero-latency continuous interactions. Compiles as zero-cost no-ops on tvOS.
+/// Maintains persistent `@MainActor` feedback generators pre-warmed on app activation and
+/// re-prepared after firing so taps avoid cold per-tap allocations and Taptic Engine wake stalls.
+/// Call `prepareSelection()`, `prepareImpact(_:)`, or `prepareNotification()` at gesture start
+/// to explicitly prime a generator before continuous interactions. Compiles as zero-cost no-ops on tvOS.
 @MainActor
 public enum PolarHaptics {
     public enum ImpactStyle: Hashable, Sendable {
@@ -21,9 +22,11 @@ public enum PolarHaptics {
     }
 
     #if os(iOS)
-    private static var preparedSelection: UISelectionFeedbackGenerator?
-    private static var preparedNotification: UINotificationFeedbackGenerator?
-    private static var preparedImpacts: [ImpactStyle: UIImpactFeedbackGenerator] = [:]
+    private static var selectionGeneratorStorage: UISelectionFeedbackGenerator?
+    private static var notificationGeneratorStorage: UINotificationFeedbackGenerator?
+    private static var impactGeneratorsStorage: [ImpactStyle: UIImpactFeedbackGenerator] = [:]
+    private static var didInstallLifecycleObserver = false
+    private static var lifecycleObserver: (any NSObjectProtocol)?
 
     private static func uiStyle(for style: ImpactStyle) -> UIImpactFeedbackGenerator.FeedbackStyle {
         switch style {
@@ -34,74 +37,113 @@ public enum PolarHaptics {
         case .rigid: .rigid
         }
     }
+
+    private static func installLifecycleObserverIfNeeded() {
+        guard !didInstallLifecycleObserver else { return }
+        didInstallLifecycleObserver = true
+        lifecycleObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            MainActor.assumeIsolated {
+                PolarHaptics.prewarmOnActive()
+            }
+        }
+    }
+
+    private static func prewarmOnActive() {
+        selectionGenerator().prepare()
+        impactGenerator(for: .light).prepare()
+        impactGenerator(for: .soft).prepare()
+        for (style, generator) in impactGeneratorsStorage where style != .light && style != .soft {
+            generator.prepare()
+        }
+        notificationGeneratorStorage?.prepare()
+    }
+
+    private static func selectionGenerator() -> UISelectionFeedbackGenerator {
+        installLifecycleObserverIfNeeded()
+        if let existing = selectionGeneratorStorage {
+            return existing
+        }
+        let generator = UISelectionFeedbackGenerator()
+        generator.prepare()
+        selectionGeneratorStorage = generator
+        return generator
+    }
+
+    private static func impactGenerator(for style: ImpactStyle) -> UIImpactFeedbackGenerator {
+        installLifecycleObserverIfNeeded()
+        if let existing = impactGeneratorsStorage[style] {
+            return existing
+        }
+        let generator = UIImpactFeedbackGenerator(style: uiStyle(for: style))
+        generator.prepare()
+        impactGeneratorsStorage[style] = generator
+        return generator
+    }
+
+    private static func notificationGenerator() -> UINotificationFeedbackGenerator {
+        installLifecycleObserverIfNeeded()
+        if let existing = notificationGeneratorStorage {
+            return existing
+        }
+        let generator = UINotificationFeedbackGenerator()
+        generator.prepare()
+        notificationGeneratorStorage = generator
+        return generator
+    }
     #endif
 
     // MARK: - Gesture Preparation
 
-    /// Primes a selection generator ahead of a continuous gesture (e.g., scrubber chapter ticks).
-    /// Pair with `endGesture()` when the gesture completes.
+    /// Primes the cached selection generator ahead of a continuous gesture (e.g., scrubber chapter ticks).
     public static func prepareSelection() {
         #if os(iOS)
-        let generator = preparedSelection ?? UISelectionFeedbackGenerator()
-        generator.prepare()
-        preparedSelection = generator
+        selectionGenerator().prepare()
         #endif
     }
 
-    /// Primes an impact generator ahead of a continuous gesture (e.g., hero swipe or drag threshold).
-    /// Pair with `endGesture()` when the gesture completes.
+    /// Primes the cached impact generator ahead of a continuous gesture (e.g., hero swipe or drag threshold).
     public static func prepareImpact(_ style: ImpactStyle = .light) {
         #if os(iOS)
-        let generator = preparedImpacts[style] ?? UIImpactFeedbackGenerator(style: uiStyle(for: style))
-        generator.prepare()
-        preparedImpacts[style] = generator
+        impactGenerator(for: style).prepare()
         #else
         _ = style
         #endif
     }
 
-    /// Primes a notification generator ahead of an imminent completion/confirmation gesture.
+    /// Primes the cached notification generator ahead of an imminent completion/confirmation gesture.
     public static func prepareNotification() {
         #if os(iOS)
-        let generator = preparedNotification ?? UINotificationFeedbackGenerator()
-        generator.prepare()
-        preparedNotification = generator
+        notificationGenerator().prepare()
         #endif
     }
 
-    /// Releases any gesture-prepared generators so the Taptic Engine returns to idle immediately.
+    /// Signals completion of a continuous gesture. Persistent generators remain cached so
+    /// subsequent taps stay allocation-free while iOS automatically idles the Taptic Engine.
     public static func endGesture() {
-        #if os(iOS)
-        preparedSelection = nil
-        preparedNotification = nil
-        preparedImpacts.removeAll()
-        #endif
+        // Persistent generators are retained across taps; UIKit automatically returns the
+        // Taptic Engine to idle after the short post-prepare window expires.
     }
 
     // MARK: - Triggers
 
     public static func selection() {
         #if os(iOS)
-        if let prepared = preparedSelection {
-            prepared.selectionChanged()
-            prepared.prepare()
-        } else {
-            let generator = UISelectionFeedbackGenerator()
-            generator.selectionChanged()
-        }
+        let generator = selectionGenerator()
+        generator.selectionChanged()
+        generator.prepare()
         #endif
     }
 
     public static func impact(_ style: ImpactStyle = .light, intensity: CGFloat = 1.0) {
         #if os(iOS)
         let clamped = min(max(intensity, 0.2), 1.0)
-        if let prepared = preparedImpacts[style] {
-            prepared.impactOccurred(intensity: clamped)
-            prepared.prepare()
-        } else {
-            let generator = UIImpactFeedbackGenerator(style: uiStyle(for: style))
-            generator.impactOccurred(intensity: clamped)
-        }
+        let generator = impactGenerator(for: style)
+        generator.impactOccurred(intensity: clamped)
+        generator.prepare()
         #else
         _ = (style, intensity)
         #endif
@@ -109,31 +151,25 @@ public enum PolarHaptics {
 
     public static func success() {
         #if os(iOS)
-        if let prepared = preparedNotification {
-            prepared.notificationOccurred(.success)
-        } else {
-            UINotificationFeedbackGenerator().notificationOccurred(.success)
-        }
+        let generator = notificationGenerator()
+        generator.notificationOccurred(.success)
+        generator.prepare()
         #endif
     }
 
     public static func warning() {
         #if os(iOS)
-        if let prepared = preparedNotification {
-            prepared.notificationOccurred(.warning)
-        } else {
-            UINotificationFeedbackGenerator().notificationOccurred(.warning)
-        }
+        let generator = notificationGenerator()
+        generator.notificationOccurred(.warning)
+        generator.prepare()
         #endif
     }
 
     public static func error() {
         #if os(iOS)
-        if let prepared = preparedNotification {
-            prepared.notificationOccurred(.error)
-        } else {
-            UINotificationFeedbackGenerator().notificationOccurred(.error)
-        }
+        let generator = notificationGenerator()
+        generator.notificationOccurred(.error)
+        generator.prepare()
         #endif
     }
 }

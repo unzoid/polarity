@@ -1,25 +1,47 @@
-.skeleton { position: relative; overflow: hidden; background: var(--surface-1); }
-.skeleton.skeleton::after, :root[data-form="phone"] .skeleton.card-frame::after {
-  content: "";
-  position: absolute; inset: 0;
-  border-radius: inherit; box-shadow: none;
-  background: linear-gradient( 100deg, transparent 20%, rgb(var(--ink) / 0.055) 50%, transparent 80% );
-  transform: translate3d(-100%, 0, 0); animation: shimmer 1.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
-  pointer-events: none;
+/*
+ * Every loading placeholder in the app, one look: a flat block that breathes in place, like Netflix's (and
+ * PolarKit's PolarSkeleton on iOS / Apple TV). No sweep, no rounded corners, no strokes. `--skel-d` (set by
+ * lib/ui/skeletonSync.ts) phase-locks every block to one clock and staggers them in reading order, so a screen
+ * of skeletons pulses together instead of each block on its own beat.
+ * Same timing as iOS: 0.90s rise + 0.90s fall on cubic-bezier(0.30, 0.30, 0.50, 0.80); dark scheme from 0 to
+ * the ink at 20/255, light from 0.025 to 0.09.
+ */
+:root {
+  --skel-fill: rgb(var(--ink) / 0.0784);
+  --skel-low: 0;
+  --skel-rest: 0.65;
+  /* Consumers add `animation-delay: var(--skel-d, 0ms)` themselves: a var() inside this one would resolve here on :root. */
+  --skel-pulse: skel-pulse 0.9s cubic-bezier(0.3, 0.3, 0.5, 0.8) infinite alternate both;
 }
-@keyframes shimmer {
-  to { transform: translate3d(100%, 0, 0); }
+:root[data-scheme="light"] {
+  --skel-fill: rgb(var(--ink) / 0.09);
+  --skel-low: 0.28;
 }
-.skeleton-line { display: block; height: 0.8em; border-radius: 4px; }
-.row[data-offscreen] .skeleton, .row[data-offscreen] .skeleton.skeleton::after,
-:root[data-form="phone"] .row[data-offscreen] .skeleton.card-frame::after,
-.detail:not([data-ready="pending"]) .detail-skeleton .skeleton,
-.detail:not([data-ready="pending"]) .detail-skeleton .skeleton.skeleton::after {
+@keyframes skel-pulse {
+  from { opacity: var(--skel-low); }
+  to { opacity: 1; }
+}
+.skeleton { position: relative; overflow: hidden; }
+:is(.skeleton, .dk-skeleton, .ph-skeleton, .dk-sk, .ps-sk, .ph-src-sk-lead, .ph-src-sk-title, .ph-src-sk-sub, .ph-src-sk-size) {
+  background: var(--skel-fill) !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  animation: var(--skel-pulse);
+  animation-delay: var(--skel-d, 0ms);
+  &::before, &::after { display: none !important; }
+}
+.skeleton-line { display: block; height: 0.8em; }
+.row[data-offscreen] .skeleton,
+.detail:not([data-ready="pending"]) .detail-skeleton .skeleton {
   animation: none !important;
 }
+:root[data-reduce-motion="on"] :is(.skeleton, .dk-skeleton, .ph-skeleton, .dk-sk, .ps-sk, .ph-src-sk-lead, .ph-src-sk-title, .ph-src-sk-sub, .ph-src-sk-size) {
+  animation: none !important;
+  opacity: var(--skel-rest);
+}
 @media (prefers-reduced-motion: reduce) {
-  :root:not([data-reduce-motion="off"]) .skeleton, :root:not([data-reduce-motion="off"]) .skeleton.skeleton::after,
-  :root[data-form="phone"]:not([data-reduce-motion="off"]) .skeleton.card-frame::after {
+  :root:not([data-reduce-motion="off"]) :is(.skeleton, .dk-skeleton, .ph-skeleton, .dk-sk, .ps-sk, .ph-src-sk-lead, .ph-src-sk-title, .ph-src-sk-sub, .ph-src-sk-size) {
     animation: none !important;
+    opacity: var(--skel-rest);
   }
 }

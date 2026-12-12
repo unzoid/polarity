@@ -15,10 +15,10 @@ public enum PolarMotion {
     public static let profileSheet = Animation.interpolatingSpring(mass: 1, stiffness: 400, damping: 40)
     /// A step settling into place with subtle overshoot (`springs.settle`).
     public static let settle = Animation.spring(duration: 0.30, bounce: 0.15)
-    /// Drawer & tab panel easing (`cubic-bezier(0.32, 0.72, 0, 1)`, 260ms).
+    /// Drawer panel easing (`cubic-bezier(0.32, 0.72, 0, 1)`, 260ms).
     public static let drawer = Animation.timingCurve(0.32, 0.72, 0, 1, duration: 0.26)
-    /// Tab panel cross-switch (`cubic-bezier(0.25, 0.1, 0.25, 1.0)`, 210ms — Netflix iOS 26 measured curve).
-    public static let tabs = Animation.timingCurve(0.25, 0.1, 0.25, 1.0, duration: 0.21)
+    /// Tab / page panel cross-switch (critically damped spring: mass 1, stiffness 411, damping 40.55).
+    public static let tabs = Animation.interpolatingSpring(mass: 1, stiffness: 411, damping: 40.55)
     /// Tactile button / card / chip press response (180ms critically damped spring).
     public static let press = Animation.spring(duration: 0.18, bounce: 0)
 
@@ -80,11 +80,45 @@ public enum PolarMotion {
         guard dimension > 0 else { return 0 }
         return (overshoot * dimension * constant) / (dimension + constant * abs(overshoot))
     }
+
+    #if os(iOS)
+    /// Render-server Core Animation timing tokens shared by Polarity's cold-launch intro and
+    /// profile-switch curtain (`PolarStageView`), calibrated for zero-hitch 120Hz ProMotion playback.
+    public enum Stage {
+        public static let frameRate = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
+
+        public static var emphasizedOut: CAMediaTimingFunction {
+            CAMediaTimingFunction(controlPoints: 0.23, 1.0, 0.32, 1.0)
+        }
+        public static var heroOut: CAMediaTimingFunction {
+            CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+        }
+        public static var drawer: CAMediaTimingFunction {
+            CAMediaTimingFunction(controlPoints: 0.32, 0.72, 0.0, 1.0)
+        }
+        public static var standard: CAMediaTimingFunction {
+            CAMediaTimingFunction(controlPoints: 0.33, 0.0, 0.67, 1.0)
+        }
+        public static var reducedOut: CAMediaTimingFunction {
+            CAMediaTimingFunction(name: .easeOut)
+        }
+
+        /// Critically damped settle (`ζ = 1.0, ω = 20`, 95% at ~240ms) matching `profileSheet`.
+        public static let markSettle = (stiffness: 400.0, damping: 40.0)
+        /// Critically damped travel (`ζ = 1.0, ω = 18.4`, 95% at ~260ms).
+        public static let avatarTravel = (stiffness: 340.0, damping: 36.9)
+        /// Subtle organic settle pop (`ζ = 0.705`, peaks +4.4% at ~240ms; scale channel only).
+        public static let avatarPop = (stiffness: 340.0, damping: 26.0)
+        /// Critically damped landing (`ζ = 1.0`, 95% at ~235ms) matching `tabs`.
+        public static let land = (stiffness: 411.0, damping: 40.55)
+    }
+    #endif
 }
 
 public extension AnyTransition {
-    /// Directional `±30pt` slide + simultaneous opacity crossfade on `PolarMotion.tabs` (`210ms`,
-    /// `cubic-bezier(0.25, 0.1, 0.25, 1.0)`), falling back to opacity-only `<= 160ms` when `reduced`.
+    /// Directional `±30pt` slide + simultaneous opacity crossfade on `PolarMotion.tabs`
+    /// (critically-damped spring: mass 1, stiffness 411, damping 40.55), falling back to
+    /// opacity-only `<= 160ms` when `reduced`.
     static func polarSwap(from edge: Edge, reduced: Bool) -> AnyTransition {
         guard !reduced else { return .opacity.animation(PolarMotion.reduced) }
         let travel: CGFloat = edge == .trailing ? 30 : -30
@@ -114,41 +148,124 @@ public extension AnyTransition {
 // MARK: - Directional Slide + Dual-Alpha Tab Transition (iOS 17–26+)
 
 #if os(iOS)
-/// Netflix iOS 26 page-to-page (tab-to-tab) transition animator for `UITabBarController`:
-/// - Directional horizontal slide `±30pt` (`fromView: 0 → -effectiveDir * 30pt`, `toView: +effectiveDir * 30pt → 0`,
-///   negated for RTL) + simultaneous dual-alpha crossfade (`fromView: 1 → 0`, `toView: 0 → 1`)
-/// - `210ms` with `cubic-bezier(0.25, 0.1, 0.25, 1.0)`
-/// - Opacity-only (`140ms`, `.easeOut`, `0pt` travel) when Reduce Motion, sidebar visibility, or unknown direction applies
-/// - Uses an ephemeral backdrop view (never mutating `containerView.backgroundColor`) to preserve iOS 26 Liquid Glass sampling
-/// - Supports synchronous interruption on rapid back-to-back tab taps without racing or leaving `alpha = 0` views
+/// Directional horizontal slide + simultaneous crossfade animator for `UITabBarController`:
+/// - Horizontal slide `±30pt` (`dy = 0`, `scale = 1.0`, `blur = 0`; RTL-mirrored):
+///   higher-index moves `fromView: 0 → -30pt`, `toView: +30pt → 0` (reversed for lower-index)
+/// - Unified critically-damped physics spring (`mass: 1.0`, `stiffness: 411.0`, `damping: 40.55`,
+///   `response ≈ 0.31s`, visual settle `~350–365ms`) driving translation and dual-alpha crossfade
+///   together with `allowsGroupOpacity = true` on both transitioning layers to avoid sublayer
+///   occlusion darkening at midpoint
+/// - 0ms gap, 100% simultaneous overlap, incoming view composited above outgoing over pure
+///   dark (`#000000`) / system light canvas (ephemeral subview preserves Liquid Glass sampling)
+/// - Opacity-only (`140ms`, `.easeOut`, `0pt` travel) when Reduce Motion, sidebar visibility,
+///   or unknown direction applies
+/// - Interruptible at 120Hz: mid-flight rapid switches capture live `layer.presentation()` `tx`
+///   and `alpha` for seamless spring handoff without snapping views back to rest
 @MainActor
 private final class NetflixTabTransitionAnimator: NSObject, UIViewControllerAnimatedTransitioning {
+    struct CapturedViewState {
+        let tx: CGFloat
+        let alpha: CGFloat
+    }
+
+    private static let springMass: CGFloat = 1.0
+    private static let springStiffness: CGFloat = 411.0
+    private static let springDamping: CGFloat = 40.55
+    private static let visualSettleDuration: TimeInterval = 0.35
+    private static let reducedMotionDuration: TimeInterval = 0.14
+
     private let direction: CGFloat
     private let opacityOnly: Bool
     private let travel: CGFloat
+    private let handoffStates: [ObjectIdentifier: CapturedViewState]
+
     private var activeAnimator: UIViewPropertyAnimator?
     private var activeCompletion: (@MainActor (Bool) -> Void)?
+    private weak var activeFromView: UIView?
+    private weak var activeToView: UIView?
+    private var initialFromState = CapturedViewState(tx: 0, alpha: 1)
+    private var initialToState = CapturedViewState(tx: 0, alpha: 0)
 
-    init(direction: CGFloat, opacityOnly: Bool, travel: CGFloat = 30) {
+    init(
+        direction: CGFloat,
+        opacityOnly: Bool,
+        travel: CGFloat = 30,
+        handoffStates: [ObjectIdentifier: CapturedViewState] = [:]
+    ) {
         self.direction = direction
         self.opacityOnly = opacityOnly
         self.travel = travel
+        self.handoffStates = handoffStates
         super.init()
+    }
+
+    /// Captures live presentation transforms and opacities of both transitioning views before
+    /// finishing the current transition synchronously so the next transition launches smoothly
+    /// from the exact on-screen frame without snapping.
+    func interruptForHandoff() -> [ObjectIdentifier: CapturedViewState] {
+        guard activeAnimator != nil else {
+            return [:]
+        }
+        var snapshot: [ObjectIdentifier: CapturedViewState] = [:]
+        if let fromView = activeFromView {
+            snapshot[ObjectIdentifier(fromView)] = Self.capturePresentationState(
+                of: fromView,
+                fallback: initialFromState
+            )
+        }
+        if let toView = activeToView {
+            snapshot[ObjectIdentifier(toView)] = Self.capturePresentationState(
+                of: toView,
+                fallback: initialToState
+            )
+        }
+        finishImmediatelyIfRunning()
+        return snapshot
     }
 
     func finishImmediatelyIfRunning() {
         guard let animator = activeAnimator else { return }
+
         let completion = activeCompletion
         activeAnimator = nil
         activeCompletion = nil
-        if animator.state == .active {
-            animator.stopAnimation(true)
-        }
+        activeFromView = nil
+        activeToView = nil
+
+        Self.stopAnimatorImmediately(animator)
         completion?(false)
     }
 
+    private static func stopAnimatorImmediately(_ animator: UIViewPropertyAnimator) {
+        switch animator.state {
+        case .active:
+            animator.stopAnimation(true)
+        case .stopped:
+            animator.finishAnimation(at: .current)
+        case .inactive:
+            break
+        @unknown default:
+            animator.stopAnimation(true)
+        }
+    }
+
+    private static func capturePresentationState(
+        of view: UIView,
+        fallback: CapturedViewState
+    ) -> CapturedViewState {
+        if let presentation = view.layer.presentation() {
+            let tx = presentation.transform.m41
+            let alpha = CGFloat(presentation.opacity)
+            return CapturedViewState(
+                tx: tx.isFinite ? tx : fallback.tx,
+                alpha: alpha.isFinite ? min(max(alpha, 0), 1) : fallback.alpha
+            )
+        }
+        return fallback
+    }
+
     func transitionDuration(using transitionContext: (any UIViewControllerContextTransitioning)?) -> TimeInterval {
-        opacityOnly ? 0.14 : 0.21
+        opacityOnly ? Self.reducedMotionDuration : Self.visualSettleDuration
     }
 
     func animateTransition(using transitionContext: any UIViewControllerContextTransitioning) {
@@ -160,96 +277,175 @@ private final class NetflixTabTransitionAnimator: NSObject, UIViewControllerAnim
         let fromView = transitionContext.view(forKey: .from)
         let container = transitionContext.containerView
         let previousClips = container.clipsToBounds
-        container.clipsToBounds = true
-
-        // Ephemeral backdrop avoids mutating `containerView.backgroundColor`, preserving iOS 26 Liquid Glass
-        // backdrop sampling under the floating tab bar and `.tabViewBottomAccessory`.
-        let backdropView = UIView(frame: container.bounds)
-        backdropView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        backdropView.isUserInteractionEnabled = false
-        backdropView.backgroundColor = UIColor { traits in
-            traits.userInterfaceStyle == .light
-                ? UIColor(red: 0.957, green: 0.957, blue: 0.965, alpha: 1) // #F4F4F6
-                : UIColor(red: 0.039, green: 0.039, blue: 0.039, alpha: 1) // #0A0A0A
-        }
-        container.insertSubview(backdropView, at: 0)
+        let previousFromGroupOpacity = fromView?.layer.allowsGroupOpacity
+        let previousToGroupOpacity = toView.layer.allowsGroupOpacity
 
         let isRTL = UIView.userInterfaceLayoutDirection(for: container.semanticContentAttribute) == .rightToLeft
         let effectiveDir: CGFloat = isRTL ? -direction : direction
+        let shouldSlide = !opacityOnly
 
-        // Clear any stale animations and lay out cold tabs before applying transform (prevents frame-0 pop).
-        fromView?.layer.removeAllAnimations()
-        toView.layer.removeAllAnimations()
-        fromView?.transform = .identity
-        fromView?.alpha = 1
-        toView.transform = .identity
+        let startFromState: CapturedViewState
+        if let fromView, let captured = handoffStates[ObjectIdentifier(fromView)] {
+            startFromState = CapturedViewState(
+                tx: shouldSlide ? captured.tx : 0,
+                alpha: captured.alpha
+            )
+        } else {
+            startFromState = CapturedViewState(tx: 0, alpha: 1)
+        }
+
+        let startToState: CapturedViewState
+        if let captured = handoffStates[ObjectIdentifier(toView)] {
+            startToState = CapturedViewState(
+                tx: shouldSlide ? captured.tx : 0,
+                alpha: captured.alpha
+            )
+        } else {
+            startToState = CapturedViewState(
+                tx: shouldSlide ? effectiveDir * travel : 0,
+                alpha: 0
+            )
+        }
+
+        initialFromState = startFromState
+        initialToState = startToState
+        activeFromView = fromView
+        activeToView = toView
 
         let finalFrame = transitionContext.finalFrame(for: toVC)
-        toView.frame = finalFrame.isEmpty ? container.bounds : finalFrame
-        container.addSubview(toView)
-        toView.layoutIfNeeded()
+        let targetFrame = finalFrame.isEmpty ? container.bounds : finalFrame
 
-        toView.alpha = 0
-        if !opacityOnly {
-            toView.transform = CGAffineTransform(translationX: effectiveDir * travel, y: 0)
+        // Ephemeral canvas subview matches pure dark (#000000) / light system canvas without
+        // mutating `containerView.backgroundColor`, preserving floating tab bar backdrop sampling.
+        let canvasView = UIView(frame: container.bounds)
+        canvasView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        canvasView.isUserInteractionEnabled = false
+        canvasView.backgroundColor = UIColor { traits in
+            traits.userInterfaceStyle == .light ? .systemBackground : .black
         }
 
-        let animator: UIViewPropertyAnimator
-        if opacityOnly {
-            animator = UIViewPropertyAnimator(duration: 0.14, curve: .easeOut)
-        } else {
-            let timing = UICubicTimingParameters(
-                controlPoint1: CGPoint(x: 0.25, y: 0.1),
-                controlPoint2: CGPoint(x: 0.25, y: 1.0)
-            )
-            animator = UIViewPropertyAnimator(duration: 0.21, timingParameters: timing)
-        }
-        animator.isUserInteractionEnabled = true
+        UIView.performWithoutAnimation {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
 
-        let slideOutX = -effectiveDir * travel
-        let shouldSlide = !opacityOnly
-        animator.addAnimations {
-            fromView?.alpha = 0
-            if shouldSlide {
-                fromView?.transform = CGAffineTransform(translationX: slideOutX, y: 0)
-            }
-            toView.alpha = 1
+            container.clipsToBounds = true
+            container.insertSubview(canvasView, at: 0)
+
+            fromView?.layer.removeAllAnimations()
+            toView.layer.removeAllAnimations()
+
+            // Composite each tab page as an atomic opacity group during the crossfade so nested
+            // hosting/background sublayers do not compound occlusion and dip midpoint brightness.
+            fromView?.layer.allowsGroupOpacity = true
+            toView.layer.allowsGroupOpacity = true
+
+            // Reset transform before inspecting/updating frame; skip redundant layout passes
+            // when the incoming view already matches its target size.
             toView.transform = .identity
+            let previousSize = toView.bounds.size
+            if !toView.frame.equalTo(targetFrame) {
+                toView.frame = targetFrame
+            }
+
+            // Composite incoming view strictly above outgoing view for simultaneous crossfade.
+            container.addSubview(toView)
+
+            if previousSize != targetFrame.size {
+                toView.layoutIfNeeded()
+            }
+
+            if let fromView {
+                fromView.alpha = startFromState.alpha
+                fromView.transform = startFromState.tx == 0
+                    ? .identity
+                    : CGAffineTransform(translationX: startFromState.tx, y: 0)
+            }
+
+            toView.alpha = startToState.alpha
+            toView.transform = startToState.tx == 0
+                ? .identity
+                : CGAffineTransform(translationX: startToState.tx, y: 0)
+
+            CATransaction.commit()
+        }
+
+        let primaryAnimator: UIViewPropertyAnimator
+        if opacityOnly {
+            primaryAnimator = UIViewPropertyAnimator(duration: Self.reducedMotionDuration, curve: .easeOut)
+            primaryAnimator.isUserInteractionEnabled = true
+            primaryAnimator.isInterruptible = true
+            primaryAnimator.addAnimations {
+                fromView?.alpha = 0
+                toView.alpha = 1
+            }
+        } else {
+            let primarySpring = UISpringTimingParameters(
+                mass: Self.springMass,
+                stiffness: Self.springStiffness,
+                damping: Self.springDamping,
+                initialVelocity: .zero
+            )
+            primaryAnimator = UIViewPropertyAnimator(duration: 0, timingParameters: primarySpring)
+            primaryAnimator.isUserInteractionEnabled = true
+            primaryAnimator.isInterruptible = true
+
+            let slideOutX = -effectiveDir * travel
+            primaryAnimator.addAnimations {
+                fromView?.transform = CGAffineTransform(translationX: slideOutX, y: 0)
+                fromView?.alpha = 0
+                toView.transform = .identity
+                toView.alpha = 1
+            }
         }
 
         var didComplete = false
         let finish: @MainActor (Bool) -> Void = { [weak self] cancelled in
             guard !didComplete else { return }
             didComplete = true
-            backdropView.removeFromSuperview()
-            fromView?.layer.removeAllAnimations()
-            toView.layer.removeAllAnimations()
-            fromView?.transform = .identity
-            fromView?.alpha = 1
-            toView.transform = .identity
-            toView.alpha = 1
-            container.clipsToBounds = previousClips
-            if cancelled {
-                toView.removeFromSuperview()
+
+            UIView.performWithoutAnimation {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+
+                canvasView.removeFromSuperview()
+                fromView?.layer.removeAllAnimations()
+                toView.layer.removeAllAnimations()
+                if let fromView, let previousFromGroupOpacity {
+                    fromView.layer.allowsGroupOpacity = previousFromGroupOpacity
+                }
+                toView.layer.allowsGroupOpacity = previousToGroupOpacity
+                fromView?.transform = .identity
+                fromView?.alpha = 1
+                toView.transform = .identity
+                toView.alpha = 1
+                container.clipsToBounds = previousClips
+                if cancelled {
+                    toView.removeFromSuperview()
+                }
+
+                CATransaction.commit()
             }
+
             self?.activeAnimator = nil
             self?.activeCompletion = nil
+            self?.activeFromView = nil
+            self?.activeToView = nil
             transitionContext.completeTransition(!cancelled)
         }
 
-        animator.addCompletion { _ in
+        primaryAnimator.addCompletion { _ in
             finish(transitionContext.transitionWasCancelled)
         }
 
-        activeAnimator = animator
+        activeAnimator = primaryAnimator
         activeCompletion = finish
-        animator.startAnimation()
+        primaryAnimator.startAnimation()
     }
 }
 
 /// Forwarding `UITabBarControllerDelegate` proxy for iOS 17–26+ that preserves SwiftUI's internal tab delegate
-/// (via full ObjC forwarding) while supplying Netflix's 210ms directional slide + dual-alpha crossfade animator
-/// and bypassing `.role(.search)` (`UISearchTab`) transitions so iOS 26 Liquid Glass search morphing is untouched.
+/// (via full ObjC forwarding) while supplying the critically-damped directional slide + crossfade animator
+/// uniformly across all tabs.
 @MainActor
 private final class NetflixTabCrossfadeProxy: NSObject, UITabBarControllerDelegate {
     private nonisolated static let animationControllerSelector = #selector(
@@ -272,24 +468,7 @@ private final class NetflixTabCrossfadeProxy: NSObject, UITabBarControllerDelega
     ) -> (any UIViewControllerAnimatedTransitioning)? {
         guard fromVC !== toVC else { return nil }
 
-        // Bypass UISearchTab (.role(.search)) transitions so iOS 26's native Liquid Glass search orb <-> search bar
-        // morph runs completely undisturbed.
-        if #available(iOS 18.0, *) {
-            if isSearchTabController(fromVC)
-                || isSearchTabController(toVC)
-                || tabBarController.selectedTab is UISearchTab
-            {
-                inFlightAnimator?.finishImmediatelyIfRunning()
-                inFlightAnimator = nil
-                return originalDelegate?.tabBarController?(
-                    tabBarController,
-                    animationControllerForTransitionFrom: fromVC,
-                    to: toVC
-                )
-            }
-        }
-
-        inFlightAnimator?.finishImmediatelyIfRunning()
+        let handoffStates = inFlightAnimator?.interruptForHandoff() ?? [:]
         inFlightAnimator = nil
 
         let fromIdx = visualIndex(of: fromVC, in: tabBarController)
@@ -310,38 +489,28 @@ private final class NetflixTabCrossfadeProxy: NSObject, UITabBarControllerDelega
         }
 
         let opacityOnly = reduceMotion
-            || UIAccessibility.isReduceMotionEnabled
             || sidebarVisible
             || !hasDirection
 
         let animator = NetflixTabTransitionAnimator(
             direction: direction,
-            opacityOnly: opacityOnly
+            opacityOnly: opacityOnly,
+            handoffStates: handoffStates
         )
         inFlightAnimator = animator
         return animator
     }
 
-    @available(iOS 18.0, *)
-    private func isSearchTabController(_ vc: UIViewController) -> Bool {
-        if vc.tab is UISearchTab || vc is UISearchContainerViewController {
-            return true
-        }
-        return vc.children.contains { child in
-            child.tab is UISearchTab || child is UISearchContainerViewController
-        }
-    }
-
     /// Resolves tab index without ever touching `UITab.viewController` (which would eagerly instantiate lazy tabs).
     private func visualIndex(of vc: UIViewController, in tbc: UITabBarController) -> Int? {
         if #available(iOS 18.0, *), !tbc.tabs.isEmpty {
-            if let tab = vc.tab, let idx = tbc.tabs.firstIndex(where: { $0 === tab }) {
+            if let idx = tabIndexByTree(of: vc, in: tbc.tabs) {
                 return idx
             }
-            for child in vc.children {
-                if let tab = child.tab, let idx = tbc.tabs.firstIndex(where: { $0 === tab }) {
-                    return idx
-                }
+            if isSearchTabController(vc),
+               let idx = tbc.tabs.firstIndex(where: { $0 is UISearchTab })
+            {
+                return idx
             }
             return nil
         }
@@ -349,6 +518,27 @@ private final class NetflixTabCrossfadeProxy: NSObject, UITabBarControllerDelega
             return idx
         }
         return tbc.children.firstIndex(of: vc)
+    }
+
+    @available(iOS 18.0, *)
+    private func tabIndexByTree(of vc: UIViewController, in tabs: [UITab]) -> Int? {
+        if let tab = vc.tab, let idx = tabs.firstIndex(where: { $0 === tab }) {
+            return idx
+        }
+        for child in vc.children {
+            if let idx = tabIndexByTree(of: child, in: tabs) {
+                return idx
+            }
+        }
+        return nil
+    }
+
+    @available(iOS 18.0, *)
+    private func isSearchTabController(_ vc: UIViewController) -> Bool {
+        if vc.tab is UISearchTab || vc is UISearchContainerViewController {
+            return true
+        }
+        return vc.children.contains { isSearchTabController($0) }
     }
 
     nonisolated override func responds(to aSelector: Selector!) -> Bool {
@@ -504,9 +694,9 @@ private struct NetflixTabCrossfadeHook<Selection: Equatable>: UIViewControllerRe
 #endif
 
 public extension View {
-    /// Installs Netflix's iOS 26 page-to-page transition (`210ms`, `cubic-bezier(0.25, 0.1, 0.25, 1.0)`,
-    /// `±30pt` directional slide + simultaneous dual-alpha crossfade) on iOS 17–26+ `UITabBarController`s,
-    /// bypassing `.role(.search)` tabs so Liquid Glass search morphing remains untouched. No-op on tvOS.
+    /// Installs the interruptible critically-damped page-to-page transition (`±30pt` directional
+    /// slide + simultaneous crossfade, `mass: 1.0`, `stiffness: 411.0`, `damping: 40.55`) across
+    /// all tabs on iOS 17–26+ `UITabBarController`s. No-op on tvOS.
     @ViewBuilder
     func polarNetflixTabCrossfade<Selection: Equatable>(selection: Selection, reduceMotion: Bool) -> some View {
         #if os(iOS)

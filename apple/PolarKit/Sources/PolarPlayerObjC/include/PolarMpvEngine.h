@@ -19,6 +19,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)mpvEngine:(PolarMpvEngine *)engine didUpdateBufferedPosition:(double)bufferedPosition;
 - (void)mpvEngine:(PolarMpvEngine *)engine didUpdateChapterListJSON:(NSString *)json;
 - (void)mpvEngine:(PolarMpvEngine *)engine didUpdateSeeking:(BOOL)seeking;
+- (void)mpvEngine:(PolarMpvEngine *)engine didUpdateSubtitleDelay:(double)delaySeconds;
+- (void)mpvEngine:(PolarMpvEngine *)engine didFailToAddSubtitleURL:(NSString *)url message:(NSString *)message;
 @end
 
 /// Standalone runtime-dlopen `libmpv` video player and OpenGL ES `UIView` surface.

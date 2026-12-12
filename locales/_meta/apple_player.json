@@ -3093,6 +3093,21 @@
       "apple"
     ]
   },
+  "apple_player.tvSourceLastUsed": {
+    "desc": "Inline status label on an Apple TV source row marking the last used source",
+    "platforms": [
+      "apple"
+    ]
+  },
+  "apple_player.tvSourceUsedOn": {
+    "desc": "Inline status label on an Apple TV source row matching a previous episode's release or series group",
+    "params": {
+      "episode": "string"
+    },
+    "platforms": [
+      "apple"
+    ]
+  },
   "apple_player.tvStarringLine": {
     "desc": "Apple TV title details cast credit line",
     "params": {

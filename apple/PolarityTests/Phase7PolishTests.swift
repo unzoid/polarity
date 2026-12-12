@@ -1,7 +1,10 @@
 import Foundation
+import Observation
+import os
 import PolarKit
 import SwiftUI
 import Testing
+import UIKit
 
 @Suite("Phase 7 — Complete Settings, Cache/Diagnostics, Deep Links & Licensing")
 struct Phase7PolishTests {
@@ -569,5 +572,712 @@ struct Phase7PolishTests {
         // Persisted unread state survives reload.
         let reloaded = NotificationsManager(defaults: defaults)
         #expect(!reloaded.isRead(noteId))
+    }
+}
+
+private final class FakePlayerClockClient: PolarClient, @unchecked Sendable {
+    private let localMediaURL: String
+    private let segments: SkipSegments
+
+    init(localMediaURL: String, segments: SkipSegments) {
+        self.localMediaURL = localMediaURL
+        self.segments = segments
+        super.init(noHandle: NoHandle())
+    }
+
+    required init(unsafeFromHandle handle: UInt64) {
+        self.localMediaURL = ""
+        self.segments = SkipSegments(intro: nil, recap: nil, outro: nil, postCredits: nil)
+        super.init(unsafeFromHandle: handle)
+    }
+
+    override func probeStream(
+        url: String,
+        headers: [Header],
+        probeId: UInt32?,
+        isUserLink: Bool
+    ) async throws -> String {
+        localMediaURL
+    }
+
+    override func skipSegments(videoId: String) async throws -> SkipSegments {
+        segments
+    }
+
+    override func subtitles(kind: String, videoId: String) async -> [SubtitleTrack] {
+        []
+    }
+
+    override func seekPreviews(videoId: String, durationMs: UInt64) async throws -> SeekPreviewTrack? {
+        nil
+    }
+
+    override func saveProgress(resume: Resume) throws {}
+}
+
+@Suite("120Hz Optimization & Interruptibility")
+struct PerformanceAndInterruptibilityTests {
+    private func makeClient() throws -> (PolarClient, URL) {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("polar-120hz-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let paths = ClientPaths(
+            dataDir: dir.path,
+            cacheDir: dir.appendingPathComponent("cache").path,
+            downloadsDir: dir.appendingPathComponent("downloads").path
+        )
+        let client = try PolarClient(paths: paths, secrets: InMemoryKeychainStore(), events: nil)
+        return (client, dir)
+    }
+
+    private func rgba(_ color: Color) -> (r: Double, g: Double, b: Double, a: Double) {
+        var r: CGFloat = -1
+        var g: CGFloat = -1
+        var b: CGFloat = -1
+        var a: CGFloat = -1
+        let resolved = UIColor(color).getRed(&r, green: &g, blue: &b, alpha: &a)
+        #expect(resolved)
+        return (Double(r), Double(g), Double(b), Double(a))
+    }
+
+    private func expectRGBA(
+        _ color: Color,
+        r expectedR: Double,
+        g expectedG: Double,
+        b expectedB: Double,
+        a expectedA: Double,
+        tolerance: Double = 0.002
+    ) {
+        let actual = rgba(color)
+        #expect(abs(actual.r - expectedR) < tolerance)
+        #expect(abs(actual.g - expectedG) < tolerance)
+        #expect(abs(actual.b - expectedB) < tolerance)
+        #expect(abs(actual.a - expectedA) < tolerance)
+    }
+
+    private func makeSilentWavFile(durationSeconds: Int) throws -> URL {
+        let sampleRate: UInt32 = 8_000
+        let channels: UInt16 = 1
+        let bitsPerSample: UInt16 = 16
+        let byteRate: UInt32 = sampleRate * UInt32(channels) * UInt32(bitsPerSample / 8)
+        let blockAlign: UInt16 = channels * (bitsPerSample / 8)
+        let dataSize: UInt32 = byteRate * UInt32(max(1, durationSeconds))
+        let riffChunkSize: UInt32 = 36 + dataSize
+
+        var data = Data(capacity: Int(44 + dataSize))
+        func appendLE<T: FixedWidthInteger>(_ value: T) {
+            var le = value.littleEndian
+            withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+        }
+
+        data.append(contentsOf: [0x52, 0x49, 0x46, 0x46]) // "RIFF"
+        appendLE(riffChunkSize)
+        data.append(contentsOf: [0x57, 0x41, 0x56, 0x45]) // "WAVE"
+        data.append(contentsOf: [0x66, 0x6D, 0x74, 0x20]) // "fmt "
+        appendLE(UInt32(16))
+        appendLE(UInt16(1))
+        appendLE(channels)
+        appendLE(sampleRate)
+        appendLE(byteRate)
+        appendLE(blockAlign)
+        appendLE(bitsPerSample)
+        data.append(contentsOf: [0x64, 0x61, 0x74, 0x61]) // "data"
+        appendLE(dataSize)
+        data.append(Data(count: Int(dataSize)))
+
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("polar-clock-test-\(UUID().uuidString).wav")
+        try data.write(to: url)
+        return url
+    }
+
+    @Test("Color(polarHex:) fast parser handles 3/6/8-digit hex, prefix, casing, whitespace, and invalid inputs")
+    func colorPolarHexFastParser() {
+        // 3-digit RGB with/without #, uppercase/lowercase, and surrounding whitespace.
+        for raw in ["#F0A", "F0A", "#f0a", "f0a", "  #f0A \t\n "] {
+            expectRGBA(
+                Color(polarHex: raw),
+                r: 1.0,
+                g: 0.0,
+                b: 170.0 / 255.0,
+                a: 1.0
+            )
+        }
+        expectRGBA(Color(polarHex: "#fff"), r: 1.0, g: 1.0, b: 1.0, a: 1.0)
+        expectRGBA(Color(polarHex: "000"), r: 0.0, g: 0.0, b: 0.0, a: 1.0)
+
+        // 6-digit RRGGBB with/without #, uppercase/lowercase, and surrounding whitespace.
+        for raw in ["#5E5CE6", "5E5CE6", "#5e5ce6", " \r\n 5e5CE6 \t "] {
+            expectRGBA(
+                Color(polarHex: raw),
+                r: Double(0x5E) / 255.0,
+                g: Double(0x5C) / 255.0,
+                b: Double(0xE6) / 255.0,
+                a: 1.0
+            )
+        }
+        expectRGBA(
+            Color(polarHex: "30d158"),
+            r: Double(0x30) / 255.0,
+            g: Double(0xD1) / 255.0,
+            b: Double(0x58) / 255.0,
+            a: 1.0
+        )
+
+        // 8-digit RRGGBBAA with/without #, uppercase/lowercase, and surrounding whitespace.
+        for raw in ["#11223380", "11223380", "#11223380 ", " \t 11223380 \n"] {
+            expectRGBA(
+                Color(polarHex: raw),
+                r: Double(0x11) / 255.0,
+                g: Double(0x22) / 255.0,
+                b: Double(0x33) / 255.0,
+                a: Double(0x80) / 255.0
+            )
+        }
+        expectRGBA(
+            Color(polarHex: "#ff008800"),
+            r: 1.0,
+            g: 0.0,
+            b: Double(0x88) / 255.0,
+            a: 0.0
+        )
+        expectRGBA(
+            Color(polarHex: "12ab34ff"),
+            r: Double(0x12) / 255.0,
+            g: Double(0xAB) / 255.0,
+            b: Double(0x34) / 255.0,
+            a: 1.0
+        )
+
+        // Invalid inputs fall back safely to opaque black without trapping.
+        for invalid in ["", "   ", "#", "###", "not-a-hex", "#ZZZZZZ", "G12345"] {
+            expectRGBA(Color(polarHex: invalid), r: 0.0, g: 0.0, b: 0.0, a: 1.0)
+        }
+
+        // Over-length hex strings stop shifting at 16 nibbles without overflowing UInt64.
+        expectRGBA(
+            Color(polarHex: "#00112233445566778899AABBCCDD"),
+            r: Double(0x55) / 255.0,
+            g: Double(0x66) / 255.0,
+            b: Double(0x77) / 255.0,
+            a: 1.0
+        )
+    }
+
+    @Test("ImagePipeline canonical bucketing, full-res prefetch/cache lookup, and off-main blur cache")
+    func imagePipelineCanonicalBucketingAndCacheBehavior() async {
+        // Canonical pixel tiers and boundary rounding.
+        #expect(ImagePipeline.canonicalSizes == [320, 480, 640, 960, 1200, 1600])
+        let expectedBuckets: [(Int, Int)] = [
+            (-10, 320),
+            (0, 320),
+            (64, 320),
+            (320, 320),
+            (321, 480),
+            (400, 480),
+            (480, 480),
+            (481, 640),
+            (520, 640),
+            (600, 640),
+            (640, 640),
+            (641, 960),
+            (800, 960),
+            (960, 960),
+            (961, 1200),
+            (1080, 1200),
+            (1200, 1200),
+            (1201, 1600),
+            (1600, 1600),
+            (4096, 1600),
+        ]
+        for (requested, expected) in expectedBuckets {
+            #expect(ImagePipeline.canonicalPixelSize(requested) == expected)
+        }
+        for tier in ImagePipeline.canonicalSizes {
+            #expect(ImagePipeline.canonicalPixelSize(tier) == tier)
+        }
+        #expect([64, 128, 192].contains(ImagePipeline.recommendedMemoryCapacityMB))
+
+        // Isolated pipeline instance verifies cache misses, non-HTTP rejection, cancellation,
+        // full-resolution prefetch/lookup APIs, and off-main blur caching cleanly offline.
+        let pipeline = ImagePipeline(memoryCapacityMB: 16, diskCapacityMB: 16)
+        let posterURL = "https://media.example.com/poster-\(UUID().uuidString).jpg"
+        let spriteURL = "https://media.example.com/sprite-\(UUID().uuidString).jpg"
+
+        #expect(pipeline.cachedImageNow(for: posterURL) == nil)
+        #expect(pipeline.cachedFullResolutionImageNow(for: spriteURL) == nil)
+        #expect(await pipeline.cachedImage(for: posterURL, maxPixelSize: 480) == nil)
+        #expect(!pipeline.isKnownMissing(posterURL))
+
+        // Non-HTTP(S) schemes return nil immediately without marking URLs as permanently missing.
+        let invalidFileURL = "file:///nonexistent/polar-test-poster.png"
+        #expect(await pipeline.load(urlString: invalidFileURL, maxPixelSize: 480) == nil)
+        #expect(await pipeline.load(urlString: invalidFileURL, maxPixelSize: CGFloat?(nil)) == nil)
+        #expect(await pipeline.loadFullResolution(urlString: "ftp://media.example.com/sprite.jpg") == nil)
+        #expect(!pipeline.isKnownMissing(invalidFileURL))
+
+        // Prefetch APIs (downsampled and full-resolution) safely ignore blank/duplicate/non-HTTP URLs.
+        await pipeline.prefetch(urls: ["", invalidFileURL, invalidFileURL], maxPixelSize: 520)
+        await pipeline.prefetchFullResolution(urls: ["", invalidFileURL, invalidFileURL])
+        #expect(pipeline.cachedImageNow(for: invalidFileURL) == nil)
+        #expect(pipeline.cachedFullResolutionImageNow(for: invalidFileURL) == nil)
+        #expect(!pipeline.isKnownMissing(invalidFileURL))
+
+        // Cancelled tasks short-circuit both canonical and full-resolution loads with zero network I/O.
+        let cancelledResult = await Task { () -> (UIImage?, UIImage?) in
+            withUnsafeCurrentTask { $0?.cancel() }
+            let downsampled = await pipeline.load(urlString: posterURL, maxPixelSize: 520)
+            let fullRes = await pipeline.loadFullResolution(urlString: spriteURL)
+            return (downsampled, fullRes)
+        }.value
+        #expect(cancelledResult.0 == nil)
+        #expect(cancelledResult.1 == nil)
+        #expect(pipeline.cachedImageNow(for: posterURL) == nil)
+        #expect(pipeline.cachedFullResolutionImageNow(for: spriteURL) == nil)
+
+        // Off-main spoiler blur caches per (key, radius) and evicts cleanly on clearAllCaches().
+        let sampleImage = UIGraphicsImageRenderer(size: CGSize(width: 240, height: 120)).image { ctx in
+            UIColor.systemIndigo.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 240, height: 120))
+        }
+        let blurKey = "https://media.example.com/still-\(UUID().uuidString).jpg"
+        #expect(pipeline.cachedBlurredImageNow(key: blurKey, radius: 14) == nil)
+
+        let blurred = await pipeline.blurredImage(for: sampleImage, key: blurKey, radius: 14)
+        #expect(blurred != nil)
+        #expect(pipeline.cachedBlurredImageNow(key: blurKey, radius: 14) === blurred)
+        #expect(pipeline.cachedBlurredImageNow(key: blurKey, radius: 22) == nil)
+        let blurredAgain = await pipeline.blurredImage(for: sampleImage, key: blurKey, radius: 14)
+        #expect(blurredAgain === blurred)
+
+        await pipeline.clearAllCaches()
+        #expect(pipeline.cachedBlurredImageNow(key: blurKey, radius: 14) == nil)
+    }
+
+    @Test("TitleDrawerCoordinator handles same-card resume, card switch, push cancel-close, and tab-switch detach")
+    @MainActor
+    func titleDrawerCoordinatorInterruptibility() {
+        let drawer = TitleDrawerCoordinator()
+        let cardA = Card(id: "tt0000401", kind: "movie", name: "Big Buck Bunny", poster: nil, background: nil, logo: nil, releaseInfo: nil, rating: nil)
+        let cardB = Card(id: "tt0000402", kind: "movie", name: "Sintel", poster: nil, background: nil, logo: nil, releaseInfo: nil, rating: nil)
+        let cardC = Card(id: "tt0000403", kind: "movie", name: "Tears of Steel", poster: nil, background: nil, logo: nil, releaseInfo: nil, rating: nil)
+
+        let boxA = ScreenFrameBox()
+        boxA.hidden = true
+        let originA = TitleDrawerOrigin(frame: CGRect(x: 16, y: 80, width: 110, height: 165), imageURL: nil, box: boxA)
+
+        // 1. Fresh open -> begin close -> re-tap SAME card mid-close preserves entry UUID and sets .resumeFromClose.
+        drawer.open(card: cardA, origin: originA)
+        #expect(drawer.isPresented)
+        #expect(drawer.lastOpenKind == .fresh)
+        #expect(drawer.openCount == 1)
+        let entryAID = drawer.topEntry?.id
+        #expect(entryAID != nil)
+
+        drawer.requestClose()
+        #expect(drawer.isClosing)
+        #expect(drawer.closingToken == 1)
+
+        // pop() and duplicate requestClose() are ignored while already closing.
+        drawer.requestClose()
+        #expect(drawer.closingToken == 1)
+        drawer.pop()
+        #expect(drawer.isClosing)
+        #expect(drawer.stack.count == 1)
+
+        let originAReTap = TitleDrawerOrigin(frame: CGRect(x: 16, y: 80, width: 110, height: 165), imageURL: nil, box: boxA)
+        drawer.open(card: cardA, origin: originAReTap)
+        #expect(drawer.lastOpenKind == .resumeFromClose)
+        #expect(!drawer.isClosing)
+        #expect(!drawer.isOriginDetached)
+        #expect(drawer.stack.count == 1)
+        #expect(drawer.topEntry?.id == entryAID)
+        #expect(drawer.openCount == 2)
+        #expect(boxA.hidden == true)
+
+        // 2. Opening a DIFFERENT card mid-close replaces stack, restores previous box.hidden = false, and sets .fresh.
+        drawer.requestClose()
+        #expect(drawer.isClosing)
+        #expect(drawer.closingToken == 2)
+
+        let boxB = ScreenFrameBox()
+        boxB.hidden = true
+        let originB = TitleDrawerOrigin(frame: CGRect(x: 140, y: 80, width: 110, height: 165), imageURL: nil, box: boxB)
+        drawer.open(card: cardB, origin: originB)
+        #expect(drawer.lastOpenKind == .fresh)
+        #expect(!drawer.isClosing)
+        #expect(!drawer.isOriginDetached)
+        #expect(boxA.hidden == false)
+        #expect(boxB.hidden == true)
+        #expect(drawer.stack.count == 1)
+        #expect(drawer.topEntry?.card.id == cardB.id)
+        #expect(drawer.topEntry?.id != entryAID)
+        #expect(drawer.origin?.box === boxB)
+        #expect(drawer.openCount == 3)
+        let entryBID = drawer.topEntry?.id
+
+        // 3. push(...) during isClosing cancels the close and preserves the existing base entry cleanly.
+        let cancelBefore = drawer.cancelCloseToken
+        drawer.requestClose()
+        #expect(drawer.isClosing)
+
+        drawer.push(card: cardC)
+        #expect(!drawer.isClosing)
+        #expect(!drawer.isOriginDetached)
+        #expect(boxB.hidden == false)
+        #expect(drawer.cancelCloseToken == cancelBefore + 1)
+        #expect(drawer.stack.count == 2)
+        #expect(drawer.stack[0].id == entryBID)
+        #expect(drawer.stack[1].card.id == cardC.id)
+        #expect(drawer.canGoBack)
+
+        // 4. detachOriginForTabSwitch() restores box.hidden = false and marks origin detached without wiping an in-flight close.
+        boxA.hidden = true
+        drawer.open(card: cardA, origin: originA)
+        let freshAID = drawer.topEntry?.id
+        drawer.requestClose()
+        #expect(drawer.isClosing)
+        let detachBefore = drawer.originDetachToken
+
+        drawer.detachOriginForTabSwitch()
+        #expect(boxA.hidden == false)
+        #expect(drawer.isOriginDetached)
+        #expect(drawer.originDetachToken == detachBefore + 1)
+        #expect(drawer.isClosing)
+        #expect(drawer.isPresented)
+        #expect(drawer.stack.count == 1)
+        #expect(drawer.topEntry?.id == freshAID)
+
+        // Repeated detach calls during the same close are idempotent.
+        drawer.detachOriginForTabSwitch()
+        #expect(drawer.originDetachToken == detachBefore + 1)
+
+        drawer.finishClose()
+        #expect(!drawer.isPresented)
+        #expect(!drawer.isClosing)
+        #expect(!drawer.isOriginDetached)
+        #expect(drawer.origin == nil)
+        #expect(drawer.lastOpenKind == .fresh)
+    }
+
+    @Test("AppModel O(1) meta ID caches, monotonic revisions, and appearancePreferences isolation")
+    @MainActor
+    func appModelCachesRevisionsAndAppearanceIsolation() throws {
+        let (client, dir) = try makeClient()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let suiteName = "polarity.120hz.model.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let model = AppModel(client: client, defaults: defaults)
+        let movieA = Card(id: "tt0000501", kind: "movie", name: "Big Buck Bunny", poster: nil, background: nil, logo: nil, releaseInfo: nil, rating: nil)
+        let movieB = Card(id: "tt0000502", kind: "movie", name: "Sintel", poster: nil, background: nil, logo: nil, releaseInfo: nil, rating: nil)
+
+        // No-op reload preserves all monotonic revision counters.
+        let libRev0 = model.libraryRevision
+        let cwRev0 = model.continueWatchingRevision
+        let histRev0 = model.watchHistoryRevision
+        let dlRev0 = model.downloadsRevision
+        let plRev0 = model.playlistsRevision
+
+        model.reloadLocalState()
+        #expect(model.libraryRevision == libRev0)
+        #expect(model.continueWatchingRevision == cwRev0)
+        #expect(model.watchHistoryRevision == histRev0)
+        #expect(model.downloadsRevision == dlRev0)
+        #expect(model.playlistsRevision == plRev0)
+
+        // Library toggle bumps libraryRevision without disturbing unrelated slices.
+        model.toggleLibrary(card: movieA)
+        #expect(model.libraryRevision > libRev0)
+        #expect(model.isSaved(movieA.id))
+        #expect(model.playlistsRevision == plRev0)
+        #expect(model.downloadsRevision == dlRev0)
+
+        let libRev1 = model.libraryRevision
+        model.toggleLibrary(card: movieA)
+        #expect(model.libraryRevision > libRev1)
+        #expect(!model.isSaved(movieA.id))
+
+        // Progress mutations update continueWatchingMetaIDs, watchHistoryMetaIDs, and their revisions.
+        let inProgress = Resume(
+            metaId: movieA.id,
+            videoId: movieA.id,
+            kind: "movie",
+            name: movieA.name,
+            poster: nil,
+            background: nil,
+            season: nil,
+            episode: nil,
+            episodeTitle: nil,
+            position: 420,
+            duration: 3600,
+            streamJson: "",
+            updatedAt: 1_700_000_000_000
+        )
+        try client.saveProgress(resume: inProgress)
+        model.reloadLocalState()
+
+        // In-progress resumes appear in both continueWatching and watchHistory.
+        #expect(model.continueWatchingMetaIDs.contains(movieA.id))
+        #expect(model.watchHistoryMetaIDs.contains(movieA.id))
+        #expect(model.continueWatchingRevision > cwRev0)
+        #expect(model.watchHistoryRevision > histRev0)
+
+        let cwRev1 = model.continueWatchingRevision
+        let histRev1 = model.watchHistoryRevision
+        model.markWatched(resume: inProgress)
+
+        #expect(!model.continueWatchingMetaIDs.contains(movieA.id))
+        #expect(model.watchHistoryMetaIDs.contains(movieA.id))
+        #expect(model.continueWatchingRevision > cwRev1)
+        #expect(model.watchHistoryRevision > histRev1)
+
+        let histRev2 = model.watchHistoryRevision
+        model.markUnwatched(videoId: movieA.id)
+
+        #expect(!model.watchHistoryMetaIDs.contains(movieA.id))
+        #expect(!model.continueWatchingMetaIDs.contains(movieA.id))
+        #expect(model.watchHistoryRevision > histRev2)
+
+        // Playlist mutations bump playlistsRevision monotonically.
+        let playlist = try model.createPlaylist(name: "Weekend Queue", firstCard: movieA)
+        #expect(model.playlistsRevision > plRev0)
+        let plRev1 = model.playlistsRevision
+        try model.renamePlaylist(id: playlist.id, name: "Watchlist")
+        #expect(model.playlistsRevision > plRev1)
+        let plRev2 = model.playlistsRevision
+        try model.deletePlaylist(id: playlist.id)
+        #expect(model.playlistsRevision > plRev2)
+
+        // Download start and deletion bump downloadsRevision monotonically.
+        let dlSource = Source(
+            addon: "Test",
+            label: "1080p",
+            text: movieB.name,
+            url: "https://media.example.com/sintel.mkv",
+            headers: [],
+            otherEpisode: false,
+            streamJson: "{}"
+        )
+        let dlRequest = SourceSheetRequest(card: movieB, videoId: movieB.id)
+        _ = try model.startDownload(source: dlSource, request: dlRequest)
+        #expect(model.downloadsRevision > dlRev0)
+        #expect(model.downloadForVideo(movieB.id) != nil)
+
+        let dlRev1 = model.downloadsRevision
+        model.pauseDownload(id: movieB.id)
+        model.deleteDownload(id: movieB.id)
+        #expect(model.downloadsRevision > dlRev1)
+        #expect(model.downloadForVideo(movieB.id) == nil)
+
+        // Playback-only settings (playbackSpeed, timeDisplay) must NOT mutate or invalidate appearancePreferences.
+        let initialAppearance = model.appearancePreferences
+        let playbackInvalidated = OSAllocatedUnfairLock(initialState: false)
+        withObservationTracking {
+            _ = model.appearancePreferences
+        } onChange: {
+            playbackInvalidated.withLock { $0 = true }
+        }
+
+        var playbackDraft = model.settings
+        playbackDraft.playbackSpeed = 1.5
+        playbackDraft.timeDisplay = "remaining"
+        model.saveSettings(playbackDraft)
+
+        #expect(model.settings.playbackSpeed == 1.5)
+        #expect(model.settings.timeDisplay == "remaining")
+        #expect(model.appearancePreferences == initialAppearance)
+        #expect(playbackInvalidated.withLock { $0 } == false)
+
+        // Appearance mutations DO update and notify observers of appearancePreferences.
+        let appearanceInvalidated = OSAllocatedUnfairLock(initialState: false)
+        withObservationTracking {
+            _ = model.appearancePreferences
+        } onChange: {
+            appearanceInvalidated.withLock { $0 = true }
+        }
+
+        var appearanceDraft = model.settings
+        appearanceDraft.accentColor = "#30D158"
+        appearanceDraft.colorScheme = "light"
+        appearanceDraft.cardSize = "large"
+        appearanceDraft.reduceMotion = "on"
+        model.saveSettings(appearanceDraft)
+
+        #expect(appearanceInvalidated.withLock { $0 } == true)
+        #expect(model.appearancePreferences.accentColor == "#30D158")
+        #expect(model.appearancePreferences.resolvedColorScheme == .light)
+        #expect(model.appearancePreferences.cardStyle.posterWidth == 132)
+        #expect(model.appearancePreferences.motionReduced(system: false) == true)
+    }
+
+    @Test("PolarPlayerController PlayerClockState stays consistent with forwarding getters and threshold flags")
+    @MainActor
+    func playerClockStateAndThresholdFlags() async throws {
+        // Standalone PlayerClockState defaults to zero.
+        let standalone = PlayerClockState()
+        #expect(standalone.position == 0)
+        #expect(standalone.duration == 0)
+        #expect(standalone.bufferedPosition == 0)
+
+        let wavURL = try makeSilentWavFile(durationSeconds: 10)
+        defer { try? FileManager.default.removeItem(at: wavURL) }
+
+        let fakeClient = FakePlayerClockClient(
+            localMediaURL: wavURL.absoluteString,
+            segments: SkipSegments(
+                intro: nil,
+                recap: nil,
+                outro: SkipSpan(start: 5.0, end: 10.0),
+                postCredits: SkipSpan(start: 6.0, end: 8.5)
+            )
+        )
+
+        let controller = PolarPlayerController(preferLibmpv: false, bundle: .main)
+        defer { controller.close() }
+        controller.preferences.autoSkipIntro = false
+        controller.preferences.autoSkipRecap = false
+        controller.preferences.seekPreviews = false
+        controller.preferences.autoplayNext = false
+
+        // Initial zeroes and forwarding consistency.
+        #expect(controller.clock.position == 0 && controller.position == 0)
+        #expect(controller.clock.duration == 0 && controller.duration == 0)
+        #expect(controller.clock.bufferedPosition == 0 && controller.bufferedPosition == 0)
+        #expect(controller.hasKnownDuration == false)
+        #expect(controller.inPostCreditsWindow == false)
+
+        // Seeking updates clock.position & controller.position while keeping discrete threshold flags quiet.
+        let clockPositionChanged = OSAllocatedUnfairLock(initialState: false)
+        withObservationTracking {
+            _ = controller.clock.position
+        } onChange: {
+            clockPositionChanged.withLock { $0 = true }
+        }
+        let thresholdQuiet = OSAllocatedUnfairLock(initialState: false)
+        withObservationTracking {
+            _ = controller.hasKnownDuration
+            _ = controller.inPostCreditsWindow
+        } onChange: {
+            thresholdQuiet.withLock { $0 = true }
+        }
+
+        controller.seek(to: 25.0)
+        #expect(clockPositionChanged.withLock { $0 } == true)
+        #expect(thresholdQuiet.withLock { $0 } == false)
+        #expect(controller.clock.position == 25.0)
+        #expect(controller.position == controller.clock.position)
+
+        controller.seek(by: 10.0)
+        #expect(controller.clock.position == 35.0)
+        #expect(controller.position == controller.clock.position)
+
+        // Start playback via FakePlayerClockClient so AVPlayer loads the local 10s silent WAV
+        // and hydrates postCredits [6.0, 8.5) without any network I/O.
+        let card = Card(id: "tt0000601", kind: "movie", name: "Clock Test Clip", poster: nil, background: nil, logo: nil, releaseInfo: nil, rating: nil)
+        let source = Source(
+            addon: "Test",
+            label: "PCM",
+            text: "Clock Test Clip",
+            url: "https://media.example.com/clock-test.wav",
+            headers: [],
+            otherEpisode: false,
+            streamJson: "{}"
+        )
+        let request = PlaybackSessionRequest(card: card, videoId: "tt0000601", source: source, episodes: [])
+        controller.start(request: request, client: fakeClient, fresh: true)
+        #expect(controller.hasKnownDuration == false)
+        #expect(controller.inPostCreditsWindow == false)
+
+        for _ in 0..<160 {
+            if controller.hasKnownDuration && controller.skipSegments != nil {
+                break
+            }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        controller.setPaused(true)
+
+        #expect(controller.hasKnownDuration == true)
+        #expect(abs(controller.clock.duration - 10.0) < 0.5)
+        #expect(controller.duration == controller.clock.duration)
+        #expect(controller.bufferedPosition == controller.clock.bufferedPosition)
+        #expect(controller.clock.bufferedPosition >= 0)
+
+        // Verify inPostCreditsWindow flips strictly on [6.0, 8.5) boundary crossings.
+        controller.seek(to: 2.0)
+        #expect(controller.clock.position == 2.0 && controller.position == 2.0)
+        #expect(controller.inPostCreditsWindow == false)
+
+        let flippedBeforeBoundary = OSAllocatedUnfairLock(initialState: false)
+        withObservationTracking {
+            _ = controller.inPostCreditsWindow
+        } onChange: {
+            flippedBeforeBoundary.withLock { $0 = true }
+        }
+        controller.seek(to: 5.95)
+        #expect(controller.clock.position == 5.95 && controller.position == 5.95)
+        #expect(controller.inPostCreditsWindow == false)
+        #expect(flippedBeforeBoundary.withLock { $0 } == false)
+
+        let flippedOnEnter = OSAllocatedUnfairLock(initialState: false)
+        withObservationTracking {
+            _ = controller.inPostCreditsWindow
+        } onChange: {
+            flippedOnEnter.withLock { $0 = true }
+        }
+        controller.seek(to: 6.0)
+        #expect(controller.clock.position == 6.0 && controller.position == 6.0)
+        #expect(controller.inPostCreditsWindow == true)
+        #expect(flippedOnEnter.withLock { $0 } == true)
+
+        // Staying inside [6.0, 8.5) does not re-invalidate inPostCreditsWindow observers.
+        let flippedInsideWindow = OSAllocatedUnfairLock(initialState: false)
+        withObservationTracking {
+            _ = controller.inPostCreditsWindow
+        } onChange: {
+            flippedInsideWindow.withLock { $0 = true }
+        }
+        controller.seek(to: 7.25)
+        #expect(controller.clock.position == 7.25 && controller.position == 7.25)
+        #expect(controller.inPostCreditsWindow == true)
+        #expect(flippedInsideWindow.withLock { $0 } == false)
+
+        // Exact end boundary (8.5) is exclusive and flips inPostCreditsWindow back to false.
+        let flippedOnExit = OSAllocatedUnfairLock(initialState: false)
+        withObservationTracking {
+            _ = controller.inPostCreditsWindow
+        } onChange: {
+            flippedOnExit.withLock { $0 = true }
+        }
+        controller.seek(to: 8.5)
+        #expect(controller.clock.position == 8.5 && controller.position == 8.5)
+        #expect(controller.inPostCreditsWindow == false)
+        #expect(flippedOnExit.withLock { $0 } == true)
+
+        // Seeking beyond known duration clamps to clock.duration consistently.
+        controller.seek(to: 999.0)
+        #expect(abs(controller.clock.position - controller.duration) < 0.001)
+        #expect(controller.position == controller.clock.position)
+
+        // Starting a fresh unloaded request resets clock & discrete threshold flags cleanly.
+        controller.preferences.resume = true
+        controller.preferences.resumeRewind = 5
+        let resetRequest = PlaybackSessionRequest(
+            card: card,
+            videoId: "tt0000602",
+            source: source,
+            resumeAt: 120,
+            episodes: []
+        )
+        controller.start(request: resetRequest, client: nil, fresh: true)
+        #expect(controller.hasKnownDuration == false)
+        #expect(controller.inPostCreditsWindow == false)
+        #expect(controller.clock.duration == 0 && controller.duration == 0)
+        #expect(controller.clock.bufferedPosition == 0 && controller.bufferedPosition == 0)
+        #expect(controller.clock.position == 115 && controller.position == 115)
+
+        withExtendedLifetime(fakeClient) {}
     }
 }
