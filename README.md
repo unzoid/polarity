@@ -335,6 +335,8 @@ programme for an iOS release, and a Windows code-signing certificate.
 <a href="https://www.themoviedb.org/"><img src="https://www.themoviedb.org/assets/v4/logos/v2/blue_short-8e7b30f73a4020692ccca9c88bafe5dcb6f8a62a4c6bc55cd9ba82bb2cd95f6c.svg" alt="TMDB" height="12"></a>
 This product uses the TMDB API but is not endorsed or certified by TMDB.
 
+Polarity uses Trakt but is not endorsed or certified by Trakt
+
 Titles, artwork and other metadata shown in the app come from third-party services and belong to their
 owners. Which services, and on what terms: [docs/data-sources.md](docs/data-sources.md).
 
