@@ -1339,6 +1339,12 @@ pub struct Window {
     /// The rendered scene's [`Scene::animation_frame_interval`]. While it is
     /// `Some`, the scene must keep being presented even when nothing is redrawn.
     scene_animation_interval: Rc<Cell<Option<Duration>>>,
+    /// What frames cost since somebody asked, and what is known of the next one. Both stay empty unless
+    /// [`frame_costs`](crate::frame_costs) is on.
+    frame_costs: Vec<crate::frame_costs::FrameCost>,
+    frame_work: Duration,
+    /// Whether the last one wanted another right after it.
+    frame_goes_on: bool,
     /// Tracks recent input event timestamps to determine if input is arriving at a high rate.
     /// Used to selectively enable VRR optimization only when input rate exceeds 60fps.
     input_rate_tracker: Rc<RefCell<InputRateTracker>>,
@@ -1388,6 +1394,9 @@ impl ModifierState {
         self.saw_other_input = true;
     }
 }
+
+/// Frames whose cost is kept if nobody asks for it.
+const FRAME_COSTS: usize = 4096;
 
 /// Tracks input event timestamps to determine if input is arriving at a high rate.
 /// Used for selective VRR (Variable Refresh Rate) optimization.
@@ -2184,6 +2193,8 @@ impl Window {
 
                 handle
                     .update(&mut cx, |_, window, _| {
+                        // What was wanted turned out to be nothing.
+                        window.frame_goes_on &= draw_outcome.is_some();
                         if window.invalidator.is_dirty()
                             || !window.next_frame_callbacks.borrow().is_empty()
                             || window.scene_animation_interval.get().is_some()
@@ -2515,6 +2526,9 @@ impl Window {
             hovered,
             needs_present,
             scene_animation_interval,
+            frame_costs: Vec::new(),
+            frame_work: Duration::ZERO,
+            frame_goes_on: false,
             input_rate_tracker,
             #[cfg(feature = "profiler")]
             window_profiler: profiler::WindowProfiler::with_clock(handle.window_id(), clock)?,
@@ -4017,6 +4031,7 @@ impl Window {
     /// the contents of the new [`Scene`], use [`Self::present`].
     #[profiling::function]
     pub fn draw(&mut self, cx: &mut App) -> ArenaClearNeeded {
+        let began = crate::frame_costs::is_on().then(Instant::now);
         // Drain every draw in profiler builds so a previous frame's
         // first-invalidation timestamp can't be attributed to this one.
         #[cfg(feature = "profiler")]
@@ -4194,6 +4209,10 @@ impl Window {
             self.debug_frame_overlay.record_frame(draw_duration);
         }
 
+        if let Some(began) = began {
+            self.frame_work += began.elapsed();
+        }
+
         // Exit the scope to obtain the arena-clear token this draw owes; the
         // scope's teardown itself happens in `ElementArenaScope::drop`.
         arena_scope.exit(&cx.element_arena)
@@ -4246,9 +4265,24 @@ impl Window {
         let _foreground_turn = profiler::journal::foreground_turn();
         #[cfg(feature = "profiler")]
         let present_start = self.window_profiler.now();
+        let began = crate::frame_costs::is_on().then(Instant::now);
         let outcome = self.platform_window.draw(&self.rendered_frame.scene);
+        if let Some(began) = began {
+            self.frame_work += began.elapsed();
+        }
         match outcome {
             crate::DrawOutcome::Presented => {
+                if began.is_some() && self.frame_costs.len() < FRAME_COSTS {
+                    self.frame_costs.push(crate::frame_costs::FrameCost {
+                        at: Instant::now(),
+                        work: self.frame_work,
+                        follows: self.frame_goes_on,
+                    });
+                }
+                self.frame_work = Duration::ZERO;
+                self.frame_goes_on = self.invalidator.is_dirty()
+                    || !self.next_frame_callbacks.borrow().is_empty()
+                    || self.scene_animation_interval.get().is_some();
                 #[cfg(feature = "profiler")]
                 self.window_profiler.record_present(
                     present_start,
@@ -4279,6 +4313,11 @@ impl Window {
         self.needs_present.set(true);
         self.platform_window.schedule_frame();
         self.invalidator.wake_platform();
+    }
+
+    /// What each frame cost since the last call, while [`frame_costs`](crate::frame_costs) is on.
+    pub fn take_frame_costs(&mut self) -> Vec<crate::frame_costs::FrameCost> {
+        mem::take(&mut self.frame_costs)
     }
 
     /// Presents the most recently drawn frame if it hasn't been presented yet.

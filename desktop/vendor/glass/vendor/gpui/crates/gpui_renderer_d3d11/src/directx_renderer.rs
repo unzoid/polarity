@@ -73,6 +73,7 @@ use windows::{
 use crate::FontRenderingParams;
 use crate::directx_atlas::DirectXAtlas;
 use crate::directx_devices::{DirectXDevices, try_to_recover_from_device_lost};
+use crate::gpu_clock::GpuClock;
 use crate::directx_renderer::shader_resources::{ShaderModule, ShaderStage, shader_bytes};
 
 const RENDER_TARGET_FORMAT: DXGI_FORMAT = DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -299,6 +300,7 @@ pub struct D3D11Renderer {
     path_tiles_staging: Vec<PathTile>,
     opaque_segments_staging: Vec<Range<usize>>,
     draw_state: DrawStateCache,
+    clock: GpuClock,
 
     /// Declared last because dropping it flushes the context, which has to happen
     /// after the fields above release their resources.
@@ -724,6 +726,7 @@ impl D3D11Renderer {
             path_tiles_staging: Vec::new(),
             opaque_segments_staging: Vec::new(),
             draw_state: DrawStateCache::default(),
+            clock: GpuClock::default(),
         })
     }
 
@@ -907,6 +910,7 @@ impl D3D11Renderer {
         }
 
         self.pass_resources.borrow_mut().clear();
+        self.clock = GpuClock::default();
         self.resources.take();
         self.pipelines.take();
         self.globals.take();
@@ -968,8 +972,19 @@ impl D3D11Renderer {
             // and so likely do not have the textures anymore that are required for drawing
             return Ok(());
         }
-        self.render(scene, clear_color(background_appearance))?;
-        self.present()
+        let devices = self.devices.as_ref().context("devices missing")?;
+        let context = devices.device_context.clone();
+        let lap = self.clock.begin(&context);
+        let result = self.render(scene, clear_color(background_appearance));
+        if let Some(lap) = lap {
+            self.clock.end(lap, &context);
+        }
+        result?;
+        self.present()?;
+        if let Some(devices) = &self.devices {
+            self.clock.read(&context, &devices.adapter);
+        }
+        Ok(())
     }
 
     /// Clear the render target to `clear_color` and encode every

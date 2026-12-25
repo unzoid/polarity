@@ -67,7 +67,7 @@ Use `--data <folder>` with a fresh folder to try an isolated profile. Run the te
 
 Compared on 24 December 2026. The first of each list is worth the most.
 
-- **Player.** A sleep timer. A play queue and shuffle. Bookmarks and a part that repeats. A small window that stays on top. Brightness and colours. A page about the film while it is paused. Numbers about the playback. Casting to Chromecast and AirPlay
+- **Player.** A sleep timer. A play queue and shuffle. Bookmarks and a part that repeats. A small window that stays on top. Brightness and colours. A page about the film while it is paused. Casting to Chromecast and AirPlay
 - **Browsing.** The catalogs of add-ons, and a place to find add-ons. Filters for years, ratings and more than one genre. When anime airs, its seasons, characters and voice actors. Hiding titles. Films that belong together. A choice made for you. A window for commands
 - **Library.** More about what was watched
 

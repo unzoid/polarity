@@ -575,6 +575,8 @@ struct WgpuRendererCore {
     max_texture_size: u32,
     #[cfg(not(target_family = "wasm"))]
     idle_poll: Arc<IdlePollState>,
+    #[cfg(not(target_family = "wasm"))]
+    clock: crate::gpu_clock::GpuClock,
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -1610,13 +1612,21 @@ impl WgpuRenderer {
             format: Some(SurfaceFormats::of(&self.surface_config).view),
             ..Default::default()
         });
+        #[cfg(not(target_family = "wasm"))]
+        let mut lap = core.clock.begin(&core.resources.device);
+        #[cfg(not(target_family = "wasm"))]
+        let queries = lap
+            .as_mut()
+            .map(|lap| lap as &mut (dyn FrameQueries + 'static));
+        #[cfg(target_family = "wasm")]
+        let queries = None;
         if let Err(error) = core.render_frame(
             scene,
             &frame.texture,
             &frame_view,
             size,
             wgpu::Color::TRANSPARENT,
-            None,
+            queries,
         ) {
             log::error!("{error:#}");
             return false;
@@ -1625,6 +1635,8 @@ impl WgpuRenderer {
         core.resources.queue.present(frame);
         #[cfg(not(target_family = "wasm"))]
         {
+            core.clock
+                .end(lap, &core.resources.device, &core.resources.queue);
             if core.atlas.take_dropped_textures() {
                 core.atlas.schedule_reclaim_poll();
             }
@@ -1772,6 +1784,8 @@ impl WgpuRendererCore {
             max_texture_size,
             #[cfg(not(target_family = "wasm"))]
             idle_poll: IdlePollState::new(),
+            #[cfg(not(target_family = "wasm"))]
+            clock: Default::default(),
         }
     }
 
@@ -3410,8 +3424,8 @@ impl gpui::PlatformHeadlessRenderer for WgpuHeadlessRenderer {
     }
 }
 
-/// GPU queries a benchmark records around each render pass of a frame.
-trait FrameQueries {
+/// GPU queries somebody who measures records around each render pass of a frame.
+pub(crate) trait FrameQueries {
     /// Called before each render pass begins, for the pass's timestamp writes.
     fn timestamp_writes(&mut self) -> Option<wgpu::RenderPassTimestampWrites<'_>>;
 

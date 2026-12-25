@@ -1,6 +1,8 @@
 #![doc = include_str!("../README.md")]
 
 mod cosmic_text_system;
+#[cfg(not(target_family = "wasm"))]
+mod gpu_clock;
 mod wgpu_atlas;
 mod wgpu_context;
 mod wgpu_renderer;

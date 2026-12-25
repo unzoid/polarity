@@ -805,6 +805,12 @@ impl Maker<'_, '_> {
                     |memory| memory.stays_open,
                     |memory, on| memory.stays_open = on,
                 ),
+                self.own_switch(
+                    t("Performance overlay"),
+                    Some(t("Frame rate, memory and what a film needs, in a corner of the window")),
+                    |memory| memory.shows_costs,
+                    |memory, on| memory.shows_costs = on,
+                ),
             ],
         };
         let home = Group {

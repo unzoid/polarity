@@ -7,6 +7,7 @@ use crate::brand::WORDMARK;
 use crate::browse::{Browse, Leave};
 use crate::card::Origin;
 use crate::categories::{self, Categories};
+use crate::costs::Costs;
 use crate::design::{BAR, Grid, PAGE_TITLE, SHEET_EDGE, appearance, color, glide, heading, sheet};
 use crate::detail::{Close, Detail, Wish};
 use crate::dial::{self, Stand};
@@ -188,6 +189,8 @@ pub struct Shell {
     /// When the window opened.
     epoch: Instant,
     dims: Dims,
+    /// What all this costs, if somebody wants to see it.
+    costs: Option<Entity<Costs>>,
     /// The profile and the search in the bar of a television, which the arrows go to.
     beside_tabs: [FocusHandle; 2],
 }
@@ -423,6 +426,7 @@ impl Shell {
             fetched: None,
             epoch: cx.background_executor().now(),
             dims: Dims::default(),
+            costs: None,
             beside_tabs: [cx.focus_handle().tab_stop(true), cx.focus_handle().tab_stop(true)],
         };
         shell.dressed = shell.now(cx);
@@ -733,6 +737,18 @@ impl Shell {
         }
         self.tabs = Self::tabs(&shown, self.tab, window, cx);
         self.shown_tabs = shown;
+    }
+
+    /// Begins or ends counting what everything costs, as the settings say.
+    fn match_costs(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<Entity<Costs>> {
+        if !self.store.read(cx).backend.with_memory(|memory| memory.shows_costs) {
+            self.costs = None;
+            return None;
+        }
+        let costs = self.costs.get_or_insert_with(|| cx.new(|cx| Costs::new(window, cx))).clone();
+        let player = self.player.as_ref().map(Entity::downgrade);
+        costs.update(cx, |costs, _| costs.player = player);
+        Some(costs)
     }
 
     fn place_of_tab(&self, tab: Tab) -> Option<usize> {
@@ -2432,8 +2448,20 @@ impl Render for Shell {
             (("pages", cx.entity_id()), self.pages(window, cx))
         };
         let ground = color(DynamicColor::SYSTEM_BACKGROUND, window, cx);
+        // A small window is only for the film.
+        let is_small = self.player.as_ref().is_some_and(|player| player.read(cx).is_small());
+        let costs = self.match_costs(window, cx).filter(|_| !is_small);
+        // A menu can be read also where they are.
+        let host = self.host.read(cx);
+        let is_below = !is_film && (host.current().is_some() || host.is_animating());
+        let (below, costs) = if is_below { (costs, None) } else { (None, costs) };
         // What is open over the page goes and comes with it.
-        let content = div().size_full().relative().child(content).when(!is_film, |view| view.child(self.host.clone()));
+        let content = div()
+            .size_full()
+            .relative()
+            .child(content)
+            .children(below)
+            .when(!is_film, |view| view.child(self.host.clone()));
         // Other colors come over the old ones, as another page does.
         let look = match (appearance(window, cx), tv::is_on(cx)) {
             (Appearance::Dark, false) => "dark",
@@ -2454,8 +2482,6 @@ impl Render for Shell {
             ))
         });
         let over = |id: &'static str| flow(id).absolute().inset_0().keeps_size();
-        // A small window is only for the film.
-        let is_small = self.player.as_ref().is_some_and(|player| player.read(cx).is_small());
         let notes = (!is_shut && !is_small).then(|| self.together.read(cx).notes(self.is_room_open()));
         let invite =
             self.people.as_ref().filter(|_| !is_shut && !is_small).map(|people| People::invite(people, window, cx));
@@ -2505,6 +2531,7 @@ impl Render for Shell {
             .when(has_buttons, |root| root.child(title_bar::buttons(dark, [0.0; 2], window, cx)))
             .child(over("drop").items(drop.map(|drop| ("drop", drop))))
             .children(flown)
+            .children(costs)
             .children(title_bar::edges(window))
     }
 }

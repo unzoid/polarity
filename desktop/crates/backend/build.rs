@@ -26,6 +26,9 @@ fn main() {
         let value = std::env::var(name).ok().filter(|value| !value.is_empty()).or(kept);
         if let Some(value) = value.filter(|value| !value.is_empty()) {
             println!("cargo:rustc-env={own}={value}");
+        } else if std::env::var("PROFILE").is_ok_and(|profile| profile == "release") {
+            // Cargo doesn't notice a file that comes later. A change to this one makes it look again.
+            println!("cargo:warning=nobody can sign in with this build, because {name} is not known");
         }
     }
 }

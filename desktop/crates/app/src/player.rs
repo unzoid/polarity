@@ -12,6 +12,7 @@ mod tracks;
 
 use crate::bar::Bar;
 use crate::card::{Origin, logo_pixels};
+use crate::costs;
 use crate::curtain::{self, Curtain, Light, Near, Scene};
 use crate::design::{BAR, SHEET_EDGE, button, sheet};
 use crate::downloads;
@@ -2003,6 +2004,17 @@ impl Player {
         self.wants_others = true;
         self.curtain.end(cx);
         self.close(window, cx);
+    }
+
+    /// What the film needs, once it plays.
+    pub fn film_numbers(&self) -> Option<costs::Film> {
+        let mpv = self.mpv.as_ref().filter(|_| self.stage == Stage::Playing)?;
+        Some(costs::Film {
+            numbers: mpv.numbers(),
+            memory: mpv.memory(),
+            rate: self.pace,
+            ahead: (self.loaded - self.position).max(0.0),
+        })
     }
 
     pub fn covers_corner(&self) -> f32 {

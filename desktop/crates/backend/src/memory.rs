@@ -124,6 +124,8 @@ pub struct Memory {
     pub home: Vec<HomeRow>,
     /// The window goes to the tray when it is closed.
     pub stays_open: bool,
+    /// What drawing costs is shown over everything.
+    pub shows_costs: bool,
 }
 
 /// A row on the first page, where somebody wants it. Those that are not known here are where they always are.
@@ -341,6 +343,7 @@ impl Default for Memory {
             blurs_stills: false,
             home: Vec::new(),
             stays_open: false,
+            shows_costs: false,
         }
     }
 }

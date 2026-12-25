@@ -8,6 +8,7 @@ use crate::keep;
 use crate::languages;
 use crate::line;
 use crate::memory::Memory;
+use crate::numbers::{self, Numbers};
 use crate::say;
 use crate::sources::Source;
 use crate::spots::{self, Placing};
@@ -626,6 +627,7 @@ pub struct Player {
     bars: Arc<Mutex<Bars>>,
     bars_on: Arc<AtomicBool>,
     placing: Arc<Mutex<Placing>>,
+    numbers: Arc<Mutex<Numbers>>,
     is_local: Arc<AtomicBool>,
     #[cfg(any(not(windows), feature = "inside"))]
     core: Option<Arc<polarity_film::inside::Core>>,
@@ -756,6 +758,8 @@ impl Player {
         let placing = Placing::new(memory.spots, f64::from(style.size) / 100.0, style.raise.min(90).into());
         let placing = Arc::new(Mutex::new(placing));
         let places = placing.clone();
+        let numbers = Arc::<Mutex<Numbers>>::default();
+        let counted = numbers.clone();
         backend.spawn(async move {
             let mut connection = connect(has_process.then_some(&own), &own_stopping, &pipe).await;
             let old =
@@ -803,7 +807,7 @@ impl Player {
             }
             match connection {
                 Ok(Some(connection)) => {
-                    serve(connection, taken, &told, (&cut, &cut_on), &places, &local_flag, answers).await
+                    serve(connection, taken, &told, (&cut, &cut_on), (&places, &counted), &local_flag, answers).await
                 }
                 Ok(None) if !own_stopping.load(Ordering::Acquire) => tracing::error!("mpv ended before it listened"),
                 Ok(None) => {}
@@ -819,6 +823,7 @@ impl Player {
             bars,
             bars_on,
             placing,
+            numbers,
             is_local,
             #[cfg(any(not(windows), feature = "inside"))]
             core,
@@ -908,6 +913,17 @@ impl Player {
         self.placing.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
+    /// What mpv says about the picture now.
+    pub fn numbers(&self) -> Numbers {
+        self.numbers.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// How many bytes of memory mpv has. `None` if it is a part of the app.
+    pub fn memory(&self) -> Option<u64> {
+        let id = self.process.lock().unwrap_or_else(PoisonError::into_inner).as_ref()?.id();
+        numbers::memory_of(Some(id))
+    }
+
     /// Changes where subtitles are, or what is in their way.
     pub fn place(&self, change: impl FnOnce(&mut Placing)) {
         let mut placing = self.placing.lock().unwrap_or_else(PoisonError::into_inner);
@@ -971,7 +987,14 @@ impl IpcData {
         }
     }
 
-    fn as_u64(&self) -> Option<u64> {
+    pub(crate) fn as_text(&self) -> Option<&str> {
+        match self {
+            Self::Text(text) => Some(text),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn as_u64(&self) -> Option<u64> {
         match *self {
             Self::Uint(v) => Some(v),
             Self::Int(v) => u64::try_from(v).ok(),
@@ -1079,14 +1102,15 @@ async fn serve(
     mut orders: UnboundedReceiver<Value>,
     told: &UnboundedSender<News>,
     (bars, bars_on): (&Mutex<Bars>, &AtomicBool),
-    placing: &Mutex<Placing>,
+    (placing, numbers): (&Mutex<Placing>, &Mutex<Numbers>),
     is_local: &AtomicBool,
     answers: UnboundedSender<Value>,
 ) {
     let (reader, mut writer) = tokio::io::split(connection);
     let write = async {
         let mut buf = Vec::with_capacity(1024);
-        for (index, name) in bars::WATCHED.iter().chain(WATCHED).chain(spots::WATCHED).enumerate() {
+        let watched = bars::WATCHED.iter().chain(WATCHED).chain(spots::WATCHED).chain(numbers::WATCHED);
+        for (index, name) in watched.enumerate() {
             serde_json::to_writer(&mut buf, &ObserveCommand { command: ("observe_property", index + 1, name) })?;
             buf.push(b'\n');
         }
@@ -1132,6 +1156,9 @@ async fn serve(
                     if placing.hear(event, name, &message.data) {
                         placing.orders().into_iter().for_each(|order| drop(answers.unbounded_send(order)));
                     }
+                }
+                if let (Some("property-change"), Some(name)) = (event, name) {
+                    numbers.lock().unwrap_or_else(PoisonError::into_inner).hear(name, &message.data);
                 }
                 let news = listener.hear_ipc(&message);
                 if let Some(back_bytes) = listener.take_adaptive_back_buffer(is_local.load(Ordering::Acquire)) {

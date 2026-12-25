@@ -20,6 +20,7 @@ mod caps;
 mod card;
 mod categories;
 mod code;
+mod costs;
 mod covers;
 mod credits;
 mod curtain;
