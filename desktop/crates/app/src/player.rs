@@ -89,6 +89,8 @@ const BACK: f32 = 36.0;
 const ABOVE: f32 = (deck::EDGE + deck::HIGH + 2.0 * hint::GAP + hint::LINE) as f32;
 /// The same as `MARGIN` in a small window.
 const INSET: f32 = deck::NARROW as f32;
+/// As wide as a button to skip gets.
+const SKIP_WIDE: f64 = 180.0;
 /// The same as `ABOVE`, where nothing has a hint.
 const ABOVE_SMALL: f32 = (deck::NARROW + deck::HIGH + hint::GAP) as f32;
 /// How far the mouse goes with a button down before a small window goes along.
@@ -223,6 +225,8 @@ struct Notes {
     skips: Animated,
     goes_on: Animated,
     returns: Animated,
+    /// Where an offer is: 0 at the end of the bar, 1 at the side of the window while there is no bar.
+    aside: Animated,
     /// What was said last.
     words: SharedString,
 }
@@ -2885,13 +2889,9 @@ fn to_point(at: Point<Pixels>) -> uiui::geometry::Point {
     uiui::geometry::point(f32::from(at.x).into(), f32::from(at.y).into())
 }
 
-/// A place above one end of the bar, where something comes from below.
-fn beside(deck: &Deck, is_left: bool, whole: f64, above: f32, seen: f64) -> gpui::Div {
-    let place = div().absolute().bottom(px(above - 10.0 * (1.0 - seen as f32)));
-    match is_left {
-        true => place.left(px(deck.bar.min_x() as f32)),
-        false => place.right(px((whole - deck.bar.max_x()) as f32)),
-    }
+/// A place so far above the lower edge, where something comes from below.
+fn rises(bottom: f32, seen: f64) -> gpui::Div {
+    div().absolute().bottom(px(bottom - 10.0 * (1.0 - seen as f32)))
 }
 
 /// What is said at the right end of the timeline.
@@ -2995,6 +2995,17 @@ impl Player {
         let skips = offer.is_some() && !goes_on;
         // Side by side they are wider than it can be.
         let returns = self.left.is_some() && self.is_awake && !(is_small && skips);
+        let deck = self.deck(window, cx);
+        // One that goes with the bar goes where it is. At the side it waits for a mouse that is already beyond the bar.
+        if skips || goes_on {
+            let is_beyond = self.pointer.is_some_and(|at| f64::from(f32::from(at.x)) > deck.bar.max_x());
+            let waits = self.notes.aside.target > 0.5 && is_beyond;
+            let aside = f64::from(!self.is_awake || waits);
+            if self.notes.skips.value + self.notes.goes_on.value < 0.01 {
+                self.notes.aside.set(aside);
+            }
+            self.notes.aside.target = aside;
+        }
         let shown = [is_busy, said.is_some(), is_failed, skips, goes_on, returns].map(|is| f64::from(u8::from(is)));
         let notes = &mut self.notes;
         [
@@ -3029,7 +3040,6 @@ impl Player {
         if self.stand != Stand::Goes {
             moves |= self.light.advance(since, still);
         }
-        let deck = self.deck(window, cx);
         // Menus end where the bar does.
         let side = px(deck.bar.min_x() as f32);
         let safe = gpui::Edges {
@@ -3058,6 +3068,7 @@ impl Player {
             (&mut notes.skips, 0.24),
             (&mut notes.goes_on, 0.24),
             (&mut notes.returns, 0.2),
+            (&mut notes.aside, 0.32),
         ] {
             if still {
                 value.set(value.target);
@@ -3127,6 +3138,7 @@ impl Player {
         };
         // What steers the film comes with it.
         let (steered, topped) = (seen * (1.0 - veil), self.top.value.clamp(0.0, 1.0) * (1.0 - veil));
+        let aside = self.notes.aside.value.clamp(0.0, 1.0);
         let notes = &self.notes;
         let notes = [&notes.busy, &notes.said, &notes.failed, &notes.skips, &notes.goes_on, &notes.returns];
         let [busy, said, failed, skips, goes_on, returns] = notes.map(|value| value.value.clamp(0.0, 1.0));
@@ -3134,12 +3146,12 @@ impl Player {
         let above = |wide: f64, high: f64, is_left: bool| {
             let x = if is_left { deck.bar.min_x() } else { deck.bar.max_x() - wide };
             let frame = uiui::geometry::rect(x, extent.height - f64::from(ABOVE) - high, wide, high);
-            1.0 - deck::covers(&self.hint, &deck, frame)
+            1.0 - deck::covers(&self.hint, &deck, frame) * if is_left { 1.0 } else { 1.0 - aside }
         };
         // Nothing else is on the film while somebody moves the subtitles.
         let [skips, goes_on, returns] =
             [skips, goes_on, returns].map(|seen| if self.is_placing() { 0.0 } else { seen });
-        let skips = skips * (1.0 - veil) * above(180.0, 44.0, false);
+        let skips = skips * (1.0 - veil) * above(SKIP_WIDE, 44.0, false);
         let goes_on = goes_on * (1.0 - veil) * above(next::WIDE.into(), next::HIGH.into(), false);
         let returns = returns * steered * above(200.0, 44.0, true);
         let told_now = self.told_now.drawn(window);
@@ -3300,6 +3312,11 @@ impl Player {
             if cfg!(target_os = "macos") { [&self.stop, &self.whole] } else { [&self.whole, &self.stop] };
         let corners = [corners(first).left(px(INSET)), corners(last).right(px(INSET))];
         let above = if is_small { ABOVE_SMALL } else { ABOVE };
+        // Without the bar its end is in the middle of nowhere. The height stays, so that nobody has to aim anew.
+        let end = {
+            let (from, to) = ((extent.width - deck.bar.max_x()) as f32, if is_small { INSET } else { MARGIN });
+            px(from + (to - from) * aside as f32)
+        };
         div()
             .id("player")
             .size_full()
@@ -3453,13 +3470,13 @@ impl Player {
                         )
                     }))
             })
-            .when(skips > 0.0, |view| {
-                view.child(beside(&deck, false, extent.width, above, skips).occlude().child(self.skip.clone()))
-            })
+            .when(skips > 0.0, |view| view.child(rises(above, skips).right(end).occlude().child(self.skip.clone())))
             .when(returns > 0.0, |view| {
-                view.child(beside(&deck, true, extent.width, above, returns).occlude().child(self.returns.clone()))
+                view.child(
+                    rises(above, returns).left(px(deck.bar.min_x() as f32)).occlude().child(self.returns.clone()),
+                )
             })
-            .children(card.map(|card| beside(&deck, false, extent.width, above, goes_on).occlude().child(card)))
+            .children(card.map(|card| rises(above, goes_on).right(end).occlude().child(card)))
             .children(self.placement_view())
             .when(is_front, |view| view.child(self.host.clone()))
     }

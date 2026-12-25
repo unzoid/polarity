@@ -12,6 +12,9 @@ One bar, and nothing on the film that isn't used. Point at something and what be
 - **Nothing travels on hover.** The light and the label are at the next button at once. Gliding looked slow.
 - **One frame.** Everything stands 40 points from the sides and 24 from the top and the bottom. At 16:9 the bar lies in
   the black edge of a wide film.
+- **An offer never floats.** Skip Intro and the next episode are above the end of the bar, and at the side of the
+  window while there is no bar. They glide between the two in 0.32 s and keep their height. One at the side waits there
+  for a mouse that is already beyond the bar, so that nobody has to run after it.
 - **Edges are targets.** What stands beside the edge of the window takes presses up to it. In full screen the lower
   left corner plays and pauses.
 - **Only what was asked for appears.** A key shows what it did and not all controls. A jump with the arrows shows the
