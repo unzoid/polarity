@@ -1,0 +1,40 @@
+[package]
+name = "uiui_render"
+description = "UiUi's layer tree, drawn on the GPU inside a GPUI frame"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+doctest = false
+
+[features]
+# Draws with wgpu too, for tests on Windows. Elsewhere that is the only way.
+wgpu = ["dep:gpui_renderer_wgpu", "uiui_shaders/wgsl"]
+
+[dependencies]
+anyhow.workspace = true
+gpui.workspace = true
+uiui_shaders.workspace = true
+
+[target.'cfg(not(target_os = "windows"))'.dependencies]
+gpui_renderer_wgpu.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+gpui_renderer_d3d11.workspace = true
+gpui_renderer_wgpu = { workspace = true, optional = true }
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi_Common",
+] }
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+gpui_platform = { workspace = true, features = ["test-support"] }
+gpui_renderer_wgpu = { workspace = true, features = ["test-support"] }
+
+[lints.clippy]
+too_many_arguments = "allow"

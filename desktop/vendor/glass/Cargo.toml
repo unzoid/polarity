@@ -1,0 +1,36 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+exclude = ["vendor/gpui"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+anyhow = "1"
+resvg = { version = "0.51", default-features = false }
+gpui = { path = "vendor/gpui/crates/gpui", default-features = false }
+gpui_platform = { path = "vendor/gpui/crates/gpui_platform", default-features = false, features = ["font-kit", "macos-wgpu", "wayland", "x11"] }
+gpui_renderer_d3d11 = { path = "vendor/gpui/crates/gpui_renderer_d3d11", default-features = false }
+gpui_renderer_wgpu = { path = "vendor/gpui/crates/gpui_renderer_wgpu", default-features = false }
+uiui = { path = "crates/uiui" }
+uiui_render = { path = "crates/uiui_render" }
+uiui_shaders = { path = "crates/uiui_shaders" }
+
+[profile.dev]
+incremental = false
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+[profile.release]
+debug = false
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

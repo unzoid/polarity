@@ -5,12 +5,15 @@ target/
 src-tauri/gen/*
 !src-tauri/gen/android/
 *.log
+# One of the files an older Polarity left behind, for the tests of the desktop app.
+!desktop/crates/backend/fixtures/older/**/*.log
 .DS_Store
 .env
 src-tauri/vendor/
 e2e/.dist/
 e2e/.results/
 e2e/android/out/
+e2e/app/out/
 e2e/.report/
 .claude/
 .agents/skills/
