@@ -35,7 +35,7 @@ text-system = ["font-kit", "gpui_renderer_wgpu"]
 test-support = ["gpui/test-support", "gpui_platform_macos/test-support", "gpui_platform_windows/test-support", "gpui_renderer_wgpu/test-support", "headless-renderer", "text-system"]
 runtime_shaders = ["gpui_platform_macos/runtime_shaders", "gpui_platform_ios/runtime_shaders"]
 # Render passes run in windows on macOS too, which are drawn with wgpu then.
-macos-wgpu = ["gpui_platform_macos/wgpu"]
+macos-wgpu = ["gpui_platform_macos/wgpu", "gpui_renderer_wgpu"]
 wayland = ["gpui_platform_linux/wayland"]
 x11 = ["gpui_platform_linux/x11"]
 
@@ -60,6 +60,7 @@ inventory.workspace = true
 libtest-mimic = "0.8.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+gpui_renderer_wgpu = { workspace = true, optional = true }
 gpui_platform_macos.workspace = true
 
 [target.'cfg(target_os = "ios")'.dependencies]

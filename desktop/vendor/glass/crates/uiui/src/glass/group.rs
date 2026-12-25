@@ -1,6 +1,6 @@
 //! One piece of glass made of any number of shapes, from UiUi's GlassGroupView and GlassLayers.
 
-use super::material::{Appearance, GlassMaterial, GlassVariant, highlight_vibrancy};
+use super::material::{Appearance, GlassMaterial, GlassVariant};
 use std::cell::{Cell, RefCell};
 use uiui_render::color::Color;
 use uiui_render::filter::Filter;
@@ -78,11 +78,6 @@ impl GlassGroup {
         highlight_portal.set_source(Some(&container));
         highlight_contour.add_sublayer(&highlight_portal);
         highlight.add_sublayer(&highlight_contour);
-        highlight.set_filters(vec![Filter::VibrantColorMatrix {
-            matrix: highlight_vibrancy(),
-            clamp_limit: 1.0,
-            preserves_hue: false,
-        }]);
         layer.add_sublayer(&highlight);
 
         let material = GlassMaterial::resolve(GlassVariant::Regular, size(0.0, 0.0), Appearance::Light, display_scale);
@@ -183,6 +178,7 @@ impl GlassGroup {
             shape: self.contour.clone(),
         }]);
         self.backdrop.set_scale(material.backdrop_scale(self.display_scale.get()));
+        self.highlight.set_filters(vec![material.highlight_vibrancy()]);
         self.highlight_contour.set_effect(SdfEffect::KeyFillHighlight(material.highlight()));
     }
 

@@ -7,7 +7,7 @@
 // A module assembling this file binds its clip storage buffer at group 0, binding 0.
 diagnostic(off, derivative_uniformity);
 
-const kClipCornerExpansion: f32 = 1.516390;
+const kClipCornerExpansion: f32 = 1.528665;
 const kClipCornerInset: f32 = kClipCornerExpansion - 1.0;
 const kClipCornerInverseExpansion: f32 = 1.0 / kClipCornerExpansion;
 const kClipCornerCircularOffset: f32 = 1.0 - kClipCornerInverseExpansion;
@@ -26,7 +26,7 @@ struct RoundedClip {
 @group(0) @binding(0) var<storage, read> clips: array<RoundedClip>;
 
 fn clipCornerQuartic(t: f32) -> f32 {
-    return (((-0.5398552 * t + 1.8142069) * t - 1.9336953) * t + 0.3369532) * t + 0.4460091;
+    return (((-0.926735 * t + 3.157669) * t - 3.642645) * t + 1.268529) * t + 0.268474;
 }
 
 fn clipCornerCircularRadius(u: vec2f) -> f32 {

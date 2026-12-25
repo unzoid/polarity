@@ -3,13 +3,13 @@
 //  Copyright (c) 2026 ktiays. All rights reserved.
 //
 
-const kAnalyticCornerExpansion: f32 = 1.516390;
+const kAnalyticCornerExpansion: f32 = 1.528665;
 const kAnalyticCornerInset: f32 = kAnalyticCornerExpansion - 1.0;
 const kAnalyticCornerInverseExpansion: f32 = 1.0 / kAnalyticCornerExpansion;
 const kAnalyticCornerCircularOffset: f32 = 1.0 - kAnalyticCornerInverseExpansion;
 
 fn analyticCornerQuartic(t: f32) -> f32 {
-    return (((-0.5398552 * t + 1.8142069) * t - 1.9336953) * t + 0.3369532) * t + 0.4460091;
+    return (((-0.926735 * t + 3.157669) * t - 3.642645) * t + 1.268529) * t + 0.268474;
 }
 
 fn analyticCornerCircularRadius(u: vec2f) -> f32 {

@@ -117,6 +117,10 @@ pub fn current_text_system() -> std::sync::Arc<dyn gpui::PlatformTextSystem> {
 pub fn current_headless_renderer() -> anyhow::Result<Option<Box<dyn gpui::PlatformHeadlessRenderer>>>
 {
     cfg_select! {
+        // The one its windows draw with. Render passes for wgpu draw nothing in the Metal one.
+        all(target_os = "macos", feature = "macos-wgpu") => {
+            Ok(Some(Box::new(gpui_renderer_wgpu::WgpuHeadlessRenderer::new()?)))
+        }
         target_os = "macos" => Ok(Some(Box::new(
             gpui_platform_macos::metal_renderer::MetalHeadlessRenderer::new()?,
         ))),

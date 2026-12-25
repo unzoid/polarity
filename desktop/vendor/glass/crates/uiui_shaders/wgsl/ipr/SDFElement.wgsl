@@ -3,7 +3,8 @@
 //  Copyright (c) 2026 ktiays. All rights reserved.
 //
 
-const kSDFCornerExpansion: f32 = 1.516390;
+// This port: fitted to the outline Core Animation draws on macOS 27, which it meets to a 10000th of the radius.
+const kSDFCornerExpansion: f32 = 1.528665;
 const kSDFCornerInset: f32 = kSDFCornerExpansion - 1.0;
 const kSDFCornerInverseExpansion: f32 = 1.0 / kSDFCornerExpansion;
 const kSDFCornerCircularOffset: f32 = 1.0 - kSDFCornerInverseExpansion;
@@ -11,7 +12,7 @@ const kSDFCornerBlendScale: f32 = 1.0 / kSDFCornerInset;
 const kEmptyFieldDistance: f32 = 10000.0;
 
 fn sdfCornerQuartic(t: f32) -> f32 {
-    return (((-0.5398552 * t + 1.8142069) * t - 1.9336953) * t + 0.3369532) * t + 0.4460091;
+    return (((-0.926735 * t + 3.157669) * t - 3.642645) * t + 1.268529) * t + 0.268474;
 }
 
 fn sdfCornerCircularRadius(u: vec2f) -> f32 {

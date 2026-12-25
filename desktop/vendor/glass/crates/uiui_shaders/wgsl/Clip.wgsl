@@ -1,7 +1,7 @@
 // Rounded shapes and the clips that cut them, shared by everything drawn into the window.
 // The corner formulas are those of IPR's RoundedClipCoverage.wgsl (MIT, Copyright (c) 2026 ktiays).
 
-const E: f32 = 1.516390;
+const E: f32 = 1.528665;
 const INSET: f32 = E - 1.0;
 const INVERSE_E: f32 = 1.0 / E;
 
@@ -20,7 +20,7 @@ struct Clip {
 @group(0) @binding(21) var<storage, read> clips: array<Clip>;
 
 fn corner_quartic(t: f32) -> f32 {
-    return (((-0.5398552 * t + 1.8142069) * t - 1.9336953) * t + 0.3369532) * t + 0.4460091;
+    return (((-0.926735 * t + 3.157669) * t - 3.642645) * t + 1.268529) * t + 0.268474;
 }
 
 fn circular_offset(u: vec2f) -> f32 {

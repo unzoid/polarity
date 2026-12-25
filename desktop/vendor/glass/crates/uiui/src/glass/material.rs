@@ -2,6 +2,7 @@
 
 use std::f64::consts::{FRAC_PI_2, PI};
 use uiui_render::color::{Color, ColorMatrix, rgba};
+use uiui_render::filter::Filter;
 use uiui_render::geometry::{Size, point};
 use uiui_render::glass::{ForegroundInputs, GlassInputs, Transfer};
 use uiui_render::layer::Highlight;
@@ -140,6 +141,10 @@ material! {
     light_offset = 0.0,
     light_color_bias = -0.3,
     highlight_spread = 0.0,
+    /// What the lit edge does to the colours below it, see [`GlassMaterial::highlight_vibrancy`].
+    highlight_luminance = 0.912,
+    highlight_chroma = 1.1765,
+    highlight_bias = 0.147,
     aberration_amount = 0.0,
     aberration_offset = 0.0,
     aberration_angle = 0.0,
@@ -173,9 +178,9 @@ impl GlassMaterial {
         match variant {
             GlassVariant::Regular => Self::regular(side, dark).lit_by_pixel(scale),
             GlassVariant::Clear => Self::clear(side).lit_by_pixel(scale),
-            GlassVariant::Film => {
-                Self { face_max_luminance: FILM_MAX_LUMINANCE, ..Self::regular(side, true) }.lit_by_pixel(scale)
-            }
+            GlassVariant::Film => Self { face_max_luminance: FILM_MAX_LUMINANCE, ..Self::regular(side, true) }
+                .lit_as_over_media()
+                .lit_by_pixel(scale),
             GlassVariant::Slider => Self::lens(side, false, dark, None),
             GlassVariant::Control => Self::lens(side, true, dark, None),
         }
@@ -285,6 +290,7 @@ impl GlassMaterial {
             highlight_spread: highlight_spread(side),
             ..Self::default()
         }
+        .lit_as_over_media()
     }
 
     fn lens(side: f64, control: bool, dark: bool, tint: Option<Color>) -> Self {
@@ -322,6 +328,11 @@ impl GlassMaterial {
             content_lensing_height: by(0.0, 0.16 * side),
             ..Self::default()
         }
+    }
+
+    /// The brighter and more colourful edge that macOS gives its own glass over photos and video.
+    fn lit_as_over_media(self) -> Self {
+        Self { highlight_luminance: 1.2666, highlight_chroma: 1.3334, highlight_bias: 0.2, ..self }
     }
 
     /// Light one display pixel wide. At one pixel per point its height cancels its offset, which
@@ -412,6 +423,21 @@ impl GlassMaterial {
         }
     }
 
+    /// Brightens and saturates what lies under the lit edge of glass.
+    pub(crate) fn highlight_vibrancy(&self) -> Filter {
+        let [luminance, chroma, bias] =
+            [self.highlight_luminance, self.highlight_chroma, self.highlight_bias].map(|part| part as f32);
+        let [r, g, b] = [0.2126, 0.7152, 0.0722].map(|part: f32| (luminance - chroma) * part);
+        #[rustfmt::skip]
+        let matrix = [
+            chroma + r, g, b, 0.0, bias,
+            r, chroma + g, b, 0.0, bias,
+            r, g, chroma + b, 0.0, bias,
+            0.0, 0.0, 0.0, 1.0, 0.0,
+        ];
+        Filter::VibrantColorMatrix { matrix: ColorMatrix(matrix), clamp_limit: 1.0, preserves_hue: false }
+    }
+
     /// The lowest resolution whose loss the blur of the glass hides.
     pub(crate) fn backdrop_scale(&self, display_scale: f64) -> f64 {
         if let CaptureScale::Fixed(scale) = self.capture_scale {
@@ -454,22 +480,6 @@ fn tint_shadow(tint: Color) -> Color {
     rgba(channel(tint.red), channel(tint.green), channel(tint.blue), 1.0)
 }
 
-/// Brightens and saturates what lies under the lit edge of glass.
-pub(crate) fn highlight_vibrancy() -> ColorMatrix {
-    const LUMINANCE: f32 = 0.912;
-    const CHROMA: f32 = 1.1765;
-    const BIAS: f32 = 0.147;
-    let [r, g, b] = [0.2126, 0.7152, 0.0722].map(|part: f32| (LUMINANCE - CHROMA) * part);
-    #[rustfmt::skip]
-    let matrix = [
-        CHROMA + r, g, b, 0.0, BIAS,
-        r, CHROMA + g, b, 0.0, BIAS,
-        r, g, CHROMA + b, 0.0, BIAS,
-        0.0, 0.0, 0.0, 1.0, 0.0,
-    ];
-    ColorMatrix(matrix)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -488,6 +498,18 @@ mod tests {
             let glass = GlassMaterial::resolve(GlassVariant::Film, size(side, side), Appearance::Dark, 1.0);
             assert!(glass.face_max_luminance <= FILM_MAX_LUMINANCE, "{}", glass.face_max_luminance);
         }
+    }
+
+    /// Measured on macOS 27: its glass over photos and video has a brighter edge than the one over an app.
+    #[test]
+    fn glass_over_media_has_the_brighter_edge() {
+        let edge = |variant| {
+            let glass = GlassMaterial::resolve(variant, size(300.0, 56.0), Appearance::Dark, 2.0);
+            [glass.highlight_luminance, glass.highlight_chroma, glass.highlight_bias]
+        };
+        assert_eq!(edge(GlassVariant::Regular), [0.912, 1.1765, 0.147]);
+        assert_eq!(edge(GlassVariant::Film), [1.2666, 1.3334, 0.2]);
+        assert_eq!(edge(GlassVariant::Film), edge(GlassVariant::Clear));
     }
 
     #[test]

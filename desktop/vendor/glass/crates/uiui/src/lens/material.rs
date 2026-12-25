@@ -3,7 +3,7 @@
 
 use super::{LensStyle, RestingShadow};
 use crate::control::Environment;
-use crate::glass::{Appearance, GlassMaterial, GlassVariant, highlight_vibrancy};
+use crate::glass::{Appearance, GlassMaterial, GlassVariant};
 use uiui_render::color::{Color, ColorMatrix};
 use uiui_render::filter::Filter;
 use uiui_render::geometry::{Rect, Size, point, rect};
@@ -142,11 +142,7 @@ impl Material {
         let highlight = Layer::new();
         let highlight_field = Field::new(&highlight, SdfEffect::Output, 0.0);
         highlight_field.layer.set_draws_in_parent(true);
-        highlight.set_filters(vec![Filter::VibrantColorMatrix {
-            matrix: highlight_vibrancy(),
-            clamp_limit: 1.0,
-            preserves_hue: false,
-        }]);
+        highlight.set_filters(vec![GlassMaterial::default().highlight_vibrancy()]);
         wrapper.add_sublayer(&highlight);
 
         let placement = Layer::new();

@@ -5,7 +5,7 @@ use crate::geometry::{Affine, Point, Rect};
 use crate::layer::{CornerCurve, Layer, LayerRole, SdfEffect, SdfElementLayer, SdfLayer, SdfOperation};
 
 /// How much further than its radius a continuous corner reaches along an edge.
-pub(crate) const CORNER_REACH: f64 = 1.516390;
+pub(crate) const CORNER_REACH: f64 = 1.528665;
 /// How many sigmas of a Gaussian are kept.
 pub(crate) const GAUSSIAN_REACH: f64 = 2.8;
 /// The largest distance a shape is drawn to.
@@ -424,5 +424,20 @@ mod tests {
         let field = Field::new(&layer);
         assert_eq!(field.elements.len(), 1);
         assert_eq!(field.elements[0].placement.apply(point(0.0, 0.0)), point(10.0, 20.0));
+    }
+
+    /// Glass, clips, and pictures compute the corner in shaders of their own. Were one of them different, what
+    /// lies in a piece of glass would no longer end where the glass does.
+    #[test]
+    fn every_shader_draws_the_same_corner() {
+        for shader in [
+            include_str!("../../uiui_shaders/wgsl/Clip.wgsl"),
+            include_str!("../../uiui_shaders/wgsl/ipr/SDFElement.wgsl"),
+            include_str!("../../uiui_shaders/wgsl/ipr/AnalyticImage.wgsl"),
+            include_str!("../../uiui_shaders/wgsl/ipr/RoundedClipCoverage.wgsl"),
+        ] {
+            assert!(shader.contains(&format!(": f32 = {CORNER_REACH};")));
+            assert!(shader.contains("(((-0.926735 * t + 3.157669) * t - 3.642645) * t + 1.268529) * t + 0.268474"));
+        }
     }
 }
