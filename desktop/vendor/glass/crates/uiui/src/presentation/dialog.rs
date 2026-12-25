@@ -9,6 +9,7 @@ use crate::colors::DynamicColor;
 use crate::control::Environment;
 use crate::flow::moves;
 use crate::glass::{GlassGroup, GlassMaterial, GlassShape, GlassVariant};
+use crate::menu::MenuPicture;
 use crate::press::{Press, PressKind};
 use crate::text::{Alignment, Paragraph, TextStyle, text_layer};
 use gpui::{FontWeight, SharedString, Window};
@@ -34,6 +35,10 @@ const PACE: f64 = 9.233_413_476_451_586 / DURATION;
 const HIGHLIGHT_DURATION: f64 = 0.1;
 /// How far a view is below the words.
 const CONTENT_ABOVE: f64 = 10.0;
+/// How far the picture of an action is before its label.
+const PICTURE_GAP: f64 = 9.0;
+/// How far the picture above the title is from the upper edge, and from the title.
+const PICTURE_INSETS: [f64; 2] = [26.0, 8.0];
 /// How long the words before go away, and then the new ones come.
 const SWAP: f64 = 0.12;
 
@@ -77,6 +82,19 @@ impl Pill {
             self.fade = (self.opacity(), to, 0.0);
         }
     }
+}
+
+/// How much room the picture of an action takes from its label.
+fn picture_room(action: &DialogAction) -> f64 {
+    action.picture.as_ref().map_or(0.0, |picture| picture.size().width + PICTURE_GAP)
+}
+
+/// Puts a picture on a layer, with its corner on a pixel.
+fn put(picture: &MenuPicture, on: &Layer, corner: Point, environment: &Environment) {
+    let layer = picture.layer(environment.appearance);
+    let origin = point(environment.to_pixel(corner.x), environment.to_pixel(corner.y));
+    layer.set_frame(Rect { origin, size: picture.size() });
+    on.add_sublayer(&layer);
 }
 
 fn action_style(action: &DialogAction) -> TextStyle {
@@ -335,7 +353,7 @@ impl DialogStage {
         let color = |color: DynamicColor| color.resolve(environment.appearance);
         let card = self.width();
         let width = card - 2.0 * LABEL_INSET;
-        let Dialog { title, message, actions, content, width: page } = self.dialog.clone();
+        let Dialog { picture, title, message, actions, content, width: page } = self.dialog.clone();
         let (titled, told) = (!title.is_empty(), !message.is_empty());
         let headline = TextStyle::BODY.weight(FontWeight::SEMIBOLD);
         let title_style = match page {
@@ -363,6 +381,17 @@ impl DialogStage {
             (true, true) => Alignment::Trailing,
         };
         let mut baseline = 0.0;
+        if let Some(picture) = &picture {
+            let [above, below] = PICTURE_INSETS;
+            let room = width - picture.size().width;
+            let x = match alignment {
+                Alignment::Leading => 0.0,
+                Alignment::Center => room / 2.0,
+                Alignment::Trailing => room,
+            };
+            put(picture, &self.content, point(LABEL_INSET + x, above), environment);
+            baseline = above + picture.size().height + below - 18.0;
+        }
         for (index, (text, style, ink)) in labels.iter().enumerate() {
             baseline += match index {
                 0 if labels.len() == 1 && actions.is_empty() && content.is_none() => 30.0 + style.line_height,
@@ -398,7 +427,9 @@ impl DialogStage {
             .map(|action| Some(Paragraph::new(&action.label, action_style(action), 1e6, 1, window)))
             .collect();
         let in_row =
-            count < 3 && titles.iter().flatten().all(|title| title.width().ceil() + 2.0 * ACTION_MARGIN <= share);
+            count < 3 && titles.iter().flatten().zip(&actions).all(|(title, action)| {
+                title.width().ceil() + picture_room(action) + 2.0 * ACTION_MARGIN <= share
+            });
         let mut order: Vec<usize> = (0..count).filter(|&index| !actions[index].cancels).collect();
         let cancels = (0..count).filter(|&index| actions[index].cancels);
         if in_row {
@@ -430,13 +461,23 @@ impl DialogStage {
             let colors =
                 [color(if tinted { environment.tint } else { DynamicColor::TERTIARY_SYSTEM_FILL }), color(ink)];
             self.row.add_sublayer(&fill);
-            let room = frame.size.width - 2.0 * ACTION_MARGIN;
+            let aside = picture_room(action);
+            let room = frame.size.width - 2.0 * ACTION_MARGIN - aside;
             let wanted = titles[index].take().expect("unique action index");
             let (label, below) = action_label(action, wanted, room, window);
             let baseline = environment.to_pixel(frame.center().y + below);
-            let glyphs = label.glyphs(frame.min_x() + ACTION_MARGIN, baseline, room, Alignment::Center);
+            let is_mirrored = gpui::is_right_to_left();
+            let from = frame.min_x() + ACTION_MARGIN + if is_mirrored { 0.0 } else { aside };
+            let glyphs = label.glyphs(from, baseline, room, Alignment::Center);
+            let words = label.width();
             let label = Layer::new();
             self.row.add_sublayer(&label);
+            if let Some(picture) = &action.picture {
+                let Size { width, height } = picture.size();
+                let free = (room - words) / 2.0;
+                let x = if is_mirrored { from + free + words + PICTURE_GAP } else { from + free - PICTURE_GAP - width };
+                put(picture, &self.row, point(x, frame.center().y - height / 2.0), environment);
+            }
             let from = before.iter().find(|pill| recolors && pill.action.id == action.id).map(Pill::colors);
             let pill = Pill {
                 action: action.clone(),

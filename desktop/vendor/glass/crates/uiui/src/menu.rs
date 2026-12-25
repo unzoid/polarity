@@ -78,20 +78,32 @@ impl<I: IntoIterator<Item = MenuItem>> From<I> for MenuSection {
     }
 }
 
-/// What draws the small picture of an item, in points and from its upper left corner.
+/// What draws a small picture on a menu or a dialog, in points and from its upper left corner.
 #[derive(Clone)]
-pub struct MenuPicture(Rc<dyn Fn(Appearance) -> Layer>);
+pub struct MenuPicture {
+    draw: Rc<dyn Fn(Appearance) -> Layer>,
+    size: Size,
+}
 
 impl MenuPicture {
-    /// How large all of them are.
+    /// How large they are if nobody says otherwise.
     pub const SIZE: Size = Size { width: 44.0, height: 30.0 };
 
     pub fn new(draw: impl Fn(Appearance) -> Layer + 'static) -> Self {
-        Self(Rc::new(draw))
+        Self::sized(Self::SIZE, draw)
+    }
+
+    /// One of another size, such as a flag. The text begins behind the widest of a menu.
+    pub fn sized(size: Size, draw: impl Fn(Appearance) -> Layer + 'static) -> Self {
+        Self { draw: Rc::new(draw), size }
+    }
+
+    pub(crate) fn size(&self) -> Size {
+        self.size
     }
 
     pub(crate) fn layer(&self, appearance: Appearance) -> Layer {
-        (self.0)(appearance)
+        (self.draw)(appearance)
     }
 }
 
@@ -103,7 +115,7 @@ impl std::fmt::Debug for MenuPicture {
 
 impl PartialEq for MenuPicture {
     fn eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.0, &other.0)
+        Rc::ptr_eq(&self.draw, &other.draw)
     }
 }
 

@@ -154,7 +154,10 @@ impl std::ops::Deref for WindowsWindow {
 struct WindowsWindowState {
     frame: Cell<Bounds<DevicePixels>>,
     client_size: Cell<Size<DevicePixels>>,
+    /// The smallest content size the window opened with.
     min_size: Option<Size<Pixels>>,
+    /// The smallest content size while the window floats, which is also its shape.
+    floating: Cell<Option<Size<Pixels>>>,
     restore: Cell<Option<Restore>>,
     border_offset: WindowBorderOffset,
     window_theme: RefCell<Option<Owned<HTHEME>>>,
@@ -269,6 +272,7 @@ impl WindowsWindowState {
             scale_factor: Cell::new(scale_factor),
             restore_from_minimized: Cell::new(restore_from_minimized),
             min_size,
+            floating: Cell::new(None),
             callbacks,
             frame_signal: Arc::new(PlatformFrameSignal::new()),
             frame_requested: Arc::new(AtomicBool::new(false)),
@@ -1579,6 +1583,51 @@ impl PlatformWindow for WindowsWindow {
             let packed = (screen.y as u32) << 16 | screen.x as u16 as u32;
             self.request_window_menu(LPARAM(packed as isize));
         }
+    }
+
+    fn can_float(&self) -> bool {
+        true
+    }
+
+    fn set_floating(&self, smallest: Option<Size<Pixels>>) {
+        self.state.floating.set(smallest);
+        let this = self.inner.clone();
+        self.inner
+            .resources
+            .executor
+            .spawn(async move {
+                if this.destroyed.get() {
+                    return;
+                }
+                // Without a maximize box, Windows doesn't snap or maximize a window that is
+                // dragged to the edge of the screen.
+                let style = WINDOW_STYLE(get_window_long(this.hwnd, GWL_STYLE) as u32);
+                let style = if smallest.is_some() || !this.is_resizable {
+                    style & !WS_MAXIMIZEBOX
+                } else {
+                    style | WS_MAXIMIZEBOX
+                };
+                // SAFETY: The window is still alive and this task runs on its UI thread.
+                unsafe {
+                    set_window_long(this.hwnd, GWL_STYLE, style.0 as isize);
+                    SetWindowPos(
+                        this.hwnd,
+                        Some(if smallest.is_some() {
+                            HWND_TOPMOST
+                        } else {
+                            HWND_NOTOPMOST
+                        }),
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                    )
+                    .context("unable to keep the window on top")
+                    .log_err();
+                }
+            })
+            .detach();
     }
 
     fn start_window_move(&self) {

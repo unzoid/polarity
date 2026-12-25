@@ -18,7 +18,7 @@ use x11rb::{
     connection::Connection,
     cookie::{Cookie, VoidCookie},
     errors::ConnectionError,
-    properties::{WmHints, WmSizeHints},
+    properties::{AspectRatio, WmHints, WmSizeHints},
     protocol::{
         shape, sync,
         xinput::{self, ConnectionExt as _},
@@ -65,6 +65,7 @@ x11rb::atom_manager! {
         _NET_WM_STATE_MAXIMIZED_HORZ,
         _NET_WM_STATE_HIDDEN,
         _NET_WM_STATE_FULLSCREEN,
+        _NET_WM_STATE_ABOVE,
         _NET_WM_STATE_FOCUSED,
         _NET_ACTIVE_WINDOW,
         _NET_WM_SYNC_REQUEST,
@@ -309,6 +310,8 @@ pub(crate) struct X11WindowState {
     pub(crate) counter_id: sync::Counter,
     pub(crate) last_sync_counter: Option<sync::Int64>,
     bounds: Bounds<Pixels>,
+    /// The smallest content size the window opened with.
+    min_size: Option<Size<Pixels>>,
     scale_factor: f32,
     /// Taken when the window is dropped. Its GPU objects use the X connection, so they mustn't
     /// outlive the window, which a display mode switch relies on.
@@ -867,6 +870,7 @@ impl X11WindowState {
                 x_screen_index,
                 visual_id: visual.id,
                 bounds: bounds.to_pixels(scale_factor),
+                min_size: params.window_min_size,
                 scale_factor,
                 renderer: Some(renderer),
                 atoms: *atoms,
@@ -942,8 +946,8 @@ impl Drop for X11Window {
 }
 
 enum WmHintPropertyState {
-    // Remove = 0,
-    // Add = 1,
+    Remove = 0,
+    Add = 1,
     Toggle = 2,
 }
 
@@ -1806,6 +1810,46 @@ impl PlatformWindow for X11Window {
             state.atoms._NET_WM_STATE_MAXIMIZED_HORZ,
         )
         .log_err();
+    }
+
+    fn can_float(&self) -> bool {
+        true
+    }
+
+    fn set_floating(&self, smallest: Option<Size<Pixels>>) {
+        let state = self.0.state.borrow();
+        self.set_wm_hints(
+            || "X11 SendEvent to keep a window above others failed.",
+            if smallest.is_some() {
+                WmHintPropertyState::Add
+            } else {
+                WmHintPropertyState::Remove
+            },
+            state.atoms._NET_WM_STATE_ABOVE,
+            xproto::AtomEnum::NONE.into(),
+        )
+        .log_err();
+        let hints = WmSizeHints::get_normal_hints(&*self.0.xcb, self.0.x_window)
+            .map_err(anyhow::Error::from)
+            .and_then(|cookie| Ok(cookie.reply()?));
+        let Some(hints) = hints.log_err() else {
+            return;
+        };
+        let mut hints = hints.unwrap_or_default();
+        let min_size = smallest
+            .or(state.min_size)
+            .map(|size| min_size_hint(size, state.scale_factor));
+        hints.min_size = min_size;
+        hints.aspect = min_size.filter(|_| smallest.is_some()).map(|(width, height)| {
+            let ratio = AspectRatio::new(width, height);
+            (ratio, ratio)
+        });
+        check_reply(
+            || "X11 change of WM_SIZE_HINTS failed.",
+            hints.set_normal_hints(&*self.0.xcb, self.0.x_window),
+        )
+        .log_err();
+        xcb_flush(&self.0.xcb);
     }
 
     fn toggle_fullscreen(&self) {

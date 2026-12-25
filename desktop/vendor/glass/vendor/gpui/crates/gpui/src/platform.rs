@@ -1486,6 +1486,12 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
         _callback: Box<dyn FnMut() -> Option<crate::WindowControlArea>>,
     ) {
     }
+    /// Whether [`Self::set_floating`] does anything here.
+    fn can_float(&self) -> bool {
+        false
+    }
+    /// See [`crate::Window::set_floating`].
+    fn set_floating(&self, _smallest: Option<Size<Pixels>>) {}
     fn start_window_move(&self) {}
     fn start_window_resize(&self, _edge: ResizeEdge) {}
     fn can_start_external_drag(&self) -> bool {

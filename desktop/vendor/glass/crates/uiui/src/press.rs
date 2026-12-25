@@ -336,7 +336,7 @@ fn spot_image() -> ImageData {
             pixels.extend([(value.clamp(0.0, 1.0) * 255.0).round() as u8; 4]);
         }
     }
-    ImageData { width: SPOT_SIDE as u32, height: SPOT_SIDE as u32, pixels }
+    ImageData::new(SPOT_SIDE as u32, SPOT_SIDE as u32, pixels)
 }
 
 fn saturation(amount: f32, gain: f32, bias: f32) -> ColorMatrix {

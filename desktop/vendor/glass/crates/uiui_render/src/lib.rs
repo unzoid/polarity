@@ -23,9 +23,18 @@ use crate::layer::{Capture, Glyph, Layer};
 use gpui::{Bounds, ContentMask, Pixels, Point, Window, WindowId};
 use std::any::Any;
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 #[cfg(target_os = "windows")]
 use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11Texture2D};
+
+/// Registers a callback invoked after idle GPU resource reclamation completes
+/// (for example, to purge allocator pages once `wgpu` retires idle resources).
+pub fn set_idle_reclaim_hook(hook: fn()) {
+    #[cfg(any(not(target_os = "windows"), feature = "wgpu"))]
+    gpui_renderer_wgpu::set_idle_reclaim_hook(hook);
+    #[cfg(all(target_os = "windows", not(feature = "wgpu")))]
+    let _ = hook;
+}
 
 /// Draws `root` above everything `window` painted so far. `origin` is that of the superlayer's
 /// points, and nothing outside of `visible` is drawn or read. It fades with the element it is painted by.
@@ -48,7 +57,7 @@ pub fn paint(root: &Layer, origin: Point<Pixels>, visible: Bounds<Pixels>, windo
         window.glyph_tile(glyph.font, glyph.id, size, variant, scale, glyph.is_emoji).ok().flatten()
     };
     let own = window.window_handle().window_id();
-    let below = BELOW.with_borrow(|below| below.as_ref().filter(|(id, _)| *id == own).map(|(_, below)| below.clone()));
+    let below = BELOW.with_borrow(|below| below.as_ref().filter(|(id, _)| *id == own).and_then(|(_, below)| below.upgrade()));
     let frame = frame::build(
         root,
         placement,
@@ -85,7 +94,8 @@ fn to_pixels(bounds: Bounds<Pixels>, scale: f32) -> Rect {
 thread_local! {
     static GROUND: Cell<Option<Color>> = const { Cell::new(None) };
     static CLEAR: Cell<u64> = const { Cell::new(0) };
-    static BELOW: RefCell<Option<(WindowId, Rc<dyn Below>)>> = const { RefCell::new(None) };
+    /// Only borrowed. What it holds of the graphics must not be let go as late as this is.
+    static BELOW: RefCell<Option<(WindowId, Weak<dyn Below>)>> = const { RefCell::new(None) };
 }
 
 /// The result of `paint`, and whether something it painted shows what is behind it, as glass does.
@@ -118,11 +128,12 @@ pub enum Light {
 }
 
 /// From now on glass in `window` sees `below` where nothing is drawn. The window has to be presented
-/// again for a new picture (`Window::present_again`), but nothing has to be laid out or painted.
-pub fn set_below(below: Option<Rc<dyn Below>>, window: &Window) {
+/// again for a new picture (`Window::present_again`), but nothing has to be laid out or painted. It is
+/// seen for as long as the caller keeps it.
+pub fn set_below(below: Option<&Rc<dyn Below>>, window: &Window) {
     let id = window.window_handle().window_id();
     BELOW.with_borrow_mut(|own| match below {
-        Some(below) => *own = Some((id, below)),
+        Some(below) => *own = Some((id, Rc::downgrade(below))),
         None if own.as_ref().is_some_and(|(other, _)| *other == id) => *own = None,
         None => {}
     });

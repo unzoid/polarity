@@ -672,6 +672,8 @@ struct MacWindowState {
     foreground_executor: ForegroundExecutor,
     native_window: *mut AnyObject,
     native_view: NonNull<AnyObject>,
+    /// The smallest content size the window opened with.
+    min_size: Option<Size<Pixels>>,
     blurred_view: Option<*mut AnyObject>,
     background_appearance: WindowBackgroundAppearance,
     cursor_style: CursorStyle,
@@ -1202,6 +1204,7 @@ impl MacWindow {
                     foreground_executor,
                     native_window,
                     native_view: native_view_ptr,
+                    min_size: window_min_size,
                     blurred_view: None,
                     background_appearance: WindowBackgroundAppearance::Opaque,
                     cursor_style: CursorStyle::Arrow,
@@ -2191,6 +2194,42 @@ impl PlatformWindow for MacWindow {
             .spawn(async move {
                 if_window_not_closed(closed, || unsafe {
                     let _: () = msg_send![window, zoom: ptr::null_mut::<AnyObject>()];
+                })
+            })
+            .detach();
+    }
+
+    fn can_float(&self) -> bool {
+        true
+    }
+
+    fn set_floating(&self, smallest: Option<Size<Pixels>>) {
+        let this = self.0.lock();
+        let window = this.native_window;
+        let closed = this.closed.clone();
+        let ns_size = |size: Size<Pixels>| NSSize::new(size.width.to_f64(), size.height.to_f64());
+        let min_size = smallest.or(this.min_size).map_or(NSSize::ZERO, ns_size);
+        this.foreground_executor
+            .spawn(async move {
+                // SAFETY: `window` is a live `NSWindow`, checked by `if_window_not_closed`, and
+                // this task runs on the main thread.
+                if_window_not_closed(closed, || unsafe {
+                    let _: () = msg_send![window, setContentMinSize: min_size];
+                    match smallest {
+                        Some(_) => {
+                            let _: () = msg_send![window, setContentAspectRatio: min_size];
+                            let _: () = msg_send![window, setLevel: NSFloatingWindowLevel];
+                            // On every space, and also above what is fullscreen.
+                            let _: () = msg_send![window, setCollectionBehavior: NSWindowCollectionBehavior::CanJoinAllSpaces
+                                    | NSWindowCollectionBehavior::FullScreenAuxiliary];
+                        }
+                        None => {
+                            // Increments take the place of a fixed shape.
+                            let _: () = msg_send![window, setContentResizeIncrements: NSSize::new(1.0, 1.0)];
+                            let _: () = msg_send![window, setLevel: NSNormalWindowLevel];
+                            let _: () = msg_send![window, setCollectionBehavior: NSWindowCollectionBehavior::empty()];
+                        }
+                    }
                 })
             })
             .detach();

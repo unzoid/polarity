@@ -4,10 +4,15 @@
 use crate::color::Color;
 use crate::filter::Filter;
 use crate::geometry::{Affine, CornerRadii, Point, Rect, point, rect};
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, Ref, RefCell};
 use std::fmt;
 use std::ops::Deref;
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+static NEXT_IMAGE_ID: AtomicU64 = AtomicU64::new(1);
+static NEXT_CAPTURE_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CornerCurve {
@@ -61,7 +66,60 @@ impl Default for Shadow {
 pub struct ImageData {
     pub width: u32,
     pub height: u32,
-    pub pixels: Vec<u8>,
+    pixels: RefCell<Vec<u8>>,
+    #[cfg_attr(all(target_os = "windows", not(feature = "wgpu")), allow(dead_code))]
+    id: u64,
+    alive: Arc<AtomicBool>,
+}
+
+impl ImageData {
+    pub fn new(width: u32, height: u32, pixels: Vec<u8>) -> Self {
+        Self {
+            width,
+            height,
+            pixels: RefCell::new(pixels),
+            id: NEXT_IMAGE_ID.fetch_add(1, Ordering::Relaxed),
+            alive: Arc::new(AtomicBool::new(true)),
+        }
+    }
+
+    /// Logical BGRA byte size (`4 * width * height`), invariant even after CPU pixels
+    /// are released following GPU upload on unified-memory platforms.
+    pub fn byte_len(&self) -> usize {
+        4usize
+            .saturating_mul(self.width as usize)
+            .saturating_mul(self.height as usize)
+    }
+
+    /// Borrows the CPU pixel buffer (empty once released after GPU upload on macOS).
+    pub fn pixels(&self) -> Ref<'_, [u8]> {
+        Ref::map(self.pixels.borrow(), Vec::as_slice)
+    }
+
+    #[cfg(any(not(target_os = "windows"), feature = "wgpu"))]
+    pub(crate) fn id(&self) -> u64 {
+        self.id
+    }
+
+    #[cfg(any(not(target_os = "windows"), feature = "wgpu"))]
+    pub(crate) fn alive_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.alive)
+    }
+
+    /// Releases the CPU pixel buffer after it has been uploaded to the GPU.
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn release_pixels(&self) {
+        let mut pixels = self.pixels.borrow_mut();
+        if !pixels.is_empty() {
+            *pixels = Vec::new();
+        }
+    }
+}
+
+impl Drop for ImageData {
+    fn drop(&mut self) {
+        self.alive.store(false, Ordering::Release);
+    }
 }
 
 impl fmt::Debug for ImageData {
@@ -71,10 +129,41 @@ impl fmt::Debug for ImageData {
 }
 
 /// What GPUI painted during [`crate::capture`], for layers to show.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Capture {
     /// In pixels.
     pub(crate) size: Cell<[u32; 2]>,
+    #[cfg_attr(all(target_os = "windows", not(feature = "wgpu")), allow(dead_code))]
+    id: u64,
+    alive: Arc<AtomicBool>,
+}
+
+impl Default for Capture {
+    fn default() -> Self {
+        Self {
+            size: Cell::new([0, 0]),
+            id: NEXT_CAPTURE_ID.fetch_add(1, Ordering::Relaxed),
+            alive: Arc::new(AtomicBool::new(true)),
+        }
+    }
+}
+
+impl Capture {
+    #[cfg(any(not(target_os = "windows"), feature = "wgpu"))]
+    pub(crate) fn id(&self) -> u64 {
+        self.id
+    }
+
+    #[cfg(any(not(target_os = "windows"), feature = "wgpu"))]
+    pub(crate) fn alive_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.alive)
+    }
+}
+
+impl Drop for Capture {
+    fn drop(&mut self) {
+        self.alive.store(false, Ordering::Release);
+    }
 }
 
 /// A picture that falls to dust, as a message does that is deleted in Telegram.
@@ -710,5 +799,31 @@ mod tests {
         portal.set_matches_position(false);
         let drawn = portal.placement().after(portal.source_placement(&source));
         assert_eq!(drawn.bounding_box(source.bounds()), rect(50.0, 51.0, 10.0, 10.0));
+    }
+
+    #[test]
+    fn image_data_byte_len_survives_release_and_alive_flips_on_drop() {
+        let image = ImageData::new(16, 8, vec![255; 16 * 8 * 4]);
+        assert_eq!(image.byte_len(), 16 * 8 * 4);
+        assert_eq!(image.pixels().len(), 16 * 8 * 4);
+        let alive = Arc::clone(&image.alive);
+        assert!(alive.load(Ordering::Acquire));
+
+        image.release_pixels();
+        assert!(image.pixels().is_empty());
+        assert_eq!(image.byte_len(), 16 * 8 * 4);
+        assert!(alive.load(Ordering::Acquire));
+
+        drop(image);
+        assert!(!alive.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn capture_alive_flag_flips_on_drop() {
+        let capture = Capture::default();
+        let alive = Arc::clone(&capture.alive);
+        assert!(alive.load(Ordering::Acquire));
+        drop(capture);
+        assert!(!alive.load(Ordering::Acquire));
     }
 }

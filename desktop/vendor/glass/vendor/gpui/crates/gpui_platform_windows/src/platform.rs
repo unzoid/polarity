@@ -165,7 +165,11 @@ impl PowerRequest {
         };
         let handle = unsafe { PowerCreateRequest(&context) }
             .context("Failed to create a Windows power request")?;
-        if let Err(error) = unsafe { PowerSetRequest(handle, PowerRequestSystemRequired) } {
+        let set = unsafe {
+            PowerSetRequest(handle, PowerRequestSystemRequired)
+                .and_then(|()| PowerSetRequest(handle, PowerRequestDisplayRequired))
+        };
+        if let Err(error) = set {
             unsafe { CloseHandle(handle) }
                 .context("Failed to close the Windows power request")
                 .log_err();

@@ -16,6 +16,16 @@ use std::{
 
 use crate::WgpuContext;
 
+/// Colour textures take four times the bytes of glyphs, so they start smaller where all
+/// memory is that of the system.
+#[cfg(target_os = "macos")]
+const COLOR_ATLAS_SIZE: Size<DevicePixels> = Size {
+    width: DevicePixels(512),
+    height: DevicePixels(512),
+};
+#[cfg(not(target_os = "macos"))]
+const COLOR_ATLAS_SIZE: Size<DevicePixels> = DEFAULT_ATLAS_SIZE;
+
 const DEFAULT_ATLAS_SIZE: Size<DevicePixels> = Size {
     width: DevicePixels(1024),
     height: DevicePixels(1024),
@@ -221,6 +231,7 @@ impl WgpuAtlas {
                                 }
                             }
                         }
+                        crate::run_idle_reclaim_hook();
                     }
                 }
             })
@@ -448,7 +459,11 @@ impl WgpuAtlasTextures {
         let size = if dedicated {
             min_size.min(&max_atlas_size)
         } else {
-            DEFAULT_ATLAS_SIZE.min(&max_atlas_size)
+            match kind {
+                AtlasTextureKind::Monochrome => DEFAULT_ATLAS_SIZE,
+                AtlasTextureKind::Subpixel | AtlasTextureKind::Polychrome => COLOR_ATLAS_SIZE,
+            }
+            .min(&max_atlas_size)
         };
         let format = match kind {
             AtlasTextureKind::Monochrome => wgpu::TextureFormat::R8Unorm,

@@ -8,13 +8,56 @@ use crate::layer::{Capture, CompositingMode, ImageData};
 use crate::order::{Kind, Step, TurnList};
 use anyhow::{Context as _, Result};
 use gpui_renderer_wgpu::{WgpuRenderPassContext as Window, wgpu};
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::mem::size_of;
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak as SyncWeak};
+use std::time::Duration;
 use uiui_shaders::{self as shaders, Binding, Program, Stage};
 
 const SLOT: u64 = size_of::<Slot>() as u64;
+const KEPT_FRAMES: u32 = 240;
+#[cfg(target_os = "macos")]
+const MAX_POOL_BYTES: usize = 48 * 1024 * 1024;
+#[cfg(not(target_os = "macos"))]
+const MAX_POOL_BYTES: usize = 64 * 1024 * 1024;
+/// Long enough that opening one thing after another doesn't make every surface anew.
+const IDLE_TRIM_DELAY: Duration = Duration::from_secs(10);
+
+type SharedImageMap = HashMap<u64, (Arc<AtomicBool>, wgpu::TextureView)>;
+
+/// Shares uploaded image textures across all `Backend` instances that use the same `wgpu::Device`.
+/// This allows releasing CPU pixels on macOS after first upload without breaking secondary windows
+/// that reference the same `Rc<ImageData>` (e.g. cached symbols, avatars, or press highlights).
+fn shared_images_for(device: &Arc<wgpu::Device>) -> Arc<Mutex<SharedImageMap>> {
+    static DEVICE_IMAGES: OnceLock<Mutex<HashMap<usize, SyncWeak<Mutex<SharedImageMap>>>>> = OnceLock::new();
+    let registry = DEVICE_IMAGES.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut map = registry.lock().unwrap_or_else(|e| e.into_inner());
+    map.retain(|_, weak| weak.strong_count() > 0);
+    let key = Arc::as_ptr(device) as usize;
+    if let Some(existing) = map.get(&key).and_then(SyncWeak::upgrade) {
+        return existing;
+    }
+    let created = Arc::new(Mutex::new(HashMap::new()));
+    map.insert(key, Arc::downgrade(&created));
+    created
+}
+
+fn surface_bytes(format: Format, size: [u32; 2], levels: u32) -> usize {
+    let bpp: usize = match format {
+        Format::Color | Format::Chain => 4,
+        Format::Field => 8,
+    };
+    let mut total = 0usize;
+    for level in 0..levels.max(1) {
+        let w = (size[0] >> level).max(1) as usize;
+        let h = (size[1] >> level).max(1) as usize;
+        total += w * h * bpp;
+    }
+    total
+}
 
 /// Draws frames into the window, the first at the bottom. Pixels outside of the area that comes with a
 /// frame keep what they show.
@@ -32,8 +75,11 @@ pub(crate) fn run_capture(window: &mut Window, capture: &Rc<Capture>, area: Area
     window.with_resources(
         |window| Ok(Backend::new(window)),
         |backend: &mut Backend, window| {
-            backend.captures.retain(|captured| captured.capture.strong_count() > 0);
-            let captured = backend.captured(capture, [area.width(), area.height()]);
+            backend.idle_trim.touch();
+            let cache_arc = Arc::clone(&backend.cache);
+            let mut cache = cache_arc.lock().unwrap_or_else(|e| e.into_inner());
+            cache.captures.retain(|captured| captured.alive.load(Ordering::Acquire));
+            let captured = backend.captured(&mut cache, capture, [area.width(), area.height()]);
             let within = wgpu::Origin3d { x: (held.left - area.left) as u32, y: (held.top - area.top) as u32, z: 0 };
             let place = wgpu::Origin3d { x: held.left as u32, y: held.top as u32, z: 0 };
             let size = extent([held.width(), held.height()]);
@@ -49,6 +95,8 @@ pub(crate) fn run_capture(window: &mut Window, capture: &Rc<Capture>, area: Area
                 Take::Clear => backend.erase(window, held),
                 Take::Keep => {}
             }
+            drop(cache);
+            backend.idle_trim.schedule(&backend.device, &backend.cache, &backend.images);
             Ok(())
         },
     )
@@ -68,12 +116,218 @@ fn at(texture: &wgpu::Texture, origin: wgpu::Origin3d) -> wgpu::TexelCopyTexture
 
 /// The surfaces of a [`Capture`].
 struct Captured {
-    capture: Weak<Capture>,
+    id: u64,
+    alive: Arc<AtomicBool>,
     picture: wgpu::Texture,
     picture_view: wgpu::TextureView,
     /// What the window showed before.
     behind: wgpu::Texture,
     size: [u32; 2],
+}
+
+/// GPU caches owned by [`Backend`] that can also be trimmed from the idle-reclaim thread
+/// when rendering stops (0 FPS idle).
+#[derive(Default)]
+struct GpuCache {
+    /// One set for everything that is drawn before the frame is sent off.
+    tables: Vec<Tables>,
+    surfaces: Vec<Pooled>,
+    captures: Vec<Captured>,
+}
+
+impl GpuCache {
+    /// Lets go of what has not been needed for a while, and caps idle pooled memory.
+    fn tidy(&mut self, images: &Mutex<SharedImageMap>) {
+        for surface in &mut self.surfaces {
+            surface.idle += 1;
+        }
+        self.surfaces.retain(|surface| surface.idle <= KEPT_FRAMES);
+        self.cap_pool_bytes();
+        for tables in &mut self.tables {
+            tables.idle += 1;
+        }
+        while self.tables.last().is_some_and(|tables| tables.idle > KEPT_FRAMES) {
+            self.tables.pop();
+        }
+        self.captures.retain(|captured| captured.alive.load(Ordering::Acquire));
+        let mut images = images.lock().unwrap_or_else(|e| e.into_inner());
+        images.retain(|_, (alive, _)| alive.load(Ordering::Acquire));
+    }
+
+    fn cap_pool_bytes(&mut self) {
+        let mut total_bytes: usize = self.surfaces.iter().map(|surface| surface.bytes).sum();
+        while total_bytes > MAX_POOL_BYTES {
+            let Some((index, _)) = self
+                .surfaces
+                .iter()
+                .enumerate()
+                .filter(|(_, surface)| !surface.used && surface.idle > 1)
+                .max_by_key(|(_, surface)| (surface.idle, surface.bytes))
+            else {
+                break;
+            };
+            total_bytes -= self.surfaces.swap_remove(index).bytes;
+        }
+    }
+}
+
+#[derive(Default)]
+struct IdleTrimInner {
+    generation: u64,
+    running: bool,
+    stopped: bool,
+}
+
+/// Debounced idle trimmer that releases unused pooled surfaces, completed captures,
+/// dead image textures, and frame tables after rendering goes idle (0 FPS).
+struct IdleTrimState {
+    inner: Mutex<IdleTrimInner>,
+    wake: Condvar,
+}
+
+impl IdleTrimState {
+    fn new() -> Arc<Self> {
+        Arc::new(Self { inner: Mutex::new(IdleTrimInner::default()), wake: Condvar::new() })
+    }
+
+    /// Marks activity at the start of a render pass so any waking idle trimmer defers.
+    fn touch(&self) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if !inner.stopped {
+            inner.generation = inner.generation.wrapping_add(1);
+        }
+    }
+
+    fn schedule(
+        self: &Arc<Self>,
+        device: &Arc<wgpu::Device>,
+        cache: &Arc<Mutex<GpuCache>>,
+        images: &Arc<Mutex<SharedImageMap>>,
+    ) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if inner.stopped {
+            return;
+        }
+        inner.generation = inner.generation.wrapping_add(1);
+        if inner.running {
+            return;
+        }
+        inner.running = true;
+        drop(inner);
+
+        let state = Arc::clone(self);
+        let device = Arc::clone(device);
+        let cache = Arc::clone(cache);
+        let images = Arc::clone(images);
+        let spawned = std::thread::Builder::new()
+            .name("uiui-idle-trim".into())
+            .spawn(move || state.run_loop(device, cache, images));
+        if spawned.is_err() {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            inner.running = false;
+        }
+    }
+
+    fn stop(&self) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.stopped = true;
+        self.wake.notify_all();
+    }
+
+    fn run_loop(&self, device: Arc<wgpu::Device>, cache: Arc<Mutex<GpuCache>>, images: Arc<Mutex<SharedImageMap>>) {
+        loop {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if inner.stopped {
+                inner.running = false;
+                return;
+            }
+            let target_gen = inner.generation;
+            let (guard, _) = self
+                .wake
+                .wait_timeout_while(inner, IDLE_TRIM_DELAY, |inner| !inner.stopped)
+                .unwrap_or_else(|e| e.into_inner());
+            inner = guard;
+            if inner.stopped {
+                inner.running = false;
+                return;
+            }
+            if inner.generation != target_gen {
+                continue;
+            }
+            drop(inner);
+
+            let mut dropped = false;
+            let still_idle = {
+                let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+                let idle = {
+                    let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                    !inner.stopped && inner.generation == target_gen
+                };
+                if idle {
+                    let surfaces_before = cache.surfaces.len();
+                    cache.surfaces.retain(|surface| surface.used);
+                    if cache.surfaces.len() != surfaces_before {
+                        dropped = true;
+                    }
+                    let captures_before = cache.captures.len();
+                    cache.captures.retain(|captured| captured.alive.load(Ordering::Acquire));
+                    if cache.captures.len() != captures_before {
+                        dropped = true;
+                    }
+                    if !cache.tables.is_empty() {
+                        cache.tables.clear();
+                        dropped = true;
+                    }
+                }
+                idle
+            };
+            {
+                let mut images = images.lock().unwrap_or_else(|e| e.into_inner());
+                let images_before = images.len();
+                images.retain(|_, (alive, _)| alive.load(Ordering::Acquire));
+                if images.len() != images_before {
+                    dropped = true;
+                }
+            }
+
+            if dropped {
+                let mut backoff = Duration::from_millis(25);
+                for attempt in 0..4 {
+                    if let Ok(wgpu::PollStatus::QueueEmpty) = device.poll(wgpu::PollType::Poll) {
+                        break;
+                    }
+                    if attempt == 3 {
+                        break;
+                    }
+                    let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                    let (guard, _) = self
+                        .wake
+                        .wait_timeout_while(inner, backoff, |inner| !inner.stopped)
+                        .unwrap_or_else(|e| e.into_inner());
+                    if guard.stopped || guard.generation != target_gen {
+                        break;
+                    }
+                    backoff = (backoff * 2).min(Duration::from_millis(200));
+                }
+            }
+
+            if still_idle {
+                let idle_after_poll = {
+                    let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                    !inner.stopped && inner.generation == target_gen
+                };
+                if idle_after_poll {
+                    gpui_renderer_wgpu::run_idle_reclaim_hook();
+                }
+            }
+
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if inner.stopped || inner.generation == target_gen {
+                inner.running = false;
+                return;
+            }
+        }
+    }
 }
 
 /// How a program is told what it reads.
@@ -85,27 +339,40 @@ struct Layout {
 /// A way to draw, by the names of its shaders, its blending and the format of its target.
 type Look = (&'static str, &'static str, Blend, wgpu::TextureFormat);
 
+/// Pipelines and modules compiled on demand or warmed on a background thread.
+struct Shared {
+    device: Arc<wgpu::Device>,
+    queue: Arc<wgpu::Queue>,
+    /// By their number and whether they are for vertices, whose resources have a group of their own.
+    modules: Mutex<HashMap<(usize, bool), wgpu::ShaderModule>>,
+    layouts: Mutex<HashMap<&'static str, wgpu::BindGroupLayout>>,
+    looks: Mutex<HashMap<Look, wgpu::RenderPipeline>>,
+    kernels: Mutex<HashMap<&'static str, wgpu::ComputePipeline>>,
+    eraser: Mutex<HashMap<wgpu::TextureFormat, wgpu::RenderPipeline>>,
+    cancel: AtomicBool,
+}
+
 struct Backend {
-    device: std::sync::Arc<wgpu::Device>,
-    queue: std::sync::Arc<wgpu::Queue>,
+    device: Arc<wgpu::Device>,
+    queue: Arc<wgpu::Queue>,
     /// That of the window.
     format: wgpu::TextureFormat,
-    /// By their number and whether they are for vertices, whose resources have a group of their own.
-    modules: HashMap<(usize, bool), wgpu::ShaderModule>,
+    /// OpenGL shares mip bounds across all views of a texture, so chains can't read and write the same one.
+    is_gl: bool,
+    shared: Arc<Shared>,
     layouts: HashMap<&'static str, Layout>,
     looks: HashMap<Look, wgpu::RenderPipeline>,
     kernels: HashMap<&'static str, wgpu::ComputePipeline>,
     eraser: Option<wgpu::RenderPipeline>,
+    chain_blitter: Option<wgpu::util::TextureBlitter>,
     sampler: wgpu::Sampler,
     /// Stands where a shape or a layer has no texture.
     nothing: wgpu::TextureView,
-    /// One set for everything that is drawn before the frame is sent off.
-    tables: Vec<Tables>,
     next_tables: usize,
     frame: u64,
-    surfaces: Vec<Pooled>,
-    images: HashMap<usize, (Weak<ImageData>, wgpu::TextureView)>,
-    captures: Vec<Captured>,
+    cache: Arc<Mutex<GpuCache>>,
+    images: Arc<Mutex<SharedImageMap>>,
+    idle_trim: Arc<IdleTrimState>,
     turns: TurnList,
     surface_offsets: Vec<usize>,
     last_turn: Vec<usize>,
@@ -125,6 +392,7 @@ struct Pooled {
     format: Format,
     size: [u32; 2],
     levels: u32,
+    bytes: usize,
     texture: wgpu::Texture,
     all: wgpu::TextureView,
     /// One for every level.
@@ -228,9 +496,20 @@ fn group_of(program: &Program) -> u32 {
     u32::from(program.stage == Stage::Vertex)
 }
 
+impl Drop for Backend {
+    fn drop(&mut self) {
+        self.shared.cancel.store(true, Ordering::Relaxed);
+        self.idle_trim.stop();
+    }
+}
+
 impl Backend {
     fn new(window: &Window) -> Self {
         let device = window.device.clone();
+        let queue = window.queue.clone();
+        let is_gl = window.backend == wgpu::Backend::Gl;
+        let shared = Arc::new(Shared::new(device.clone(), queue.clone()));
+        shared.spawn_warmup(window.format, is_gl);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("uiui"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -240,22 +519,24 @@ impl Backend {
         });
         let nothing =
             texture(&device, [1, 1], 1, wgpu::TextureFormat::Bgra8Unorm, wgpu::TextureUsages::TEXTURE_BINDING);
+        let images = shared_images_for(&device);
         Self {
-            queue: window.queue.clone(),
+            queue,
             format: window.format,
-            modules: HashMap::new(),
+            is_gl,
+            shared,
             layouts: HashMap::new(),
             looks: HashMap::new(),
             kernels: HashMap::new(),
             eraser: None,
+            chain_blitter: None,
             sampler,
             nothing: view(&nothing),
-            tables: Vec::new(),
             next_tables: 0,
             frame: 0,
-            surfaces: Vec::new(),
-            images: HashMap::new(),
-            captures: Vec::new(),
+            cache: Arc::new(Mutex::new(GpuCache::default())),
+            images,
+            idle_trim: IdleTrimState::new(),
             turns: TurnList::default(),
             surface_offsets: Vec::new(),
             last_turn: Vec::new(),
@@ -273,23 +554,30 @@ impl Backend {
     }
 
     fn run(&mut self, window: &mut Window, frames: &[(&Frame, Area)]) -> Result<()> {
+        self.idle_trim.touch();
+        let cache_arc = Arc::clone(&self.cache);
+        let mut cache = cache_arc.lock().unwrap_or_else(|e| e.into_inner());
         if self.format != window.format {
             self.format = window.format;
-            self.surfaces.clear();
-            self.captures.clear();
+            cache.surfaces.clear();
+            cache.captures.clear();
+            self.eraser = None;
+            self.shared.cancel.store(true, Ordering::Relaxed);
+            self.shared = Arc::new(Shared::new(self.device.clone(), self.queue.clone()));
+            self.shared.spawn_warmup(self.format, self.is_gl);
         }
         if self.frame != window.frame {
             self.frame = window.frame;
             self.next_tables = 0;
-            self.tidy();
+            cache.tidy(&self.images);
         }
         // What is written to a buffer is there before the whole frame, so each one is used once.
         let first = self.next_tables;
         self.next_tables += frames.len();
-        while self.tables.len() < self.next_tables {
-            self.tables.push(Tables::new(&self.device));
+        while cache.tables.len() < self.next_tables {
+            cache.tables.push(Tables::new(&self.device));
         }
-        for ((frame, _), tables) in frames.iter().zip(&mut self.tables[first..]) {
+        for ((frame, _), tables) in frames.iter().zip(&mut cache.tables[first..]) {
             tables.fill(window, frame);
         }
 
@@ -324,14 +612,14 @@ impl Backend {
                 for &(frame, surface) in &needed {
                     let slot = self.surface_offsets[frame] + surface;
                     if self.places[slot].is_none() {
-                        self.places[slot] = Some(self.take(&frames[frame].0.surfaces[surface]));
+                        self.places[slot] = Some(self.take(&mut cache, &frames[frame].0.surfaces[surface]));
                     }
                 }
                 if *kind == Kind::Blur {
-                    self.chains(&mut pass, steps)?;
+                    self.chains(&mut cache, &mut pass, steps)?;
                 } else {
                     for step in steps {
-                        self.command(&mut pass, step.frame, of(step))?;
+                        self.command(&mut cache, &mut pass, step.frame, of(step))?;
                     }
                 }
                 for (frame, surface) in needed {
@@ -339,90 +627,82 @@ impl Backend {
                     if self.last_turn[slot] == index
                         && let Some(place) = self.places[slot]
                     {
-                        self.surfaces[place].used = false;
+                        cache.surfaces[place].used = false;
                     }
                 }
             }
             Ok(())
         })();
         self.turns = turns;
-        self.surfaces.iter_mut().for_each(|surface| surface.used = false);
+        cache.surfaces.iter_mut().for_each(|surface| surface.used = false);
+        cache.cap_pool_bytes();
+        drop(cache);
+        self.idle_trim.schedule(&self.device, &self.cache, &self.images);
         result
     }
 
     /// Finds a free surface or makes one.
-    fn take(&mut self, wanted: &Surface) -> usize {
-        let is_same = |pooled: &Pooled| {
-            !pooled.used
-                && pooled.format == wanted.format
-                && pooled.size == wanted.size
-                && pooled.levels == wanted.levels
-        };
-        let index = self.surfaces.iter().position(is_same).unwrap_or_else(|| {
-            let usage = match wanted.format {
+    fn take(&self, cache: &mut GpuCache, wanted: &Surface) -> usize {
+        self.take_surface(cache, wanted.format, wanted.size, wanted.levels)
+    }
+
+    fn take_surface(&self, cache: &mut GpuCache, format: Format, size: [u32; 2], levels: u32) -> usize {
+        let is_same =
+            |pooled: &Pooled| !pooled.used && pooled.format == format && pooled.size == size && pooled.levels == levels;
+        let index = cache.surfaces.iter().position(is_same).unwrap_or_else(|| {
+            let usage = match format {
+                Format::Chain if self.is_gl && levels > 1 => wgpu::TextureUsages::RENDER_ATTACHMENT,
                 Format::Chain => wgpu::TextureUsages::STORAGE_BINDING,
                 _ => wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_DST,
             };
             let usage = usage | wgpu::TextureUsages::TEXTURE_BINDING;
-            let texture = texture(&self.device, wanted.size, wanted.levels, self.pixels(wanted.format), usage);
-            let level_views = (0..wanted.levels).map(|level| {
+            let texture = texture(&self.device, size, levels, self.pixels(format), usage);
+            let level_views = (0..levels).map(|level| {
                 texture.create_view(&wgpu::TextureViewDescriptor {
                     base_mip_level: level,
                     mip_level_count: Some(1),
                     ..Default::default()
                 })
             });
-            self.surfaces.push(Pooled {
-                format: wanted.format,
-                size: wanted.size,
-                levels: wanted.levels,
+            cache.surfaces.push(Pooled {
+                format,
+                size,
+                levels,
+                bytes: surface_bytes(format, size, levels),
                 level_views: level_views.collect(),
                 all: view(&texture),
                 texture,
                 used: false,
                 idle: 0,
             });
-            self.surfaces.len() - 1
+            cache.surfaces.len() - 1
         });
-        self.surfaces[index].used = true;
-        self.surfaces[index].idle = 0;
+        cache.surfaces[index].used = true;
+        cache.surfaces[index].idle = 0;
         index
     }
 
-    /// Lets go of what has not been needed for a while.
-    fn tidy(&mut self) {
-        const KEPT_FRAMES: u32 = 240;
-        self.surfaces.iter_mut().for_each(|surface| surface.idle += 1);
-        self.surfaces.retain(|surface| surface.idle <= KEPT_FRAMES);
-        self.tables.iter_mut().for_each(|tables| tables.idle += 1);
-        while self.tables.last().is_some_and(|tables| tables.idle > KEPT_FRAMES) {
-            self.tables.pop();
-        }
-        self.images.retain(|_, (image, _)| image.strong_count() > 0);
-        self.captures.retain(|captured| captured.capture.strong_count() > 0);
-    }
-
-    fn pooled(&self, frame: usize, surface: SurfaceId) -> Result<&Pooled> {
+    fn pooled<'a>(&self, cache: &'a GpuCache, frame: usize, surface: SurfaceId) -> Result<&'a Pooled> {
         let place = self.places[self.surface_offsets[frame] + surface].context("the window can't be read directly")?;
-        Ok(&self.surfaces[place])
+        Ok(&cache.surfaces[place])
     }
 
-    fn command(&mut self, pass: &mut Pass, frame: usize, command: &Command) -> Result<()> {
+    fn command(&mut self, cache: &mut GpuCache, pass: &mut Pass, frame: usize, command: &Command) -> Result<()> {
         match command {
-            Command::Clear(surface) => self.open(pass, frame, *surface, true)?,
+            Command::Clear(surface) => self.open(cache, pass, frame, *surface, true)?,
             Command::Copy { from, to } => {
                 pass.open = None;
                 let held = from.intersection(whole(pass.window));
                 if held != *from {
                     // The window became smaller after the frame was made.
-                    self.open(pass, frame, *to, true)?;
+                    self.open(cache, pass, frame, *to, true)?;
                     pass.open = None;
                 }
                 if !held.is_empty() {
                     let place = wgpu::Origin3d { x: held.left as u32, y: held.top as u32, z: 0 };
                     let within =
                         wgpu::Origin3d { x: (held.left - from.left) as u32, y: (held.top - from.top) as u32, z: 0 };
-                    let to = &self.pooled(frame, *to)?.texture;
+                    let to = &self.pooled(cache, frame, *to)?.texture;
                     let size = extent([held.width(), held.height()]);
                     pass.window.encoder.copy_texture_to_texture(
                         at(&pass.window.render_target, place),
@@ -438,14 +718,16 @@ impl Backend {
                     Texture::None => None,
                     Texture::Atlas(id) => pass.window.atlas_texture(*id),
                     Texture::Image(image) => Some(self.image(image)?),
-                    Texture::Capture(capture) => Some(self.captured(capture, capture.size.get()).picture_view.clone()),
+                    Texture::Capture(capture) => {
+                        Some(self.captured(cache, capture, capture.size.get()).picture_view.clone())
+                    }
                 };
                 let shown = shown.unwrap_or_else(|| self.nothing.clone());
                 let program = if *is_inside { &shaders::SHAPE_INSIDE_PS } else { &shaders::SHAPE_PS };
-                self.open(pass, frame, *target, false)?;
+                self.open(cache, pass, frame, *target, false)?;
                 self.look(pass, &shaders::SHAPE_VS, program, *blend)?;
                 let bound = pass.frames[frame].0.surfaces[*target].target;
-                let tables = &self.tables[pass.first + frame];
+                let tables = &cache.tables[pass.first + frame];
                 let vertex = self.group(&shaders::SHAPE_VS, tables, bound, |_| None, |_| None)?;
                 let pixel = self.group(program, tables, bound, |_| Some(&shown), |_| None)?;
                 let open = pass.open.as_mut().context("nothing is drawn into")?;
@@ -454,13 +736,13 @@ impl Backend {
                 open.pass.set_vertex_buffer(0, tables.shapes.slice(..));
                 open.pass.draw(0..4, *first..first + count);
             }
-            Command::Quad(quad) => self.quad(pass, frame, quad)?,
+            Command::Quad(quad) => self.quad(cache, pass, frame, quad)?,
             Command::Dust { target, picture, place, count, blend, .. } => {
-                let shown = self.captured(picture, picture.size.get()).picture_view.clone();
-                self.open(pass, frame, *target, false)?;
+                let shown = self.captured(cache, picture, picture.size.get()).picture_view.clone();
+                self.open(cache, pass, frame, *target, false)?;
                 self.look(pass, &shaders::DUST_VS, &shaders::DUST_PS, *blend)?;
                 let bound = pass.frames[frame].0.surfaces[*target].target;
-                let tables = &self.tables[pass.first + frame];
+                let tables = &cache.tables[pass.first + frame];
                 let vertex = self.group(&shaders::DUST_VS, tables, bound, |_| None, |_| Some(*place))?;
                 let pixel = self.group(&shaders::DUST_PS, tables, bound, |_| Some(&shown), |_| Some(*place))?;
                 let open = pass.open.as_mut().context("nothing is drawn into")?;
@@ -473,12 +755,13 @@ impl Backend {
         Ok(())
     }
 
-    fn quad(&mut self, pass: &mut Pass, frame: usize, quad: &Quad) -> Result<()> {
-        self.open(pass, frame, quad.target, false)?;
+    fn quad(&mut self, cache: &GpuCache, pass: &mut Pass, frame: usize, quad: &Quad) -> Result<()> {
+        self.open(cache, pass, frame, quad.target, false)?;
         self.look(pass, &shaders::SURFACE_VS, quad.program, quad.blend)?;
         let bound = pass.frames[frame].0.surfaces[quad.target].target;
-        let tables = &self.tables[pass.first + frame];
-        let views = quad.textures.iter().map(|(number, surface)| Ok((*number, &self.pooled(frame, *surface)?.all)));
+        let tables = &cache.tables[pass.first + frame];
+        let views =
+            quad.textures.iter().map(|(number, surface)| Ok((*number, &self.pooled(cache, frame, *surface)?.all)));
         let views: Vec<_> = views.collect::<Result<_>>()?;
         let view = |number| views.iter().find(|(own, _)| *own == number).map(|(_, view)| *view);
         let slot = |number| quad.slots.iter().find(|(own, _)| *own == number).map(|(_, slot)| *slot);
@@ -492,47 +775,111 @@ impl Backend {
     }
 
     /// Fills chains, every level of all of them at the same time.
-    fn chains(&mut self, pass: &mut Pass, steps: &[Step]) -> Result<()> {
+    fn chains(&mut self, cache: &mut GpuCache, pass: &mut Pass, steps: &[Step]) -> Result<()> {
         pass.open = None;
         for program in [&shaders::CHAIN_MIRROR_CS, &shaders::CHAIN_DOWNSAMPLE_CS] {
             self.kernel(program);
         }
-        let mut compute = pass.window.encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
-        for level in 0.. {
-            let program = if level == 0 { &shaders::CHAIN_MIRROR_CS } else { &shaders::CHAIN_DOWNSAMPLE_CS };
-            compute.set_pipeline(&self.kernels[program.name]);
-            let mut any = false;
-            for step in steps {
-                let Command::Chain { source, output, mirror, size, levels } =
-                    &pass.frames[step.frame].0.commands[step.command]
+        // On OpenGL, binding one mip level of a texture as a sampled view sets TEXTURE_BASE_LEVEL
+        // and TEXTURE_MAX_LEVEL on the whole GL texture object, causing imageStore to the next mip
+        // level of that same texture to be rejected as out-of-range. Compute each level into its own
+        // single-mip texture and blit them into the multi-mip chain afterwards.
+        let mut scratches: Vec<(usize, SurfaceId, Vec<usize>)> = Vec::new();
+        if self.is_gl {
+            for (step_index, step) in steps.iter().enumerate() {
+                let Command::Chain { output, size, levels, .. } = &pass.frames[step.frame].0.commands[step.command]
                 else {
                     continue;
                 };
-                let output = self.pooled(step.frame, *output)?;
-                let (read, slot, size) = match level {
-                    0 => (&self.pooled(step.frame, *source)?.all, *mirror, *size),
-                    _ => match levels.get(level - 1) {
-                        Some((slot, size)) => (&output.level_views[level - 1], *slot, *size),
-                        None => continue,
-                    },
-                };
-                any = true;
-                let tables = &self.tables[pass.first + step.frame];
-                let written = &output.level_views[level];
-                let view = |number| Some(if number == 1 { written } else { read });
-                let group = self.group(program, tables, 0, view, |_| Some(slot))?;
-                compute.set_bind_group(0, &group, &[]);
-                compute.dispatch_workgroups(size[0].div_ceil(16), size[1].div_ceil(16), 1);
+                if levels.is_empty() {
+                    continue;
+                }
+                let mut chain_scratch = Vec::with_capacity(1 + levels.len());
+                chain_scratch.push(self.take_surface(cache, Format::Chain, *size, 1));
+                for &(_, level_size) in levels {
+                    chain_scratch.push(self.take_surface(cache, Format::Chain, level_size, 1));
+                }
+                scratches.push((step_index, *output, chain_scratch));
             }
-            if !any {
-                break;
+        }
+        {
+            let mut compute = pass.window.encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+            for level in 0.. {
+                let program = if level == 0 { &shaders::CHAIN_MIRROR_CS } else { &shaders::CHAIN_DOWNSAMPLE_CS };
+                compute.set_pipeline(&self.kernels[program.name]);
+                let mut any = false;
+                for (step_index, step) in steps.iter().enumerate() {
+                    let Command::Chain { source, output, mirror, size, levels } =
+                        &pass.frames[step.frame].0.commands[step.command]
+                    else {
+                        continue;
+                    };
+                    let scratch = scratches.iter().find(|(i, _, _)| *i == step_index).map(|(_, _, s)| s.as_slice());
+                    let output = self.pooled(cache, step.frame, *output)?;
+                    let (read, written, slot, size) = match level {
+                        0 => {
+                            let written = match scratch {
+                                Some(s) => &cache.surfaces[s[0]].level_views[0],
+                                None => &output.level_views[0],
+                            };
+                            (&self.pooled(cache, step.frame, *source)?.all, written, *mirror, *size)
+                        }
+                        _ => match levels.get(level - 1) {
+                            Some((slot, size)) => match scratch {
+                                Some(s) => (
+                                    &cache.surfaces[s[level - 1]].all,
+                                    &cache.surfaces[s[level]].level_views[0],
+                                    *slot,
+                                    *size,
+                                ),
+                                None => (&output.level_views[level - 1], &output.level_views[level], *slot, *size),
+                            },
+                            None => continue,
+                        },
+                    };
+                    any = true;
+                    let tables = &cache.tables[pass.first + step.frame];
+                    let view = |number| Some(if number == 1 { written } else { read });
+                    let group = self.group(program, tables, 0, view, |_| Some(slot))?;
+                    compute.set_bind_group(0, &group, &[]);
+                    compute.dispatch_workgroups(size[0].div_ceil(16), size[1].div_ceil(16), 1);
+                }
+                if !any {
+                    break;
+                }
+            }
+        }
+        if !scratches.is_empty() {
+            if self.chain_blitter.is_none() {
+                self.chain_blitter =
+                    Some(wgpu::util::TextureBlitter::new(&self.device, wgpu::TextureFormat::Rgba8Unorm));
+            }
+            let blitter = self.chain_blitter.as_ref().expect("chain blitter initialized");
+            for (step_index, output, chain_scratch) in &scratches {
+                let frame = steps[*step_index].frame;
+                let place =
+                    self.places[self.surface_offsets[frame] + *output].context("the window can't be read directly")?;
+                let output = &cache.surfaces[place];
+                for (level, &scratch_place) in chain_scratch.iter().enumerate() {
+                    blitter.copy(
+                        &self.device,
+                        &mut pass.window.encoder,
+                        &cache.surfaces[scratch_place].all,
+                        &output.level_views[level],
+                    );
+                }
+            }
+            for (_, _, chain_scratch) in scratches {
+                for scratch_place in chain_scratch {
+                    cache.surfaces[scratch_place].used = false;
+                }
             }
         }
         Ok(())
     }
 
     /// Begins to draw into the window or a surface of a frame.
-    fn open(&self, pass: &mut Pass, frame: usize, target: SurfaceId, clears: bool) -> Result<()> {
+    fn open(&self, cache: &GpuCache, pass: &mut Pass, frame: usize, target: SurfaceId, clears: bool) -> Result<()> {
         if !clears && pass.open.as_ref().is_some_and(|open| open.target == (frame, target)) {
             return Ok(());
         }
@@ -547,7 +894,7 @@ impl Backend {
                 pass.frames[frame].1.intersection(all),
             )
         } else {
-            let pooled = self.pooled(frame, target)?;
+            let pooled = self.pooled(cache, frame, target)?;
             let [width, height] = pooled.size;
             let all = Area { left: 0, top: 0, right: width as i32, bottom: height as i32 };
             (&pooled.level_views[0], self.pixels(pooled.format), pooled.size, all)
@@ -561,57 +908,10 @@ impl Backend {
         Ok(())
     }
 
-    fn module(&mut self, program: &Program) -> wgpu::ShaderModule {
-        let is_vertex = program.stage == Stage::Vertex;
-        let module = self.modules.entry((program.wgsl.module, is_vertex)).or_insert_with(|| {
-            let code = shaders::MODULES[program.wgsl.module];
-            let code = if is_vertex { code.replace("@group(0)", "@group(1)").into() } else { code.into() };
-            self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some(program.name),
-                source: wgpu::ShaderSource::Wgsl(code),
-            })
-        });
-        module.clone()
-    }
-
-    fn layout(&mut self, program: &'static Program) -> wgpu::BindGroupLayout {
-        let layout = self.layouts.entry(program.name).or_insert_with(|| {
-            let visibility = match program.stage {
-                Stage::Vertex => wgpu::ShaderStages::VERTEX,
-                Stage::Pixel => wgpu::ShaderStages::FRAGMENT,
-                Stage::Compute => wgpu::ShaderStages::COMPUTE,
-            };
-            let entries = program.wgsl.bindings.iter().map(|(binding, kind)| wgpu::BindGroupLayoutEntry {
-                binding: *binding,
-                visibility,
-                ty: match kind {
-                    Binding::Texture => wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    Binding::Sampler => wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    Binding::Buffer => wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: true },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    Binding::Written => wgpu::BindingType::StorageTexture {
-                        access: wgpu::StorageTextureAccess::WriteOnly,
-                        format: wgpu::TextureFormat::Rgba8Unorm,
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                    },
-                },
-                count: None,
-            });
-            let entries: Vec<_> = entries.collect();
-            let group = self.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some(program.name),
-                entries: &entries,
-            });
-            Layout { bindings: program.wgsl.bindings, group }
-        });
-        layout.group.clone()
+    fn ensure_layout(&mut self, program: &'static Program) {
+        self.layouts
+            .entry(program.name)
+            .or_insert_with(|| Layout { bindings: program.wgsl.bindings, group: self.shared.layout(program) });
     }
 
     /// Everything a program reads. Its tables have the same numbers in all of them.
@@ -652,169 +952,88 @@ impl Backend {
         let open = pass.open.as_mut().context("nothing is drawn into")?;
         let key = (vs.name, ps.name, blend, open.format);
         if !self.looks.contains_key(&key) {
-            let look = self.new_look(vs, ps, blend, open.format);
+            self.ensure_layout(ps);
+            self.ensure_layout(vs);
+            let look = self.shared.look(vs, ps, blend, open.format);
             self.looks.insert(key, look);
         }
         open.pass.set_pipeline(&self.looks[&key]);
         Ok(())
     }
 
-    fn new_look(
-        &mut self,
-        vs: &'static Program,
-        ps: &'static Program,
-        blend: Blend,
-        format: wgpu::TextureFormat,
-    ) -> wgpu::RenderPipeline {
-        let (vertex, pixel) = (self.module(vs), self.module(ps));
-        let groups = [self.layout(ps), self.layout(vs)];
-        debug_assert_eq!([group_of(ps), group_of(vs)], [0, 1]);
-        let layout = self.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some(ps.name),
-            bind_group_layouts: &[Some(&groups[0]), Some(&groups[1])],
-            immediate_size: 0,
-        });
-        let attributes: [wgpu::VertexAttribute; 12] = std::array::from_fn(|index| wgpu::VertexAttribute {
-            format: if index == 10 { wgpu::VertexFormat::Uint32x4 } else { wgpu::VertexFormat::Float32x4 },
-            offset: 16 * index as u64,
-            shader_location: index as u32,
-        });
-        let shapes = Some(wgpu::VertexBufferLayout {
-            array_stride: size_of::<ShapeInstance>() as u64,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &attributes,
-        });
-        let has_shapes = std::ptr::eq(vs, &shaders::SHAPE_VS);
-        self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some(ps.name),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &vertex,
-                entry_point: Some(vs.wgsl.entry),
-                compilation_options: Default::default(),
-                buffers: if has_shapes { std::slice::from_ref(&shapes) } else { &[] },
-            },
-            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &pixel,
-                entry_point: Some(ps.wgsl.entry),
-                compilation_options: options(ps),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: blend_state(blend),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        })
-    }
-
     fn kernel(&mut self, program: &'static Program) {
         if self.kernels.contains_key(program.name) {
             return;
         }
-        let (module, group) = (self.module(program), self.layout(program));
-        let layout = self.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some(program.name),
-            bind_group_layouts: &[Some(&group)],
-            immediate_size: 0,
-        });
-        let kernel = self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some(program.name),
-            layout: Some(&layout),
-            module: &module,
-            entry_point: Some(program.wgsl.entry),
-            compilation_options: options(program),
-            cache: None,
-        });
+        self.ensure_layout(program);
+        let kernel = self.shared.kernel(program);
         self.kernels.insert(program.name, kernel);
     }
 
     /// Makes a part of the window clear.
     fn erase(&mut self, window: &mut Window, area: Area) {
-        const CODE: &str = "@vertex fn corner(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
-                return vec4f(f32(index & 1u) * 4.0 - 1.0, f32(index >> 1u) * 4.0 - 1.0, 0.0, 1.0);
-            }
-            @fragment fn nothing() -> @location(0) vec4f { return vec4f(0.0); }";
         let format = window.format;
-        let eraser = self.eraser.get_or_insert_with(|| {
-            let source = wgpu::ShaderSource::Wgsl(CODE.into());
-            let module =
-                self.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("eraser"), source });
-            self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("eraser"),
-                layout: None,
-                vertex: wgpu::VertexState {
-                    module: &module,
-                    entry_point: Some("corner"),
-                    compilation_options: Default::default(),
-                    buffers: &[],
-                },
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &module,
-                    entry_point: Some("nothing"),
-                    compilation_options: Default::default(),
-                    targets: &[Some(format.into())],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        });
+        let shared = &self.shared;
+        let eraser = self.eraser.get_or_insert_with(|| shared.eraser(format));
         let mut pass = begin(&mut window.encoder, &window.render_target_view, wgpu::LoadOp::Load);
         pass.set_scissor_rect(area.left as u32, area.top as u32, area.width(), area.height());
         pass.set_pipeline(eraser);
         pass.draw(0..3, 0..1);
     }
 
-    fn captured(&mut self, capture: &Rc<Capture>, size: [u32; 2]) -> &Captured {
-        let known = self.captures.iter().position(|known| std::ptr::eq(known.capture.as_ptr(), Rc::as_ptr(capture)));
-        if let Some(index) = known.filter(|&index| self.captures[index].size == size) {
-            return &self.captures[index];
+    fn captured<'a>(&self, cache: &'a mut GpuCache, capture: &Rc<Capture>, size: [u32; 2]) -> &'a Captured {
+        let id = capture.id();
+        let known = cache.captures.iter().position(|known| known.id == id);
+        if let Some(index) = known.filter(|&index| cache.captures[index].size == size) {
+            return &cache.captures[index];
         }
         let copied = wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST;
         let size_there = size.map(|side| side.max(1));
         let picture = texture(&self.device, size_there, 1, self.format, copied | wgpu::TextureUsages::TEXTURE_BINDING);
         let behind = texture(&self.device, size_there, 1, self.format, copied);
         let captured =
-            Captured { capture: Rc::downgrade(capture), picture_view: view(&picture), picture, behind, size };
-        let index = known.unwrap_or(self.captures.len());
+            Captured { id, alive: capture.alive_flag(), picture_view: view(&picture), picture, behind, size };
+        let index = known.unwrap_or(cache.captures.len());
         match known {
-            Some(index) => self.captures[index] = captured,
-            None => self.captures.push(captured),
+            Some(index) => cache.captures[index] = captured,
+            None => cache.captures.push(captured),
         }
-        &self.captures[index]
+        &cache.captures[index]
     }
 
-    fn image(&mut self, image: &Rc<ImageData>) -> Result<wgpu::TextureView> {
-        let key = Rc::as_ptr(image) as usize;
-        let entry = self.images.entry(key);
+    fn image(&self, image: &Rc<ImageData>) -> Result<wgpu::TextureView> {
+        let mut images = self.images.lock().unwrap_or_else(|e| e.into_inner());
+        let key = image.id();
+        let entry = images.entry(key);
         if let Entry::Occupied(known) = &entry
-            && known.get().0.strong_count() > 0
+            && known.get().0.load(Ordering::Acquire)
         {
             return Ok(known.get().1.clone());
         }
         let (width, height) = (image.width, image.height);
+        let pixels = image.pixels();
+        if pixels.is_empty() {
+            // Pixels were already released after a prior GPU upload (e.g. following device recovery).
+            return Ok(self.nothing.clone());
+        }
         anyhow::ensure!(
-            image.pixels.len() == 4 * width as usize * height as usize && width > 0 && height > 0,
+            pixels.len() == 4 * width as usize * height as usize && width > 0 && height > 0,
             "an image of {width}x{height} has {} bytes",
-            image.pixels.len()
+            pixels.len()
         );
         let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
         let own = texture(&self.device, [width, height], 1, wgpu::TextureFormat::Bgra8Unorm, usage);
         self.queue.write_texture(
             at(&own, wgpu::Origin3d::ZERO),
-            &image.pixels,
+            &pixels,
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * width), rows_per_image: None },
             extent([width, height]),
         );
+        drop(pixels);
         let own = view(&own);
-        entry.insert_entry((Rc::downgrade(image), own.clone()));
+        entry.insert_entry((image.alive_flag(), own.clone()));
+        #[cfg(target_os = "macos")]
+        image.release_pixels();
         Ok(own)
     }
 }
@@ -850,4 +1069,435 @@ struct Pass<'a> {
     /// The tables of the first frame.
     first: usize,
     open: Option<Open>,
+}
+
+impl Shared {
+    fn new(device: Arc<wgpu::Device>, queue: Arc<wgpu::Queue>) -> Self {
+        Self {
+            device,
+            queue,
+            modules: Mutex::new(HashMap::new()),
+            layouts: Mutex::new(HashMap::new()),
+            looks: Mutex::new(HashMap::new()),
+            kernels: Mutex::new(HashMap::new()),
+            eraser: Mutex::new(HashMap::new()),
+            cancel: AtomicBool::new(false),
+        }
+    }
+
+    fn module(&self, program: &Program) -> wgpu::ShaderModule {
+        let is_vertex = program.stage == Stage::Vertex;
+        let key = (program.wgsl.module, is_vertex);
+        if let Some(module) = self.modules.lock().unwrap().get(&key) {
+            return module.clone();
+        }
+        let code = shaders::MODULES[program.wgsl.module];
+        let code = if is_vertex { code.replace("@group(0)", "@group(1)").into() } else { code.into() };
+        let made = self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some(program.name),
+            source: wgpu::ShaderSource::Wgsl(code),
+        });
+        self.modules.lock().unwrap().entry(key).or_insert(made).clone()
+    }
+
+    fn layout(&self, program: &'static Program) -> wgpu::BindGroupLayout {
+        if let Some(layout) = self.layouts.lock().unwrap().get(program.name) {
+            return layout.clone();
+        }
+        let visibility = match program.stage {
+            Stage::Vertex => wgpu::ShaderStages::VERTEX,
+            Stage::Pixel => wgpu::ShaderStages::FRAGMENT,
+            Stage::Compute => wgpu::ShaderStages::COMPUTE,
+        };
+        let entries: Vec<_> = program
+            .wgsl
+            .bindings
+            .iter()
+            .map(|(binding, kind)| wgpu::BindGroupLayoutEntry {
+                binding: *binding,
+                visibility,
+                ty: match kind {
+                    Binding::Texture => wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    Binding::Sampler => wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    Binding::Buffer => wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    Binding::Written => wgpu::BindingType::StorageTexture {
+                        access: wgpu::StorageTextureAccess::WriteOnly,
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                    },
+                },
+                count: None,
+            })
+            .collect();
+        let made = self.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some(program.name),
+            entries: &entries,
+        });
+        self.layouts.lock().unwrap().entry(program.name).or_insert(made).clone()
+    }
+
+    fn look(
+        &self,
+        vs: &'static Program,
+        ps: &'static Program,
+        blend: Blend,
+        format: wgpu::TextureFormat,
+    ) -> wgpu::RenderPipeline {
+        let key = (vs.name, ps.name, blend, format);
+        if let Some(pipeline) = self.looks.lock().unwrap().get(&key) {
+            return pipeline.clone();
+        }
+        let (vertex, pixel) = (self.module(vs), self.module(ps));
+        let groups = [self.layout(ps), self.layout(vs)];
+        debug_assert_eq!([group_of(ps), group_of(vs)], [0, 1]);
+        let layout = self.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some(ps.name),
+            bind_group_layouts: &[Some(&groups[0]), Some(&groups[1])],
+            immediate_size: 0,
+        });
+        let attributes: [wgpu::VertexAttribute; 12] = std::array::from_fn(|index| wgpu::VertexAttribute {
+            format: if index == 10 { wgpu::VertexFormat::Uint32x4 } else { wgpu::VertexFormat::Float32x4 },
+            offset: 16 * index as u64,
+            shader_location: index as u32,
+        });
+        let shapes = Some(wgpu::VertexBufferLayout {
+            array_stride: size_of::<ShapeInstance>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &attributes,
+        });
+        let has_shapes = std::ptr::eq(vs, &shaders::SHAPE_VS);
+        let made = self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(ps.name),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &vertex,
+                entry_point: Some(vs.wgsl.entry),
+                compilation_options: Default::default(),
+                buffers: if has_shapes { std::slice::from_ref(&shapes) } else { &[] },
+            },
+            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &pixel,
+                entry_point: Some(ps.wgsl.entry),
+                compilation_options: options(ps),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: blend_state(blend),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        self.looks.lock().unwrap().entry(key).or_insert(made).clone()
+    }
+
+    fn kernel(&self, program: &'static Program) -> wgpu::ComputePipeline {
+        if let Some(kernel) = self.kernels.lock().unwrap().get(program.name) {
+            return kernel.clone();
+        }
+        let (module, group) = (self.module(program), self.layout(program));
+        let layout = self.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some(program.name),
+            bind_group_layouts: &[Some(&group)],
+            immediate_size: 0,
+        });
+        let made = self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some(program.name),
+            layout: Some(&layout),
+            module: &module,
+            entry_point: Some(program.wgsl.entry),
+            compilation_options: options(program),
+            cache: None,
+        });
+        self.kernels.lock().unwrap().entry(program.name).or_insert(made).clone()
+    }
+
+    fn eraser(&self, format: wgpu::TextureFormat) -> wgpu::RenderPipeline {
+        if let Some(eraser) = self.eraser.lock().unwrap().get(&format) {
+            return eraser.clone();
+        }
+        const CODE: &str = "@vertex fn corner(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
+                return vec4f(f32(index & 1u) * 4.0 - 1.0, f32(index >> 1u) * 4.0 - 1.0, 0.0, 1.0);
+            }
+            @fragment fn nothing() -> @location(0) vec4f { return vec4f(0.0); }";
+        let source = wgpu::ShaderSource::Wgsl(CODE.into());
+        let module = self.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("eraser"), source });
+        let made = self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("eraser"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("corner"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("nothing"),
+                compilation_options: Default::default(),
+                targets: &[Some(format.into())],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        self.eraser.lock().unwrap().entry(format).or_insert(made).clone()
+    }
+
+    /// Precompiles pipelines in the background so opening menus, search, or popovers for the first
+    /// time does not stall the UI thread. On OpenGL drivers that defer hardware PSO compilation
+    /// until first draw (such as Mesa D3D12), also issues a 1x1 dummy draw per unique program.
+    fn spawn_warmup(self: &Arc<Self>, format: wgpu::TextureFormat, is_gl: bool) {
+        let shared = Arc::clone(self);
+        let _ = std::thread::Builder::new().name("uiui-warmup".into()).spawn(move || {
+            // Let the first frame render immediately, and let short-lived test windows drop without work.
+            for _ in 0..10 {
+                if shared.cancel.load(Ordering::Relaxed) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            shared.run_warmup(format, is_gl);
+        });
+    }
+
+    fn run_warmup(&self, color: wgpu::TextureFormat, is_gl: bool) {
+        let field = wgpu::TextureFormat::Rgba16Float;
+        let over = Blend::Mode(CompositingMode::SourceOver);
+        let out = Blend::Mode(CompositingMode::DestinationOut);
+        let inside = Blend::Mode(CompositingMode::DestinationIn);
+        let rep = Blend::Replace;
+        let under = Blend::Under;
+
+        let sv = &shaders::SURFACE_VS;
+        let shv = &shaders::SHAPE_VS;
+        let dv = &shaders::DUST_VS;
+
+        // Ordered so menus, popovers, dropdowns, search, and morphing glass warm up first.
+        let looks: &[(&'static Program, &'static Program, Blend, wgpu::TextureFormat)] = &[
+            (sv, &shaders::FIELD_PS, rep, field),
+            (sv, &shaders::FIELD_BLUR_PS, rep, field),
+            (sv, &shaders::FIELD_RESOLVE_PS, rep, field),
+            (sv, &shaders::GLASS_BACKGROUND_FIELD_PS[7], over, color),
+            (sv, &shaders::GLASS_BACKGROUND_FIELD_PS[6], over, color),
+            (sv, &shaders::GLASS_BACKGROUND_ELEMENT_PS[7], over, color),
+            (sv, &shaders::GLASS_BACKGROUND_ELEMENT_PS[6], over, color),
+            (sv, &shaders::GLASS_FOREGROUND_FIELD_PS, over, color),
+            (sv, &shaders::GLASS_FOREGROUND_ELEMENT_PS, over, color),
+            (sv, &shaders::DISPLACEMENT_PS, rep, field),
+            (sv, &shaders::DISPLACEMENT_MAP_PS, rep, color),
+            (sv, &shaders::GAUSSIAN_BLUR_PS, rep, color),
+            (sv, &shaders::HIGHLIGHT_PS, over, color),
+            (sv, &shaders::LIGHT_PS, over, color),
+            (sv, &shaders::DOWNSAMPLE_PS, rep, color),
+            (sv, &shaders::SURFACE_PS, over, color),
+            (sv, &shaders::SURFACE_PS, rep, color),
+            (sv, &shaders::SURFACE_PS, inside, color),
+            (sv, &shaders::SURFACE_PS, out, color),
+            (sv, &shaders::SURFACE_INSIDE_PS, over, color),
+            (sv, &shaders::SURFACE_INSIDE_PS, rep, color),
+            (sv, &shaders::SURFACE_INSIDE_PS, inside, color),
+            (sv, &shaders::SURFACE_INSIDE_PS, out, color),
+            (sv, &shaders::ENLARGED_PS, over, color),
+            (sv, &shaders::ENLARGED_PS, rep, color),
+            (sv, &shaders::ENLARGED_INSIDE_PS, over, color),
+            (sv, &shaders::ENLARGED_INSIDE_PS, rep, color),
+            (sv, &shaders::BACKDROP_MATRIX_PS, over, color),
+            (sv, &shaders::COLOR_MATRIX_PS, rep, color),
+            (shv, &shaders::SHAPE_PS, over, color),
+            (shv, &shaders::SHAPE_PS, out, color),
+            (shv, &shaders::SHAPE_PS, inside, color),
+            (shv, &shaders::SHAPE_PS, under, color),
+            (shv, &shaders::SHAPE_INSIDE_PS, over, color),
+            (shv, &shaders::SHAPE_INSIDE_PS, out, color),
+            (shv, &shaders::SHAPE_INSIDE_PS, inside, color),
+            (shv, &shaders::SHAPE_INSIDE_PS, under, color),
+            (sv, &shaders::GLASS_BACKGROUND_ELEMENT_PS[2], over, color),
+            (sv, &shaders::GLASS_BACKGROUND_ELEMENT_PS[4], over, color),
+            (sv, &shaders::GLASS_BACKGROUND_ELEMENT_PS[0], over, color),
+            (sv, &shaders::GLASS_BACKGROUND_FIELD_PS[2], over, color),
+            (sv, &shaders::GLASS_BACKGROUND_FIELD_PS[4], over, color),
+            (sv, &shaders::GLASS_BACKGROUND_FIELD_PS[0], over, color),
+            (sv, &shaders::GLASS_BACKGROUND_ELEMENT_PS[5], over, color),
+            (sv, &shaders::GLASS_BACKGROUND_ELEMENT_PS[3], over, color),
+            (sv, &shaders::GLASS_BACKGROUND_ELEMENT_PS[1], over, color),
+            (sv, &shaders::GLASS_BACKGROUND_FIELD_PS[5], over, color),
+            (sv, &shaders::GLASS_BACKGROUND_FIELD_PS[3], over, color),
+            (sv, &shaders::GLASS_BACKGROUND_FIELD_PS[1], over, color),
+            (dv, &shaders::DUST_PS, over, color),
+        ];
+
+        let gl_dummy = is_gl.then(|| GlWarmup::new(&self.device, color));
+        let mut drawn: HashSet<(&'static str, &'static str, wgpu::TextureFormat)> = HashSet::new();
+
+        for &(vs, ps, blend, format) in looks {
+            if self.cancel.load(Ordering::Relaxed) {
+                return;
+            }
+            let pipeline = self.look(vs, ps, blend, format);
+            if let Some(dummy) = &gl_dummy
+                && drawn.insert((vs.name, ps.name, format))
+            {
+                dummy.draw(self, &pipeline, vs, ps, format);
+                std::thread::sleep(Duration::from_millis(4));
+            }
+        }
+
+        if self.cancel.load(Ordering::Relaxed) {
+            return;
+        }
+        let eraser = self.eraser(color);
+        if let Some(dummy) = &gl_dummy {
+            dummy.draw_eraser(&self.device, &self.queue, &eraser);
+            std::thread::sleep(Duration::from_millis(4));
+        }
+
+        for program in [&shaders::CHAIN_MIRROR_CS, &shaders::CHAIN_DOWNSAMPLE_CS] {
+            if self.cancel.load(Ordering::Relaxed) {
+                return;
+            }
+            let kernel = self.kernel(program);
+            if let Some(dummy) = &gl_dummy {
+                dummy.dispatch(self, &kernel, program);
+                std::thread::sleep(Duration::from_millis(4));
+            }
+        }
+    }
+}
+
+/// Tiny offscreen 1x1 targets and zeroed bindings used on OpenGL to trigger deferred driver PSO
+/// compilation off the main render path.
+struct GlWarmup {
+    color_view: wgpu::TextureView,
+    field_view: wgpu::TextureView,
+    sampled_view: wgpu::TextureView,
+    storage_view: wgpu::TextureView,
+    sampler: wgpu::Sampler,
+    storage: wgpu::Buffer,
+    vertex: wgpu::Buffer,
+}
+
+impl GlWarmup {
+    fn new(device: &wgpu::Device, color: wgpu::TextureFormat) -> Self {
+        let color_tex = texture(device, [1, 1], 1, color, wgpu::TextureUsages::RENDER_ATTACHMENT);
+        let field_tex =
+            texture(device, [1, 1], 1, wgpu::TextureFormat::Rgba16Float, wgpu::TextureUsages::RENDER_ATTACHMENT);
+        let sampled_tex =
+            texture(device, [1, 1], 1, wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureUsages::TEXTURE_BINDING);
+        let storage_tex =
+            texture(device, [1, 1], 1, wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureUsages::STORAGE_BINDING);
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("uiui-warmup"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            ..Default::default()
+        });
+        let storage = buffer(device, 4096, wgpu::BufferUsages::STORAGE);
+        let vertex = buffer(device, 4096, wgpu::BufferUsages::VERTEX);
+        Self {
+            color_view: view(&color_tex),
+            field_view: view(&field_tex),
+            sampled_view: view(&sampled_tex),
+            storage_view: view(&storage_tex),
+            sampler,
+            storage,
+            vertex,
+        }
+    }
+
+    fn bind_group(&self, shared: &Shared, program: &'static Program) -> wgpu::BindGroup {
+        let layout = shared.layout(program);
+        let entries: Vec<_> = program
+            .wgsl
+            .bindings
+            .iter()
+            .map(|(binding, kind)| {
+                let resource = match kind {
+                    Binding::Texture => wgpu::BindingResource::TextureView(&self.sampled_view),
+                    Binding::Written => wgpu::BindingResource::TextureView(&self.storage_view),
+                    Binding::Sampler => wgpu::BindingResource::Sampler(&self.sampler),
+                    Binding::Buffer => self.storage.as_entire_binding(),
+                };
+                wgpu::BindGroupEntry { binding: *binding, resource }
+            })
+            .collect();
+        shared.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(program.name),
+            layout: &layout,
+            entries: &entries,
+        })
+    }
+
+    fn draw(
+        &self,
+        shared: &Shared,
+        pipeline: &wgpu::RenderPipeline,
+        vs: &'static Program,
+        ps: &'static Program,
+        format: wgpu::TextureFormat,
+    ) {
+        let pixel = self.bind_group(shared, ps);
+        let vertex = self.bind_group(shared, vs);
+        let target = if format == wgpu::TextureFormat::Rgba16Float { &self.field_view } else { &self.color_view };
+        let mut encoder = shared.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        {
+            let mut pass = begin(&mut encoder, target, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT));
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, &pixel, &[]);
+            pass.set_bind_group(1, &vertex, &[]);
+            if std::ptr::eq(vs, &shaders::SHAPE_VS) {
+                pass.set_vertex_buffer(0, self.vertex.slice(..));
+            }
+            pass.draw(0..4, 0..1);
+        }
+        shared.queue.submit(std::iter::once(encoder.finish()));
+    }
+
+    fn draw_eraser(&self, device: &wgpu::Device, queue: &wgpu::Queue, pipeline: &wgpu::RenderPipeline) {
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        {
+            let mut pass = begin(&mut encoder, &self.color_view, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT));
+            pass.set_pipeline(pipeline);
+            pass.draw(0..3, 0..1);
+        }
+        queue.submit(std::iter::once(encoder.finish()));
+    }
+
+    fn dispatch(&self, shared: &Shared, kernel: &wgpu::ComputePipeline, program: &'static Program) {
+        let group = self.bind_group(shared, program);
+        let mut encoder = shared.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        {
+            let mut compute = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+            compute.set_pipeline(kernel);
+            compute.set_bind_group(0, &group, &[]);
+            compute.dispatch_workgroups(1, 1, 1);
+        }
+        shared.queue.submit(std::iter::once(encoder.finish()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn surface_bytes_accounts_for_format_and_mips() {
+        assert_eq!(surface_bytes(Format::Color, [100, 50], 1), 100 * 50 * 4);
+        assert_eq!(surface_bytes(Format::Field, [100, 50], 1), 100 * 50 * 8);
+        assert_eq!(surface_bytes(Format::Chain, [8, 8], 3), (8 * 8 + 4 * 4 + 2 * 2) * 4);
+    }
 }

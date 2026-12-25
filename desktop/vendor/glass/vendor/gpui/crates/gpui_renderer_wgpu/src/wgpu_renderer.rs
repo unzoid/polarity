@@ -16,9 +16,45 @@ use std::collections::HashMap;
 use std::num::NonZeroU64;
 use std::ops::Range;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+#[cfg(not(target_family = "wasm"))]
+use std::sync::Condvar;
+#[cfg(not(target_family = "wasm"))]
+use std::sync::atomic::{AtomicPtr, Ordering};
+#[cfg(not(target_family = "wasm"))]
+use std::time::Duration;
 
+#[cfg(target_os = "macos")]
+const INITIAL_INSTANCE_BUFFER_SIZE: u64 = 256 * 1024;
+#[cfg(not(target_os = "macos"))]
+const INITIAL_INSTANCE_BUFFER_SIZE: u64 = 2 * 1024 * 1024;
 const MAX_INSTANCE_BUFFER_SIZE: u64 = 256 * 1024 * 1024;
+const INSTANCE_BUFFER_SHRINK_IDLE_FRAMES: u32 = 240;
+#[cfg(not(target_family = "wasm"))]
+const IDLE_RECLAIM_DEBOUNCE: Duration = Duration::from_millis(500);
+#[cfg(not(target_family = "wasm"))]
+const IDLE_INSTANCE_SHRINK_DELAY: Duration = Duration::from_secs(10);
+
+#[cfg(not(target_family = "wasm"))]
+static IDLE_RECLAIM_HOOK: AtomicPtr<()> = AtomicPtr::new(std::ptr::null_mut());
+
+/// Registers a callback invoked after idle GPU resource reclamation completes
+/// (for example, to purge allocator pages once `wgpu` retires command buffers/resources).
+#[cfg(not(target_family = "wasm"))]
+pub fn set_idle_reclaim_hook(hook: fn()) {
+    IDLE_RECLAIM_HOOK.store(hook as *mut (), Ordering::Release);
+}
+
+/// Runs the registered idle-reclaim callback, if any.
+#[cfg(not(target_family = "wasm"))]
+pub fn run_idle_reclaim_hook() {
+    let ptr = IDLE_RECLAIM_HOOK.load(Ordering::Acquire);
+    if !ptr.is_null() {
+        // SAFETY: only `fn()` pointers written by `set_idle_reclaim_hook` are stored here.
+        let hook: fn() = unsafe { std::mem::transmute(ptr) };
+        hook();
+    }
+}
 
 const INSTANCE_TEXTURE_TEXEL_SIZE: u64 = 16;
 
@@ -215,6 +251,8 @@ pub struct WgpuRenderPassContext {
     pub render_target_view: wgpu::TextureView,
     /// The format of `render_target_view`.
     pub format: wgpu::TextureFormat,
+    /// The graphics backend of `device`.
+    pub backend: wgpu::Backend,
     /// The size of `render_target`.
     pub size: Size<DevicePixels>,
     /// The area the pass was painted with, after clipping.
@@ -252,6 +290,33 @@ impl WgpuRenderPassContext {
     }
 }
 
+struct InstanceBufferState {
+    data: InstanceData,
+    capacity: u64,
+    initial_capacity: u64,
+    uses_texture: bool,
+}
+
+impl InstanceBufferState {
+    fn reallocate(&mut self, device: &wgpu::Device, target: u64) {
+        if self.uses_texture {
+            let max_texture_dimension = device.limits().max_texture_dimension_2d;
+            let (data, actual_capacity) =
+                WgpuRendererCore::create_instance_texture(device, target, max_texture_dimension);
+            self.data = data;
+            self.capacity = actual_capacity;
+        } else {
+            self.data = InstanceData::Storage(device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("instance_buffer"),
+                size: target,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+            self.capacity = target;
+        }
+    }
+}
+
 /// GPU resources that must be dropped together during device recovery.
 struct WgpuResources {
     device: Arc<wgpu::Device>,
@@ -262,7 +327,7 @@ struct WgpuResources {
     atlas_texture_bind_groups: FxHashMap<AtlasTextureId, CachedTextureBindGroup>,
     globals_buffer: wgpu::Buffer,
     globals_bind_group: wgpu::BindGroup,
-    instance_data: InstanceData,
+    instance_data: Arc<Mutex<InstanceBufferState>>,
     pass_resources: PassResources,
 }
 
@@ -271,11 +336,229 @@ struct CachedTextureBindGroup {
     bind_group: wgpu::BindGroup,
 }
 
+#[cfg(not(target_family = "wasm"))]
+#[derive(Default)]
+struct IdlePollInner {
+    generation: u64,
+    running: bool,
+    stopped: bool,
+}
+
+/// Debounced post-frame `device.poll(Poll)` worker so the final submitted frame's
+/// `EncoderInFlight` (and its Metal `MTLCommandBuffer`s / `MTLResourceList`s / staging
+/// buffers) is always reclaimed once rendering goes idle, with zero overhead during active
+/// animation and zero permanent idle threads.
+#[cfg(not(target_family = "wasm"))]
+struct IdlePollState {
+    inner: Mutex<IdlePollInner>,
+    wake: Condvar,
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl IdlePollState {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            inner: Mutex::new(IdlePollInner::default()),
+            wake: Condvar::new(),
+        })
+    }
+
+    fn touch(&self) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if !inner.stopped {
+            inner.generation = inner.generation.wrapping_add(1);
+        }
+    }
+
+    fn schedule(
+        self: &Arc<Self>,
+        device: &Arc<wgpu::Device>,
+        instance_data: &Arc<Mutex<InstanceBufferState>>,
+    ) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if inner.stopped {
+            return;
+        }
+        inner.generation = inner.generation.wrapping_add(1);
+        if inner.running {
+            return;
+        }
+        inner.running = true;
+        drop(inner);
+
+        let state = Arc::clone(self);
+        let device = Arc::clone(device);
+        let instance_data = Arc::clone(instance_data);
+        if let Err(error) = std::thread::Builder::new()
+            .name("wgpu-idle-reclaim".to_owned())
+            .spawn(move || {
+                loop {
+                    let target_gen = {
+                        let mut inner = state.inner.lock().unwrap_or_else(|e| e.into_inner());
+                        if inner.stopped {
+                            inner.running = false;
+                            return;
+                        }
+                        let expected = inner.generation;
+                        let (guard, _) = state
+                            .wake
+                            .wait_timeout_while(inner, IDLE_RECLAIM_DEBOUNCE, |inner| {
+                                !inner.stopped
+                            })
+                            .unwrap_or_else(|e| e.into_inner());
+                        inner = guard;
+                        if inner.stopped {
+                            inner.running = false;
+                            return;
+                        }
+                        if inner.generation != expected {
+                            // Another frame rendered during the debounce window; wait again.
+                            continue;
+                        }
+                        expected
+                    };
+
+                    if !Self::poll_until_empty(&state, &device, target_gen, 8) {
+                        return;
+                    }
+                    run_idle_reclaim_hook();
+
+                    let needs_shrink = {
+                        let storage = instance_data.lock().unwrap_or_else(|e| e.into_inner());
+                        storage.capacity > storage.initial_capacity
+                    };
+                    if needs_shrink {
+                        let still_idle = {
+                            let inner = state.inner.lock().unwrap_or_else(|e| e.into_inner());
+                            if inner.stopped {
+                                drop(inner);
+                                state.inner.lock().unwrap_or_else(|e| e.into_inner()).running =
+                                    false;
+                                return;
+                            }
+                            if inner.generation != target_gen {
+                                continue;
+                            }
+                            let (guard, _) = state
+                                .wake
+                                .wait_timeout_while(inner, IDLE_INSTANCE_SHRINK_DELAY, |inner| {
+                                    !inner.stopped
+                                })
+                                .unwrap_or_else(|e| e.into_inner());
+                            if guard.stopped {
+                                drop(guard);
+                                state.inner.lock().unwrap_or_else(|e| e.into_inner()).running =
+                                    false;
+                                return;
+                            }
+                            guard.generation == target_gen
+                        };
+                        if !still_idle {
+                            continue;
+                        }
+
+                        let shrunk = {
+                            let mut storage =
+                                instance_data.lock().unwrap_or_else(|e| e.into_inner());
+                            let idle_now = {
+                                let inner = state.inner.lock().unwrap_or_else(|e| e.into_inner());
+                                !inner.stopped && inner.generation == target_gen
+                            };
+                            if idle_now && storage.capacity > storage.initial_capacity {
+                                let target = storage.initial_capacity;
+                                log::debug!(
+                                    "instance data idle-shrunk from {} to {target}",
+                                    storage.capacity
+                                );
+                                storage.reallocate(&device, target);
+                                true
+                            } else {
+                                false
+                            }
+                        };
+                        if shrunk {
+                            if !Self::poll_until_empty(&state, &device, target_gen, 4) {
+                                return;
+                            }
+                            run_idle_reclaim_hook();
+                        }
+                    }
+
+                    let mut inner = state.inner.lock().unwrap_or_else(|e| e.into_inner());
+                    if inner.stopped || inner.generation == target_gen {
+                        inner.running = false;
+                        return;
+                    }
+                }
+            })
+        {
+            log::warn!("failed to spawn wgpu idle reclaim thread: {error}");
+            self.inner.lock().unwrap_or_else(|e| e.into_inner()).running = false;
+        }
+    }
+
+    fn poll_until_empty(
+        state: &Arc<Self>,
+        device: &wgpu::Device,
+        target_gen: u64,
+        max_attempts: u32,
+    ) -> bool {
+        let mut delay_ms = 32u64;
+        let mut attempts = 0u32;
+        loop {
+            match device.poll(wgpu::PollType::Poll) {
+                Ok(wgpu::PollStatus::QueueEmpty) => return true,
+                Ok(_) => {
+                    attempts += 1;
+                    if attempts >= max_attempts {
+                        return true;
+                    }
+                    let inner = state.inner.lock().unwrap_or_else(|e| e.into_inner());
+                    if inner.stopped {
+                        drop(inner);
+                        state.inner.lock().unwrap_or_else(|e| e.into_inner()).running = false;
+                        return false;
+                    }
+                    if inner.generation != target_gen {
+                        return true;
+                    }
+                    let (guard, _) = state
+                        .wake
+                        .wait_timeout_while(inner, Duration::from_millis(delay_ms), |inner| {
+                            !inner.stopped
+                        })
+                        .unwrap_or_else(|e| e.into_inner());
+                    if guard.stopped {
+                        drop(guard);
+                        state.inner.lock().unwrap_or_else(|e| e.into_inner()).running = false;
+                        return false;
+                    }
+                    if guard.generation != target_gen {
+                        return true;
+                    }
+                    delay_ms = (delay_ms * 2).min(250);
+                }
+                Err(error) => {
+                    log::debug!("wgpu idle reclaim poll stopped: {error}");
+                    state.inner.lock().unwrap_or_else(|e| e.into_inner()).running = false;
+                    return false;
+                }
+            }
+        }
+    }
+
+    fn stop(&self) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.stopped = true;
+        self.wake.notify_all();
+    }
+}
+
 struct WgpuRendererCore {
     resources: WgpuResources,
     atlas: Rc<WgpuAtlas>,
     gamma_offset: u64,
-    instance_data_capacity: u64,
+    instance_data_idle_frames: u32,
     max_instance_data_size: u64,
     instance_data_alignment: u64,
     uses_texture_instance_data: bool,
@@ -290,6 +573,15 @@ struct WgpuRendererCore {
     frame: u64,
     target_format: wgpu::TextureFormat,
     max_texture_size: u32,
+    #[cfg(not(target_family = "wasm"))]
+    idle_poll: Arc<IdlePollState>,
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl Drop for WgpuRendererCore {
+    fn drop(&mut self) {
+        self.idle_poll.stop();
+    }
 }
 
 /// GPU resources of a windowed renderer. A surface is only ever configured against the
@@ -632,6 +924,8 @@ impl WgpuRenderer {
                 .preferred_present_mode
                 .filter(|mode| surface_caps.present_modes.contains(mode))
                 .unwrap_or(wgpu::PresentMode::Fifo),
+            // On macOS this is three drawables. With two, the main thread waits in `nextDrawable`
+            // for most of every frame, and one that takes a little longer halves the frame rate.
             desired_maximum_frame_latency: 2,
             alpha_mode,
             view_formats: formats.view_formats(),
@@ -1330,8 +1624,12 @@ impl WgpuRenderer {
 
         core.resources.queue.present(frame);
         #[cfg(not(target_family = "wasm"))]
-        if core.atlas.take_dropped_textures() {
-            core.atlas.schedule_reclaim_poll();
+        {
+            if core.atlas.take_dropped_textures() {
+                core.atlas.schedule_reclaim_poll();
+            }
+            core.idle_poll
+                .schedule(&core.resources.device, &core.resources.instance_data);
         }
         true
     }
@@ -1385,7 +1683,7 @@ impl WgpuRendererCore {
             let max_instance_data_size = (u64::from(max_texture_dimension).pow(2)
                 * INSTANCE_TEXTURE_TEXEL_SIZE)
                 .min(MAX_INSTANCE_BUFFER_SIZE);
-            let initial_capacity = (2 * 1024 * 1024).min(max_instance_data_size);
+            let initial_capacity = INITIAL_INSTANCE_BUFFER_SIZE.min(max_instance_data_size);
             let (instance_data, capacity) =
                 Self::create_instance_texture(&device, initial_capacity, max_texture_dimension);
             (
@@ -1400,7 +1698,7 @@ impl WgpuRendererCore {
                 .max_buffer_size
                 .min(device.limits().max_storage_buffer_binding_size)
                 .min(MAX_INSTANCE_BUFFER_SIZE);
-            let initial_capacity = (2 * 1024 * 1024).min(max_buffer_size);
+            let initial_capacity = INITIAL_INSTANCE_BUFFER_SIZE.min(max_buffer_size);
             let buffer = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("instance_buffer"),
                 size: initial_capacity,
@@ -1448,12 +1746,17 @@ impl WgpuRendererCore {
                 atlas_texture_bind_groups: FxHashMap::default(),
                 globals_buffer,
                 globals_bind_group,
-                instance_data,
+                instance_data: Arc::new(Mutex::new(InstanceBufferState {
+                    data: instance_data,
+                    capacity: instance_data_capacity,
+                    initial_capacity: instance_data_capacity,
+                    uses_texture: uses_texture_instance_data,
+                })),
                 pass_resources: PassResources::default(),
             },
             atlas,
             gamma_offset,
-            instance_data_capacity,
+            instance_data_idle_frames: 0,
             max_instance_data_size,
             instance_data_alignment,
             uses_texture_instance_data,
@@ -1467,6 +1770,8 @@ impl WgpuRendererCore {
             frame: 0,
             target_format,
             max_texture_size,
+            #[cfg(not(target_family = "wasm"))]
+            idle_poll: IdlePollState::new(),
         }
     }
 
@@ -1546,6 +1851,8 @@ impl WgpuRendererCore {
         clear_color: wgpu::Color,
         mut queries: Option<&mut (dyn FrameQueries + 'static)>,
     ) -> Result<()> {
+        #[cfg(not(target_family = "wasm"))]
+        self.idle_poll.touch();
         let mut instance_offset = 0;
         let instance_bindings = self
             .write_instances(scene, &mut instance_offset)
@@ -1782,6 +2089,8 @@ impl WgpuRendererCore {
         self.resources()
             .queue
             .submit(std::iter::once(encoder.finish()));
+        drop(instance_bindings);
+        self.maybe_shrink_instance_data(instance_offset);
         Ok(())
     }
 
@@ -1804,6 +2113,7 @@ impl WgpuRendererCore {
             render_target: target.clone(),
             render_target_view: target_view.clone(),
             format: self.target_format,
+            backend: self.adapter_info.backend,
             size,
             bounds: Bounds::default(),
             frame: self.frame,
@@ -2089,7 +2399,13 @@ impl WgpuRendererCore {
     /// Grows the instance data up front if `size` more bytes won't fit, so the
     /// allocations that follow land in the same buffer or texture.
     fn reserve_instance_data(&mut self, instance_offset: &mut u64, size: u64) -> Result<()> {
-        if *instance_offset + size > self.instance_data_capacity {
+        let capacity = self
+            .resources()
+            .instance_data
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .capacity;
+        if *instance_offset + size > capacity {
             self.grow_instance_data(size)?;
             *instance_offset = 0;
         }
@@ -2106,7 +2422,13 @@ impl WgpuRendererCore {
         let (alignment, allocation_size) =
             self.instance_allocation_layout(stride, data.len() as u64);
         let mut offset = (*instance_offset).next_multiple_of(alignment);
-        if offset + allocation_size > self.instance_data_capacity {
+        let capacity = self
+            .resources()
+            .instance_data
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .capacity;
+        if offset + allocation_size > capacity {
             self.grow_instance_data(allocation_size)?;
             offset = 0;
         }
@@ -2120,10 +2442,14 @@ impl WgpuRendererCore {
 
         let resources = self.resources();
         if !data.is_empty() {
-            match &resources.instance_data {
+            let storage = resources
+                .instance_data
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            match &storage.data {
                 InstanceData::Storage(buffer) => resources.queue.write_buffer(buffer, offset, data),
                 InstanceData::Texture { .. } => {
-                    Self::write_instance_texture(resources, offset, data)
+                    Self::write_instance_texture(resources, &storage.data, offset, data)
                 }
             }
         }
@@ -2134,11 +2460,11 @@ impl WgpuRendererCore {
         })
     }
 
-    fn instance_binding_resource(
-        &self,
+    fn instance_binding_resource<'a>(
+        instance_data: &'a InstanceData,
         allocation: &InstanceAllocation,
-    ) -> wgpu::BindingResource<'_> {
-        match &self.resources().instance_data {
+    ) -> wgpu::BindingResource<'a> {
+        match instance_data {
             InstanceData::Storage(buffer) => wgpu::BindingResource::Buffer(wgpu::BufferBinding {
                 buffer,
                 offset: allocation.offset,
@@ -2156,6 +2482,10 @@ impl WgpuRendererCore {
     ) -> Result<InstanceBinding> {
         let allocation = self.write_instance_data(instance_offset, instances)?;
         let resources = self.resources();
+        let storage = resources
+            .instance_data
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let bind_group = resources
             .device
             .create_bind_group(&wgpu::BindGroupDescriptor {
@@ -2163,7 +2493,7 @@ impl WgpuRendererCore {
                 layout: &resources.bind_group_layouts.instances,
                 entries: &[wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: self.instance_binding_resource(&allocation),
+                    resource: Self::instance_binding_resource(&storage.data, &allocation),
                 }],
             });
         Ok(InstanceBinding {
@@ -2196,6 +2526,10 @@ impl WgpuRendererCore {
         let tiles = self.write_instance_data(instance_offset, &tile_data)?;
 
         let resources = self.resources();
+        let storage = resources
+            .instance_data
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let bind_group = if self.uses_texture_instance_data {
             resources
                 .device
@@ -2204,7 +2538,7 @@ impl WgpuRendererCore {
                     layout: &resources.bind_group_layouts.path_tiles,
                     entries: &[wgpu::BindGroupEntry {
                         binding: 0,
-                        resource: self.instance_binding_resource(&tiles),
+                        resource: Self::instance_binding_resource(&storage.data, &tiles),
                     }],
                 })
         } else {
@@ -2216,15 +2550,15 @@ impl WgpuRendererCore {
                     entries: &[
                         wgpu::BindGroupEntry {
                             binding: 0,
-                            resource: self.instance_binding_resource(&tiles),
+                            resource: Self::instance_binding_resource(&storage.data, &tiles),
                         },
                         wgpu::BindGroupEntry {
                             binding: 1,
-                            resource: self.instance_binding_resource(&curves),
+                            resource: Self::instance_binding_resource(&storage.data, &curves),
                         },
                         wgpu::BindGroupEntry {
                             binding: 2,
-                            resource: self.instance_binding_resource(&paints),
+                            resource: Self::instance_binding_resource(&storage.data, &paints),
                         },
                     ],
                 })
@@ -2239,13 +2573,18 @@ impl WgpuRendererCore {
         })
     }
 
-    fn write_instance_texture(resources: &WgpuResources, offset: u64, data: &[u8]) {
+    fn write_instance_texture(
+        resources: &WgpuResources,
+        instance_data: &InstanceData,
+        offset: u64,
+        data: &[u8],
+    ) {
         let InstanceData::Texture {
             texture,
             width,
             height,
             ..
-        } = &resources.instance_data
+        } = instance_data
         else {
             return;
         };
@@ -2325,45 +2664,61 @@ impl WgpuRendererCore {
     }
 
     fn grow_instance_data(&mut self, required: u64) -> Result<()> {
-        let capacity = (self.instance_data_capacity * 2)
+        let max_instance_data_size = self.max_instance_data_size;
+        let resources = self.resources();
+        let mut storage = resources
+            .instance_data
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let capacity = (storage.capacity * 2)
             .max(required.next_power_of_two())
-            .min(self.max_instance_data_size);
+            .min(max_instance_data_size);
         anyhow::ensure!(
             capacity >= required,
-            "instance data needs {required} bytes, above the maximum of {}",
-            self.max_instance_data_size
+            "instance data needs {required} bytes, above the maximum of {max_instance_data_size}"
         );
         anyhow::ensure!(
-            capacity > self.instance_data_capacity,
-            "frame instance data exceeds the {}-byte maximum",
-            self.max_instance_data_size
+            capacity > storage.capacity,
+            "frame instance data exceeds the {max_instance_data_size}-byte maximum"
         );
-        log::debug!(
-            "instance data grown from {} to {capacity}",
-            self.instance_data_capacity
-        );
+        log::debug!("instance data grown from {} to {capacity}", storage.capacity);
         // Bind groups created earlier in the frame keep the previous buffer or
         // texture alive, so allocations written before the grow remain valid;
         // only subsequent writes land in the new allocation.
-        let uses_texture_instance_data = self.uses_texture_instance_data;
-        let resources = self.resources_mut();
-        if uses_texture_instance_data {
-            let max_texture_dimension = resources.device.limits().max_texture_dimension_2d;
-            let (instance_data, actual_capacity) =
-                Self::create_instance_texture(&resources.device, capacity, max_texture_dimension);
-            resources.instance_data = instance_data;
-            self.instance_data_capacity = actual_capacity;
-        } else {
-            resources.instance_data =
-                InstanceData::Storage(resources.device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("instance_buffer"),
-                    size: capacity,
-                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                }));
-            self.instance_data_capacity = capacity;
-        }
+        storage.reallocate(&resources.device, capacity);
+        drop(storage);
+        self.instance_data_idle_frames = 0;
         Ok(())
+    }
+
+    /// Shrinks the instance buffer back toward its initial capacity after sustained low
+    /// usage, mirroring `DirectXRenderer`'s `BUFFER_SHRINK_IDLE_FRAMES`.
+    fn maybe_shrink_instance_data(&mut self, used: u64) {
+        let max_instance_data_size = self.max_instance_data_size;
+        let resources = &self.resources;
+        let mut storage = resources
+            .instance_data
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if storage.capacity > storage.initial_capacity.saturating_mul(2)
+            && used < storage.capacity / 4
+        {
+            self.instance_data_idle_frames += 1;
+            if self.instance_data_idle_frames >= INSTANCE_BUFFER_SHRINK_IDLE_FRAMES {
+                let target = used
+                    .saturating_mul(2)
+                    .max(storage.initial_capacity)
+                    .next_power_of_two()
+                    .min(max_instance_data_size);
+                if target < storage.capacity {
+                    log::debug!("instance data shrunk from {} to {target}", storage.capacity);
+                    storage.reallocate(&resources.device, target);
+                }
+                self.instance_data_idle_frames = 0;
+            }
+        } else {
+            self.instance_data_idle_frames = 0;
+        }
     }
 }
 

@@ -10,6 +10,10 @@ use gpui_util::{
 };
 use std::{borrow::Cow, collections::hash_map::Entry, sync::Arc};
 
+#[cfg(target_os = "macos")]
+pub(super) const MAX_INACTIVE_IMAGE_ATLAS_BYTES: usize = 16 * 1024 * 1024;
+
+#[cfg(not(target_os = "macos"))]
 pub(super) const MAX_INACTIVE_IMAGE_ATLAS_BYTES: usize = 64 * 1024 * 1024;
 
 /// Identifies an image tile in [`WindowImageAtlasCache`].

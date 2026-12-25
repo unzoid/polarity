@@ -17,7 +17,7 @@ use crate::animation::{Animated, Spring};
 use crate::control::Environment;
 use crate::glass::Appearance;
 use crate::glass_button::GlassButton;
-use crate::menu::Menu;
+use crate::menu::{Menu, MenuPicture};
 use crate::text_field::CONTEXT;
 use beside::Placement;
 use body::Body;
@@ -65,6 +65,8 @@ pub struct DialogAction {
     /// Told when the action is chosen.
     pub id: SharedString,
     pub label: SharedString,
+    /// Stands before the label, such as the logo of a service.
+    pub picture: Option<MenuPicture>,
     pub enabled: bool,
     pub destructive: bool,
     /// Drawn in the tint colour, and chosen with Enter.
@@ -80,12 +82,18 @@ impl DialogAction {
         Self {
             id: id.into(),
             label: label.into(),
+            picture: None,
             enabled: true,
             destructive: false,
             preferred: false,
             cancels: false,
             keeps_open: false,
         }
+    }
+
+    pub fn picture(mut self, picture: MenuPicture) -> Self {
+        self.picture = Some(picture);
+        self
     }
 
     pub fn disabled(mut self) -> Self {
@@ -137,6 +145,8 @@ impl DialogContent {
 /// Title and message may be empty.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Dialog {
+    /// Stands above the title.
+    pub picture: Option<MenuPicture>,
     pub title: SharedString,
     pub message: SharedString,
     pub actions: Vec<DialogAction>,

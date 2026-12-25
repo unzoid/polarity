@@ -993,6 +993,10 @@ impl PlatformWindow for TestWindow {
         unimplemented!()
     }
 
+    fn can_float(&self) -> bool {
+        true
+    }
+
     fn start_window_move(&self) {
         unimplemented!()
     }

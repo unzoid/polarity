@@ -1142,10 +1142,11 @@ impl Backend {
             return Ok(view.clone());
         }
         let (width, height) = (image.width, image.height);
+        let pixels = image.pixels();
         anyhow::ensure!(
-            image.pixels.len() == 4 * width as usize * height as usize && width > 0 && height > 0,
+            pixels.len() == 4 * width as usize * height as usize && width > 0 && height > 0,
             "an image of {width}x{height} has {} bytes",
-            image.pixels.len()
+            pixels.len()
         );
         let description = D3D11_TEXTURE2D_DESC {
             Width: width,
@@ -1160,7 +1161,7 @@ impl Backend {
             MiscFlags: 0,
         };
         let data = D3D11_SUBRESOURCE_DATA {
-            pSysMem: image.pixels.as_ptr().cast(),
+            pSysMem: pixels.as_ptr().cast(),
             SysMemPitch: 4 * width,
             SysMemSlicePitch: 0,
         };

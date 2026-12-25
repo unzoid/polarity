@@ -178,7 +178,7 @@ fn draw(symbol: Symbol, weight: SymbolWeight, side: u32, mirrored: bool) -> Opti
     };
     resvg::render(&tree, place, &mut pixmap.as_mut());
     // All of it is black, so the order of the colours makes no difference.
-    Some(ImageData { width: side, height: side, pixels: pixmap.take() })
+    Some(ImageData::new(side, side, pixmap.take()))
 }
 
 impl Symbol {
@@ -308,7 +308,7 @@ fn draw_arc(part: f64, side: u32, thick: f64) -> Option<ImageData> {
     let stroke = Stroke { width: thick as f32, line_cap: LineCap::Round, ..Stroke::default() };
     let paint = Paint { anti_alias: true, ..Paint::default() };
     pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
-    Some(ImageData { width: side, height: side, pixels: pixmap.take() })
+    Some(ImageData::new(side, side, pixmap.take()))
 }
 
 thread_local! {
@@ -352,7 +352,7 @@ impl Drawing {
         let scale = height as f32 / high as f32;
         let mut pixmap = tiny_skia::Pixmap::new((wide as f32 * scale).ceil() as u32, height)?;
         resvg::render(&tree, tiny_skia::Transform::from_scale(scale, scale), &mut pixmap.as_mut());
-        let image = ImageData { width: pixmap.width(), height, pixels: pixmap.take() };
+        let image = ImageData::new(pixmap.width(), height, pixmap.take());
         let image = Rc::new(image);
         DRAWINGS.with_borrow_mut(|drawings| drawings.insert(key, image.clone()));
         Some(image)
@@ -417,7 +417,7 @@ mod tests {
     fn an_arc_begins_at_the_top_and_goes_on_as_a_clock_does() {
         let ink = |part: f64| {
             let image = draw_arc(part, 40, 4.0).unwrap();
-            move |x: usize, y: usize| image.pixels[4 * (y * 40 + x) + 3] > 128
+            move |x: usize, y: usize| image.pixels()[4 * (y * 40 + x) + 3] > 128
         };
         // At the top, on the right, at the bottom and on the left.
         let around = |part: f64| [(24, 2), (37, 20), (20, 37), (2, 20)].map(|(x, y)| ink(part)(x, y));
@@ -432,7 +432,7 @@ mod tests {
         let area = [0, 0, 20, 20];
         let inks = [Drawing::new(SQUARE, area), Drawing::lines(SQUARE, area, 20)].map(|drawing| {
             let image = drawing.image(20).unwrap();
-            [[10, 10], [4, 10], [1, 10]].map(|[x, y]| image.pixels[4 * (y * 20 + x) + 3] > 128)
+            [[10, 10], [4, 10], [1, 10]].map(|[x, y]| image.pixels()[4 * (y * 20 + x) + 3] > 128)
         });
         assert_eq!(inks, [[true, true, false], [false, true, false]]);
     }
@@ -441,7 +441,7 @@ mod tests {
     fn every_symbol_draws_inside_of_its_square() {
         for (name, symbol) in Symbol::ALL {
             let image = draw(*symbol, SymbolWeight::Semibold, 48, false).expect(name);
-            let alpha = |x: usize, y: usize| image.pixels[4 * (y * 48 + x) + 3];
+            let alpha = |x: usize, y: usize| image.pixels()[4 * (y * 48 + x) + 3];
             let ink = (0..48 * 48).filter(|at| alpha(at % 48, at / 48) > 128).count();
             assert!(ink > 60, "{name} has {ink} pixels");
             for at in 0..48 {

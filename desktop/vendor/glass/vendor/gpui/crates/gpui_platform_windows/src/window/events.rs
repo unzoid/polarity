@@ -51,6 +51,41 @@ fn should_suppress_syscommand(wparam: WPARAM, lparam: LPARAM) -> bool {
     cmd == SC_KEYMENU && lparam.0 != VK_SPACE.0 as isize
 }
 
+/// Fits `rect`, whose `edge` is dragged, to a content area `aspect` times as wide as high. The
+/// frame around that is `border` larger in both directions.
+fn keep_shape(rect: &mut RECT, edge: u32, aspect: f32, border: [i32; 2]) {
+    let width = (rect.right - rect.left - border[0]) as f32;
+    let height = (rect.bottom - rect.top - border[1]) as f32;
+    match edge {
+        WMSZ_TOP | WMSZ_BOTTOM => {
+            rect.right = rect.left + border[0] + (height * aspect).round() as i32
+        }
+        WMSZ_TOPLEFT | WMSZ_TOPRIGHT => {
+            rect.top = rect.bottom - border[1] - (width / aspect).round() as i32
+        }
+        _ => rect.bottom = rect.top + border[1] + (width / aspect).round() as i32,
+    }
+}
+
+#[cfg(test)]
+mod shape_tests {
+    use super::*;
+
+    #[test]
+    fn a_dragged_edge_moves_one_other_edge() {
+        let drag = |edge, sides: [i32; 4]| {
+            let [left, top, right, bottom] = sides;
+            let mut rect = RECT { left, top, right, bottom };
+            keep_shape(&mut rect, edge, 2.0, [16, 8]);
+            [rect.left, rect.top, rect.right, rect.bottom]
+        };
+        assert_eq!(drag(WMSZ_RIGHT, [100, 100, 516, 208]), [100, 100, 516, 358]);
+        assert_eq!(drag(WMSZ_BOTTOM, [100, 100, 516, 208]), [100, 100, 316, 208]);
+        assert_eq!(drag(WMSZ_TOPLEFT, [100, 100, 516, 208]), [100, -50, 516, 208]);
+        assert_eq!(drag(WMSZ_BOTTOMLEFT, [100, 100, 516, 208]), [100, 100, 516, 358]);
+    }
+}
+
 impl WindowsWindowInner {
     pub(super) fn handle_msg(
         self: &Rc<Self>,
@@ -72,6 +107,7 @@ impl WindowsWindowInner {
             WM_MOVE => self.handle_move_msg(handle),
             WM_SIZE => self.handle_size_msg(wparam),
             WM_GETMINMAXINFO => self.handle_get_min_max_info_msg(lparam),
+            WM_SIZING => self.handle_sizing_msg(wparam, lparam),
             WM_ENTERSIZEMOVE => self.handle_size_move_loop(handle),
             WM_EXITSIZEMOVE => self.handle_size_move_loop_exit(handle),
             WM_TIMER => self.handle_timer_msg(handle, wparam),
@@ -168,7 +204,7 @@ impl WindowsWindowInner {
     }
 
     fn handle_get_min_max_info_msg(&self, lparam: LPARAM) -> Option<isize> {
-        let min_size = self.state.min_size?;
+        let min_size = self.state.floating.get().or(self.state.min_size)?;
         let scale_factor = self.state.scale_factor.get();
         let boarder_offset = &self.state.border_offset;
 
@@ -180,6 +216,21 @@ impl WindowsWindowInner {
                 + boarder_offset.height_offset.get();
         }
         Some(0)
+    }
+
+    /// Keeps the shape of a floating window while the user drags one of its edges.
+    fn handle_sizing_msg(&self, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
+        let shape = self.state.floating.get()?;
+        let border = &self.state.border_offset;
+        // SAFETY: Windows passes a writable RECT with WM_SIZING.
+        let rect = unsafe { &mut *(lparam.0 as *mut RECT) };
+        keep_shape(
+            rect,
+            wparam.0 as u32,
+            shape.width / shape.height,
+            [border.width_offset.get(), border.height_offset.get()],
+        );
+        Some(1)
     }
 
     fn handle_size_msg(self: &Rc<Self>, wparam: WPARAM) -> Option<isize> {

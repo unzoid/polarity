@@ -1855,7 +1855,7 @@ impl App {
         self.platform.prevent_app_nap(reason)
     }
 
-    /// Prevents idle sleep while the returned guard is held.
+    /// Prevents idle sleep of the computer and its displays while the returned guard is held.
     pub fn prevent_idle_sleep(&self, reason: &str) -> Task<Result<ActivityGuard>> {
         self.platform.prevent_idle_sleep(reason)
     }

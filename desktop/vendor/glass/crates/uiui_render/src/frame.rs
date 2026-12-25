@@ -603,6 +603,16 @@ struct BehindSnap {
     picture: Picture,
 }
 
+/// A shape field that was drawn earlier in the frame. Nothing draws over it later.
+struct FieldSnap {
+    /// Its elements in the frame.
+    rows: std::ops::Range<usize>,
+    /// The bits of its smoothness and Gaussian radius.
+    blur: [u64; 2],
+    area: Area,
+    surface: SurfaceId,
+}
+
 struct CaptureSnap {
     scope: u64,
     area: Area,
@@ -624,6 +634,7 @@ pub(crate) struct FrameBuilder<'a> {
     next_scope: u64,
     behind_cache: Vec<BehindSnap>,
     capture_cache: Vec<CaptureSnap>,
+    field_cache: Vec<FieldSnap>,
     /// The part of the window that may be read and drawn.
     window: Area,
     /// Physical pixels per point of the display.
@@ -664,6 +675,7 @@ pub(crate) fn build<'a>(
         next_scope: 1,
         behind_cache: Vec::new(),
         capture_cache: Vec::new(),
+        field_cache: Vec::new(),
         window: visible.intersection(whole),
         display_scale,
         ground,
@@ -1823,7 +1835,7 @@ impl FrameBuilder<'_> {
             0
         };
         let tex_area = area.outset(pad);
-        let texture = self.field_texture(field, matrix, tex_area)?;
+        let (texture, tex_area) = self.field_texture(field, matrix, tex_area)?;
         let edges = tex_area.own_edges();
         let input = FieldInput {
             atlas_rect: edges,
@@ -1836,13 +1848,34 @@ impl FrameBuilder<'_> {
         Some((input, Some(texture)))
     }
 
-    fn field_texture(&mut self, field: &Field, matrix: Affine, area: Area) -> Option<SurfaceId> {
-        let first = self.frame.elements.len() as u32;
+    /// Draws a field, or finds one that this frame has already: a glass, what it bends and its lit edge all read
+    /// the same shape. Comes with the pixels the texture is of, which are at least `area`.
+    fn field_texture(&mut self, field: &Field, matrix: Affine, area: Area) -> Option<(SurfaceId, Area)> {
+        let first = self.frame.elements.len();
         self.frame.elements.extend(field.elements.iter().filter_map(|e| ElementRow::new(e, matrix)));
-        let count = self.frame.elements.len() as u32 - first;
+        let count = self.frame.elements.len() - first;
         if count == 0 {
             return None;
         }
+        let blur = [field.smoothness, field.gaussian_radius].map(f64::to_bits);
+        let rows = &self.frame.elements[first..];
+        let known = self.field_cache.iter().find(|snap| {
+            snap.blur == blur
+                && snap.area.intersection(area) == area
+                && snap.rows.len() == count
+                && self.frame.elements[snap.rows.clone()].iter().zip(rows).all(|(known, row)| known.covers(row))
+        });
+        if let Some(snap) = known {
+            let found = (snap.surface, snap.area);
+            self.frame.elements.truncate(first);
+            return Some(found);
+        }
+        let surface = self.new_field_texture(field, matrix, area, first as u32, count as u32);
+        self.field_cache.push(FieldSnap { rows: first..first + count, blur, area, surface });
+        Some((surface, area))
+    }
+
+    fn new_field_texture(&mut self, field: &Field, matrix: Affine, area: Area, first: u32, count: u32) -> SurfaceId {
         let size = [area.width(), area.height()];
         let place = self.quad_place(area);
         let pass = |builder: &mut Self, program, source: Option<SurfaceId>, slot: Option<(u32, u32)>| {
@@ -1863,7 +1896,7 @@ impl FrameBuilder<'_> {
         let (scale_x, scale_y) = matrix.axis_scales();
         let sigmas = [field.gaussian_radius * scale_x, field.gaussian_radius * scale_y];
         if sigmas[0] <= 0.05 {
-            return Some(surface);
+            return surface;
         }
         let full = self.frame.surfaces[surface].size;
         for (axis, sigma) in sigmas.into_iter().enumerate() {
@@ -1873,7 +1906,7 @@ impl FrameBuilder<'_> {
             let slot = self.frame.slot([step[0].to_bits(), step[1].to_bits(), (sigma as f32).to_bits(), radius]);
             surface = pass(self, &shaders::FIELD_BLUR_PS, Some(surface), Some((5, slot)));
         }
-        Some(pass(self, &shaders::FIELD_RESOLVE_PS, Some(surface), None))
+        pass(self, &shaders::FIELD_RESOLVE_PS, Some(surface), None)
     }
 
     /// The lit edge of a field, over what is there or changing its colours.
@@ -2015,7 +2048,7 @@ impl FrameBuilder<'_> {
                     GlassStage::Foreground(_) => 0.0,
                 } + blur_reach(field.gaussian_radius);
                 let area = seen.outset((shifts * largest).ceil() as i32 + 1);
-                let Some(texture) = self.field_texture(&field, window, area) else { return };
+                let Some((texture, area)) = self.field_texture(&field, window, area) else { return };
                 let full = self.frame.surfaces[texture].size.map(|v| v as f32);
                 let [left, top] = area.origin();
                 draw.shape_map = [1.0 / full[0], 1.0 / full[1], -left / full[0], -top / full[1]];
@@ -2352,5 +2385,42 @@ mod tests {
         assert!(from.left <= 50 && from.right >= 150);
         assert_eq!(shrink.program.name, "DOWNSAMPLE_PS");
         assert_eq!(glass.target, WINDOW);
+    }
+
+    /// How often a frame draws a field for two glasses, the second of which is `wider`.
+    fn fields_of_two(wider: f64) -> usize {
+        let root = Layer::new();
+        for more in [0.0, wider] {
+            let element = SdfElementLayer::new();
+            element.set_frame(rect(0.0, 0.0, 100.0 + more, 40.0));
+            element.set_corner_radius(20.0);
+            let shape = SdfLayer::new();
+            shape.set_frame(rect(50.0, 50.0, 100.0, 40.0));
+            shape.set_draws_in_parent(false);
+            shape.set_gaussian_radius(4.0);
+            shape.add_sublayer(&element);
+            let backdrop = BackdropLayer::new();
+            backdrop.set_frame(rect(50.0, 50.0, 100.0, 40.0));
+            let inputs = GlassInputs { blur_radius: 5.0, blur_opacities: [1.0; 4], ..Default::default() };
+            backdrop.set_filters(vec![Filter::GlassBackground { inputs: Box::new(inputs), shape: shape.clone() }]);
+            root.add_sublayer(&shape);
+            root.add_sublayer(&backdrop);
+        }
+        let is_field = |command: &&Command| matches!(command, Command::Quad(quad) if quad.program.name == "FIELD_PS");
+        draws(&root).commands.iter().filter(is_field).count()
+    }
+
+    #[test]
+    fn a_shape_is_drawn_once_for_all_that_read_it() {
+        assert_eq!(fields_of_two(0.0), 1);
+        assert_eq!(fields_of_two(8.0), 2, "another shape is another field");
+    }
+
+    #[test]
+    fn a_field_stands_in_for_one_that_ends_sooner() {
+        let row = ElementRow { grow: 55.0, half_size: [50.0, 20.0], ..Default::default() };
+        assert!(ElementRow { grow: 150.0, ..row }.covers(&row));
+        assert!(!row.covers(&ElementRow { grow: 150.0, ..row }));
+        assert!(!ElementRow { half_size: [51.0, 20.0], ..row }.covers(&row));
     }
 }

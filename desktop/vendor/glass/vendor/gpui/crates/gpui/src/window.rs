@@ -3358,6 +3358,21 @@ impl Window {
         self.platform_window.set_bounds(bounds, display_id);
     }
 
+    /// Whether this window can be kept above those of other programs. Wayland, web and mobile
+    /// platforms have no way to ask for that.
+    pub fn can_float(&self) -> bool {
+        self.platform_window.can_float()
+    }
+
+    /// Keeps the window above those of other programs, also when it is not active. The user can
+    /// make it as small as the content size `smallest`, and it keeps the shape of that while they
+    /// resize it. With `None` it is an ordinary window again, with the minimum size it opened with.
+    ///
+    /// It doesn't change where the window is or how large, see [`Self::set_bounds`] for that.
+    pub fn set_floating(&self, smallest: Option<Size<Pixels>>) {
+        self.platform_window.set_floating(smallest);
+    }
+
     /// Returns whether or not the window is currently fullscreen
     pub fn is_fullscreen(&self) -> bool {
         self.platform_window.is_fullscreen()

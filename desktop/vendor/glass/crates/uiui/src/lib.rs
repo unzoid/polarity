@@ -117,7 +117,7 @@ pub fn font_turn() -> u32 {
     TURN.get()
 }
 
-pub use uiui_render::{Below, Light, color, filter, geometry, layer, paint, set_below};
+pub use uiui_render::{Below, Light, color, filter, geometry, layer, paint, set_below, set_idle_reclaim_hook};
 
 #[cfg(test)]
 mod tests {

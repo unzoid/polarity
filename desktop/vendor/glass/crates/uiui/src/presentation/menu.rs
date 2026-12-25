@@ -44,7 +44,13 @@ struct Level {
     frame: [Animated; 4],
     row: Rect,
     rest: Rect,
-    closing: bool,
+}
+
+/// A submenu on its way back into its row. The menu it goes back to takes input again.
+struct Leaving {
+    level: Level,
+    /// The level its row is in.
+    parent: usize,
 }
 
 impl Level {
@@ -79,8 +85,12 @@ impl Level {
             frame: Default::default(),
             row: Rect::default(),
             rest: Rect::default(),
-            closing: false,
         }
+    }
+
+    /// The item this is the submenu of.
+    fn id(&self) -> Option<&SharedString> {
+        self.header.as_ref().map(|(item, _)| &item.id)
     }
 
     fn list(menu: &Menu, header: &Option<(MenuItem, Leading)>, environment: &Environment, window: &Window) -> MenuList {
@@ -89,7 +99,8 @@ impl Level {
 
     fn rebuild(&mut self, environment: &Environment, window: &Window) {
         let highlighted = self.list.highlighted().map(|index| self.list.entries[index].item.id.clone());
-        let next = Self::list(&self.menu, &self.header, environment, window);
+        let mut next = Self::list(&self.menu, &self.header, environment, window);
+        next.take_over(&self.list);
         self.list.layer().remove_from_superlayer();
         self.clip.add_sublayer(next.layer());
         self.list = next;
@@ -113,9 +124,12 @@ pub(super) struct MenuStage {
     menu: Rc<Menu>,
     opening: Opening,
     levels: Vec<Level>,
+    leaving: Vec<Leaving>,
     /// Set by events, done in the next frame, which can lay out text.
     opens: Option<SharedString>,
     replaced: bool,
+    /// The submenus that are open go with the old items.
+    begins_anew: bool,
     elapsed: f64,
     unhighlight_at: Option<f64>,
     navigate_at: Option<(f64, SharedString)>,
@@ -141,8 +155,10 @@ impl MenuStage {
             menu,
             opening: Opening::new(origin),
             levels: Vec::new(),
+            leaving: Vec::new(),
             opens: None,
             replaced: false,
+            begins_anew: false,
             elapsed: 0.0,
             unhighlight_at: None,
             navigate_at: None,
@@ -202,7 +218,7 @@ impl MenuStage {
     pub fn reopen(&mut self, menu: Rc<Menu>, origin: Origin, held: bool) {
         self.held = held.then_some(Held::ELSEWHERE);
         self.menu = menu;
-        self.replaced = true;
+        (self.replaced, self.begins_anew) = (true, true);
         self.opening.reopen(origin);
     }
 
@@ -216,23 +232,30 @@ impl MenuStage {
             return;
         }
         if std::mem::take(&mut self.replaced) {
-            while self.levels.len() > 1 {
-                self.remove_level();
-            }
-            self.levels[0].scale.set(1.0);
             self.levels[0].menu = self.menu.clone();
-            self.levels[0].rebuild(&environment, window);
-            self.place_menu();
-            self.opening.go_on_opening();
-        } else if env_changed {
+            let begins_anew = std::mem::take(&mut self.begins_anew);
+            let kept = if begins_anew { 1 } else { self.keep_submenus() };
+            for level in self.levels.drain(kept..) {
+                level.remove();
+            }
+            for leaving in self.leaving.extract_if(.., |leaving| begins_anew || leaving.parent >= kept) {
+                leaving.level.remove();
+            }
+            if kept == 1 && self.leaving.is_empty() {
+                self.levels[0].scale.set(1.0);
+            }
             for level in &mut self.levels {
                 level.rebuild(&environment, window);
             }
             self.place_menu();
-            for index in 1..self.levels.len() {
-                let id = self.levels[index].header.as_ref().map(|(item, _)| item.id.clone());
-                self.levels[index - 1].list.conceal(id.as_deref());
+            self.place_submenus(container);
+            self.opening.go_on_opening();
+        } else if env_changed {
+            for level in self.levels.iter_mut().chain(self.leaving.iter_mut().map(|leaving| &mut leaving.level)) {
+                level.rebuild(&environment, window);
             }
+            self.place_menu();
+            self.place_submenus(container);
         } else if container_changed {
             self.place_menu();
         }
@@ -241,19 +264,51 @@ impl MenuStage {
         }
     }
 
+    /// Gives the submenus that are open their new items. Returns how many levels are still in the menu.
+    fn keep_submenus(&mut self) -> usize {
+        for index in 1..self.levels.len() {
+            let Some(id) = self.levels[index].header.as_ref().map(|(item, _)| item.id.clone()) else { return index };
+            let Some(item) = self.levels[index - 1].menu.item(&id).cloned() else { return index };
+            let Some(menu) = item.submenu.clone() else { return index };
+            let level = &mut self.levels[index];
+            level.menu = menu;
+            if let Some((header, _)) = &mut level.header {
+                *header = as_header(&item);
+            }
+        }
+        self.levels.len()
+    }
+
+    /// Makes the submenus as high as what is in them now, and leaves their titles where they are.
+    fn place_submenus(&mut self, container: Container) {
+        let room = container.inside(CONTAINER_INSET);
+        for index in 1..self.levels.len() {
+            let level = &mut self.levels[index];
+            let height = level.list.height().min(room.size.height);
+            let top = level.rest.min_y().min(room.max_y() - height).max(room.min_y());
+            level.list.set_visible(height);
+            level.rest = rect(level.rest.min_x(), top, level.rest.size.width, height);
+            level.aim(level.rest);
+        }
+        self.aim_leaving();
+        self.conceal_rows();
+    }
+
+    /// Hides the rows that submenus grew out of, as long as these are seen.
+    fn conceal_rows(&self) {
+        for (index, level) in self.levels.iter().enumerate() {
+            let open = self.levels.get(index + 1).and_then(Level::id);
+            level.list.conceal(|id| {
+                open == Some(id)
+                    || self.leaving.iter().any(|leaving| leaving.parent == index && leaving.level.id() == Some(id))
+            });
+        }
+    }
+
     fn add_level(&mut self, level: Level) {
         self.opening.stage().add_sublayer(level.glass.layer());
         self.opening.stage().add_sublayer(&level.host);
         self.levels.push(level);
-    }
-
-    fn remove_level(&mut self) {
-        let Some(level) = self.levels.pop() else { return };
-        level.glass.layer().remove_from_superlayer();
-        level.host.remove_from_superlayer();
-        if let Some(parent) = self.levels.last() {
-            parent.list.conceal(None);
-        }
     }
 
     /// Where a row is in the points of the window, as if its menu were not scaled.
@@ -269,9 +324,21 @@ impl MenuStage {
         let Some(index) = self.levels[last].list.find(id) else { return };
         let entry = &self.levels[last].list.entries[index];
         let Some(menu) = entry.item.submenu.clone().filter(|_| !entry.is_header) else { return };
-        let header = MenuItem { submenu: None, checked: false, enabled: true, ..entry.item.clone() };
-        let header = MenuItem { submenu: Some(menu.clone()), ..header };
-        let mut level = Level::new(Layer::new(), menu, Some((header, entry.leading)), environment, window);
+        let header = Some((as_header(&entry.item), entry.leading));
+        let parent = &mut self.levels[last];
+        parent.list.highlight(None);
+        parent.press.cancel();
+        let is_it = |leaving: &Leaving| leaving.parent == last && leaving.level.id().is_some_and(|own| own == id);
+        if let Some(at) = self.leaving.iter().position(is_it) {
+            // It turns around from where it is.
+            let mut level = self.leaving.remove(at).level;
+            (level.menu, level.header) = (menu, header);
+            level.rebuild(environment, window);
+            (level.opacity.target, level.title.target) = (1.0, 1.0);
+            self.add_level(level);
+            return self.place_submenus(container);
+        }
+        let mut level = Level::new(Layer::new(), menu, header, environment, window);
         let row = self.row_in_window(last, index);
         let scale = self.levels[last].scale.value;
         let start = rect(
@@ -295,45 +362,48 @@ impl MenuStage {
         level.aim(level.rest);
         level.opacity = Animated { target: 1.0, ..Animated::at(0.0) };
         level.title = Animated { target: 1.0, ..Animated::at(0.0) };
-        let parent = &mut self.levels[last];
-        parent.list.highlight(None);
-        parent.list.conceal(Some(id));
-        parent.press.cancel();
         self.add_level(level);
+        self.conceal_rows();
     }
 
+    /// The menu below takes input from now on, while the submenu goes back into its row.
     fn close_submenu(&mut self) {
-        let last = self.levels.len() - 1;
-        if last == 0 || self.levels[last].closing {
+        if self.levels.len() < 2 {
             return;
         }
         self.navigate_at = None;
-        let id = self.levels[last].header.as_ref().map(|(item, _)| item.id.clone());
-        let row = id.and_then(|id| self.levels[last - 1].list.find(&id)).map(|index| {
-            let row = self.row_in_window(last - 1, index);
-            let anchor = self.opening.frame().min_y();
-            rect(
-                row.min_x() + HIGHLIGHT_INSET,
-                anchor + (row.min_y() - anchor) / self.levels[last - 1].scale.value,
-                row.size.width - 2.0 * HIGHLIGHT_INSET,
-                row.size.height,
-            )
-        });
-        let level = &mut self.levels[last];
-        level.closing = true;
+        let Some(mut level) = self.levels.pop() else { return };
         level.press.cancel();
         level.list.highlight(None);
-        if let Some(row) = row {
+        (level.opacity.target, level.title.target) = (0.0, 0.0);
+        self.leaving.push(Leaving { level, parent: self.levels.len() - 1 });
+        self.aim_leaving();
+    }
+
+    /// Sends the submenus that close to where their rows are once nothing covers these.
+    fn aim_leaving(&mut self) {
+        let anchor = self.opening.frame().min_y();
+        for index in 0..self.leaving.len() {
+            let Leaving { level, parent } = &self.leaving[index];
+            let parent = *parent;
+            let Some(at) = level.id().and_then(|id| self.levels.get(parent)?.list.find(id)) else { continue };
+            let row = self.row_in_window(parent, at);
+            let row = rect(
+                row.min_x() + HIGHLIGHT_INSET,
+                anchor + (row.min_y() - anchor) / self.levels[parent].scale.value,
+                row.size.width - 2.0 * HIGHLIGHT_INSET,
+                row.size.height,
+            );
+            let level = &mut self.leaving[index].level;
             level.aim(row);
             level.row = row;
         }
-        (level.opacity.target, level.title.target) = (0.0, 0.0);
     }
 
     /// The front list that still takes input.
     fn front(&self) -> Option<usize> {
         let last = self.levels.len().checked_sub(1)?;
-        (!self.levels[last].closing && !self.opening.is_closing()).then_some(last)
+        (!self.opening.is_closing()).then_some(last)
     }
 
     fn point_in(&self, level: usize, at: Point) -> Point {
@@ -350,7 +420,7 @@ impl MenuStage {
         (0..self.levels.len()).rev().find(|&index| {
             let level = &self.levels[index];
             let drawn = level.host.placement_in_root().bounding_box(level.host.bounds());
-            !level.closing && drawn.contains(at)
+            drawn.contains(at)
         })
     }
 
@@ -406,7 +476,7 @@ impl MenuStage {
         if level == Some(front)
             && let Some((environment, _)) = self.opening.known()
         {
-            let origin = self.host_corner(front);
+            let origin = corner_of(&self.levels[front].host, &self.opening);
             let level = &mut self.levels[front];
             let extent = level.host.bounds().size;
             level.press.begin(at - origin, extent, environment.appearance);
@@ -414,13 +484,6 @@ impl MenuStage {
         if level.is_some() {
             self.highlight(self.entry_at(at), true);
         }
-    }
-
-    /// Where the front corner of a level is while nothing presses it.
-    fn host_corner(&self, level: usize) -> Point {
-        let host = &self.levels[level].host;
-        let half = point(host.bounds().size.width / 2.0, host.bounds().size.height / 2.0);
-        self.opening.stage().placement().apply(host.position()) - half
     }
 
     /// `pressed` tells whether the mouse button is down. Returns the outcome and whether the host needs to wake.
@@ -435,7 +498,7 @@ impl MenuStage {
                     }
                     return (Outcome::Nothing, false);
                 }
-                let origin = self.host_corner(front);
+                let origin = corner_of(&self.levels[front].host, &self.opening);
                 let level = &mut self.levels[front];
                 let extent = level.host.bounds().size;
                 level.press.move_to(at - origin, extent);
@@ -478,7 +541,7 @@ impl MenuStage {
 
     pub fn follow(&mut self, button: Rect, tint: Option<Color>) {
         let by = self.opening.follow(button, tint);
-        for level in self.levels.iter_mut().skip(1) {
+        for level in self.levels.iter_mut().skip(1).chain(self.leaving.iter_mut().map(|leaving| &mut leaving.level)) {
             for (value, by) in level.frame.iter_mut().zip([by.x, by.y]) {
                 value.value += by;
                 value.target += by;
@@ -491,6 +554,7 @@ impl MenuStage {
         let Some(front) = self.front() else { return false };
         let moved = self.levels[front].list.scroll_by(distance);
         if moved {
+            self.aim_leaving();
             self.highlight(self.entry_at(at), false);
         }
         moved
@@ -544,35 +608,36 @@ impl MenuStage {
             self.levels[0].list.flash_indicator();
         }
         let anchor_y = if self.opening.hangs_down() { 0.0 } else { 1.0 };
-        for index in 0..self.levels.len() {
-            let covered = self.levels.get(index + 1).is_some_and(|next| !next.closing);
-            let center = self.host_corner(index);
-            let level = &mut self.levels[index];
+        let front = self.levels.len() - 1;
+        let open = self.levels.iter_mut().enumerate().map(|(index, level)| (level, index > 0, index < front, false));
+        let leaving = self.leaving.iter_mut().map(|leaving| (&mut leaving.level, true, false, true));
+        for (level, is_submenu, covered, leaves) in open.chain(leaving) {
+            let corner = corner_of(&level.host, &self.opening);
             level.scale.target = if covered { COVERED_SCALE } else { 1.0 };
             let (goes, returns) = (Spring::from_response(0.4, 0.85), Spring::from_response(0.4, 1.0));
             moves |= follow(&mut level.scale, if covered { goes } else { returns }, time, 0.0001);
-            if index > 0 {
-                let spring = if level.closing { returns } else { goes };
+            if is_submenu {
+                let spring = if leaves { returns } else { goes };
                 for value in &mut level.frame {
                     moves |= follow(value, spring, time, 0.01);
                 }
                 moves |= follow(&mut level.opacity, spring, time, 0.001);
-                let title = if level.closing { 0.5 } else { 0.2 };
+                let title = if leaves { 0.5 } else { 0.2 };
                 moves |= follow(&mut level.title, Spring::from_response(title, 1.0), time, 0.001);
             }
             moves |= level.list.advance(time);
             let extent = level.host.bounds().size;
-            let center = center + point(extent.width / 2.0, extent.height / 2.0);
+            let center = corner + point(extent.width / 2.0, extent.height / 2.0);
             if !closing {
                 moves |= level.press.advance(extent, center, anchor_y, now, time);
             }
         }
-        while let [.., level] = &self.levels[..]
-            && level.closing
-            && (level.frame[3].value - level.frame[3].target).abs() < 0.5
-            && level.opacity.value < 0.01
-        {
-            self.remove_level();
+        let count = self.leaving.len();
+        for gone in self.leaving.extract_if(.., |leaving| leaving.level.is_back()) {
+            gone.level.remove();
+        }
+        if self.leaving.len() < count {
+            self.conceal_rows();
         }
         moves |= self.keep_time();
         self.lay_out(&environment);
@@ -606,8 +671,9 @@ impl MenuStage {
         let (frame, list_y) = self.opening.lay_out();
         let (place, anchor, scale) = (self.opening.frame(), self.opening.anchor(), environment.display_scale);
         let edge = place.min_x() + place.size.width * anchor.x;
-        for (index, level) in self.levels.iter_mut().enumerate() {
-            if index == 0 {
+        let open = self.levels.iter_mut().enumerate().map(|(index, level)| (level, index == 0, false));
+        for (level, is_first, leaves) in open.chain(self.leaving.iter_mut().map(|own| (&mut own.level, false, true))) {
+            if is_first {
                 level.place(frame, list_y);
                 let corner = point(edge, frame.min_y());
                 let shrunk = scale_about(level.scale.value, corner - frame.center());
@@ -631,7 +697,7 @@ impl MenuStage {
                 level.host.set_transform(shrunk.after(level.press.transform()));
                 shape_glass(&level.glass, &level.host, material(frame.size, environment), scale);
                 level.glass.layer().set_opacity(level.opacity.value.clamp(0.0, 1.0));
-                level.list.set_expansion(level.title.value, level.closing);
+                level.list.set_expansion(level.title.value, leaves);
             }
             let covered = ((1.0 - level.scale.value) / (1.0 - COVERED_SCALE)).clamp(0.0, 1.0);
             level.list.set_opacity(1.0 - 0.5 * covered);
@@ -639,7 +705,23 @@ impl MenuStage {
     }
 }
 
+/// Where the front corner of a level is while nothing presses it.
+fn corner_of(host: &Layer, opening: &Opening) -> Point {
+    let half = point(host.bounds().size.width / 2.0, host.bounds().size.height / 2.0);
+    opening.stage().placement().apply(host.position()) - half
+}
+
 impl Level {
+    /// Whether it is in its row again and no longer seen.
+    fn is_back(&self) -> bool {
+        (self.frame[3].value - self.frame[3].target).abs() < 0.5 && self.opacity.value < 0.01
+    }
+
+    fn remove(&self) {
+        self.glass.layer().remove_from_superlayer();
+        self.host.remove_from_superlayer();
+    }
+
     fn set_frame(&mut self, frame: Rect) {
         for (value, start) in self.frame.iter_mut().zip(parts(frame)) {
             value.set(start);
@@ -656,6 +738,11 @@ impl Level {
         let [x, y, width, height] = self.frame.map(|value| value.value);
         rect(x, y, width.max(0.0), height.max(0.0))
     }
+}
+
+/// An item as the title of its own submenu.
+fn as_header(item: &MenuItem) -> MenuItem {
+    MenuItem { checked: false, enabled: true, ..item.clone() }
 }
 
 fn parts(frame: Rect) -> [f64; 4] {

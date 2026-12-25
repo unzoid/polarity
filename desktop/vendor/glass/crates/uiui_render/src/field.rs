@@ -276,7 +276,7 @@ pub(crate) fn linear(map: Affine) -> [f32; 4] {
 
 /// A row of the element table `Field.wgsl` reads.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct ElementRow {
     pub matrix: [f32; 4],
     pub offset: [f32; 2],
@@ -307,6 +307,11 @@ impl ElementRow {
             combine: element.combine as u32,
             padding: [0; 2],
         })
+    }
+
+    /// Whether this is the same shape as `other`, drawn at least as far past its edge.
+    pub fn covers(&self, other: &Self) -> bool {
+        self.grow >= other.grow && Self { grow: other.grow, ..*self } == *other
     }
 }
 

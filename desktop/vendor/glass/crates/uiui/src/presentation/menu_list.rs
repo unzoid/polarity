@@ -6,7 +6,7 @@ use crate::colors::DynamicColor;
 use crate::control::Environment;
 use crate::glass::Appearance;
 use crate::ink::Ink;
-use crate::menu::{Menu, MenuItem, MenuLayout, MenuPicture};
+use crate::menu::{Menu, MenuItem, MenuLayout};
 use crate::symbol::{Symbol, SymbolWeight, center_on_pixels};
 use crate::text::{Alignment, Paragraph, TextStyle, text_layer};
 use gpui::{FontWeight, SharedString, Window, is_right_to_left};
@@ -186,8 +186,8 @@ struct Builder<'a> {
     content_leading: f64,
     content_trailing: f64,
     check: f64,
-    /// Some rows have pictures, so all of them keep that much room.
-    has_pictures: bool,
+    /// Some rows have pictures, so all of them keep as much room as the widest has.
+    pictures: Option<f64>,
     y: f64,
 }
 
@@ -237,9 +237,8 @@ impl Builder<'_> {
     }
 
     fn leading(&self, item: &MenuItem, image_column: bool) -> Leading {
-        if self.has_pictures {
+        if let Some(wide) = self.pictures {
             let from = self.content_leading + PICTURE_OFFSET;
-            let wide = MenuPicture::SIZE.width;
             Leading { text: from + wide + PICTURE_GAP, image: Some(from + wide / 2.0), check: self.check }
         } else if item.shown_symbol().is_some() || image_column {
             Leading {
@@ -300,10 +299,10 @@ impl Builder<'_> {
             && let Some(x) = leading.image
         {
             let layer = picture.layer(appearance);
-            let Size { width, height } = MenuPicture::SIZE;
+            let Size { width, height } = picture.size();
             let corner = point(self.across(x - width / 2.0, width), (area.size.height - height) / 2.0);
             let corner = point(self.environment.to_pixel(corner.x), self.environment.to_pixel(corner.y));
-            layer.set_frame(Rect { origin: corner, size: MenuPicture::SIZE });
+            layer.set_frame(Rect { origin: corner, size: picture.size() });
             parent.add_sublayer(&layer);
         } else if let Some(symbol) = item.shown_symbol()
             && let Some(x) = leading.image
@@ -486,8 +485,11 @@ impl MenuList {
         };
         let checks = sections
             .iter()
-            .any(|section| section.items[rows(section.layout, &section.items)..].iter().any(|i| i.checked));
+            .flat_map(|section| &section.items[rows(section.layout, &section.items)..])
+            // The text stays where it is when the first one of a menu that stays open is checked.
+            .any(|item| item.checked || item.keeps_open);
         let opens = sections.iter().flat_map(|section| &section.items).any(|item| item.submenu.is_some());
+        let pictures = sections.iter().flat_map(|section| &section.items).filter_map(|item| item.picture.as_ref());
         let content_leading = PADDING + if checks { CHECK_COLUMN } else { 0.0 };
         let content = Layer::new();
         content.set_anchor_point(point(0.0, 0.0));
@@ -502,7 +504,7 @@ impl MenuList {
             content_leading,
             content_trailing: PADDING + if opens { GUTTER } else { 0.0 },
             check: environment.to_pixel(content_leading * 0.5 + CHECK_OFFSET),
-            has_pictures: sections.iter().flat_map(|section| &section.items).any(|item| item.picture.is_some()),
+            pictures: pictures.map(|picture| picture.size().width).reduce(f64::max),
             y: 0.0,
         };
         let header = header.map(|(item, leading)| {
@@ -584,6 +586,15 @@ impl MenuList {
     pub fn set_visible(&mut self, height: f64) {
         self.visible = height;
         self.scroll_to(self.offset);
+    }
+
+    /// Goes on where the list was that this one stands in for.
+    pub fn take_over(&mut self, old: &Self) {
+        (self.highlight.frame, self.highlight.opacity) = (old.highlight.frame, old.highlight.opacity);
+        (self.highlight.opacity.target, self.highlight.radius) = (0.0, old.highlight.radius);
+        self.highlight.place();
+        self.set_visible(old.visible.min(self.height()));
+        self.scroll_to(old.offset);
     }
 
     pub fn scrolls(&self) -> bool {
@@ -675,10 +686,10 @@ impl MenuList {
         self.highlight.hide_at_once();
     }
 
-    /// Hides the row a submenu grew out of.
-    pub fn conceal(&self, id: Option<&str>) {
+    /// Hides the rows that submenus grew out of.
+    pub fn conceal(&self, is_hidden: impl Fn(&SharedString) -> bool) {
         for entry in &self.entries {
-            entry.layer.set_hidden(id.is_some_and(|id| entry.item.id == id));
+            entry.layer.set_hidden(is_hidden(&entry.item.id));
         }
     }
 

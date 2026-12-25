@@ -1113,7 +1113,7 @@ impl Platform for MacPlatform {
     fn prevent_idle_sleep(&self, reason: &str) -> Task<Result<ActivityGuard>> {
         Task::ready(Ok(AppleActivity::begin(
             reason,
-            NSActivityOptions::UserInitiated,
+            NSActivityOptions::UserInitiated | NSActivityOptions::IdleDisplaySleepDisabled,
         )))
     }
 

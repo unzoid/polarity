@@ -5,7 +5,7 @@ use super::{Container, PopoverAlign, PopoverSide};
 use crate::animation::{Animated, Spring};
 use crate::control::Environment;
 use crate::glass::{GlassGroup, GlassShape};
-use uiui_render::geometry::{Point, Rect, Size, point, rect, size};
+use uiui_render::geometry::{Point, Rect, Size, rect, size};
 use uiui_render::layer::{CornerCurve, Layer};
 
 /// How far the arrow stands out, and how wide it is before its glass flows into the rest.
@@ -32,7 +32,7 @@ pub(super) struct Beside {
     host: Layer,
     glass: GlassGroup,
     frame: Rect,
-    corner: [Animated; 2],
+    sides: [Animated; 4],
     presence: Animated,
     closing: bool,
     placed: bool,
@@ -110,7 +110,7 @@ impl Beside {
             host,
             glass,
             frame: Rect::default(),
-            corner: Default::default(),
+            sides: Default::default(),
             presence: Animated { target: 1.0, ..Animated::at(0.0) },
             closing: false,
             placed: false,
@@ -127,9 +127,10 @@ impl Beside {
         &self.host
     }
 
-    /// Where it is once nothing moves any more.
+    /// Where it is now. What is on it is laid out anew while it becomes higher or lower.
     pub fn frame(&self) -> Rect {
-        self.frame
+        let [x, y, width, height] = self.sides.each_ref().map(|value| value.value);
+        rect(x, y, width.max(0.0), height.max(0.0))
     }
 
     pub fn close(&mut self) {
@@ -150,7 +151,7 @@ impl Beside {
         if self.closing && self.placed && self.button.size == button.size {
             let by = button.origin - self.button.origin;
             (self.button, self.frame) = (button, self.frame.offset(by));
-            for (value, by) in self.corner.iter_mut().zip([by.x, by.y]) {
+            for (value, by) in self.sides.iter_mut().zip([by.x, by.y]) {
                 value.value += by;
                 value.target += by;
             }
@@ -179,7 +180,9 @@ impl Beside {
             self.root.set_frame(Rect::from_size(container.size));
             self.stage.set_frame(self.root.bounds());
             self.frame = place(wanted, self.button, container, self.placement);
-            for (value, to) in self.corner.iter_mut().zip([self.frame.min_x(), self.frame.min_y()]) {
+            let Rect { origin, size } = self.frame;
+            // All four move alike, so an edge that stays does not move at all.
+            for (value, to) in self.sides.iter_mut().zip([origin.x, origin.y, size.width, size.height]) {
                 value.target = to;
                 if !self.placed {
                     value.set(to);
@@ -189,7 +192,7 @@ impl Beside {
         }
         let spring = if self.closing { Spring::from_response(0.3, 1.0) } else { Spring::from_response(0.38, 0.82) };
         let mut moves = follow(&mut self.presence, spring, time, 0.001);
-        for value in &mut self.corner {
+        for value in &mut self.sides {
             moves |= follow(value, Spring::from_response(0.34, 0.9), time, 0.01);
         }
         if changed || moves || self.dirty {
@@ -207,8 +210,7 @@ impl Beside {
         self.stage.set_opacity((2.0 * presence).clamp(0.0, 1.0));
         self.host.set_opacity(((presence - 0.3) * 2.0).clamp(0.0, 1.0));
 
-        let [x, y] = self.corner.map(|value| value.value);
-        let drawn = Rect { origin: point(x, y), size: self.frame.size };
+        let drawn = self.frame();
         self.host.set_bounds(Rect::from_size(drawn.size));
         self.host.set_position(drawn.center());
         self.glass.set_display_scale(environment.display_scale);
