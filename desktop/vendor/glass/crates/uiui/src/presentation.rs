@@ -802,6 +802,19 @@ impl PresentationHost {
         self.wake(cx);
     }
 
+    /// Closes the sheets that came out of something on the page, for another page that comes. They go where they
+    /// are, also when they were on their way back already.
+    pub fn let_go_of_sheets(&mut self, cx: &mut Context<Self>) {
+        for shown in &mut self.shown {
+            let Stage::Zoom(stage) = &mut shown.stage else { continue };
+            stage.let_go(cx);
+            if !std::mem::replace(&mut shown.closing, true) {
+                cx.emit(PresentationResult::Cancelled);
+            }
+        }
+        self.wake(cx);
+    }
+
     fn close(&mut self, chosen: Option<SharedString>, cx: &mut Context<Self>) {
         let Some(front) = self.front() else { return };
         for above in &mut self.shown[front + 1..] {
@@ -1690,6 +1703,45 @@ mod tests {
         assert!(last.size.width - first.size.width > 170.0 && last.size.height - first.size.height > 170.0);
         assert!((last.center().x - first.center().x).abs() < 1.0);
         assert!(host.read_with(&view, |host, _| !host.is_animating()));
+    }
+
+    #[gpui::test]
+    fn a_sheet_goes_where_it_is_when_its_page_leaves(cx: &mut TestAppContext) {
+        cx.update(init).unwrap();
+        let window = cx.add_window(|_, cx| Stand { host: cx.new(PresentationHost::new), button: None });
+        let host = window.root(cx).unwrap().read_with(cx, |stand, _| stand.host.clone());
+        let mut view = VisualTestContext::from_window(window.into(), cx);
+        // Right after it was sent back, and on its way.
+        for frames in [0, 20] {
+            let lent = Rc::new(std::cell::Cell::new(false));
+            let lend = lent.clone();
+            let place = gpui::bounds(gpui::point(px(10.0), px(10.0)), gpui::size(px(80.0), px(45.0)));
+            let zoom = Zoom::new(Layer::new(), 8.0, move |_| Some(place), move |is_lent, _| lend.set(is_lent));
+            let mut sheet = Sheet::new(view.update(|_, cx| cx.new(|_| High(100.0))), "Title");
+            sheet.zoom = Some(zoom);
+            host.update_in(&mut view, |host, window, cx| host.present_sheet(sheet, window, cx));
+            wait(&mut view, 400);
+            assert!(lent.get());
+            let drawn = |view: &VisualTestContext| {
+                host.read_with(view, |host, _| match &host.shown[..] {
+                    [Shown { stage: Stage::Zoom(stage), .. }] => stage.drawn(),
+                    _ => panic!("there is not one sheet"),
+                })
+            };
+            host.update(&mut view, |host, cx| host.dismiss(cx));
+            wait(&mut view, frames);
+            let before = drawn(&view);
+            host.update(&mut view, |host, cx| host.let_go_of_sheets(cx));
+            assert!(!lent.get(), "the page has it back at once");
+            wait(&mut view, 25);
+            let after = drawn(&view);
+            let by = after.origin - before.origin;
+            let wider = after.size.width - before.size.width;
+            assert!(by.x.abs().max(by.y.abs()).max(wider.abs()) < 0.5, "it went from {before:?} to {after:?}");
+            wait(&mut view, 400);
+            assert!(host.read_with(&view, |host, _| host.shown.is_empty()));
+            assert!(!lent.get());
+        }
     }
 
     /// A page with a sheet, and a view in front of both whose button can go.

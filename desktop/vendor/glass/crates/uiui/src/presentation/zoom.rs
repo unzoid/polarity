@@ -133,6 +133,8 @@ pub(super) struct ZoomStage {
     nested: bool,
     lent: bool,
     closing: bool,
+    /// How far along it was when the page below it left. It goes from there without a way back.
+    left: Option<f64>,
     pressed_outside: bool,
 }
 
@@ -170,6 +172,7 @@ impl ZoomStage {
             nested,
             lent: false,
             closing: false,
+            left: None,
             pressed_outside: false,
         }
     }
@@ -182,6 +185,12 @@ impl ZoomStage {
         self.resting
     }
 
+    /// Where it is seen now, also on its way.
+    #[cfg(test)]
+    pub fn drawn(&self) -> Rect {
+        self.clip.placement().bounding_box(self.clip.bounds())
+    }
+
     /// Whether the view on it can be used, which is a little before it comes to rest.
     pub fn is_steady(&self) -> bool {
         !self.closing && self.way.value > 0.9
@@ -190,6 +199,15 @@ impl ZoomStage {
     pub fn close(&mut self) {
         self.closing = true;
         self.way.target = 0.0;
+    }
+
+    /// Has it go where it is, as what it came out of is not in sight any more.
+    pub fn let_go(&mut self, cx: &mut App) {
+        if self.left.is_none() {
+            self.left = Some(self.way.value.clamp(0.001, 1.0));
+            self.close();
+            self.lend(false, cx);
+        }
     }
 
     /// Returns whether it takes the press, which it does everywhere but on its view.
@@ -238,15 +256,17 @@ impl ZoomStage {
             self.radii = look.radii;
         }
         let still = cx.reduce_motion();
-        self.from = (self.zoom.place)(cx).filter(|_| !still).map(|place| {
-            let [x, y, width, height] = [place.origin.x, place.origin.y, place.size.width, place.size.height]
-                .map(|side| f32::from(side).into());
-            rect(x, y, width, height)
-        });
+        if self.left.is_none() {
+            self.from = (self.zoom.place)(cx).filter(|_| !still).map(|place| {
+                let [x, y, width, height] = [place.origin.x, place.origin.y, place.size.width, place.size.height]
+                    .map(|side| f32::from(side).into());
+                rect(x, y, width, height)
+            });
+        }
         // The first frame shows it where it comes from, however long it took to make it.
         let time = if is_new { 0.0 } else { time.min(LONGEST) };
         let moves = follow(&mut self.way, spring(self.closing), time, 0.0005) || is_new;
-        self.lend(self.from.is_some() && (moves || !self.closing), cx);
+        self.lend(self.left.is_none() && self.from.is_some() && (moves || !self.closing), cx);
         self.lay_out(&environment, container, still);
         moves
     }
@@ -275,6 +295,9 @@ impl ZoomStage {
         let dim = dimming(environment.appearance);
         self.dim.set_background(dim.with_alpha(dim.alpha * way as f32));
 
+        // Once it is let go it only fades. The page that leaves has a picture of it, which would be seen beside it.
+        let rest = self.left.map_or(1.0, |left| (way / left).min(1.0));
+        let way = self.left.unwrap_or(way);
         let (drawn, radii, seen) = match self.from {
             Some(from) => {
                 let mix = |pick: fn(&Rect) -> f64| lerp(pick(&from), pick(&resting), way);
@@ -302,6 +325,7 @@ impl ZoomStage {
                 (drawn, self.radii, ramp(way, 0.0, 0.7))
             }
         };
+        let seen = seen * ramp(rest, 0.0, 0.7);
         self.clip.set_frame(drawn);
         self.clip.set_corner_radii(radii);
         self.clip.set_opacity(seen);

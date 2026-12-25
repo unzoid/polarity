@@ -1893,6 +1893,8 @@ impl Shell {
         })
         .detach();
         self.settings = Some(settings);
+        // The cards are gone with the page, so nothing can go back into one.
+        self.host.update(cx, |host, cx| host.let_go_of_sheets(cx));
         window.focus(&self.focus, cx);
         cx.notify();
     }
