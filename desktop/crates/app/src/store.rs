@@ -32,7 +32,19 @@ use std::time::{Duration, Instant};
 use uiui::layer::ImageData;
 
 /// How many bytes of pictures that nobody looks at are kept.
-const MOST_BYTES: usize = 128 << 20;
+/// On macOS unified memory, decoded images share system RAM with GPU textures so the budget is tighter.
+const MOST_BYTES: usize = if cfg!(target_os = "macos") { 64 << 20 } else { 128 << 20 };
+/// Cap backdrop fetch width on macOS so Retina 2x Hero requests use `w1280` instead of escalating to 4K `original`.
+const MAX_BACKDROP_WIDTH: Option<u32> = if cfg!(target_os = "macos") { Some(1440) } else { None };
+
+fn capped(width: u32) -> u32 {
+    MAX_BACKDROP_WIDTH.map_or(width, |most| width.min(most))
+}
+
+/// Idle settle delay before asking macOS `mimalloc` to purge unused arenas back to the OS
+/// (runs strictly after Tokio's 2s macOS `thread_keep_alive` retires idle blocking threads).
+#[cfg(target_os = "macos")]
+const HEAP_PURGE_DELAY: Duration = Duration::from_secs(10);
 /// Cap on remembered failed picture keys so long sessions do not grow without bound.
 const MOST_FAILED: usize = 512;
 /// Cap on remembered art-lookup keys so long sessions do not grow without bound.
@@ -209,6 +221,8 @@ pub struct Store {
     /// The Polarity account, if this copy of the app knows where accounts are.
     pub household: Option<Household>,
     keep_up_task: Option<Task<()>>,
+    #[cfg(target_os = "macos")]
+    heap_purge_task: Option<Task<()>>,
 }
 
 impl EventEmitter<Go> for Store {}
@@ -262,6 +276,8 @@ impl Store {
             news: HashMap::new(),
             household: None,
             keep_up_task: None,
+            #[cfg(target_os = "macos")]
+            heap_purge_task: None,
         };
         store.backend.run_queue();
         store.household = store.backend.household();
@@ -278,6 +294,7 @@ impl Store {
         if updates::are_there() {
             store.keep_looking_for_updates(cx);
         }
+        store.schedule_heap_purge(cx);
         store
     }
 
@@ -914,9 +931,35 @@ impl Store {
         .detach();
     }
 
+    /// Schedules a debounced macOS heap purge once transient startup/decode/playback bursts settle.
+    pub fn schedule_heap_purge(&mut self, cx: &mut Context<Self>) {
+        #[cfg(target_os = "macos")]
+        {
+            let backend = self.backend.clone();
+            self.heap_purge_task = Some(cx.spawn(async move |store, cx| {
+                cx.background_executor().timer(HEAP_PURGE_DELAY).await;
+                // Purge abandoned/worker mimalloc arenas directly on an existing Tokio async worker
+                // (avoiding spawning a fresh blocking thread), then flush the UI thread's own heap.
+                let _ = backend
+                    .spawn(async {
+                        polarity_backend::release_unused_memory();
+                    })
+                    .await;
+                store
+                    .update(cx, |store, _| {
+                        polarity_backend::release_unused_memory();
+                        store.heap_purge_task = None;
+                    })
+                    .ok();
+            }));
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = cx;
+    }
+
     fn account_removed(&mut self, slot: &Slot) {
         match slot {
-            Slot::Ready { data, .. } => self.cached_bytes = self.cached_bytes.saturating_sub(data.pixels.len()),
+            Slot::Ready { data, .. } => self.cached_bytes = self.cached_bytes.saturating_sub(data.byte_len()),
             Slot::Failed => self.failed_count = self.failed_count.saturating_sub(1),
             Slot::Loading(_) => self.loading_count = self.loading_count.saturating_sub(1),
         }
@@ -925,7 +968,7 @@ impl Store {
     fn store_picture_slot(&mut self, url: Rc<str>, fit: Fit, mut slot: Slot, now: Instant) {
         match &slot {
             Slot::Ready { data, .. } => {
-                self.cached_bytes = self.cached_bytes.saturating_add(data.pixels.len());
+                self.cached_bytes = self.cached_bytes.saturating_add(data.byte_len());
                 if !matches!(fit, Fit::Wash { .. } | Fit::Blurred) {
                     self.latest.insert(url.clone(), fit);
                 }
@@ -961,8 +1004,7 @@ impl Store {
                     let now = cx.background_executor().now();
                     let slot = match picture {
                         Ok(picture) => {
-                            let data =
-                                ImageData { width: picture.width, height: picture.height, pixels: picture.pixels };
+                            let data = ImageData::new(picture.width, picture.height, picture.pixels);
                             Slot::Ready { data: Rc::new(data), since: now }
                         }
                         Err(error) => {
@@ -974,6 +1016,7 @@ impl Store {
                     if store.cached_bytes > MOST_BYTES || store.failed_count > MOST_FAILED {
                         store.evict_pictures(now);
                     }
+                    store.schedule_heap_purge(cx);
                     store.schedule_picture_notify(cx);
                     false
                 });
@@ -1006,14 +1049,12 @@ impl Store {
     /// The first picture of `urls` that can be had, in the smallest size that is large enough.
     pub fn first_picture(&mut self, urls: &[String], fit: Fit, cx: &mut Context<Self>) -> Shown {
         let wanted = match fit {
-            Fit::Cover { width, .. } | Fit::Veiled { width, .. } => width,
+            Fit::Cover { width, .. } | Fit::Veiled { width, .. } => capped(width),
             Fit::Logo { .. } | Fit::Icon { .. } | Fit::Whole | Fit::Wash { .. } | Fit::Blurred => 0,
         };
         for url in urls {
             let sizes = sizes(url);
-            // A little too small is not seen, and much faster.
-            let enough = sizes.iter().find(|(width, _)| f64::from(*width) >= 0.86 * f64::from(wanted)).or(sizes.last());
-            let Some((_, best)) = enough else { continue };
+            let Some(best) = pick_size_url(&sizes, wanted) else { continue };
             match self.picture(best, fit, cx) {
                 Shown::Missing => {}
                 Shown::Waiting => {
@@ -1022,7 +1063,7 @@ impl Store {
                     let smaller = has_shapes.then(|| sizes.iter().rev().find_map(|(_, url)| self.any_size(url)));
                     let Some(Shown::Ready { data, since }) = smaller.flatten() else { return Shown::Waiting };
                     if let Some((_, held)) =
-                        self.pictures.get_mut(best.as_str()).and_then(|all| all.iter_mut().find(|(own, _)| *own == fit))
+                        self.pictures.get_mut(best).and_then(|all| all.iter_mut().find(|(own, _)| *own == fit))
                     {
                         held.stand_in = Some(since);
                     }
@@ -1081,7 +1122,7 @@ impl Store {
                     if let Slot::Ready { data, .. } = &held.slot
                         && now.saturating_duration_since(held.used) > PATIENCE
                     {
-                        unseen.push((held.used, url.clone(), *fit, data.pixels.len()));
+                        unseen.push((held.used, url.clone(), *fit, data.byte_len()));
                     }
                 }
             }
@@ -1201,6 +1242,16 @@ fn stands(
     all.into_iter().map(|(_, status, entry)| (status, entry)).chain(plans).collect()
 }
 
+/// Picks the smallest available server variant that covers `wanted` pixels.
+fn pick_size_url(sizes: &[(u32, String)], wanted: u32) -> Option<&str> {
+    // A little too small is not seen, and much faster.
+    sizes
+        .iter()
+        .find(|(width, _)| f64::from(*width) >= 0.86 * f64::from(wanted))
+        .or_else(|| sizes.last())
+        .map(|(_, url)| url.as_str())
+}
+
 /// Whether a picture made for `other` looks right where `wanted` goes.
 fn same_shape(other: Fit, wanted: Fit) -> bool {
     match (other, wanted) {
@@ -1231,8 +1282,23 @@ pub fn plain_words(error: &anyhow::Error) -> SharedString {
 
 #[cfg(test)]
 mod pace_tests {
-    use super::Pace;
+    use super::{Pace, capped, pick_size_url};
+    use polarity_backend::pictures::sizes;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn retina_hero_backdrop_stays_capped_on_macos() {
+        let tmdb = sizes("https://image.tmdb.org/t/p/w780/hero.jpg");
+        let chosen = pick_size_url(&tmdb, capped(2400)).unwrap();
+        if cfg!(target_os = "macos") {
+            assert!(chosen.contains("/w1280/"), "expected w1280 on macOS, got {chosen}");
+        } else {
+            assert!(chosen.contains("/original/"), "expected original on non-macOS, got {chosen}");
+        }
+        // Smaller card widths still pick w780 on all platforms.
+        let card = pick_size_url(&tmdb, capped(570)).unwrap();
+        assert!(card.contains("/w780/"), "expected w780 for card, got {card}");
+    }
 
     #[test]
     fn the_speed_of_a_download_is_calm() {

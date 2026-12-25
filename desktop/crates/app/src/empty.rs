@@ -442,12 +442,10 @@ mod tests {
             for piece in [Piece::Whole, Piece::Copy(0), Piece::Outside] {
                 let picture =
                     raster(drawn.svg(piece).as_bytes(), 128, 128, &renderer).unwrap_or_else(|| panic!("{name}"));
-                assert!(
-                    picture.pixels.as_chunks::<4>().0.iter().any(|pixel| pixel[3] > 200),
-                    "nothing is seen of {name}"
-                );
+                let pixels = picture.pixels();
+                assert!(pixels.as_chunks::<4>().0.iter().any(|pixel| pixel[3] > 200), "nothing is seen of {name}");
                 let edge = (0..128).flat_map(|at| [at, 127 * 128 + at, at * 128, at * 128 + 127]);
-                let is_cut = piece != Piece::Outside && edge.into_iter().any(|at| picture.pixels[at * 4 + 3] > 0);
+                let is_cut = piece != Piece::Outside && edge.into_iter().any(|at| pixels[at * 4 + 3] > 0);
                 assert!(!is_cut, "{name} goes over the edge");
             }
         }
@@ -490,6 +488,6 @@ mod tests {
         );
         let renderer = cx.update(|cx| cx.svg_renderer());
         let picture = raster(sheet.as_bytes(), 1800, 1020, &renderer).unwrap();
-        std::fs::write(file, &picture.pixels).unwrap();
+        std::fs::write(file, &*picture.pixels()).unwrap();
     }
 }

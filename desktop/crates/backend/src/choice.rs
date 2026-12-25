@@ -114,6 +114,8 @@ pub struct Choice {
     pub size: Option<Range>,
     /// All of them have to be there.
     pub features: Vec<&'static str>,
+    /// What fails the filters comes last instead of going away. Another quality or add-on goes away all the same.
+    pub keeps_unwanted: bool,
 }
 
 /// Bitmask of predicates a source failed.
@@ -190,19 +192,38 @@ impl Choice {
         } else {
             0
         });
+        let mut unwanted = Vec::new();
         for (index, source) in sources.iter().enumerate() {
-            if self.fail_mask(source, Quality::of(source), languages(source)) == 0 {
-                left.push(index);
+            match self.fail_mask(source, Quality::of(source), languages(source)) {
+                0 => left.push(index),
+                fails if self.keeps_unwanted && fails & (FAIL_QUALITY | FAIL_ADDON) == 0 => unwanted.push(index),
+                _ => {}
             }
         }
         let size = |index: &usize| sources[*index].bytes;
-        match self.order {
-            Order::Best => {}
-            Order::Quality => left.sort_by_key(|index| std::cmp::Reverse((sources[*index].lines, size(index)))),
-            Order::Largest => left.sort_by_key(|index| std::cmp::Reverse(size(index))),
-            Order::Smallest => left.sort_by_key(|index| size(index).unwrap_or(u64::MAX)),
+        for some in [&mut left, &mut unwanted] {
+            match self.order {
+                Order::Best => {}
+                Order::Quality => some.sort_by_key(|index| std::cmp::Reverse((sources[*index].lines, size(index)))),
+                Order::Largest => some.sort_by_key(|index| std::cmp::Reverse(size(index))),
+                Order::Smallest => some.sort_by_key(|index| size(index).unwrap_or(u64::MAX)),
+            }
         }
+        left.append(&mut unwanted);
         left
+    }
+
+    /// Asks for those of the features in `wants` that leave something of `sources`, the first ones before others.
+    pub fn want(&mut self, wants: &[String], sources: &[Source]) {
+        self.features.clear();
+        for feature in FEATURES.into_iter().filter(|feature| wants.iter().any(|want| want == feature)) {
+            self.features.push(feature);
+            let is_there =
+                sources.iter().any(|source| self.fail_mask(source, Quality::of(source), languages(source)) == 0);
+            if !is_there {
+                self.features.pop();
+            }
+        }
     }
 
     /// Everything has the same place in its list whatever is chosen, so that nothing moves away from the mouse.
@@ -309,7 +330,7 @@ impl Choice {
 
     /// Everything is wanted, in the same order as before.
     pub fn clear(&mut self) {
-        *self = Self { order: self.order, ..Self::default() };
+        *self = Self { order: self.order, keeps_unwanted: self.keeps_unwanted, ..Self::default() };
     }
 }
 

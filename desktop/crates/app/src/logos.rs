@@ -2,14 +2,15 @@
 //! Icons, the others were drawn for the Polarity before this one, and TMDB's logo is its own.
 
 use crate::design::{appearance, raster};
-use gpui::{Div, canvas, div, prelude::*, px};
+use gpui::{App, Div, canvas, div, prelude::*, px};
 use polarity_backend::scores::Judge;
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use uiui::MenuPicture;
 use uiui::colors::DynamicColor;
-use uiui::geometry::rect;
+use uiui::geometry::{rect, size};
 use uiui::layer::{Contents, ImageData, Layer};
 
 /// Its letters. They are dark on yellow.
@@ -82,6 +83,12 @@ const SPILLED: &str = "<g transform='rotate(-35 8 9)'><circle cx='4.6' cy='5.6' 
     <path d='M5 6.6h1.7l.4 8.4H5.6zM9.3 6.6H11l-.6 8.4H8.9z' fill='#0ac855'/></g>";
 const DOTS: &str = "<circle cx='4.5' cy='12' r='4.4' fill='#ff8000'/><circle cx='12' cy='12' r='4.4' fill='#00e054'/>\
     <circle cx='19.5' cy='12' r='4.4' fill='#40bcf4'/>";
+/// The same as they are on their own, white where one lies over another.
+const LETTERBOXD: &str = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 7.5 24 9'><circle cx='4.450' cy='12' r='4.444' fill='#ff8000'/>\
+    <circle cx='12' cy='12' r='4.444' fill='#00e054'/><circle cx='19.550' cy='12' r='4.444' fill='#40bcf4'/>\
+    <path d='M8.225 9.655a4.444 4.444 0 0 1 0 4.690a4.444 4.444 0 0 1 0-4.690zM15.775 9.655a4.444 4.444 0 0 1 0 4.690a4.444 4.444 0 0 1 0-4.690z' \
+    fill='#fff'/></svg>";
+const LETTERBOXD_WIDTH: f32 = 24.0 / 9.0;
 /// TMDB wants to be named with it, and wants nothing changed about it.
 const TMDB_LOGO: &str = include_str!("../art/tmdb.svg");
 /// How much wider than high that is.
@@ -138,6 +145,7 @@ impl Mark {
 enum Drawing {
     Mark(Mark),
     TmdbLogo,
+    Letterboxd,
 }
 
 impl Drawing {
@@ -145,6 +153,7 @@ impl Drawing {
         match self {
             Self::Mark(mark) => mark.width(),
             Self::TmdbLogo => TMDB_WIDTH,
+            Self::Letterboxd => LETTERBOXD_WIDTH,
         }
     }
 
@@ -152,7 +161,17 @@ impl Drawing {
         match self {
             Self::Mark(mark) => mark.svg().into(),
             Self::TmdbLogo => TMDB_LOGO.into(),
+            Self::Letterboxd => LETTERBOXD.into(),
         }
+    }
+
+    fn drawn(self, wide: u32, high: u32, cx: &App) -> Option<Rc<ImageData>> {
+        let known = PICTURES.with_borrow(|all| all.get(&(self, high)).cloned());
+        known.unwrap_or_else(|| {
+            let made = raster(self.svg().as_bytes(), wide, high, &cx.svg_renderer());
+            PICTURES.with_borrow_mut(|all| all.insert((self, high), made.clone()));
+            made
+        })
     }
 
     fn view(self, height: f32) -> Div {
@@ -162,13 +181,7 @@ impl Drawing {
             move |bounds, (), window, cx| {
                 let pixels = |side: f32| (side * window.scale_factor()).round().max(1.0) as u32;
                 let (wide, high) = (pixels(width), pixels(height));
-                let known = PICTURES.with_borrow(|all| all.get(&(self, high)).cloned());
-                let picture = known.unwrap_or_else(|| {
-                    let made = raster(self.svg().as_bytes(), wide, high, &cx.svg_renderer());
-                    PICTURES.with_borrow_mut(|all| all.insert((self, high), made.clone()));
-                    made
-                });
-                let Some(data) = picture else { return };
+                let Some(data) = self.drawn(wide, high, cx) else { return };
                 let is_plain = matches!(self, Self::Mark(mark) if mark.is_plain());
                 let tint = is_plain.then(|| DynamicColor::LABEL.resolve(appearance(window, cx)));
                 let layer = Layer::new();
@@ -182,6 +195,8 @@ impl Drawing {
 }
 
 thread_local! {
+    /// One is the same as before only if it is kept.
+    static LETTERBOXDS: RefCell<HashMap<u32, MenuPicture>> = RefCell::default();
     static PICTURES: RefCell<HashMap<(Drawing, u32), Option<Rc<ImageData>>>> = RefCell::default();
 }
 
@@ -190,6 +205,28 @@ pub fn mark(judge: Judge, score: Option<&str>, side: f32) -> Div {
     let percent = score.and_then(|score| score.strip_suffix('%')?.parse::<u32>().ok());
     let is_liked = percent.is_none_or(|percent| percent >= LIKED);
     Drawing::Mark(Mark { judge, is_liked, is_wide: score.is_some() }).view(side)
+}
+
+/// The logo of Letterboxd, beside what is brought from there.
+pub fn letterboxd(height: f32) -> Div {
+    Drawing::Letterboxd.view(height)
+}
+
+/// The same for a dialog.
+pub fn letterboxd_picture(height: u32, cx: &App) -> Option<MenuPicture> {
+    if let Some(known) = LETTERBOXDS.with_borrow(|all| all.get(&height).cloned()) {
+        return Some(known);
+    }
+    // As sharp as any screen shows it.
+    let width = height as f32 * LETTERBOXD_WIDTH;
+    let data = Drawing::Letterboxd.drawn((2.0 * width).round() as u32, 2 * height, cx)?;
+    let picture = MenuPicture::sized(size(width.into(), height.into()), move |_| {
+        let layer = Layer::new();
+        layer.set_contents(Contents::Image { data: data.clone(), tint: None });
+        layer
+    });
+    LETTERBOXDS.with_borrow_mut(|all| all.insert(height, picture.clone()));
+    Some(picture)
 }
 
 /// The logo TMDB asks for, beside what it gives.
@@ -208,7 +245,7 @@ mod tests {
             for is_liked in [true, false] {
                 let picture = raster(Mark { judge, is_liked, is_wide: false }.svg().as_bytes(), 48, 48, &renderer);
                 let picture = picture.unwrap_or_else(|| panic!("{judge:?} has none"));
-                let seen = picture.pixels.as_chunks::<4>().0.iter().filter(|pixel| pixel[3] > 200).count();
+                let seen = picture.pixels().as_chunks::<4>().0.iter().filter(|pixel| pixel[3] > 200).count();
                 assert!(seen > 300, "only {seen} pixels are seen of {judge:?}");
             }
         }

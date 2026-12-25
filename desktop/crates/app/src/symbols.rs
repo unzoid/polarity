@@ -80,6 +80,12 @@ pub const ROW: Symbol = Symbol::new(
 /// Something that goes up and down as time goes on.
 /// Lines that get shorter, for what narrows a list.
 pub const FILTER: Symbol = Symbol::new("M4 7.2h16M7 12h10M10 16.8h4", "");
+pub const SORT: Symbol = Symbol::new(
+    "M7.6 4.600v14.800M3.900 15.700l3.700 3.700 3.700-3.700M16.400 19.400V4.600M12.700 8.300l3.700-3.700 3.700 3.700",
+    "",
+);
+pub const WAVES: Symbol =
+    Symbol::new("M4.200 10.200v3.600M8.100 7v10M12 4v16M15.900 7.600v8.800M19.800 10.200v3.600", "");
 pub const SPARKLE: Symbol =
     Symbol::new("M12 3.4c.9 5 3.6 7.7 8.6 8.6-5 .9-7.7 3.6-8.6 8.6-.9-5-3.6-7.7-8.6-8.6 5-.9 7.7-3.6 8.6-8.6z", "");
 pub const DONE: Symbol = Symbol::new("M12 3.4a8.6 8.6 0 1 1 0 17.2 8.6 8.6 0 0 1 0-17.2zM8.2 12.3l2.6 2.7 5-5.6", "");
@@ -143,6 +149,21 @@ pub const MYANIMELIST: Symbol = Symbol::new(
      -2.46-.023s.413-2.408 2.877-2.336h2.454l-.572-2.04ZM0 6.528v9.624h2.348v-5.84l2.031 2.664 2.047-2.652v5.828h2.336V6.528H6.437L4.368 9.474 2.31 6.528Zm\
      18.447.022v9.583h5.022L24 14.09h-3.232V6.55Z",
 );
+/// Two ways at once.
+pub const SWAP: Symbol = Symbol::new(
+    "M8 19.600V4.600M4.200 8.400L8 4.600l3.800 3.800M16 4.400v15M12.200 15.600l3.800 3.800 3.800-3.800",
+    "",
+);
+/// A page of a calendar, with its days.
+pub const MONTH: Symbol = Symbol::new(
+    "M6.200 5.200h11.600a2.300 2.300 0 0 1 2.300 2.300v10a2.300 2.300 0 0 1-2.300 2.300H6.200a2.300 2.300 0 0 1-2.300-2.300v-10a2.300 2.300 0 0 1 2.300-2.300zM3.900 9.700h16.200M8.200 3.400v3.400M15.800 3.400v3.400",
+    "M7.200 12.200h1.900v1.900H7.200zM11.050 12.200h1.900v1.900h-1.900zM14.900 12.200h1.900v1.900h-1.900zM7.200 15.600h1.900v1.900H7.200zM11.050 15.600h1.900v1.900h-1.900z",
+);
+/// Days side by side.
+pub const WEEK: Symbol = Symbol::new(
+    "M6.200 4.800h11.600a2.300 2.300 0 0 1 2.300 2.300v9.800a2.300 2.300 0 0 1-2.300 2.300H6.200a2.300 2.300 0 0 1-2.300-2.300V7.100a2.300 2.300 0 0 1 2.300-2.300zM9.300 4.800v14.400M14.700 4.800v14.400",
+    "",
+);
 /// Something that comes in.
 pub const TRAY: Symbol = Symbol::new(
     "M12 3.6v10.2M8.2 10.2L12 14l3.8-3.8M4.2 15.2v2.6a2.4 2.4 0 0 0 2.4 2.4h10.8a2.4 2.4 0 0 0 2.4-2.4v-2.6",
@@ -162,8 +183,19 @@ pub const CAPTIONS_ON: Symbol = Symbol::new(
 );
 /// Back to where one was.
 pub const RETURN: Symbol = Symbol::new("M8.6 5.2L4.4 9.4l4.2 4.2M4.8 9.4h9.4a5.2 5.2 0 0 1 0 10.4H9.6", "");
+/// To the end of something.
+pub const SKIP: Symbol = Symbol::new("M6.2 6.1l9 5.900-9 5.900zM18.600 5.700v12.600", "M6.2 6.1l9 5.900-9 5.900z");
 pub const FULLSCREEN: Symbol = Symbol::new("M14.2 4h5.8v5.8M19.8 4.2l-6.4 6.4M9.8 20H4v-5.8M4.2 19.8l6.4-6.4", "");
 pub const WINDOWED: Symbol = Symbol::new("M20 9.8h-5.8V4M14.4 9.6l5.8-5.8M4 14.2h5.8V20M9.6 14.4l-5.8 5.8", "");
+/// A small picture before a large one, and the way back from it.
+pub const SMALL: Symbol = Symbol::new(
+    "M20.8 9.6V7.7a2.6 2.6 0 0 0-2.6-2.6H5.8a2.6 2.6 0 0 0-2.6 2.6v8a2.6 2.6 0 0 0 2.6 2.6h3.6",
+    "M14 12.4h6a1.6 1.6 0 0 1 1.6 1.6v3.8a1.6 1.6 0 0 1-1.6 1.6h-6a1.6 1.6 0 0 1-1.6-1.6V14a1.6 1.6 0 0 1 1.6-1.6z",
+);
+pub const WHOLE: Symbol = Symbol::new(
+    "M20.8 9.6V7.7a2.6 2.6 0 0 0-2.6-2.6H5.8a2.6 2.6 0 0 0-2.6 2.6v8a2.6 2.6 0 0 0 2.6 2.6h3.6M20.2 19.4l-8.8-8.2M11.2 16.4V11h5.4",
+    "",
+);
 /// An arrow around a number of seconds, first the way back and then the way forward.
 pub fn skip(seconds: u32) -> [Symbol; 2] {
     macro_rules! both {
@@ -214,6 +246,10 @@ pub const CLOCK: Symbol = Symbol::new("M12 3.4a8.6 8.6 0 1 1 0 17.2 8.6 8.6 0 0 
 pub const LINK: Symbol = Symbol::new(
     "M10.2 13.8a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1.4 1.4M13.8 10.2a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1.4-1.4",
     "",
+);
+pub const PERSON: Symbol = Symbol::new(
+    "M12 11.600a3.900 3.900 0 1 0 0-7.800 3.900 3.900 0 0 0 0 7.800zM4.900 20.200c.2-3.700 3.200-5.900 7.100-5.900s6.900 2.200 7.100 5.900z",
+    "M12 11.600a3.900 3.900 0 1 0 0-7.800 3.900 3.900 0 0 0 0 7.800zM4.900 20.200c.2-3.700 3.200-5.900 7.100-5.900s6.900 2.200 7.100 5.900z",
 );
 /// Two people, one behind the other.
 pub const PEOPLE: Symbol = Symbol::new(

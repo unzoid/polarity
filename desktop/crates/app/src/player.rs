@@ -4,6 +4,8 @@ mod crown;
 mod deck;
 mod hint;
 mod next;
+mod place;
+mod small;
 mod stills;
 mod told;
 mod tracks;
@@ -11,7 +13,7 @@ mod tracks;
 use crate::bar::Bar;
 use crate::card::{Origin, logo_pixels};
 use crate::curtain::{self, Curtain, Light, Near, Scene};
-use crate::design::{BAR, button, sheet};
+use crate::design::{BAR, SHEET_EDGE, button, sheet};
 use crate::downloads;
 use crate::episodes::{Episodes, EpisodesEvent};
 use crate::go::{Go, Watch};
@@ -35,21 +37,26 @@ use gpui::{
 };
 use hint::{Hint, Says, Still};
 use next::Next;
+use place::Placement;
 use polarity_backend::backend::Settings;
 use polarity_backend::files;
 use polarity_backend::fillers::{Extras, next_of_story};
 use polarity_backend::languages;
 use polarity_backend::library::{self, Progress};
+use polarity_backend::memory::Memory;
 use polarity_backend::party::{Do, Media, Moment, PACE as FOLLOWING, Seat};
 use polarity_backend::pictures::Fit;
 use polarity_backend::player::{Chapter, News, Player as Mpv, Ready, Segments, Track, TrackKind, missing};
 use polarity_backend::presence::Playing;
 use polarity_backend::say;
 use polarity_backend::scores::Previews;
-use polarity_backend::sources::{Found, Source};
+use polarity_backend::sources::{Found, Stream, following, instead};
+use polarity_backend::spots::{HIGH, Room};
 use polarity_backend::title::{self, Kind, Meta, Title};
 use polarity_backend::torrents::{EpisodeHint, Step};
 use polarity_backend::words::t;
+use polarity_backend::written::{Choice, Wishes, choose};
+use small::{Small, Then};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -79,6 +86,14 @@ const EDGE: f32 = 24.0;
 const BACK: f32 = 36.0;
 /// Above the bar and a line of words on it, from the lower edge.
 const ABOVE: f32 = (deck::EDGE + deck::HIGH + 2.0 * hint::GAP + hint::LINE) as f32;
+/// The same as `MARGIN` in a small window.
+const INSET: f32 = deck::NARROW as f32;
+/// The same as `ABOVE`, where nothing has a hint.
+const ABOVE_SMALL: f32 = (deck::NARROW + deck::HIGH + hint::GAP) as f32;
+/// How far the mouse goes with a button down before a small window goes along.
+const DRAGS: f32 = 3.0;
+/// How high a small window has to be for a question.
+const ASKS: f32 = 256.0;
 /// Between two jumps while the timeline is dragged.
 const PACE: Duration = Duration::from_millis(140);
 const SAVED_EVERY: f64 = 10.0;
@@ -95,6 +110,12 @@ const SHORT: f64 = 300.0;
 /// before the end.
 const OFFERED: f64 = 8.0;
 const AGAIN: f64 = 15.0;
+/// More than so many seconds after the credits are a scene of their own.
+const AFTER: f64 = 15.0;
+/// How many other sources are tried by themselves.
+const OTHERS: usize = 3;
+/// How long the mouse is held down on the film until it goes faster.
+const HOLDS: Duration = Duration::from_millis(400);
 /// Whoever goes further than this at once may want to come back, and can for a moment.
 const FAR: f64 = 60.0;
 const RETURNS: Duration = Duration::from_secs(30);
@@ -226,13 +247,18 @@ pub struct Player {
     ready: Option<Ready>,
     settings: Settings,
     skips_extras: bool,
+    /// What this app remembers beside the settings, as it was when the film was opened.
+    memory: Memory,
     lifts_voices: bool,
-    /// So many channels have a filter for voices now.
-    lifted: Option<i64>,
+    evens_sound: bool,
+    /// So many channels have a filter for voices now, and whether all of it is made as loud.
+    shaped: (Option<i64>, bool),
     passes_sound: bool,
     cuts_bars: bool,
     fits_screen: bool,
     screen_for: Option<Screen>,
+    /// Keeps the computer and its screen on.
+    keeps_on: Option<Task<anyhow::Result<gpui::ActivityGuard>>>,
     /// How many pictures the film has in a second, and what the screen was changed for.
     pace: Option<f64>,
     fitted: Option<f64>,
@@ -265,12 +291,16 @@ pub struct Player {
     extras: Extras,
     /// Subtitles add-ons have, by language and link.
     offered: Vec<(String, String)>,
-    /// Whether subtitles were looked for after the tracks of the film were known.
+    /// All add-ons have answered, or none is asked.
+    knows_offered: bool,
+    /// The subtitles the film begins with are on, or on their way.
     chose_subtitles: bool,
+    /// What the user chose themselves, which is also right for the next episode: a track, or none.
+    own_subtitles: Option<bool>,
     chose_second: bool,
     delay: f64,
     /// Where they are, as mpv counts it.
-    subtitles_at: Option<f64>,
+    subtitles_in: Option<Room>,
     volume: f64,
     is_muted: bool,
     rate: f64,
@@ -286,6 +316,8 @@ pub struct Player {
     hurries: bool,
     speed: Option<SharedString>,
     retries: u32,
+    /// The sources that did not play what is watched now.
+    failed: Vec<Stream>,
     saved_at: f64,
 
     /// Where the mouse was last.
@@ -335,6 +367,15 @@ pub struct Player {
     was_held: Option<Held>,
     drawn: Option<Instant>,
     screen_is_full: bool,
+    /// It is there while the film is in a small window.
+    small: Option<Small>,
+    /// How many times as wide as high the film is.
+    shape: f64,
+    /// Where a button of the mouse went down on the film in a small window.
+    pressed: Option<Point<Pixels>>,
+    rush: Rush,
+    /// It is there while somebody moves the subtitles.
+    placement: Option<Placement>,
     skip_title: &'static str,
     cached_times: Option<(u64, u64, u32, Rc<[Paragraph; 2]>)>,
     /// What was said about something, as it was asked for.
@@ -356,7 +397,11 @@ pub struct Player {
     tracks_button: Entity<GlassButton>,
     episodes: Entity<GlassButton>,
     more: Entity<GlassButton>,
+    small_button: Entity<GlassButton>,
     screen: Entity<GlassButton>,
+    /// The two of a small window: back to the whole one, and the end of the film.
+    whole: Entity<GlassButton>,
+    stop: Entity<GlassButton>,
     /// Skips an intro.
     skip: Entity<GlassButton>,
     /// Goes back to where the film was.
@@ -365,6 +410,7 @@ pub struct Player {
     next_glass: GlassPanel,
     next: Option<Next>,
     tracks_view: Option<WeakEntity<Tracks>>,
+    folds: tracks::Folds,
     /// Which subtitles of the add-ons are on their way.
     fetching: Option<usize>,
     others: Entity<GlassButton>,
@@ -391,6 +437,18 @@ struct Asked {
     still: Option<(*const ImageData, [u32; 4])>,
     has_keys: bool,
     scale: u32,
+}
+
+/// The film goes faster for as long as somebody holds a button of the mouse down on it.
+#[derive(Default)]
+enum Rush {
+    #[default]
+    No,
+    /// The button went down there, and the film goes faster if it stays down.
+    Soon(Point<Pixels>, #[allow(dead_code)] Task<()>),
+    Now,
+    /// It was let go. The click that comes of it does nothing.
+    Over,
 }
 
 impl EventEmitter<Closed> for Player {}
@@ -423,28 +481,28 @@ fn speed(bytes: u64) -> String {
 }
 
 /// Told once, before the first torrent.
-fn about_torrents() -> Dialog {
+fn about_torrents(gives: bool) -> Dialog {
     Dialog {
         title: t("This source is a torrent").into(),
-        message: t(
-            "While it plays, Polarity downloads the file from other people who share it. They can see your IP address. \
+        message: if gives {
+            let (seen, given) = (
+                t("Others who share a file can see your IP address while it plays."),
+                t("You chose to upload parts of it to them."),
+            );
+            format!("{seen} {given}").into()
+        } else {
+            t(
+                "While it plays, Polarity downloads the file from other people who share it. They can see your IP address. \
                   Nothing is uploaded.",
-        )
-        .into(),
+            )
+            .into()
+        },
         actions: vec![
             DialogAction::new("others", t("Other Sources")).cancels(),
             DialogAction::new("torrent", t("Play")).preferred(),
         ],
         ..Dialog::default()
     }
-}
-
-/// Whether another source is of the same release as the one before.
-fn is_alike(one: &Source, other: &Source) -> bool {
-    let group = |source: &Source| {
-        source.stream.behavior_hints.as_ref().and_then(|hints| Some(hints.get("bingeGroup")?.as_str()?.to_owned()))
-    };
-    one.addon == other.addon && group(one).is_some_and(|own| group(other).as_ref() == Some(&own))
 }
 
 impl Player {
@@ -459,11 +517,12 @@ impl Player {
         cx: &mut Context<Self>,
     ) -> Self {
         // Where they are doesn't change how far they reach.
-        let deck = Deck::new(uiui::geometry::size(1280.0, 720.0), true, [60.0; 2]);
+        let deck = Deck::new(uiui::geometry::size(1280.0, 720.0), &[], [60.0; 2]);
         let symbol = |part: Part, symbol: Symbol, name: &'static str, cx: &mut Context<GlassButton>| {
             GlassButton::symbol(symbol, name, cx).size(GlassButtonSize::Regular).bare().reaches(deck.reach(part))
         };
-        let skips_extras = store.read(cx).backend.memory().skips_extras;
+        let memory = store.read(cx).backend.memory();
+        let skips_extras = memory.skips_extras;
         let settings = {
             let backend = &store.read(cx).backend;
             languages::suited(backend.core.settings(), backend.is_anime(&watch.title, &watch.id))
@@ -515,6 +574,13 @@ impl Player {
                 player.toggle_fullscreen(window, cx);
             },
         );
+        let small_button =
+            button(|cx| symbol(Part::Small, symbols::SMALL, t("Picture in picture"), cx), window, cx, Self::turn_small);
+        let over = |symbol: Symbol, name: &'static str, cx: &mut Context<GlassButton>| {
+            GlassButton::symbol(symbol, name, cx).size(GlassButtonSize::Medium).over_film()
+        };
+        let whole = button(|cx| over(symbols::WHOLE, t("Back to the window"), cx), window, cx, Self::turn_small);
+        let stop = button(|cx| over(Symbol::XMARK, t("Close"), cx), window, cx, Self::close);
         let tracks_button = button(
             |cx| symbol(Part::Tracks, symbols::CAPTIONS, t("Subtitles & Audio"), cx),
             window,
@@ -538,7 +604,7 @@ impl Player {
         })
         .detach();
         let skip = button(
-            |cx| GlassButton::title(t("Skip Intro"), cx).over_film(),
+            |cx| GlassButton::title(t("Skip Intro"), cx).with_symbol(symbols::SKIP).over_film(),
             window,
             cx,
             |player: &mut Self, window, cx| {
@@ -632,10 +698,12 @@ impl Player {
             found_segments: Segments::default(),
             extras: Extras::new(),
             offered: Vec::new(),
+            knows_offered: false,
             chose_subtitles: false,
+            own_subtitles: None,
             chose_second: false,
             delay: 0.0,
-            subtitles_at: None,
+            subtitles_in: None,
             volume: 1.0,
             is_muted: false,
             rate: 1.0,
@@ -645,16 +713,19 @@ impl Player {
             fills: false,
             hurries: false,
             lifts_voices: false,
-            lifted: None,
+            evens_sound: false,
+            shaped: (None, false),
             passes_sound: false,
             cuts_bars: false,
             fits_screen: false,
             screen_for: None,
+            keeps_on: None,
             pace: None,
             fitted: None,
             pacing: None,
             speed: None,
             retries: 0,
+            failed: Vec::new(),
             saved_at: 0.0,
             pointer: None,
             held: None,
@@ -692,6 +763,11 @@ impl Player {
             was_held: None,
             drawn: None,
             screen_is_full: false,
+            small: None,
+            shape: 16.0 / 9.0,
+            pressed: None,
+            rush: Rush::No,
+            placement: None,
             skip_title: t("Skip Intro"),
             cached_times: None,
             cached_hint: None,
@@ -708,13 +784,17 @@ impl Player {
             tracks_button,
             episodes,
             more,
+            small_button,
             screen,
+            whole,
+            stop,
             skip,
             returns,
             returns_to: 0,
             next_glass: GlassPanel::rounded(next::RADIUS.into()).over_film(),
             next: None,
             tracks_view: None,
+            folds: tracks::Folds::default(),
             fetching: None,
             others,
             again,
@@ -728,6 +808,7 @@ impl Player {
             hiding: None,
             settings,
             skips_extras,
+            memory,
             told: None,
             watch,
             store,
@@ -907,6 +988,7 @@ impl Player {
                 self.set_volume(memory.volume, cx);
                 self.set_muted(memory.is_muted, cx);
                 (self.lifts_voices, self.passes_sound) = (memory.lifts_voices, memory.passes_sound);
+                self.evens_sound = memory.evens_sound;
                 (self.cuts_bars, self.fits_screen) = (memory.cuts_bars, memory.fits_screen);
                 self.pauses_hidden = memory.pauses_hidden;
                 if self.settings.remember_speed {
@@ -940,10 +1022,12 @@ impl Player {
         let backend = self.store.read(cx).backend.clone();
         if self.has_to_ask(cx) {
             self.stage = Stage::Asking;
-            self.host.update(cx, |host, cx| host.present_dialog(about_torrents(), window, cx));
+            let gives = self.store.read(cx).backend.with_memory(|memory| memory.torrents.up.is_some());
+            self.host.update(cx, |host, cx| host.present_dialog(about_torrents(gives), window, cx));
             return cx.notify();
         }
         self.stage = Stage::Opening(t("Opening").into());
+        self.keep_on(cx);
         self.light.go(Near::Found);
         self.speed = None;
         let (told, mut steps) = unbounded();
@@ -966,9 +1050,9 @@ impl Player {
             };
             let opening = async move {
                 let ready = preparing.await;
-                own.update_in(&mut context, |player, _, cx| match ready {
+                own.update_in(&mut context, |player, window, cx| match ready {
                     Ok(Ok(ready)) => player.begin(ready, cx),
-                    Ok(Err(error)) => player.fail(error, cx),
+                    Ok(Err(error)) => player.give_up(error, window, cx),
                     Err(_) => {}
                 })
                 .ok();
@@ -999,10 +1083,12 @@ impl Player {
     /// Finds out about intros and subtitles, which nobody has to wait for.
     fn look_around(&mut self, cx: &mut Context<Self>) {
         if self.watch.is_fleeting {
+            self.knows_offered = true;
             return;
         }
         // Nobody else hears which files the user has.
         if let Some(file) = self.watch.source.file.clone().filter(|_| self.watch.title.is_file()) {
+            self.knows_offered = true;
             let backend = self.store.read(cx).backend.clone();
             let beside = backend.spawn(async move { tokio::task::spawn_blocking(move || files::beside(&file)).await });
             self.looking = Some(cx.spawn(async move |player, cx| {
@@ -1045,9 +1131,10 @@ impl Player {
                 .ok();
         });
         let subtitles = cx.spawn(async move |player, cx| {
-            let Ok(options) = subtitles.await else { return };
+            let options = subtitles.await.unwrap_or_default();
             player
                 .update(cx, |player, cx| {
+                    player.knows_offered = true;
                     player.offered = options.into_iter().map(|option| (option.lang, option.url)).collect();
                     player.choose_subtitles(cx);
                 })
@@ -1103,10 +1190,53 @@ impl Player {
     fn fail(&mut self, words: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.light.go(Near::Lost);
         self.stage = Stage::Failed(words.into());
+        self.keep_on(cx);
         self.hides_film = true;
         if self.stand == Stand::Fills {
             self.wake(cx);
         }
+        cx.notify();
+    }
+
+    /// Plays the same from another source, or says why nothing plays.
+    fn give_up(&mut self, words: impl Into<SharedString>, window: &mut Window, cx: &mut Context<Self>) {
+        let words = words.into();
+        let is_replaceable = self.watch.has_sources() && self.watch.source.file.is_none();
+        self.failed.push(self.watch.source.stream.clone());
+        if !self.memory.tries_others || !is_replaceable || self.mpv.is_none() || self.failed.len() > OTHERS {
+            return self.fail(words, cx);
+        }
+        tracing::info!("another source is tried: {words}");
+        self.save(cx);
+        let at = self.position;
+        self.leave(cx);
+        self.position = at;
+        self.refresh_next();
+        (self.retries, self.stage) = (0, Stage::Opening(t("Trying another source").into()));
+        let screen = screen(window, cx);
+        let (kind, video) = (self.watch.title.kind, self.watch.video.clone());
+        let mut answers = self.store.read(cx).backend.find_sources(kind, &video, None, screen);
+        self.opening = Some(cx.spawn_in(window, async move |player, cx| {
+            let mut all = Vec::new();
+            while let Some(Found { sources, is_done, .. }) = answers.next().await {
+                all = sources;
+                if is_done {
+                    break;
+                }
+            }
+            player
+                .update_in(cx, |player, window, cx| {
+                    match instead(&player.watch.source, &player.failed, &all).cloned() {
+                        Some(source) => {
+                            Rc::make_mut(&mut player.watch).source = source;
+                            player.refresh_next();
+                            player.open(window, cx);
+                        }
+                        None => player.fail(words, cx),
+                    }
+                })
+                .ok();
+        }));
         cx.notify();
     }
 
@@ -1120,6 +1250,7 @@ impl Player {
                 (self.waiting, self.stalling) = (false, None);
                 if self.stage != Stage::Playing {
                     self.stage = Stage::Playing;
+                    self.keep_on(cx);
                     self.retries = 0;
                     self.light.go(Near::Here);
                     self.show_film(window);
@@ -1139,8 +1270,11 @@ impl Player {
                 if (self.position - self.saved_at).abs() > SAVED_EVERY {
                     self.save(cx);
                     self.retries = 0;
+                    self.failed.clear();
                 }
-                self.pass(before, cx);
+                if self.pass(before, window, cx) {
+                    return;
+                }
                 if self.pauses_hidden && !self.paused && video::is_minimized(window) {
                     self.toggle(cx);
                 }
@@ -1185,7 +1319,7 @@ impl Player {
                 self.fetching = None;
                 self.choose_subtitles(cx);
                 self.choose_second(cx);
-                self.lift_voices();
+                self.shape_sound();
                 self.fit_tracks(window, cx);
                 let symbol = if self.shows_subtitles() { symbols::CAPTIONS_ON } else { symbols::CAPTIONS };
                 self.tracks_button.update(cx, |button, cx| button.set_symbol(Some(symbol), cx));
@@ -1198,17 +1332,11 @@ impl Player {
                 self.refresh_chapters();
             }
             News::Rate(pace) => self.pace = Some(pace),
+            News::Shape(shape) => self.reshape(shape, window, cx),
             News::Ended => {
-                self.ended = true;
-                self.position = self.length;
-                self.save(cx);
+                self.finish(cx);
                 if self.settings.autoplay_next && self.goes_on {
-                    let most = self.settings.still_watching_after;
-                    if most > 0 && self.unwatched + 1 >= most && self.seat.is_none() {
-                        return self.ask_if_there(window, cx);
-                    }
-                    self.unwatched += 1;
-                    return self.go(Way::Next, window, cx);
+                    return self.go_on(window, cx);
                 }
                 return self.close(window, cx);
             }
@@ -1220,7 +1348,7 @@ impl Player {
                     mpv.play(ready, Some(self.position));
                 }
             }
-            News::Dropped => return self.fail(t("The connection to this source was lost."), cx),
+            News::Dropped => return self.give_up(t("The connection to this source was lost."), window, cx),
             News::Failed(error) => {
                 tracing::info!("mpv: {error}");
                 let words = if error.contains("format") || error.contains("no audio or video") {
@@ -1228,7 +1356,7 @@ impl Player {
                 } else {
                     t("This source did not open.")
                 };
-                return self.fail(words, cx);
+                return self.give_up(words, window, cx);
             }
             // Windows doesn't show much of what is not in front.
             News::Behind if self.hurries || !window.is_window_active() => return,
@@ -1272,15 +1400,28 @@ impl Player {
         }));
     }
 
-    /// Skips what the user never wants to see, as the film gets there by itself.
-    fn pass(&mut self, before: f64, cx: &mut Context<Self>) {
+    /// All of it was seen.
+    fn finish(&mut self, cx: &mut Context<Self>) {
+        self.ended = true;
+        self.position = self.length;
+        self.save(cx);
+    }
+
+    /// To what comes next, by itself.
+    fn go_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let most = self.settings.still_watching_after;
+        if most > 0 && self.unwatched + 1 >= most && self.seat.is_none() {
+            return self.ask_if_there(window, cx);
+        }
+        self.unwatched += 1;
+        self.go(Way::Next, window, cx);
+    }
+
+    /// Skips what the user never wants to see, as the film gets there by itself. Returns whether it is over with that.
+    fn pass(&mut self, before: f64, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let skips_recaps = self.settings.auto_skip_recaps.unwrap_or(self.settings.auto_skip);
-        if self.seat.is_some()
-            || !(self.settings.auto_skip || skips_recaps)
-            || self.going.is_some()
-            || self.position - before > 2.0
-        {
-            return;
+        if self.seat.is_some() || self.going.is_some() || self.position - before > 2.0 {
+            return false;
         }
         let recap = self.segments.recap.filter(|_| skips_recaps);
         let intro = self.segments.intro.filter(|_| self.settings.auto_skip);
@@ -1289,11 +1430,29 @@ impl Player {
                 self.seek(end, true, cx);
             }
         }
+        let outro = self.segments.outro.filter(|_| self.memory.skips_credits);
+        let Some((_, end)) = outro.filter(|(start, _)| before < *start && self.position >= *start) else {
+            return false;
+        };
+        match after_credits(end, self.length) {
+            Some(to) => self.seek(to, true, cx),
+            None if self.settings.autoplay_next && self.goes_on => {
+                if let Some(mpv) = &self.mpv {
+                    mpv.set("pause", true);
+                }
+                self.finish(cx);
+                self.go_on(window, cx);
+                return true;
+            }
+            None => {}
+        }
+        false
     }
 
     /// What the button above the timeline would do at a time.
     fn offer(&self, at: f64) -> Option<Offer> {
-        offer(&self.segments, self.length, self.goes_on, at).filter(|_| self.stage == Stage::Playing)
+        let timing = (self.settings.next_up_timing == "end").then_some(self.memory.offers_next.into());
+        offer(&self.segments, self.length, self.goes_on, timing, at).filter(|_| self.stage == Stage::Playing)
     }
 
     /// Nobody moved the mouse through some episodes, so maybe nobody is there.
@@ -1307,6 +1466,9 @@ impl Player {
             ],
             ..Dialog::default()
         };
+        if self.is_small() && f32::from(window.viewport_size().height) < ASKS {
+            self.grow(Then::GoOn, window, cx);
+        }
         self.host.update(cx, |host, cx| host.present_dialog(dialog, window, cx));
         cx.notify();
     }
@@ -1363,7 +1525,7 @@ impl Player {
             Some(Beside::Episode(video)) => self.go_to(&video, window, cx),
             Some(Beside::File(file)) => {
                 self.save(cx);
-                self.leave();
+                self.leave(cx);
                 let watch = Watch::file(&file);
                 self.position = self.left_at(&watch.id, &watch.video, cx);
                 self.watch = Rc::new(watch);
@@ -1388,7 +1550,7 @@ impl Player {
             ..Watch::clone(&self.watch)
         };
         let backend = self.store.read(cx).backend.clone();
-        self.leave();
+        self.leave(cx);
         self.position = self.left_at(&self.watch.id, &video.id, cx);
         self.watch = Rc::new(watch);
         self.cached_names = None;
@@ -1397,19 +1559,16 @@ impl Player {
             Rc::make_mut(&mut self.watch).source = own;
             return self.open(window, cx);
         }
+        self.failed.clear();
         self.stage = Stage::Opening(t("Looking for the episode").into());
         self.light.restart(Near::Sought);
         let screen = screen(window, cx);
         let mut answers = backend.find_sources(self.watch.title.kind, &video.id, None, screen);
+        let keeps = self.memory.keeps_release;
         self.opening = Some(cx.spawn_in(window, async move |player, cx| {
             let mut chosen = None;
             while let Some(Found { sources, is_done, .. }) = answers.next().await {
-                let mut safe = sources.iter().filter(|source| source.is_safe());
-                chosen = safe.clone().find(|source| is_alike(&last, source)).cloned();
-                if chosen.is_none() && is_done {
-                    let same = |source: &&Source| source.addon == last.addon && source.lines == last.lines;
-                    chosen = safe.clone().find(same).or_else(|| safe.next()).cloned();
-                }
+                chosen = following(&last, &sources, is_done, keeps).cloned();
                 if chosen.is_some() {
                     break;
                 }
@@ -1429,12 +1588,12 @@ impl Player {
     }
 
     /// Takes the file away that is played, so that another one can take its place.
-    fn leave(&mut self) {
+    fn leave(&mut self, cx: &mut Context<Self>) {
         if let Some(mpv) = &self.mpv {
             mpv.stop();
         }
         self.ready = None;
-        self.reset();
+        self.reset(cx);
         self.hides_film = true;
         self.light.restart(Near::Found);
     }
@@ -1487,8 +1646,9 @@ impl Player {
             if let SourcesEvent::Chosen(source) = event {
                 let at = player.position;
                 player.save(cx);
-                player.leave();
+                player.leave(cx);
                 player.position = at;
+                player.failed.clear();
                 Rc::make_mut(&mut player.watch).source = source.clone();
                 player.refresh_next();
                 player.open(window, cx);
@@ -1618,12 +1778,18 @@ impl Player {
     }
 
     /// Forgets all that belongs to one file.
-    fn reset(&mut self) {
+    fn reset(&mut self, cx: &mut Context<Self>) {
+        if self.placement.take().is_some()
+            && let Some(mpv) = &self.mpv
+        {
+            mpv.place(|placing| placing.hides = false);
+        }
         (self.position, self.length, self.loaded, self.loaded_shown, self.saved_at, self.delay) =
             (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
         (self.waiting, self.stalling, self.ended, self.chose_subtitles, self.chose_second) =
             (false, None, false, false, false);
-        (self.going, self.speed) = (None, None);
+        (self.going, self.speed, self.knows_offered) = (None, None, false);
+        self.slow_down(cx);
         self.tracks.clear();
         self.chapters.clear();
         self.chapter_marks = Rc::from([]);
@@ -1639,31 +1805,47 @@ impl Player {
         self.goes_on = false;
     }
 
-    /// Takes subtitles from an add-on if the user wants a language the film doesn't have.
+    /// Turns on the subtitles the user wants, from the film or from an add-on. Until the add-ons have answered, mpv
+    /// shows what is nearest to that.
     fn choose_subtitles(&mut self, cx: &mut Context<Self>) {
-        let wanted = self.settings.subtitle_language.clone();
-        if self.chose_subtitles || self.tracks.is_empty() || self.offered.is_empty() || wanted.is_empty() {
+        let first = self.settings.subtitle_language.as_str();
+        if self.chose_subtitles || self.tracks.is_empty() || first.is_empty() {
             return;
         }
+        let shows = self.tracks.iter().find(|track| track.kind == TrackKind::Subtitles && track.is_on);
+        if self.own_subtitles.is_some_and(|wants| wants == shows.is_some()) {
+            self.chose_subtitles = true;
+            return;
+        }
+        let offered: Vec<_> = self.offered.iter().map(|(language, _)| language.as_str()).collect();
+        let wishes = Wishes {
+            languages: [first, &self.memory.fallback_subtitles],
+            only_foreign: self.settings.subtitle_mode == "foreign",
+            hides_sounds: self.memory.hides_sounds,
+        };
+        // If one from an add-on would be the best, it matters what they have.
+        let waits = matches!(choose(&self.tracks, &[first], wishes), Some(Choice::Offered(_)));
+        if waits && !self.knows_offered {
+            return;
+        }
+        let choice = choose(&self.tracks, &offered, wishes);
         self.chose_subtitles = true;
-        let speaks =
-            |kind: TrackKind| self.tracks.iter().filter(move |track| track.kind == kind && track.language.is_some());
-        let is_wanted = |track: &Track| track.language.as_deref().is_some_and(|code| languages::is_same(code, &wanted));
-        if speaks(TrackKind::Subtitles).any(is_wanted) {
-            return;
-        }
-        let is_foreign = !speaks(TrackKind::Sound).any(|track| track.is_on && is_wanted(track));
-        if self.settings.subtitle_mode == "foreign" && !is_foreign {
-            return;
-        }
-        if let Some((language, url)) = self.offered.iter().find(|(language, _)| languages::is_same(language, &wanted)) {
-            self.fetch_subtitles(url, language, cx);
+        let shown = shows.map(|track| track.id);
+        match (choice, &self.mpv) {
+            (Some(Choice::Track(id)), Some(mpv)) if shown != Some(id) => mpv.choose(TrackKind::Subtitles, Some(id)),
+            (Some(Choice::Nothing), Some(mpv)) if shown.is_some() => mpv.choose(TrackKind::Subtitles, None),
+            (Some(Choice::Offered(index)), _) => {
+                let (language, url) = &self.offered[index];
+                self.fetch_subtitles(url, language, cx);
+            }
+            _ => {}
         }
     }
 
     /// Shows a second language above the picture, if the user wanted that with the film before.
     fn choose_second(&mut self, cx: &App) {
-        if self.chose_second || self.tracks.iter().any(|track| track.is_second) {
+        // It is never there alone.
+        if self.chose_second || !self.shows_subtitles() || self.tracks.iter().any(|track| track.is_second) {
             return;
         }
         let Some(wanted) = self.store.read(cx).backend.memory().second_subtitles else { return };
@@ -1677,14 +1859,15 @@ impl Player {
         }
     }
 
-    /// Makes voices louder if the user wants that, as it suits the sound that is on.
-    fn lift_voices(&mut self) {
+    /// Makes voices louder, and all of it about as loud, if the user wants that and as it suits the sound that is on.
+    fn shape_sound(&mut self) {
         let sound = self.tracks.iter().find(|track| track.kind == TrackKind::Sound && track.is_on);
         let channels =
             sound.filter(|_| self.lifts_voices && !self.passes_sound).map(|sound| sound.channels.unwrap_or(2));
-        if let Some(mpv) = self.mpv.as_ref().filter(|_| self.lifted != channels) {
-            mpv.lift_voices(channels);
-            self.lifted = channels;
+        let shaped = (channels, self.evens_sound && !self.passes_sound);
+        if let Some(mpv) = self.mpv.as_ref().filter(|_| self.shaped != shaped) {
+            mpv.shape_sound(shaped.0, shaped.1);
+            self.shaped = shaped;
         }
     }
 
@@ -1828,6 +2011,9 @@ impl Player {
 
     /// Goes back to where it came from. The film goes below its picture before that.
     pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_small() {
+            return self.grow(Then::Close, window, cx);
+        }
         match self.stand {
             Stand::Fills if self.stage == Stage::Playing && self.veil.value < 1.0 => {
                 self.save(cx);
@@ -1850,6 +2036,7 @@ impl Player {
         if self.stand == Stand::Goes {
             return;
         }
+        self.grow(Then::Close, window, cx);
         self.stand = Stand::Goes;
         self.veil = Animated::at(1.0);
         self.is_awake = false;
@@ -1879,14 +2066,17 @@ impl Player {
         // mpv goes before the window it draws into.
         (self.opening, self.hearing, self.looking) = (None, None, None);
         // The screen is as before once nobody holds it.
-        (self.screen_for, self.pacing) = (None, None);
+        (self.screen_for, self.pacing, self.keeps_on) = (None, None, None);
         self.mpv = None;
         if let Some(sight) = self.sight.take() {
             sight.end(window);
         }
         self.video = None;
         self.ready = None;
-        self.store.update(cx, |store, cx| store.refresh_own(cx));
+        self.store.update(cx, |store, cx| {
+            store.refresh_own(cx);
+            store.schedule_heap_purge(cx);
+        });
         cx.emit(Closed { failed, wants_others: self.wants_others });
     }
 
@@ -1899,11 +2089,22 @@ impl Player {
         }
     }
 
+    /// Nobody touches anything during a film, so the screen would go dark. Between two episodes as well.
+    fn keep_on(&mut self, cx: &App) {
+        let is_going = !self.paused && matches!(self.stage, Stage::Opening(_) | Stage::Playing);
+        if !is_going {
+            self.keeps_on = None;
+        } else if self.keeps_on.is_none() {
+            self.keeps_on = Some(cx.prevent_idle_sleep("A film is playing"));
+        }
+    }
+
     fn turn(&mut self, paused: bool, cx: &mut Context<Self>) {
         if self.paused == paused {
             return;
         }
         self.paused = paused;
+        self.keep_on(cx);
         let now = self.moment();
         if let Some(seat) = &mut self.seat {
             self.store.read(cx).backend.turned(seat, now);
@@ -1926,6 +2127,9 @@ impl Player {
     }
 
     fn toggle_fullscreen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_small() {
+            return self.grow(Then::FillScreen, window, cx);
+        }
         window.toggle_fullscreen();
         self.was_windowed = true;
         cx.notify();
@@ -2023,7 +2227,15 @@ impl Player {
         let Some(mpv) = &self.mpv else { return };
         match id.split_once(' ').unwrap_or((id, "")) {
             ("sound", track) => mpv.choose(TrackKind::Sound, track.parse().ok()),
-            ("subtitles", track) => mpv.choose(TrackKind::Subtitles, track.parse().ok()),
+            ("subtitles", track) => {
+                let track = track.parse().ok();
+                (self.chose_subtitles, self.own_subtitles) = (true, Some(track.is_some()));
+                mpv.choose(TrackKind::Subtitles, track);
+                if track.is_none() {
+                    mpv.choose_second(None);
+                    self.chose_second = false;
+                }
+            }
             ("second", track) => {
                 let track = self
                     .tracks
@@ -2037,13 +2249,19 @@ impl Player {
             ("voices", _) => {
                 self.lifts_voices = !self.lifts_voices;
                 self.store.read(cx).backend.remember(|memory| memory.lifts_voices = self.lifts_voices);
-                self.lift_voices();
+                self.shape_sound();
+            }
+            ("night", _) => {
+                self.evens_sound = !self.evens_sound;
+                self.store.read(cx).backend.remember(|memory| memory.evens_sound = self.evens_sound);
+                self.shape_sound();
             }
             ("bars", _) => self.crop(cx),
             ("add", index) => {
                 let index = index.parse::<usize>().ok();
                 if let Some((language, url)) = index.and_then(|index| self.offered.get(index)) {
                     self.fetch_subtitles(url, language, cx);
+                    self.chose_subtitles = true;
                     self.fetching = index;
                 }
             }
@@ -2157,7 +2375,7 @@ impl Player {
 
     /// The same, but of what isn't there yet only the bar, unless it is `all`.
     fn show(&mut self, all: bool, cx: &mut Context<Self>) {
-        if matches!(self.stand, Stand::Ends | Stand::Goes) {
+        if matches!(self.stand, Stand::Ends | Stand::Goes) || self.is_placing() {
             return;
         }
         self.is_quiet = !all && (self.is_quiet || !self.is_awake);
@@ -2172,7 +2390,7 @@ impl Player {
         self.watch.meta.as_ref().is_some_and(|meta| meta.videos.len() > 1)
     }
 
-    fn deck(&mut self, window: &Window) -> Deck {
+    fn deck(&mut self, window: &Window, cx: &App) -> Deck {
         let (length, scale) = (self.length.max(0.0) as u64, crate::design::lettering(window));
         let digits = match self.digits {
             Some((known, at, digits)) if (known, at) == (length, scale) => digits,
@@ -2180,7 +2398,13 @@ impl Player {
         };
         self.digits = Some((length, scale, digits));
         let extent = window.viewport_size().map(|side| f64::from(f32::from(side)));
-        Deck::new(uiui::geometry::size(extent.width, extent.height), self.has_episodes(), digits)
+        let extent = uiui::geometry::size(extent.width, extent.height);
+        if self.is_small() {
+            return Deck::small(extent);
+        }
+        let lacks = [(Part::Episodes, self.has_episodes()), (Part::Small, Self::can_shrink(window, cx))];
+        let lacks: Vec<_> = lacks.into_iter().filter(|(_, is_there)| !is_there).map(|(part, _)| part).collect();
+        Deck::new(extent, &lacks, digits)
     }
 
     fn button(&self, part: Part) -> &Entity<GlassButton> {
@@ -2192,6 +2416,7 @@ impl Player {
             Part::Tracks => &self.tracks_button,
             Part::Episodes => &self.episodes,
             Part::More => &self.more,
+            Part::Small => &self.small_button,
             Part::Screen => &self.screen,
         }
     }
@@ -2216,10 +2441,12 @@ impl Player {
         }
         plate.seen.advance(Spring::from_response(0.12, 1.0), since);
         let mut goes_on = plate.seen.settle(0.002, 0.02);
-        if let Some(at) = self.over_time.filter(|_| is_free) {
+        // A small window has no room for words and pictures.
+        let is_told = is_free && !self.is_small();
+        if let Some(at) = self.over_time.filter(|_| is_told) {
             self.preview_at(at, cx);
         }
-        let what = of.map(|of| {
+        let what = of.filter(|_| is_told).map(|of| {
             let x = match self.over_time {
                 Some(at) if of == Part::Time => deck.x(at),
                 _ => deck.cell(of).center().x,
@@ -2248,6 +2475,7 @@ impl Player {
             Part::Tracks => (t("Subtitles & Audio").into(), act(Act::Subtitles)),
             Part::Episodes => (t("Episodes").into(), act(Act::Episodes)),
             Part::More => (t("More").into(), None),
+            Part::Small => (t("Picture in picture").into(), act(Act::Small)),
             Part::Screen if self.screen_is_full => (t("Leave full screen").into(), act(Act::FullScreen)),
             Part::Screen => (t("Full screen").into(), act(Act::FullScreen)),
         };
@@ -2287,9 +2515,10 @@ impl Player {
 
     /// Finds out what the mouse is on.
     fn point_at(&mut self, window: &Window, cx: &App) {
-        let deck = self.deck(window);
+        let deck = self.deck(window, cx);
         let back = self.crown.frame(Self::left(window));
         self.over_back = self.is_seen()
+            && !self.is_small()
             && self.host.read(cx).current().is_none()
             && self.pointer.is_some_and(|at| back.contains(to_point(at)));
         let is_free = self.stage == Stage::Playing && self.is_seen() && self.host.read(cx).current().is_none();
@@ -2318,11 +2547,59 @@ impl Player {
             return;
         }
         self.unwatched = 0;
+        let away = |from: Point<Pixels>| (to - from).magnitude() > f64::from(DRAGS);
+        if self.pressed.take_if(|from| away(*from)).is_some() {
+            return window.start_window_move();
+        }
+        if matches!(&self.rush, Rush::Soon(from, _) if away(*from)) {
+            self.rush = Rush::No;
+        }
         self.point_at(window, cx);
         if self.held.is_some() {
             self.drag(to, false, window, cx);
         }
         self.wake(cx);
+    }
+
+    /// Makes the film faster soon, unless the button is let go before that.
+    fn hold_film(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        self.rush = Rush::No;
+        let speed = f64::from(self.memory.hold_speed) / 10.0;
+        let is_free = self.stage == Stage::Playing && !self.paused && self.seat.is_none() && !self.is_placing();
+        if speed <= self.rate || !is_free || self.is_small() {
+            return;
+        }
+        let soon = cx.spawn(async move |player, cx| {
+            cx.background_executor().timer(HOLDS).await;
+            player
+                .update(cx, |player, cx| {
+                    if player.paused || player.stage != Stage::Playing {
+                        player.rush = Rush::No;
+                        return;
+                    }
+                    player.rush = Rush::Now;
+                    player.pace_by(speed);
+                    player.show_told(What::Words(symbols::SPEED, rate_name(speed).into()), cx);
+                    // It is told until the button is let go.
+                    player.telling = None;
+                })
+                .ok();
+        });
+        self.rush = Rush::Soon(at, soon);
+    }
+
+    /// The film goes as fast as before.
+    fn slow_down(&mut self, cx: &mut Context<Self>) {
+        self.rush = match self.rush {
+            Rush::Now => {
+                self.pace_by(self.rate);
+                self.told_now.leave();
+                cx.notify();
+                Rush::Over
+            }
+            Rush::Over => Rush::Over,
+            Rush::No | Rush::Soon(..) => Rush::No,
+        };
     }
 
     /// Whoever goes from button to button with keys left the mouse somewhere. It counts again once it moves.
@@ -2343,6 +2620,8 @@ impl Player {
     }
 
     fn let_go(&mut self, at: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
+        self.pressed = None;
+        self.slow_down(cx);
         if self.held.is_some() {
             self.drag(at, true, window, cx);
             self.held = None;
@@ -2382,19 +2661,22 @@ impl Player {
     }
 
     /// Keeps subtitles above what steers the film.
+    /// Subtitles make room for what steers the film.
     fn place_subtitles(&mut self, height: f64) {
-        let own = 100.0 - f64::from(self.settings.subtitle_style.raise.min(90));
-        let above = 100.0 - 100.0 * (deck::EDGE + deck::HIGH + 18.0) / height;
-        let place = if self.is_awake { own.min(above).max(0.0).round() } else { own };
+        let unit = HIGH / height;
+        let is_awake = self.is_awake && !self.is_placing();
+        let top = if is_awake && !self.is_quiet { (deck::EDGE + f64::from(BACK) + 12.0) * unit } else { 0.0 };
+        let bottom = if is_awake { HIGH - (deck::EDGE + deck::HIGH + 18.0) * unit } else { HIGH };
+        let room = Room { top: top.round(), bottom: bottom.round() };
         if let Some(mpv) = self.mpv.as_ref().filter(|_| self.stage == Stage::Playing)
-            && self.subtitles_at.replace(place) != Some(place)
+            && self.subtitles_in.replace(room) != Some(room)
         {
-            mpv.set("sub-pos", place);
+            mpv.place(|placing| placing.room = room);
         }
     }
 
     fn drag(&mut self, at: Point<Pixels>, is_last: bool, window: &Window, cx: &mut Context<Self>) {
-        let (deck, at) = (self.deck(window), to_point(at));
+        let (deck, at) = (self.deck(window, cx), to_point(at));
         match self.held {
             Some(Held::Time) => {
                 let part = deck.part(at.x, &self.chapter_marks);
@@ -2441,11 +2723,16 @@ impl Player {
             return;
         }
         self.unwatched = 0;
+        if self.is_placing() {
+            self.place_with_key(event, cx);
+            return cx.stop_propagation();
+        }
         let stroke = keys::stroke(&event.keystroke);
         let changed = self.store.read(cx).backend.memory().keys;
         let act = keys::act(&stroke, Group::Player, &changed);
         let of_app = || keys::act(&stroke, Group::App, &changed);
         match stroke.as_str() {
+            "escape" if self.is_small() => self.turn_small(window, cx),
             "escape" if window.is_fullscreen() && !tv::is_on(cx) => self.toggle_fullscreen(window, cx),
             "escape" | "backspace" => return self.close(window, cx),
             "f11" => self.toggle_fullscreen(window, cx),
@@ -2469,6 +2756,9 @@ impl Player {
     fn act(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
         let step = f64::from(self.settings.seek_step);
         match act {
+            // There is no room for them.
+            Act::Episodes | Act::Sources | Act::Subtitles | Act::Audio | Act::Tv if self.is_small() => {}
+            Act::Small => self.turn_small(window, cx),
             Act::Play => self.toggle(cx),
             Act::Back => self.jump(-step, cx),
             Act::Forward => self.jump(step, cx),
@@ -2519,6 +2809,9 @@ impl Player {
     pub fn pad(&mut self, does: Does, window: &mut Window, cx: &mut Context<Self>) {
         self.unwatched = 0;
         self.forget_mouse();
+        if self.is_placing() {
+            return self.end_placing(true, cx);
+        }
         match does {
             Does::Act(act) => self.act(act, window, cx),
             Does::SkipOrNext if self.offer(self.position).is_none() => self.go(Way::Next, window, cx),
@@ -2556,7 +2849,13 @@ enum Offer {
     Next { from: f64 },
 }
 
-fn offer(segments: &Segments, length: f64, has_next: bool, at: f64) -> Option<Offer> {
+/// Where something comes after the credits, if it does. A few seconds are only their end.
+fn after_credits(end: f64, length: f64) -> Option<f64> {
+    (length - end > AFTER).then_some(end)
+}
+
+/// `timing` is how long before the end the next episode is offered, or nothing for as the credits begin.
+fn offer(segments: &Segments, length: f64, has_next: bool, timing: Option<f64>, at: f64) -> Option<Offer> {
     let within = |part: Option<(f64, f64)>| part.filter(|(start, end)| (*start..*end - 1.0).contains(&at));
     if let Some((from, to)) = within(segments.intro) {
         return Some(Offer::Skip { words: t("Skip Intro"), from, to });
@@ -2565,7 +2864,8 @@ fn offer(segments: &Segments, length: f64, has_next: bool, at: f64) -> Option<Of
         return Some(Offer::Skip { words: t("Skip Recap"), from, to });
     }
     // Marks made for a longer cut say nothing about this one.
-    let from = segments.outro.map(|(start, _)| start).filter(|start| *start < length).unwrap_or(length - LAST);
+    let credits = segments.outro.map(|(start, _)| start).filter(|start| *start < length);
+    let from = timing.map(|timing| length - timing).or(credits).unwrap_or(length - LAST);
     (has_next && length > SHORT && at >= from).then_some(Offer::Next { from })
 }
 
@@ -2574,8 +2874,8 @@ fn to_point(at: Point<Pixels>) -> uiui::geometry::Point {
 }
 
 /// A place above one end of the bar, where something comes from below.
-fn beside(deck: &Deck, is_left: bool, whole: f64, seen: f64) -> gpui::Div {
-    let place = div().absolute().bottom(px(ABOVE - 10.0 * (1.0 - seen as f32)));
+fn beside(deck: &Deck, is_left: bool, whole: f64, above: f32, seen: f64) -> gpui::Div {
+    let place = div().absolute().bottom(px(above - 10.0 * (1.0 - seen as f32)));
     match is_left {
         true => place.left(px(deck.bar.min_x() as f32)),
         false => place.right(px((whole - deck.bar.max_x()) as f32)),
@@ -2612,7 +2912,14 @@ fn listen(player: &WeakEntity<Player>, window: &mut Window) {
     let own = player.clone();
     window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
         if phase.capture() {
-            own.update(cx, |player, cx| player.mouse_moved(event.position, window, cx)).ok();
+            let move_to = |player: &mut Player, cx: &mut Context<Player>| {
+                // Nobody told of a button that was let go outside.
+                if event.pressed_button.is_none() {
+                    player.slow_down(cx);
+                }
+                player.mouse_moved(event.position, window, cx);
+            };
+            own.update(cx, move_to).ok();
         }
     });
     let own = player.clone();
@@ -2670,9 +2977,12 @@ impl Player {
             Stage::Failed(failed) => Some(failed.clone()),
             Stage::Asking | Stage::Playing => None,
         };
-        let skips = matches!(offer, Some(Offer::Skip { .. }));
-        let goes_on = matches!(offer, Some(Offer::Next { .. }));
-        let returns = self.left.is_some() && self.is_awake;
+        // The card for the next episode is too large for a small window, which has a button for it.
+        let is_small = self.is_small();
+        let goes_on = matches!(offer, Some(Offer::Next { .. })) && !is_small;
+        let skips = offer.is_some() && !goes_on;
+        // Side by side they are wider than it can be.
+        let returns = self.left.is_some() && self.is_awake && !(is_small && skips);
         let shown = [is_busy, said.is_some(), is_failed, skips, goes_on, returns].map(|is| f64::from(u8::from(is)));
         let notes = &mut self.notes;
         [
@@ -2707,13 +3017,20 @@ impl Player {
         if self.stand != Stand::Goes {
             moves |= self.light.advance(since, still);
         }
-        let deck = self.deck(window);
+        let deck = self.deck(window, cx);
         // Menus end where the bar does.
         let side = px(deck.bar.min_x() as f32);
-        let safe = gpui::Edges { top: px(BAR), bottom: px(12.0), left: side, right: side };
+        let safe = gpui::Edges {
+            // All sheets reckon with this much.
+            top: px(if self.is_small() { INSET } else { SHEET_EDGE }),
+            bottom: px(12.0),
+            left: side,
+            right: side,
+        };
         self.host.update(cx, |host, cx| host.set_safe_area(safe, cx));
         moves |= self.point_out(&deck, since, still, window, cx);
         moves |= self.told_now.advance(since, still, window);
+        moves |= self.move_placement(since, still, cx);
         moves |= self.crown.advance(self.over_back, since, still);
         let notes = &mut self.notes;
         for (value, time) in [
@@ -2807,6 +3124,9 @@ impl Player {
             let frame = uiui::geometry::rect(x, extent.height - f64::from(ABOVE) - high, wide, high);
             1.0 - deck::covers(&self.hint, &deck, frame)
         };
+        // Nothing else is on the film while somebody moves the subtitles.
+        let [skips, goes_on, returns] =
+            [skips, goes_on, returns].map(|seen| if self.is_placing() { 0.0 } else { seen });
         let skips = skips * (1.0 - veil) * above(180.0, 44.0, false);
         let goes_on = goes_on * (1.0 - veil) * above(next::WIDE.into(), next::HIGH.into(), false);
         let returns = returns * steered * above(200.0, 44.0, true);
@@ -2815,12 +3135,12 @@ impl Player {
         let left = Self::left(window);
         // What is told in the middle needs its place.
         let room = extent.width / 2.0 - 140.0 - left;
-        self.crown.show(is_playing.then_some(&names), room, window);
+        self.crown.show((is_playing && !is_small).then_some(&names), room, window);
         let line = names.1.clone();
         self.cached_names = Some(names);
         let scale_bits = crate::design::lettering(window);
         let has_time = is_playing && self.length > 0.0;
-        let times = (steered > 0.0 && has_time).then(|| {
+        let times = (steered > 0.0 && has_time && !is_small).then(|| {
             let pos_sec = self.position.max(0.0).floor() as u64;
             let left = (self.length - self.position).max(0.0);
             let beside = RightEnd::of(&self.settings.time_display);
@@ -2852,6 +3172,7 @@ impl Player {
                 seen: steered,
                 times,
                 lit_rest: self.lift_rest.value,
+                has_line: has_time,
                 time: Bar {
                     x: deck.line.min_x(),
                     y: deck.line.min_y(),
@@ -2876,13 +3197,16 @@ impl Player {
             &self.tracks_button,
             &self.episodes,
             &self.more,
+            &self.small_button,
             &self.screen,
         ];
         for button in buttons {
             button.update(cx, |button, cx| button.set_opacity(steered, cx));
         }
         let back = self.top.value.clamp(0.0, 1.0);
-        self.back.update(cx, |back_button, cx| back_button.set_opacity(back, cx));
+        for button in [&self.back, &self.whole, &self.stop] {
+            button.update(cx, |button, cx| button.set_opacity(back, cx));
+        }
         let is_full = window.is_fullscreen();
         if self.screen_is_full != is_full {
             self.screen_is_full = is_full;
@@ -2895,7 +3219,12 @@ impl Player {
                 screen.set_accessibility_label(name, cx);
             });
         }
-        if let Some(Offer::Skip { words, .. }) = offer
+        let skip_title = match offer {
+            Some(Offer::Skip { words, .. }) => Some(words),
+            Some(Offer::Next { .. }) => is_small.then(|| t("Next Episode")),
+            None => None,
+        };
+        if let Some(words) = skip_title
             && self.skip_title != words
         {
             self.skip_title = words;
@@ -2906,7 +3235,7 @@ impl Player {
             let words = say!("Back to {}", clock(left as f64));
             self.returns.update(cx, |button, cx| button.set_title(words, cx));
         }
-        if matches!(offer, Some(Offer::Next { .. })) {
+        if matches!(offer, Some(Offer::Next { .. })) && !is_small {
             self.next = self.next.take().or_else(|| Next::of(self));
         }
         let credits = match self.offer(self.position) {
@@ -2924,7 +3253,7 @@ impl Player {
         let is_front = self.stand != Stand::Goes;
         // The buttons of the window are there until the film is.
         let framed = if is_front { back.max(veil) } else { 0.0 };
-        let is_windowed = !window.is_fullscreen();
+        let is_windowed = !window.is_fullscreen() && !is_small;
         // They go along to where everything else is over the film, on glass of their own.
         let own_place = [MARGIN - title_bar::INSET, EDGE + BACK / 2.0 - BAR / 2.0];
         let moved = own_place.map(|way| way * uiui::animation::ease(1.0 - veil) as f32);
@@ -2948,6 +3277,17 @@ impl Player {
             let [x, y] = [frame.min_x(), frame.min_y()].map(|side| px(side as f32));
             div().absolute().left(x).top(y).w(px(frame.size.width as f32)).h(px(frame.size.height as f32)).occlude()
         };
+        // A small window has nothing else to be moved by.
+        let press = cx.listener(|player, event: &MouseDownEvent, _, cx| {
+            player.pressed = player.is_small().then_some(event.position);
+            player.hold_film(event.position, cx);
+        });
+        let corners = |button: &Entity<GlassButton>| div().absolute().top(px(INSET)).occlude().child(button.clone());
+        // Windows are closed at the left on a Mac.
+        let [first, last] =
+            if cfg!(target_os = "macos") { [&self.stop, &self.whole] } else { [&self.whole, &self.stop] };
+        let corners = [corners(first).left(px(INSET)), corners(last).right(px(INSET))];
+        let above = if is_small { ABOVE_SMALL } else { ABOVE };
         div()
             .id("player")
             .size_full()
@@ -2982,14 +3322,19 @@ impl Player {
             )
             // The film itself: one press stops it, two fill the screen with it.
             .when(is_front, |view| {
-                view.child(div().id("film").absolute().inset_0().on_click(cx.listener(
-                    |player, event: &ClickEvent, window, cx| {
-                        player.toggle(cx);
-                        if event.click_count() == 2 {
-                            player.toggle_fullscreen(window, cx);
+                view.child(div().id("film").absolute().inset_0().on_mouse_down(MouseButton::Left, press).on_click(
+                    cx.listener(|player, event: &ClickEvent, window, cx| {
+                        if matches!(std::mem::take(&mut player.rush), Rush::Over) {
+                            return;
                         }
-                    },
-                )))
+                        player.toggle(cx);
+                        match event.click_count() {
+                            2 if player.is_small() => player.turn_small(window, cx),
+                            2 => player.toggle_fullscreen(window, cx),
+                            _ => {}
+                        }
+                    }),
+                ))
             })
             .when(said > 0.0, |view| {
                 view.child(
@@ -3035,7 +3380,7 @@ impl Player {
                         .absolute()
                         .left_0()
                         .w_full()
-                        .top(px(below + 70.0))
+                        .map(|view| if is_small { view.bottom(px(INSET)) } else { view.top(px(below + 70.0)) })
                         .flex()
                         .justify_center()
                         .gap(px(12.0))
@@ -3050,14 +3395,15 @@ impl Player {
                     ),
                 )
             })
-            .when(back > 0.0, |view| {
+            .when(back > 0.0 && is_small, |view| view.children(corners))
+            .when(back > 0.0 && !is_small, |view| {
                 // It is where the back of every page is.
                 view.child(gpui::as_windows_are(
                     div().absolute().top(px(EDGE)).left(px(left as f32)).occlude().child(self.back.clone()),
                 ))
             })
             // It takes no press from the button below it.
-            .children(named)
+            .children(named.filter(|_| !is_small))
             .when(steered > 0.0 && is_playing, |view| {
                 let line = Rect::from_edges(
                     deck.line.min_x() - deck::REACH,
@@ -3096,12 +3442,13 @@ impl Player {
                     }))
             })
             .when(skips > 0.0, |view| {
-                view.child(beside(&deck, false, extent.width, skips).occlude().child(self.skip.clone()))
+                view.child(beside(&deck, false, extent.width, above, skips).occlude().child(self.skip.clone()))
             })
             .when(returns > 0.0, |view| {
-                view.child(beside(&deck, true, extent.width, returns).occlude().child(self.returns.clone()))
+                view.child(beside(&deck, true, extent.width, above, returns).occlude().child(self.returns.clone()))
             })
-            .children(card.map(|card| beside(&deck, false, extent.width, goes_on).occlude().child(card)))
+            .children(card.map(|card| beside(&deck, false, extent.width, above, goes_on).occlude().child(card)))
+            .children(self.placement_view())
             .when(is_front, |view| view.child(self.host.clone()))
     }
 }
@@ -3113,21 +3460,24 @@ mod tests {
     #[test]
     fn a_button_offers_what_makes_sense_at_a_time() {
         let segments = Segments { recap: Some((0.0, 40.0)), intro: Some((60.0, 150.0)), outro: Some((1300.0, 1380.0)) };
-        let at = |time: f64| offer(&segments, 1400.0, true, time);
+        let at = |time: f64| offer(&segments, 1400.0, true, None, time);
         assert_eq!(at(10.0), Some(Offer::Skip { words: "Skip Recap", from: 0.0, to: 40.0 }));
         assert_eq!(at(50.0), None);
         assert_eq!(at(60.0), Some(Offer::Skip { words: "Skip Intro", from: 60.0, to: 150.0 }));
         assert_eq!(at(149.5), None, "too late to be worth a click");
         assert_eq!(at(1310.0), Some(Offer::Next { from: 1300.0 }));
         assert_eq!(
-            offer(&segments, 1200.0, true, 1175.0),
+            offer(&segments, 1200.0, true, None, 1175.0),
             Some(Offer::Next { from: 1170.0 }),
             "the marks are of a longer cut"
         );
         let plain = Segments::default();
-        assert_eq!(offer(&plain, 1400.0, true, 1369.0), None);
-        assert_eq!(offer(&plain, 1400.0, true, 1371.0), Some(Offer::Next { from: 1370.0 }));
-        assert_eq!(offer(&plain, 1400.0, false, 1371.0), None, "nothing comes after a film");
+        assert_eq!(offer(&plain, 1400.0, true, None, 1369.0), None);
+        assert_eq!(offer(&plain, 1400.0, true, None, 1371.0), Some(Offer::Next { from: 1370.0 }));
+        assert_eq!(offer(&plain, 1400.0, false, None, 1371.0), None, "nothing comes after a film");
+        assert_eq!(offer(&segments, 1400.0, true, Some(60.0), 1330.0), None, "the user wants it later");
+        assert_eq!(offer(&segments, 1400.0, true, Some(60.0), 1341.0), Some(Offer::Next { from: 1340.0 }));
+        assert_eq!((after_credits(1380.0, 1400.0), after_credits(1390.0, 1400.0)), (Some(1380.0), None));
     }
 
     #[test]

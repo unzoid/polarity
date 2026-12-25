@@ -3,8 +3,10 @@
 use super::Player;
 use super::deck::{CELL, EDGE, HIGH, Part};
 use super::hint::GAP;
-use crate::design::{SMALL_HEADLINE, color};
+use crate::design::{SMALL_HEADLINE, color, glide_with};
+use crate::flags::{flag, has_flag};
 use crate::form::switch;
+use crate::order::arrow;
 use crate::quiet::is_lit;
 use crate::spinner::SMALL;
 use crate::steer::{spot, walk};
@@ -16,11 +18,12 @@ use gpui::{
 use polarity_backend::languages;
 use polarity_backend::player::{Track, TrackKind};
 use polarity_backend::words::t;
+use uiui::animation::Spring;
 use uiui::colors::DynamicColor;
 use uiui::letters::morph;
 use uiui::{
-    GlassButton, GlassButtonEvent, GlassButtonSize, Menu, MenuItem, MenuSection, Popover, PopoverAlign, PopoverSide,
-    Switch, Symbol, Theme, ValueChanged,
+    GlassButton, GlassButtonEvent, GlassButtonSize, GlassPanel, Menu, MenuItem, MenuSection, Popover, PopoverAlign,
+    PopoverSide, Switch, Symbol, Theme, ValueChanged,
 };
 
 /// Of the two columns.
@@ -37,6 +40,8 @@ const FOOT: f32 = 48.0;
 const MOST: usize = 14;
 /// Nobody sees that words come this much too early or too late, in seconds.
 const STEP: f64 = 0.25;
+/// As wide as one.
+const FLAG: f32 = 16.0;
 
 pub struct Tracks {
     player: WeakEntity<Player>,
@@ -46,6 +51,33 @@ pub struct Tracks {
     /// Chooses the subtitles above the picture.
     second: Entity<GlassButton>,
     voices: Entity<Switch>,
+    /// Night mode.
+    night: Entity<Switch>,
+    /// Moves them on the film.
+    places: Entity<GlassButton>,
+    /// Whether any of the rows that are drawn now has a flag.
+    has_flags: bool,
+    /// Behind how late they are.
+    timing: GlassPanel,
+}
+
+/// What is folded up in the panel until somebody wants it, for as long as the film goes on.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Folds {
+    /// The languages of add-ons. Until somebody says, they are only seen if the film has none itself.
+    offered: Option<bool>,
+    options: bool,
+}
+
+#[derive(Clone, Copy)]
+enum Fold {
+    Offered,
+    Options,
+}
+
+/// How the panel becomes higher, which what is on it keeps to.
+fn fits() -> Spring {
+    Spring::from_response(0.34, 0.9)
 }
 
 /// How a row is.
@@ -91,7 +123,10 @@ fn lateness(delay: f64) -> String {
 
 impl Tracks {
     pub fn new(player: &Player, window: &mut Window, cx: &mut Context<Self>, own: WeakEntity<Player>) -> Self {
-        let second = cx.new(|cx| GlassButton::title(t("Off"), cx).size(GlassButtonSize::Small).opens_menu());
+        let second = cx.new(|cx| {
+            let button = GlassButton::title(t("Off"), cx).size(GlassButtonSize::Small).over_film();
+            button.with_chevron().opens_menu()
+        });
         cx.subscribe_in(&second, window, |tracks, button, event: &GlassButtonEvent, window, cx| {
             if *event == GlassButtonEvent::MenuWanted
                 && let Some(player) = tracks.player.upgrade()
@@ -107,6 +142,25 @@ impl Tracks {
             tracks.choose("voices", cx);
         })
         .detach();
+        let night = switch(player.evens_sound, t("Night Mode"), cx);
+        cx.subscribe(&night, |tracks, _, _: &ValueChanged<bool>, cx| {
+            tracks.choose("night", cx);
+        })
+        .detach();
+        let places = cx.new(|cx| GlassButton::title(t("Move…"), cx).size(GlassButtonSize::Small).over_film());
+        cx.subscribe_in(&places, window, |tracks, _, event: &GlassButtonEvent, window, cx| {
+            if *event == GlassButtonEvent::Pressed {
+                let player = tracks.player.clone();
+                window.defer(cx, move |window, cx| {
+                    let begin = |player: &mut Player, cx: &mut Context<Player>| {
+                        player.host.update(cx, |host, cx| host.dismiss(cx));
+                        player.begin_placing(window, cx);
+                    };
+                    player.update(cx, begin).ok();
+                });
+            }
+        })
+        .detach();
         if let Some(player) = own.upgrade() {
             cx.observe(&player, |_, _, cx| cx.notify()).detach();
         }
@@ -117,17 +171,23 @@ impl Tracks {
             spoken: ScrollHandle::new(),
             second,
             voices,
+            night,
+            places,
+            has_flags: false,
+            timing: GlassPanel::capsule().over_film(),
         }
     }
 
     pub fn popover(view: Entity<Self>, player: &Player, window: &Window) -> Popover {
         let room = f32::from(window.viewport_size().height) - (2.0 * EDGE + HIGH + GAP) as f32 - 60.0;
         let elsewhere = offered(&player.offered, &player.settings.subtitle_language).len();
-        let elsewhere = if elsewhere > 0 { HEADING - 6.0 + ROW * elsewhere as f32 } else { 0.0 };
-        let feet = f32::from(u8::from(player.shows_subtitles())) + f32::from(u8::from(player.can_have_second()));
+        let unfolded = if player.shows_offered() { elsewhere } else { 0 };
+        let elsewhere = if elsewhere > 0 { ROW * (1 + unfolded) as f32 } else { 0.0 };
+        let options = if player.folds.options { player.options() } else { 0 };
+        let feet = if player.shows_subtitles() { (1 + options) as f32 } else { 0.0 };
         let written = high(of(player, TrackKind::Subtitles)) + 2.0 * ROW + elsewhere + FOOT * feet;
-        let spoken = high(of(player, TrackKind::Sound)).max(ROW) + FOOT;
-        let height = (HEADING + written.max(spoken) + 2.0 * PAD).min(room).min(520.0);
+        let spoken = high(of(player, TrackKind::Sound)).max(ROW) + if player.passes_sound { FOOT } else { 2.0 * FOOT };
+        let height = (HEADING + written.max(spoken) + 1.0 + 2.0 * PAD).min(room).min(520.0);
         let extent = gpui::size(px(WRITTEN + SPOKEN), px(height));
         // From the button to the edge of the bar, and as far again as the hints are.
         let gap = (HIGH - CELL) / 2.0 + GAP;
@@ -146,10 +206,73 @@ impl Tracks {
         });
     }
 
+    fn turn(&self, fold: Fold, window: &mut Window, cx: &mut Context<Self>) {
+        let player = self.player.clone();
+        window.defer(cx, move |window, cx| {
+            let turn = |player: &mut Player, cx: &mut Context<Player>| {
+                match fold {
+                    Fold::Offered => player.folds.offered = Some(!player.shows_offered()),
+                    Fold::Options => player.folds.options = !player.folds.options,
+                }
+                player.fit_tracks(window, cx);
+                cx.notify();
+            };
+            player.update(cx, turn).ok();
+        });
+    }
+
+    /// A row that shows or hides what is below it. `open` is 1 if all of that is seen.
+    fn fold(
+        &self,
+        fold: Fold,
+        name: &'static str,
+        count: Option<usize>,
+        open: f64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<gpui::Div> {
+        let (focus, place) = spot(&name.into(), window, cx);
+        let is_lit = is_lit(&focus, window, cx);
+        let [label, quiet, hover, press, ground] = [
+            DynamicColor::LABEL,
+            DynamicColor::SECONDARY_LABEL,
+            DynamicColor::TERTIARY_SYSTEM_FILL,
+            DynamicColor::SYSTEM_FILL,
+            DynamicColor::SYSTEM_BACKGROUND,
+        ]
+        .map(|own| color(own, window, cx));
+        div()
+            .id(name)
+            .role(Role::Button)
+            .aria_label(name)
+            .aria_expanded(open > 0.5)
+            .track_focus(&focus)
+            .relative()
+            .flex_none()
+            .h(px(ROW))
+            .px(px(10.0))
+            .rounded(px(12.0))
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .hover(move |style| style.bg(hover))
+            .active(move |style| style.bg(press))
+            .map(|row| match is_lit {
+                true => row.bg(label).text_color(ground),
+                false => row.focus_visible(move |style| style.border_2().border_color(label)),
+            })
+            .child(place)
+            .child(div().flex_1().min_w_0().truncate().child(name))
+            .children(count.map(|count| div().when(!is_lit, |view| view.text_color(quiet)).child(count.to_string())))
+            .child(arrow(open))
+            .on_click(cx.listener(move |tracks, _, window, cx| tracks.turn(fold, window, cx)))
+    }
+
     fn row(
         &self,
         id: impl Into<SharedString>,
         name: impl Into<SharedString>,
+        language: Option<&str>,
         about: Option<SharedString>,
         is: Is,
         window: &mut Window,
@@ -199,6 +322,12 @@ impl Tracks {
             })
             .child(place)
             .child(mark)
+            // Names begin at one place, whether they have a flag or not.
+            .children(
+                (language.and_then(|code| flag(code, window, cx)))
+                    .or_else(|| self.has_flags.then(|| div().flex_none().w(px(FLAG))))
+                    .map(|flag| flag.mr(px(4.0))),
+            )
             .child(
                 div()
                     .flex_1()
@@ -225,18 +354,15 @@ impl Tracks {
         let kind = if track.kind == TrackKind::Sound { "sound" } else { "subtitles" };
         let is = if track.is_on { Is::On } else { Is::Off };
         let about = track.about.clone().map(Into::into);
-        self.row(format!("{kind} {}", track.id), track.name.clone(), about, is, window, cx)
+        self.row(format!("{kind} {}", track.id), track.name.clone(), track.language.as_deref(), about, is, window, cx)
     }
 
     /// Something to set below a list.
-    fn foot(name: &'static str, control: impl IntoElement, window: &Window, cx: &Context<Self>) -> gpui::Div {
-        let line = color(DynamicColor::SEPARATOR, window, cx);
+    fn foot(name: &'static str, control: impl IntoElement) -> gpui::Div {
         div()
             .flex_none()
             .h(px(FOOT))
             .mx(px(10.0))
-            .border_t_1()
-            .border_color(line)
             .flex()
             .items_center()
             .justify_between()
@@ -249,14 +375,15 @@ impl Tracks {
     fn timing(&self, delay: f64, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         let mut tool = |id: &'static str, symbol: Symbol, name: &'static str, window: &mut Window| {
             let own = crate::quiet::tool(id, symbol, name, window, cx);
-            own.size(px(30.0)).on_click(cx.listener(move |tracks, _, _, cx| tracks.choose(id, cx)))
+            own.size(px(34.0)).on_click(cx.listener(move |tracks, _, _, cx| tracks.choose(id, cx)))
         };
         let earlier = tool("earlier", symbols::MINUS, t("Earlier"), window);
         let later = tool("later", Symbol::PLUS, t("Later"), window);
         let words = morph("delay", lateness(delay)).centered();
-        let now = div().id("in time").role(Role::Button).aria_label(t("Reset")).w(px(74.0)).flex().justify_center();
+        let now = div().id("in time").role(Role::Button).aria_label(t("Reset")).w(px(66.0)).flex().justify_center();
         let now = now.child(words).on_click(cx.listener(|tracks, _, _, cx| tracks.choose("in time", cx)));
-        div().flex().items_center().child(earlier).child(now).child(later)
+        let own = div().relative().flex().items_center().child(self.timing.element());
+        own.child(earlier.relative()).child(now.relative()).child(later.relative())
     }
 }
 
@@ -284,37 +411,59 @@ impl Render for Tracks {
         let (written, spoken): (Vec<_>, Vec<_>) =
             (of(state, TrackKind::Subtitles).cloned().collect(), of(state, TrackKind::Sound).cloned().collect());
         let elsewhere = offered(&state.offered, &state.settings.subtitle_language);
+        let codes: Vec<_> = state.offered.iter().map(|(code, _)| code.clone()).collect();
         let (delay, coming) = (state.delay, state.fetching);
         let (shows, has_second) = (state.shows_subtitles(), state.can_have_second());
-        let (lifts, passes) = (state.lifts_voices && !state.passes_sound, state.passes_sound);
+        let (is_unfolded, has_options, options) = (state.shows_offered(), state.folds.options, state.options());
+        let (lifts, evens, passes) = (state.lifts_voices, state.evens_sound, state.passes_sound);
         let second = written.iter().find(|track| track.is_second).map_or(t("Off").into(), |track| track.name.clone());
         self.second.update(cx, |button, cx| button.set_title(second, cx));
-        self.voices.update(cx, |voices, cx| {
-            voices.set_on(lifts, true, cx);
-            voices.set_enabled(!passes, cx);
-        });
+        self.voices.update(cx, |voices, cx| voices.set_on(lifts, true, cx));
+        self.night.update(cx, |night, cx| night.set_on(evens, true, cx));
+        let turned = glide_with("offered", f64::from(is_unfolded), fits(), window, cx);
+        let opened = glide_with("options", f64::from(has_options), fits(), window, cx).clamp(0.0, 1.0);
+        // Also those that are folded up, so that no name moves aside.
+        self.has_flags =
+            written.iter().filter_map(|track| track.language.as_ref()).chain(&codes).any(|code| has_flag(code));
         let off = if written.iter().any(|track| track.is_on) { Is::Off } else { Is::On };
-        let mut rows = vec![self.row("subtitles off", t("Off"), None, off, window, cx).into_any_element()];
+        let mut rows = vec![self.row("subtitles off", t("Off"), None, None, off, window, cx).into_any_element()];
         rows.extend(written.iter().map(|track| self.track(track, window, cx).into_any_element()));
         if !elsewhere.is_empty() {
-            rows.push(heading(t("From add-ons")).mt(px(2.0)).into_any_element());
+            let count = Some(elsewhere.len());
+            rows.push(self.fold(Fold::Offered, t("From add-ons"), count, turned, window, cx).into_any_element());
         }
-        for (name, index) in elsewhere {
+        for (name, index) in elsewhere.into_iter().filter(|_| is_unfolded) {
             let is = if coming == Some(index) { Is::Coming } else { Is::Elsewhere };
-            rows.push(self.row(format!("add {index}"), name, None, is, window, cx).into_any_element());
+            let code = codes.get(index).map(String::as_str);
+            rows.push(self.row(format!("add {index}"), name, code, None, is, window, cx).into_any_element());
         }
-        rows.push(self.row("open", t("Open File…"), None, Is::Off, window, cx).into_any_element());
+        rows.push(self.row("open", t("Open File…"), None, None, Is::Off, window, cx).into_any_element());
+        self.has_flags = spoken.iter().filter_map(|track| track.language.as_ref()).any(|code| has_flag(code));
         let mut sounds: Vec<_> = spoken.iter().map(|track| self.track(track, window, cx).into_any_element()).collect();
         if sounds.is_empty() {
             sounds.push(div().h(px(ROW)).px(px(36.0)).text_color(quiet).child(t("No other audio")).into_any_element());
         }
-        let timing = shows.then(|| self.timing(delay, window, cx));
+        // They are drawn while there is anything to see of them.
+        let settings = (shows && opened > 0.0).then(|| {
+            let second = has_second.then(|| Self::foot(t("Second Subtitles"), self.second.clone()));
+            let places = Self::foot(t("Position"), self.places.clone());
+            let timing = Self::foot(t("Timing"), self.timing(delay, window, cx));
+            let all = div().absolute().bottom_0().left_0().right_0().children(second).child(places).child(timing);
+            let high = px(FOOT * options as f32 * opened as f32);
+            div().flex_none().relative().h(high).overflow_hidden().opacity(opened as f32).child(all)
+        });
+        let turn = shows.then(|| {
+            let row = self.fold(Fold::Options, t("Options"), None, opened, window, cx);
+            div().flex_none().h(px(FOOT)).flex().flex_col().justify_center().child(row)
+        });
         let list = |id: &'static str, scroll: &ScrollHandle, rows: Vec<gpui::AnyElement>| {
             let list = div().id(id).flex_1().min_h_0().overflow_y_scroll().track_scroll(scroll);
             list.flex().flex_col().children(rows)
         };
         let column = |width: f32| div().w(px(width)).h_full().flex().flex_col().p(px(PAD));
         let line = color(DynamicColor::SEPARATOR, window, cx);
+        // Between a list and what is below it.
+        let edge = || div().flex_none().h(px(1.0)).mx(px(10.0)).bg(line);
         let voices = match passes {
             true => div()
                 .text_size(px(12.0))
@@ -339,15 +488,18 @@ impl Render for Tracks {
                 column(WRITTEN)
                     .child(heading(t("Subtitles")))
                     .child(list("written", &self.written, rows))
-                    .children(has_second.then(|| Self::foot(t("Second Subtitles"), self.second.clone(), window, cx)))
-                    .children(timing.map(|timing| Self::foot(t("Timing"), timing, window, cx))),
+                    .children(turn.is_some().then(edge))
+                    .children(turn)
+                    .children(settings),
             )
             .child(div().flex_none().w(px(1.0)).my(px(14.0)).bg(line))
             .child(
                 column(SPOKEN - 1.0)
                     .child(heading(t("Audio")))
                     .child(list("spoken", &self.spoken, sounds))
-                    .child(Self::foot(t("Dialogue Boost"), voices, window, cx)),
+                    .child(edge())
+                    .child(Self::foot(t("Dialogue Boost"), voices))
+                    .children((!passes).then(|| Self::foot(t("Night Mode"), self.night.clone()))),
             )
             .into_any_element()
     }
@@ -363,6 +515,16 @@ impl Player {
     /// Whether there are words on the picture.
     pub(super) fn shows_subtitles(&self) -> bool {
         of(self, TrackKind::Subtitles).any(|track| track.is_on)
+    }
+
+    /// Whether the languages of add-ons are to be seen.
+    fn shows_offered(&self) -> bool {
+        self.folds.offered.unwrap_or_else(|| of(self, TrackKind::Subtitles).all(|track| track.is_added))
+    }
+
+    /// How many things there are to set about the subtitles.
+    fn options(&self) -> usize {
+        2 + usize::from(self.can_have_second())
     }
 
     /// Whether there are others that could be above it as well.

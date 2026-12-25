@@ -48,6 +48,7 @@ pub mod security;
 pub mod seen;
 pub mod smart;
 pub mod sources;
+pub mod spots;
 pub mod stills;
 pub mod sync;
 mod takeover;
@@ -58,4 +59,21 @@ pub mod torrents;
 pub mod updates;
 pub mod whole;
 pub mod words;
+pub mod written;
 pub mod year;
+
+/// Returns unused Rust (`mimalloc`) and system malloc pages back to macOS (`MADV_FREE_REUSABLE`).
+/// No-op on other platforms.
+pub fn release_unused_memory() {
+    #[cfg(target_os = "macos")]
+    {
+        mimalloc::collect(true);
+        unsafe extern "C" {
+            fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+        }
+        // SAFETY: Passing NULL asks all registered system malloc zones to purge free memory; goal=0 purges as much as possible.
+        unsafe {
+            malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
+        }
+    }
+}

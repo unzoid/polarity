@@ -44,9 +44,25 @@ pub fn number(day: Day) -> u32 {
     day.day()
 }
 
+pub fn year(day: Day) -> i32 {
+    day.year()
+}
+
 /// The days of the week `today` is in, or of the one so many weeks later.
 pub fn week(today: Day, later: i64) -> [Day; 7] {
     week_from(words::first_weekday(), today, later)
+}
+
+/// The first day of the month `day` is in, or of the one so many months later.
+pub fn month(day: Day, later: i32) -> Day {
+    let months = day.year() * 12 + day.month0() as i32 + later;
+    NaiveDate::from_ymd_opt(months.div_euclid(12), months.rem_euclid(12) as u32 + 1, 1).unwrap_or(day)
+}
+
+/// The weeks that have a day of `month`, as weeks after the one of `today`.
+pub fn weeks_of(month: Day, today: Day) -> std::ops::RangeInclusive<i64> {
+    let [first, own, last] = [month, today, self::month(month, 1) - Days::new(1)].map(|day| week(day, 0)[0]);
+    (first - own).num_weeks()..=(last - own).num_weeks()
 }
 
 fn week_from(first: Weekday, today: Day, later: i64) -> [Day; 7] {
@@ -84,6 +100,12 @@ fn moment(released: &str) -> Option<(NaiveDate, Option<DateTime<Utc>>)> {
 /// How long it is until something comes out, or `None` if it did already or nobody knows.
 pub fn until(released: &str) -> Option<String> {
     until_from(released, Utc::now())
+}
+
+/// The same for a moment in seconds since 1970.
+pub fn until_second(second: u64) -> Option<String> {
+    let at = DateTime::<Utc>::from_timestamp(second.try_into().ok()?, 0)?;
+    until(&at.to_rfc3339())
 }
 
 fn until_from(released: &str, now: DateTime<Utc>) -> Option<String> {
@@ -271,6 +293,22 @@ impl Backend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_month_has_all_weeks_with_a_day_of_it() {
+        let day = |day: &str| day.parse::<Day>().unwrap();
+        assert_eq!(month(day("2026-12-24"), 0), day("2026-12-01"));
+        assert_eq!(month(day("2026-12-24"), 1), day("2027-01-01"));
+        assert_eq!(month(day("2027-01-31"), -2), day("2026-11-01"));
+        let today = day("2026-12-24");
+        for later in -14..14 {
+            let first = month(today, later);
+            let days: Vec<_> = weeks_of(first, today).flat_map(|later| week(today, later)).collect();
+            assert!(days.len() % 7 == 0 && (28..=42).contains(&days.len()));
+            let last = month(first, 1) - Days::new(1);
+            assert!(days[..7].contains(&first) && days[days.len() - 7..].contains(&last));
+        }
+    }
 
     #[test]
     fn it_is_known_how_long_something_takes_to_come_out() {

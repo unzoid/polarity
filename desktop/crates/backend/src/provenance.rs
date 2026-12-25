@@ -119,6 +119,7 @@ impl Source {
         facts.add(t("Resolution"), Some(self.lines.map_or_else(|| t("Not stated").to_owned(), lines)));
         facts.add(t("Features"), Some(words::joined(&self.features, words::comma())));
         facts.add(t("Size"), self.size());
+        facts.add(t("Seeders"), self.seeders.map(|count| count.to_string()));
         facts.add(
             t("Audio"),
             if self.languages.is_empty() { Some(t("Not stated").to_owned()) } else { named(&self.languages) },

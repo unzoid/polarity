@@ -17,6 +17,10 @@ use uiui::{Dialog, DialogAction, DialogContent, GlassButton, GlassButtonSize, Te
 pub const LEAVE: &str = "leave account";
 /// The same when it is to be deleted.
 pub const DELETE: &str = "delete account";
+/// The same when the passphrase was typed.
+pub const SEAL: &str = "seal account";
+/// The same when nobody knows the passphrase any more.
+pub const RESET: &str = "reset seal";
 
 /// What the user wants to do about somebody who watches.
 pub enum About {
@@ -55,12 +59,14 @@ pub struct Home {
     words: Entity<TextField>,
     seal: Entity<GlassButton>,
     unseal: Entity<GlassButton>,
+    /// For who has forgotten the passphrase.
+    reset: Entity<GlassButton>,
     delete: Entity<GlassButton>,
     /// Where somebody types that they mean it.
     sure: Entity<TextField>,
     told: Option<(Of, Note)>,
-    last_ready: [Option<bool>; 2],
-    last_shut: Option<bool>,
+    last_ready: Option<bool>,
+    last_seal: Option<Seal>,
     pub work: Option<Task<()>>,
     /// The button that was pressed for that.
     by: Option<Entity<GlassButton>>,
@@ -117,6 +123,45 @@ impl Home {
                 settings.ask(farewell(&sure, cx), window, cx);
             },
         );
+        let words = cx.new(|cx| TextField::new(t("Passphrase"), cx).secret());
+        cx.subscribe_in(&words, window, |settings, words, event: &TextFieldEvent, window, cx| {
+            if *event == TextFieldEvent::Changed {
+                let dialog = passphrase(settings.home.last_seal.unwrap_or(Seal::Open), words, cx);
+                settings.host.clone().update(cx, |host, cx| host.turn_dialog(dialog, window, cx));
+            }
+        })
+        .detach();
+        let seal = button(
+            |cx| GlassButton::title(t("Set…"), cx).size(GlassButtonSize::Small),
+            window,
+            cx,
+            |settings: &mut Settings, window, cx| {
+                let words = settings.home.words.clone();
+                words.update(cx, |words, cx| words.set_text("", cx));
+                let dialog = passphrase(settings.home.last_seal.unwrap_or(Seal::Open), &words, cx);
+                settings.ask(dialog, window, cx);
+            },
+        );
+        let reset = button(
+            |cx| GlassButton::title(t("Start Over…"), cx).size(GlassButtonSize::Small),
+            window,
+            cx,
+            |settings: &mut Settings, window, cx| {
+                let dialog = Dialog {
+                    title: t("Start over without the passphrase?").into(),
+                    message: t(
+                        "The keys and add-ons that are sealed at the account are given up. The ones on this computer take their place.",
+                    )
+                    .into(),
+                    actions: vec![
+                        DialogAction::new("keep", t("Cancel")).cancels(),
+                        DialogAction::new(RESET, t("Start Over")).destructive(),
+                    ],
+                    ..Dialog::default()
+                };
+                settings.ask(dialog, window, cx);
+            },
+        );
         let mut small = |title: &'static str, act: Act| {
             button(
                 |cx| GlassButton::title(title, cx).size(GlassButtonSize::Small),
@@ -138,32 +183,18 @@ impl Home {
             small(t("Let It In"), |settings, cx| answer(settings, true, cx)),
             small(t("Refuse"), |settings, cx| answer(settings, false, cx)),
         ];
-        let [seal, unseal] = [
-            small(t("Set"), seal),
-            small(t("Remove"), |settings, cx| {
-                let work = settings.store.read(cx).backend.clone().unseal();
-                wait(
-                    settings,
-                    Of::Seal,
-                    Some(settings.home.unseal.clone()),
-                    work,
-                    |_, (), _| Some(t("Every device can read them again.").into()),
-                    cx,
-                );
-            }),
-        ];
-        let mut write = |placeholder: &'static str, act: Act| {
-            let field = cx.new(|cx| TextField::new(placeholder, cx));
-            cx.subscribe(&field, move |settings, _, event: &TextFieldEvent, cx| match event {
-                TextFieldEvent::Submitted => act(settings, cx),
-                TextFieldEvent::Cancelled => cx.emit(crate::settings::Close),
-                TextFieldEvent::Changed => cx.notify(),
-            })
-            .detach();
-            field
-        };
-        let device = write(t("8 letters and digits"), self::look);
-        let words = write(t("Passphrase"), self::seal);
+        let unseal = small(t("Remove"), |settings, cx| {
+            let work = settings.store.read(cx).backend.clone().unseal();
+            let by = Some(settings.home.unseal.clone());
+            wait(settings, Of::Seal, by, work, |_, (), _| Some(t("Every device can read them again.").into()), cx);
+        });
+        let device = cx.new(|cx| TextField::new(t("8 letters and digits"), cx));
+        cx.subscribe(&device, |settings, _, event: &TextFieldEvent, cx| match event {
+            TextFieldEvent::Submitted => self::look(settings, cx),
+            TextFieldEvent::Cancelled => cx.emit(crate::settings::Close),
+            TextFieldEvent::Changed => cx.notify(),
+        })
+        .detach();
         Self {
             sign_in,
             sync,
@@ -181,11 +212,12 @@ impl Home {
             words,
             seal,
             unseal,
+            reset,
             delete,
             sure,
             told: None,
-            last_ready: [None; 2],
-            last_shut: None,
+            last_ready: None,
+            last_seal: None,
             work: None,
             by: None,
         }
@@ -345,7 +377,46 @@ fn answer(settings: &mut Settings, is_welcome: bool, cx: &mut Context<Settings>)
     );
 }
 
-fn seal(settings: &mut Settings, cx: &mut Context<Settings>) {
+/// Asks for the passphrase, a new one or the one that was chosen on another device.
+fn passphrase(seal: Seal, words: &Entity<TextField>, cx: &App) -> Dialog {
+    let (title, message, does) = match seal {
+        Seal::Open => (
+            t("Set a passphrase"),
+            t(
+                "Your keys and add-ons are kept with the account. With a passphrase nobody can read them there without it. If you forget it, they have to be set up again.",
+            ),
+            t("Set"),
+        ),
+        Seal::Sealed => (
+            t("Change the passphrase"),
+            t("Other devices ask for the new one before they get your keys and add-ons."),
+            t("Change"),
+        ),
+        Seal::Shut => (
+            t("Open your keys and add-ons"),
+            t("Your keys and add-ons are sealed. Type the passphrase you chose on another device."),
+            t("Open"),
+        ),
+    };
+    let action = DialogAction::new(SEAL, does).preferred();
+    Dialog {
+        title: title.into(),
+        message: message.into(),
+        actions: vec![
+            DialogAction::new("keep", t("Cancel")).cancels(),
+            if text(words, cx).is_empty() { action.disabled() } else { action },
+        ],
+        content: Some(DialogContent::new(words.clone(), px(36.0)).focus(words.focus_handle(cx))),
+        ..Dialog::default()
+    }
+}
+
+pub fn reset_seal(settings: &mut Settings, cx: &mut Context<Settings>) {
+    let work = settings.store.read(cx).backend.clone().reset_seal();
+    wait(settings, Of::Seal, Some(settings.home.reset.clone()), work, |_, (), _| None, cx);
+}
+
+pub fn seal(settings: &mut Settings, cx: &mut Context<Settings>) {
     let words = text(&settings.home.words, cx);
     if words.is_empty() {
         return;
@@ -410,20 +481,20 @@ pub fn prepare(settings: &mut Settings, window: &mut Window, cx: &mut Context<Se
         });
         settings.home.edit = edit.collect();
     }
-    let ready = [
-        (settings.home.device.read(cx).text().trim().len() >= 8, settings.home.look.clone()),
-        (!settings.home.words.read(cx).text().trim().is_empty(), settings.home.seal.clone()),
-    ];
-    for (index, (is_ready, button)) in ready.into_iter().enumerate() {
-        if settings.home.last_ready[index] != Some(is_ready) {
-            settings.home.last_ready[index] = Some(is_ready);
-            button.update(cx, |button, cx| button.set_enabled(is_ready, cx));
-        }
+    let is_ready = settings.home.device.read(cx).text().trim().len() >= 8;
+    if settings.home.last_ready != Some(is_ready) {
+        settings.home.last_ready = Some(is_ready);
+        settings.home.look.update(cx, |look, cx| look.set_enabled(is_ready, cx));
     }
-    let is_shut = settings.store.read(cx).household.as_ref().is_some_and(|household| household.seal == Seal::Shut);
-    if settings.home.last_shut != Some(is_shut) {
-        settings.home.last_shut = Some(is_shut);
-        settings.home.seal.update(cx, |seal, cx| seal.set_title(if is_shut { t("Open") } else { t("Set") }, cx));
+    let seal = settings.store.read(cx).household.as_ref().map(|household| household.seal);
+    if settings.home.last_seal != seal {
+        settings.home.last_seal = seal;
+        let title = match seal {
+            Some(Seal::Sealed) => t("Change…"),
+            Some(Seal::Shut) => t("Open…"),
+            _ => t("Set…"),
+        };
+        settings.home.seal.update(cx, |button, cx| button.set_title(title, cx));
     }
     guard::prepare(settings, window, cx);
 }
@@ -439,11 +510,12 @@ pub fn buttons(all: &[&Entity<GlassButton>], window: &mut Window, cx: &mut Conte
 
 /// What there is to find in this part.
 // In every language.
-pub const NAMED: [(&str, &str); 5] = [
+pub const NAMED: [(&str, &str); 6] = [
     ("Email", "sign in account sync devices"),
     ("Profiles", "who watches pin add age limit"),
     ("Two-step sign-in", "security authenticator code passkey"),
     ("Another device", "code tv phone sign in"),
+    ("Passphrase", "encrypt seal keys add-ons privacy password"),
     ("Delete account", "remove erase"),
 ];
 
@@ -561,23 +633,15 @@ fn signed_in(
         cx,
     ));
 
-    let (rows, about) = match household.seal {
-        Seal::Sealed => (
-            row(t("Sealed with your passphrase"), None, buttons(&[&home.unseal], window, cx), window, cx),
-            t("Other devices ask for the passphrase before they get your keys and add-ons."),
-        ),
-        Seal::Open => (
-            Piece::new("words", field(&home.words, &home.seal, window, cx)),
-            t(
-                "Your keys and add-ons are kept with the account. With a passphrase nobody can read them there without it. If you forget it, they have to be set up again.",
-            ),
-        ),
-        Seal::Shut => (
-            Piece::new("words", field(&home.words, &home.seal, window, cx)),
-            t("Your keys and add-ons are sealed. Type the passphrase you chose on another device."),
-        ),
+    let (stands, acts): (_, &[_]) = match household.seal {
+        Seal::Open => (t("Off. Seals the keys and add-ons that are kept with the account"), &[&home.seal]),
+        Seal::Sealed => {
+            (t("On. Other devices ask for it before they get your keys and add-ons"), &[&home.unseal, &home.seal])
+        }
+        Seal::Shut => (t("This computer needs it for the keys and add-ons of the account"), &[&home.reset, &home.seal]),
     };
-    all.push(section(t("Passphrase for keys and add-ons"), [rows], note(home, Of::Seal, about), window, cx));
+    let seal = row(t("Passphrase"), Some(stands.into()), buttons(acts, window, cx), window, cx);
+    all.push(section("", [seal], home.told(Of::Seal), window, cx).key("passphrase"));
 
     let about = Some(t("Removes all profiles and synced data").into());
     let delete = row(t("Delete account"), about, buttons(&[&home.delete], window, cx), window, cx);

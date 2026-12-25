@@ -5,10 +5,11 @@ use crate::design::{
 };
 use crate::dial::{self, Stand};
 use crate::empty::{self, Empty};
+use crate::flags::{flag, has_flag};
 use crate::quiet::{self, chip};
 use crate::reading::paint_words;
 use crate::scroll::{Scroll, Scrolls, scroll_bar, ways};
-use crate::source_filters::{self, SourceFilters};
+use crate::source_filters;
 use crate::source_info::{InfoEvent, SourceInfo};
 use crate::spinner::SMALL;
 use crate::steer::{reach, spot, steer};
@@ -33,8 +34,8 @@ use uiui::flow::{Flow, flow};
 use uiui::letters::morph;
 use uiui::text::{Paragraph, TextStyle};
 use uiui::{
-    GlassButton, GlassButtonEvent, GlassButtonSize, GlassTabs, Menu, MenuItem, Popover, PopoverAlign, PopoverSide,
-    PresentationHost, PresentationResult, Select, SelectOption, Symbol, Theme, ValueChanged,
+    GlassButton, GlassButtonEvent, GlassButtonSize, GlassTabs, Menu, MenuItem, PresentationHost, PresentationResult,
+    Select, SelectOption, Symbol, Theme, ValueChanged,
 };
 
 /// Up to the list, and more of it once something is chosen in the filters.
@@ -44,6 +45,8 @@ const CHOSEN: f32 = 42.0;
 const FOOTER: f32 = 44.0;
 const ROW: f32 = 66.0;
 const BEST: f32 = 90.0;
+/// How many flags a row has room for.
+const FLAGS: usize = 4;
 const ROW_GAP: f32 = 2.0;
 /// The words above the best one and above the rest.
 const CAPTION: f32 = 32.0;
@@ -110,6 +113,10 @@ struct RowMeta {
     name: SharedString,
     about: SharedString,
     size: SharedString,
+    seeders: Option<SharedString>,
+    /// Codes of what is spoken that are shown as flags, and how many more there are.
+    flags: Vec<&'static str>,
+    more: Option<SharedString>,
     aria: SharedString,
     marks: Vec<&'static str>,
 }
@@ -124,23 +131,32 @@ impl RowMeta {
             .filter(|feature| *feature != "HDR" || !has_hdr10_plus)
             .take(MARKS)
             .collect();
-        let mut facts = vec![source.addon.clone()];
+        // What is spoken goes first, so that it is at one place in all rows.
+        let (mut flags, words): (Vec<_>, Vec<_>) = source.languages.iter().copied().partition(|code| has_flag(code));
+        // Two flags already say that there are several.
+        let words = words.into_iter().filter(|code| *code != polarity_backend::choice::MANY || flags.len() < 2);
+        let mut facts: Vec<_> = words.map(language).collect();
+        facts.push(source.addon.clone());
         facts.extend(source.group.clone());
-        let spoken: Vec<_> = source.languages.iter().map(|code| language(code)).collect();
-        match spoken.len() {
-            0 => {}
-            1..=3 => facts.push(words::joined(&spoken, words::comma())),
-            many => {
-                facts.push(say!("{} and {more} more", words::joined(&spoken[..2], words::comma()); more = many - 2))
-            }
-        }
+        let more = flags.len().saturating_sub(FLAGS);
+        flags.truncate(FLAGS);
         facts.retain(|fact| !fact.trim().is_empty());
+        let mut aria = format!("{} {}, {}", quality(source), source.name, source.addon);
+        for code in &source.languages {
+            aria.push_str(&format!(", {}", language(code)));
+        }
+        if let Some(count) = source.seeders {
+            aria.push_str(&format!(", {}: {count}", t("Seeders")));
+        }
         Self {
             key: key(source),
             name: SharedString::from(source.name.clone()),
             about: words::joined(&facts, "  ·  ").into(),
             size: source.size().unwrap_or_else(|| "–".to_owned()).into(),
-            aria: format!("{} {}, {}", quality(source), source.name, source.addon).into(),
+            seeders: source.seeders.map(|count| count.to_string().into()),
+            flags,
+            more: (more > 0).then(|| format!("+{more}").into()),
+            aria: aria.into(),
             marks,
         }
     }
@@ -153,14 +169,14 @@ pub struct Sources {
     found: Found,
     row_meta: Vec<RowMeta>,
     choice: Choice,
+    /// Features to ask for as soon as there is anything with them.
+    wants: Option<Vec<String>>,
     counts: Counts,
     /// What was played for this title before, and which of those that were found that is.
     last: Option<Stream>,
     used: Option<usize>,
     /// The places of those that are wanted, in their order.
     left: Vec<usize>,
-    /// Bumped whenever `choice`, `counts`, or `left` changes (never on hover/scroll).
-    revision: u64,
     turn: usize,
     status_text: SharedString,
     origins_text: SharedString,
@@ -182,6 +198,8 @@ pub struct Sources {
     has_addons: bool,
     /// Index into `found.sources` of the one whose menu is open.
     asked: Option<usize>,
+    /// The menu of the filters is open.
+    is_filtering: bool,
     back: Entity<GlassButton>,
     close: Entity<GlassButton>,
     again: Entity<GlassButton>,
@@ -284,17 +302,17 @@ impl Sources {
             |cx| GlassButton::title(t("Clear Filters"), cx),
             window,
             cx,
-            |sources: &mut Self, _, cx| {
-                let mut choice = sources.choice.clone();
-                choice.clear();
-                sources.choose(choice, cx);
-            },
+            |sources: &mut Self, _, cx| sources.clear_filters(cx),
         );
         let known = store.read(cx).choice(&wanted.title());
+        // From the beginning, and until somebody chooses something else.
+        let wants = known.is_none().then(|| store.read(cx).backend.memory().wants).filter(|wants| !wants.is_empty());
+        let keeps_unwanted = store.read(cx).backend.with_memory(|memory| memory.keeps_unwanted);
         let choice = known.unwrap_or_else(|| Choice {
             order: Order::from_settings(&store.read(cx).backend.core.settings().source_sort),
             ..Choice::default()
         });
+        let choice = Choice { keeps_unwanted, ..choice };
         let names = [t("All")].into_iter().chain(Quality::ALL.map(Quality::title));
         let index = choice.quality.map_or(0, |quality| 1 + quality as usize);
         let qualities = cx.new(|cx| GlassTabs::new(names, Some(index), cx));
@@ -317,19 +335,20 @@ impl Sources {
             cx.new(|cx| GlassButton::title(t("Filters"), cx).with_symbol(Symbol::SLIDERS).size(medium).opens_menu());
         cx.subscribe_in(&filters, window, |sources, button, event: &GlassButtonEvent, window, cx| {
             if *event == GlassButtonEvent::MenuWanted {
-                let height = (sheet_height(window) - HEADER - 24.0).min(560.0);
-                let own = cx.entity();
-                let view = cx.new(|cx| SourceFilters::new(&own, height, cx));
-                let popover = Popover::new(view, t("Filters"), gpui::size(px(source_filters::WIDTH), px(height)))
-                    .beside(PopoverSide::Bottom, PopoverAlign::End)
-                    .without_arrow();
-                let button = button.clone();
+                let (menu, button) = (source_filters::menu(&sources.choice, &sources.counts, cx), button.clone());
                 sources.stop_picking();
-                sources.host.update(cx, |host, cx| host.present_popover(popover, button, window, cx));
+                sources.is_filtering = true;
+                sources.host.update(cx, |host, cx| host.present_menu(menu, button, window, cx));
             }
         })
         .detach();
         cx.subscribe_in(&host, window, |sources, _, result: &PresentationResult, window, cx| {
+            if sources.is_filtering {
+                return match result {
+                    PresentationResult::Action(id) => sources.filter(id, cx),
+                    PresentationResult::Cancelled => sources.is_filtering = false,
+                };
+            }
             let (Some(index), PresentationResult::Action(act)) = (sources.asked.take(), result) else { return };
             let Some(source) = sources.found.sources.get(index).cloned() else { return };
             match act.as_ref() {
@@ -346,15 +365,16 @@ impl Sources {
             last,
             used: None,
             asked: None,
+            is_filtering: false,
             wanted,
             store,
             host,
             found: Found::default(),
             row_meta: Vec::new(),
             choice,
+            wants,
             counts: Counts::default(),
             left: Vec::new(),
-            revision: 0,
             turn: 0,
             status_text: SharedString::default(),
             origins_text: SharedString::default(),
@@ -432,16 +452,19 @@ impl Sources {
         cx.notify();
     }
 
-    pub fn choice(&self) -> &Choice {
-        &self.choice
+    /// An item of the menu of the filters was chosen.
+    fn filter(&mut self, id: &str, cx: &mut Context<Self>) {
+        if id == source_filters::CLEAR {
+            self.clear_filters(cx);
+        } else if let Some(delta) = source_filters::delta(id, &self.choice, &self.counts) {
+            self.apply_filter(delta, cx);
+        }
     }
 
-    pub fn counts(&self) -> &Counts {
-        &self.counts
-    }
-
-    pub(crate) fn revision(&self) -> u64 {
-        self.revision
+    fn clear_filters(&mut self, cx: &mut Context<Self>) {
+        let mut choice = self.choice.clone();
+        choice.clear();
+        self.choose(choice, cx);
     }
 
     pub(crate) fn apply_filter(&mut self, delta: FilterDelta, cx: &mut Context<Self>) {
@@ -467,6 +490,7 @@ impl Sources {
         let title = self.wanted.title();
         self.store.update(cx, |store, _| store.set_choice(title, choice.clone()));
         self.choice = choice;
+        self.wants = None;
         self.scroll = Scroll::default();
         self.stop_picking();
         self.sift(cx);
@@ -475,6 +499,9 @@ impl Sources {
 
     /// Finds out again what of all that was found is wanted, and tells the controls.
     fn sift(&mut self, cx: &mut Context<Self>) {
+        if let Some(wants) = &self.wants {
+            self.choice.want(wants, &self.found.sources);
+        }
         self.left = self.choice.sift(&self.found.sources);
         if self.choice.order == Order::Best
             && let Some(at) = self.left.iter().position(|index| Some(*index) == self.used)
@@ -489,7 +516,6 @@ impl Sources {
         self.turn = self.turns.of(self.left.iter().map(|&index| self.row_meta[index].key.clone()));
         self.status_text = self.compute_status();
         self.origins_text = self.compute_origins();
-        self.revision = self.revision.wrapping_add(1);
         let index = self.choice.quality.map_or(0, |quality| 1 + quality as usize);
         if self.last_quality_index != Some(index) {
             self.last_quality_index = Some(index);
@@ -528,6 +554,10 @@ impl Sources {
                 count => say!("Filters  {count}"; count = count),
             };
             self.filters.update(cx, |filters, cx| filters.set_title(title, cx));
+        }
+        if self.is_filtering {
+            let menu = source_filters::menu(&self.choice, &self.counts, cx);
+            self.host.update(cx, |host, cx| host.update_menu(menu, cx));
         }
     }
 
@@ -594,7 +624,9 @@ impl Sources {
 
     fn pick(&mut self, cx: &mut Context<Self>) {
         // Better one that is not quite as wanted than none.
-        let wanted = self.left.iter().map(|&index| &self.found.sources[index]);
+        let keeps = self.store.read(cx).backend.with_memory(|memory| memory.keeps_release);
+        let before = self.used.filter(|index| keeps && self.left.contains(index));
+        let wanted = before.iter().chain(&self.left).map(|&index| &self.found.sources[index]);
         let best = wanted.chain(&self.found.sources).find(|source| source.is_safe());
         if let Some(best) = best.filter(|_| self.wanted.picks) {
             cx.emit(SourcesEvent::Chosen(best.clone()));
@@ -791,6 +823,14 @@ impl Sources {
         let small = || {
             div().text_size(px(TextStyle::FOOTNOTE.size as f32)).line_height(px(TextStyle::FOOTNOTE.line_height as f32))
         };
+        let flags = (!meta.flags.is_empty()).then(|| {
+            let flags = meta.flags.iter().filter_map(|code| flag(code, window, cx));
+            div().flex_none().flex().items_center().gap(px(4.0)).children(flags).children(meta.more.clone())
+        });
+        let seeders = meta.seeders.clone().map(|count| {
+            let person = symbols::PERSON.icon(10.0, DynamicColor::SECONDARY_LABEL);
+            div().flex().items_center().gap(px(3.0)).child(person).child(count)
+        });
         let reasons = is_best.then(|| source.reasons.join("  ·  ")).filter(|reasons| !reasons.is_empty());
         let way = match &source.file {
             Some(_) => t("Saved"),
@@ -901,6 +941,8 @@ impl Sources {
                                             .text_color(color(DynamicColor::ORANGE, window, cx))
                                             .child(words)
                                     }))
+                                    .items_center()
+                                    .children(flags)
                                     .child(div().min_w_0().truncate().child(meta.about.clone())),
                             )
                             .children(reasons.map(|reasons| {
@@ -912,7 +954,7 @@ impl Sources {
                         div()
                             .flex_none()
                             .relative()
-                            .w(px(76.0))
+                            .w(px(100.0))
                             .child(
                                 div()
                                     .flex()
@@ -927,7 +969,9 @@ impl Sources {
                                             .font_weight(FontWeight::MEDIUM)
                                             .child(meta.size.clone()),
                                     )
-                                    .child(small().text_color(secondary).child(way)),
+                                    .child(
+                                        small().flex().gap(px(8.0)).text_color(secondary).children(seeders).child(way),
+                                    ),
                             )
                             .children(ring),
                     ),

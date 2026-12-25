@@ -11,26 +11,21 @@ use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+
+type FrameTexture = Rc<RefCell<Option<(Arc<wgpu::Device>, wgpu::Texture)>>>;
 
 /// The film in the window.
 pub struct Video {
-    /// No two have the same.
-    number: u64,
     film: Rc<RefCell<Option<Picture>>>,
+    texture: FrameTexture,
     size: Cell<[u32; 2]>,
     following: RefCell<Option<Task<()>>>,
 }
 
 impl Video {
     pub fn new(_: &Window) -> anyhow::Result<Self> {
-        static NEXT: AtomicU64 = AtomicU64::new(1);
-        Ok(Self {
-            number: NEXT.fetch_add(1, Ordering::Relaxed),
-            film: Rc::default(),
-            size: Cell::default(),
-            following: RefCell::default(),
-        })
+        Ok(Self { film: Rc::default(), texture: Rc::default(), size: Cell::default(), following: RefCell::default() })
     }
 
     /// What mpv is told to draw into.
@@ -62,7 +57,7 @@ impl Video {
 
     /// The film as the lowest part of the window.
     pub fn backdrop(&self) -> Option<impl IntoElement + use<>> {
-        let pass = Pass { number: self.number, film: self.film.clone() };
+        let pass = Pass { film: self.film.clone(), texture: self.texture.clone() };
         let paint = move |bounds, (), window: &mut Window, _: &mut App| window.paint_render_pass(bounds, Rc::new(pass));
         Some(canvas(|_, _, _| {}, paint).absolute().inset_0())
     }
@@ -79,47 +74,54 @@ impl Video {
     }
 }
 
-struct Pass {
-    number: u64,
-    film: Rc<RefCell<Option<Picture>>>,
+impl Drop for Video {
+    fn drop(&mut self) {
+        // Release the render-pass texture synchronously so it is never retained in GPU memory after playback ends.
+        self.following.borrow_mut().take();
+        self.film.borrow_mut().take();
+        self.texture.borrow_mut().take();
+    }
 }
 
-/// The frame on the graphics card.
+struct Pass {
+    film: Rc<RefCell<Option<Picture>>>,
+    texture: FrameTexture,
+}
+
+/// Blitter pipeline cached per renderer; frame textures are owned by [`Video`] and freed on close.
 struct Shown {
-    /// Of which film.
-    number: u64,
     blitter: wgpu::util::TextureBlitter,
     format: wgpu::TextureFormat,
-    texture: Option<wgpu::Texture>,
 }
 
 impl Shown {
     fn new(context: &WgpuRenderPassContext) -> Self {
         let blitter = wgpu::util::TextureBlitter::new(&context.device, context.format);
-        Self { number: 0, blitter, format: context.format, texture: None }
+        Self { blitter, format: context.format }
     }
+}
 
-    fn take(&mut self, frame: &Frame, context: &WgpuRenderPassContext) {
-        let [width, height] = frame.size;
-        let size = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
-        let texture = match self.texture.take_if(|texture| texture.size() == size) {
-            Some(texture) => texture,
-            None => context.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("film"),
-                size,
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Bgra8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-                texture_binding_view_dimension: None,
-            }),
-        };
-        let rows = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * width), rows_per_image: None };
-        context.queue.write_texture(texture.as_image_copy(), &frame.pixels, rows, size);
-        self.texture = Some(texture);
-    }
+fn upload_frame(slot: &mut Option<(Arc<wgpu::Device>, wgpu::Texture)>, frame: &Frame, context: &WgpuRenderPassContext) {
+    let [width, height] = frame.size;
+    let size = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
+    let texture = match slot.take_if(|(device, texture)| Arc::ptr_eq(device, &context.device) && texture.size() == size)
+    {
+        Some((_, texture)) => texture,
+        None => context.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("film"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Bgra8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        }),
+    };
+    let rows = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * width), rows_per_image: None };
+    context.queue.write_texture(texture.as_image_copy(), &frame.pixels, rows, size);
+    *slot = Some((context.device.clone(), texture));
 }
 
 impl RenderPass for Pass {
@@ -131,14 +133,15 @@ impl RenderPass for Pass {
                 if shown.format != context.format {
                     *shown = Shown::new(context);
                 }
-                // A film doesn't begin with the last frame of the one before.
-                if std::mem::replace(&mut shown.number, self.number) != self.number {
-                    shown.texture = None;
+                let mut slot = self.texture.borrow_mut();
+                // Drop any texture created on a previous device after device recovery.
+                if slot.as_ref().is_some_and(|(device, _)| !Arc::ptr_eq(device, &context.device)) {
+                    *slot = None;
                 }
                 if let Some(film) = &*self.film.borrow() {
-                    film.take(|frame| shown.take(frame, context));
+                    film.take(|frame| upload_frame(&mut slot, frame, context));
                 }
-                if let Some(texture) = &shown.texture {
+                if let Some((_, texture)) = slot.as_ref() {
                     let texture = texture.create_view(&wgpu::TextureViewDescriptor::default());
                     shown.blitter.copy(&context.device, &mut context.encoder, &texture, &context.render_target_view);
                 } else {

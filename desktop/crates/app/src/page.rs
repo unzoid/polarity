@@ -11,6 +11,7 @@ use crate::store::{Progress, Store};
 use crate::tv;
 use gpui::{Context, ElementId, Entity, FocusHandle, Focusable as _, SharedString, Window, div, prelude::*, px};
 use polarity_backend::catalog::{AnimeShelf, List};
+use polarity_backend::memory::{HomeRow, arranged};
 use polarity_backend::title::{Kind, Title};
 use polarity_backend::tmdb::Shelf as Listed;
 use polarity_backend::words::t;
@@ -35,6 +36,11 @@ pub enum Tab {
 
 impl Tab {
     pub const ALL: [Self; 5] = [Self::Home, Self::Movies, Self::Shows, Self::Anime, Self::Library];
+
+    /// Those there are tabs for.
+    pub fn shown(shows_anime: bool) -> Vec<Self> {
+        Self::ALL.into_iter().filter(|tab| shows_anime || *tab != Self::Anime).collect()
+    }
 
     /// The page the settings begin with.
     pub fn first(name: &str) -> Self {
@@ -76,18 +82,6 @@ impl Tab {
             Content::List(List::Titles { kind, shelf: Listed::Popular, genre: Some(name.to_owned()) })
         };
         match self {
-            Self::Home => vec![
-                (t("Continue watching"), Content::Going),
-                (t("My list"), Content::Mine),
-                (t("Trending movies"), of(Movie, Listed::Trending)),
-                (t("Trending shows"), of(Series, Listed::Trending)),
-                (t("Anime this season"), list(List::Anime(AnimeShelf::Season))),
-                (t("New movies"), of(Movie, Listed::New)),
-                (t("New shows"), of(Series, Listed::New)),
-                (t("Top rated movies"), of(Movie, Listed::TopRated)),
-                (t("Top rated anime"), list(List::Anime(AnimeShelf::Top))),
-                (t("Hidden gems"), of(Movie, Listed::Gems)),
-            ],
             // What is popular is what is trending, so there is no shelf for it.
             Self::Movies => vec![
                 (t("Trending"), of(Movie, Listed::Trending)),
@@ -122,7 +116,8 @@ impl Tab {
                 (t("Movies"), list(List::Anime(AnimeShelf::Movies))),
                 (t("Coming soon"), list(List::Anime(AnimeShelf::Upcoming))),
             ],
-            Self::Library => Vec::new(),
+            // The first page has what somebody wants on it.
+            Self::Home | Self::Library => Vec::new(),
         }
     }
 
@@ -164,6 +159,48 @@ impl Tab {
         ];
         (vec![of(Listed::Popular)], shelves.map(|(title, shelf)| (title, Content::List(of(shelf)))).into())
     }
+}
+
+/// The rows of the first page as they are at first, each with a name for itself that never changes.
+// In every language.
+pub const HOME: [(&str, &str); 10] = [
+    ("going", "Continue watching"),
+    ("mine", "My list"),
+    ("movies-trending", "Trending movies"),
+    ("shows-trending", "Trending shows"),
+    ("anime-season", "Anime this season"),
+    ("movies-new", "New movies"),
+    ("shows-new", "New shows"),
+    ("movies-top", "Top rated movies"),
+    ("anime-top", "Top rated anime"),
+    ("movies-gems", "Hidden gems"),
+];
+
+/// What is in one of them.
+fn content_of(id: &str) -> Content {
+    let of = |kind, shelf| Content::List(titles(kind, shelf));
+    match id {
+        "going" => Content::Going,
+        "mine" => Content::Mine,
+        "movies-trending" => of(Kind::Movie, Listed::Trending),
+        "shows-trending" => of(Kind::Series, Listed::Trending),
+        "anime-season" => Content::List(List::Anime(AnimeShelf::Season)),
+        "movies-new" => of(Kind::Movie, Listed::New),
+        "shows-new" => of(Kind::Series, Listed::New),
+        "movies-top" => of(Kind::Movie, Listed::TopRated),
+        "anime-top" => Content::List(List::Anime(AnimeShelf::Top)),
+        _ => of(Kind::Movie, Listed::Gems),
+    }
+}
+
+/// Those somebody wants to see, as they arranged and called them.
+fn home(own: &[HomeRow]) -> Vec<(SharedString, Content)> {
+    let rows = arranged(&HOME.map(|(id, _)| id), own).into_iter().filter(|row| !row.is_hidden);
+    let named = rows.filter_map(|row| {
+        let (id, title) = HOME.into_iter().find(|(id, _)| *id == row.id)?;
+        Some((row.name.map_or_else(|| t(title).into(), SharedString::from), content_of(id)))
+    });
+    named.collect()
 }
 
 // In every language.
@@ -240,6 +277,8 @@ pub struct Page {
     there: Vec<usize>,
     shared: Shared,
     category: Option<&'static str>,
+    /// How somebody arranged the first page when it was filled.
+    arranged: Vec<HomeRow>,
     /// Opens the categories, and leaves the one that is chosen.
     choose: Entity<GlassButton>,
     leave: Entity<GlassButton>,
@@ -297,6 +336,7 @@ impl Page {
             there: Vec::new(),
             shared: Shared::default(),
             category: None,
+            arranged: Vec::new(),
             choose,
             leave,
             heralds: Heralds::default(),
@@ -307,11 +347,20 @@ impl Page {
             drawn: None,
             turns: Turns::default(),
         };
-        page.fill(tab.shelves(), cx);
+        match tab {
+            Tab::Home => page.arrange(cx),
+            _ => page.fill(tab.shelves(), cx),
+        }
         page
     }
 
-    fn fill(&mut self, shelves: Vec<(&'static str, Content)>, cx: &mut Context<Self>) {
+    /// Fills the first page as somebody wants it now.
+    fn arrange(&mut self, cx: &mut Context<Self>) {
+        self.arranged = self.store.read(cx).backend.with_memory(|memory| memory.home.clone());
+        self.fill(home(&self.arranged), cx);
+    }
+
+    fn fill(&mut self, shelves: Vec<(impl Into<SharedString>, Content)>, cx: &mut Context<Self>) {
         (self.asked, self.shared) = (vec![false; shelves.len()], Shared::default());
         self.there = (0..shelves.len()).collect();
         self.contents = shelves.iter().map(|(_, content)| content.clone()).collect();
@@ -468,6 +517,9 @@ impl Scrolls for Page {
 
 impl Render for Page {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.tab == Tab::Home && self.store.read(cx).backend.with_memory(|memory| memory.home != self.arranged) {
+            self.arrange(cx);
+        }
         let grid = Grid::of(window.viewport_size().width.into());
         let now = cx.background_executor().now();
         let window_height = f32::from(window.viewport_size().height);

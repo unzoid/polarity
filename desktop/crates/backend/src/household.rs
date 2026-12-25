@@ -635,6 +635,13 @@ impl Backend {
         Ok(())
     }
 
+    /// For words nobody knows any more. What is sealed at the account is given up for what is on this computer.
+    pub async fn reset_seal(self: Arc<Self>) -> Result<(), String> {
+        self.core.account_reset_secrets().map_err(plain)?;
+        self.sync_account().await;
+        Ok(())
+    }
+
     /// Opens what was sealed on another device.
     pub async fn open_seal(self: Arc<Self>, words: String) -> Result<(), String> {
         let result = self.core.account_unlock_passphrase(&words).await;

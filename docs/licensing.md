@@ -35,6 +35,7 @@ installed by the user.
 | Desktop windowing, rendering and playback engine changes | Apache-2.0 | GPUI in `desktop/vendor/glass/vendor/gpui` and librqbit in `desktop/vendor/librqbit`. Each includes `LICENSE-APACHE`. [The vendor notes](../desktop/vendor/README.md) describe the changes. |
 | Desktop fonts | SIL Open Font License 1.1 | Polarity Sans in `desktop/crates/app/fonts`, Inter in `desktop/vendor/glass/crates/uiui/fonts` and OpenDyslexic from `src-tauri/fonts` |
 | Desktop avatars and subtitle preview | CC0 | Notionists by Zoish and Thumbs by DiceBear in `desktop/crates/app/art/avatars`. The preview uses a photograph of clouds by Jebulon from Wikimedia Commons. |
+| Desktop flags beside languages | MIT | flag-icons by Panayiotis Lipiridis in `desktop/crates/app/art/flags`, with its `LICENSE` |
 | npm and Rust dependencies | Each package's own | `bun.lock`, `Cargo.lock`, `desktop/Cargo.lock` |
 
 The desktop installer includes a list of the Rust dependencies for its platform and their licence notices.

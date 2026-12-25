@@ -140,8 +140,15 @@ struct Maker {
 impl Drop for Maker {
     fn drop(&mut self) {
         let child = self.process.lock().unwrap_or_else(PoisonError::into_inner).take();
+        #[cfg(any(not(windows), feature = "inside"))]
+        let core = self._core.take();
         let file = std::mem::take(&mut self.file);
         let end = move || {
+            #[cfg(any(not(windows), feature = "inside"))]
+            if let Some(core) = core {
+                drop(core);
+                crate::release_unused_memory();
+            }
             if let Some(mut child) = child {
                 child.kill().ok();
                 child.wait().ok();

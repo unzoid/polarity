@@ -28,12 +28,14 @@ const UNSIGNED_BYTE: u32 = 0x1401;
 
 type Many = unsafe extern "system" fn(i32, *mut u32);
 type Bind = unsafe extern "system" fn(u32, u32);
+type Image = unsafe extern "system" fn(u32, i32, i32, i32, i32, i32, u32, u32, *const c_void);
+type Read = unsafe extern "system" fn(i32, i32, i32, i32, u32, u32, *mut c_void);
 
 pub struct Gl {
     bind_texture: Bind,
-    image: unsafe extern "system" fn(u32, i32, i32, i32, i32, i32, u32, u32, *const c_void),
+    image: Image,
     bind_frame: Bind,
-    read: unsafe extern "system" fn(i32, i32, i32, i32, u32, u32, *mut c_void),
+    read: Read,
     texture: u32,
     frame: u32,
     size: [u32; 2],
@@ -56,9 +58,9 @@ impl Gl {
             let check: unsafe extern "system" fn(u32) -> u32 = transmute(find(c"glCheckFramebufferStatus")?);
             let mut gl = Self {
                 bind_texture: transmute::<*mut c_void, Bind>(find(c"glBindTexture")?),
-                image: transmute::<*mut c_void, _>(find(c"glTexImage2D")?),
+                image: transmute::<*mut c_void, Image>(find(c"glTexImage2D")?),
                 bind_frame: transmute::<*mut c_void, Bind>(find(c"glBindFramebuffer")?),
-                read: transmute::<*mut c_void, _>(find(c"glReadPixels")?),
+                read: transmute::<*mut c_void, Read>(find(c"glReadPixels")?),
                 texture: 0,
                 frame: 0,
                 size: [0; 2],

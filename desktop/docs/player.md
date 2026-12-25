@@ -22,6 +22,48 @@ One bar, and nothing on the film that isn't used. Point at something and what be
   fetches subtitles itself and hands over a file (`timing.rs`).
 - **What can't be known is said in words.** Every symbol tells its name and its key after 0.35 s, the next one at once.
 - **A wrong click can be undone.** After a jump of more than a minute there is a way back for 30 seconds.
+- **A film that fails tries another source.** Up to three, from the same place, and never a torrent in place of a link.
+  Only then it says why nothing plays. It can be turned off in Settings, Playback.
+- **Holding the mouse down on the film speeds it up.** After 0.4 s, until it is let go, and the click that ends it does
+  not pause. It does nothing in a watch party. There is no key for it yet.
+- **The screen stays on.** The computer does not sleep while a film plays or the next episode is looked for, and may
+  again once it is paused, fails or is closed. On Windows mpv does this as well, inside the app it does not.
+- **Credits are skipped only if somebody wants that.** A scene of more than 15 s after them is still shown.
+
+## Which subtitles and audio are chosen
+
+`written.rs` decides, in this order.
+
+1. If only foreign lines are wanted and the audio is in the first language, forced subtitles or none.
+2. Whole subtitles in the first language, from the film or else from an add-on.
+3. The same in the fallback language.
+4. Forced ones, as nothing else is there.
+
+Tracks with descriptions of sounds come last if those are hidden, and mpv takes the descriptions out of what is left.
+Night Mode evens out the sound (`EVEN` in the backend's `player.rs`). It does nothing for sound that is left to a receiver.
+
+## Picture in picture
+
+The button beside full screen, or `I`, makes the window of the app small and keeps it above all others (`small.rs`).
+It stays the same window, so the film goes on without a gap and keeps its HDR.
+
+- Play, the two jumps and the timeline are all that is left. A button on the upper left goes back, one on the upper
+  right ends the film. On a Mac they change sides.
+- The film itself moves the window. A double click or Escape goes back, also to full screen or a maximized window.
+- It has the shape of the film, and takes that of the next episode. It comes up where the last one was.
+- Wayland lets no app keep a window on top, so the button is not there.
+
+## Where subtitles are
+
+Options below the subtitles has a button that lets the words be dragged where somebody wants them (`placer.rs`, `place.rs`). There
+are no numbers to set.
+
+- They snap to the sides, the middle, the edges of the picture and the black bars. Alt lets go of all of it. The arrows
+  move them too, Tab changes to the other language, Escape takes everything back.
+- Two languages also snap to each other. Then they are one block, and stay in that order however many lines are said.
+- What is dragged is drawn by the app in the same font, size and place as mpv draws it. Afterwards mpv draws it again.
+- Styled subtitles keep their own places until somebody moves them. Songs and signs always do (`spots.rs`).
+- Words that would be behind the title or the bar move aside while those are shown.
 
 ## Why it is built like this
 

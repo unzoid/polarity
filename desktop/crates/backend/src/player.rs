@@ -7,14 +7,17 @@ use crate::bars::{self, Bars};
 use crate::keep;
 use crate::languages;
 use crate::line;
+use crate::memory::Memory;
 use crate::say;
 use crate::sources::Source;
+use crate::spots::{self, Placing};
 use crate::timing::{Fetched, Film};
 use crate::torrents::{EpisodeHint, Playing, Step};
 use crate::words::t;
 use futures::StreamExt as _;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
-use polar_app::store::{Settings, SubtitleStyle};
+use polar_app::store::Settings;
+pub use polar_app::store::SubtitleStyle;
 use polar_player::headers::{mpv_fields, playback_headers};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
@@ -45,7 +48,13 @@ const ALWAYS: &[&str] = &[
     "--cache=yes",
     "--cache-secs=120",
     "--cache-pause-initial=no",
+    #[cfg(target_os = "macos")]
+    "--demuxer-max-bytes=96MiB",
+    #[cfg(not(target_os = "macos"))]
     "--demuxer-max-bytes=512MiB",
+    #[cfg(target_os = "macos")]
+    "--demuxer-max-back-bytes=32MiB",
+    #[cfg(not(target_os = "macos"))]
     "--demuxer-max-back-bytes=64MiB",
     "--demuxer-seekable-cache=yes",
     "--demuxer-hysteresis-secs=10",
@@ -55,7 +64,9 @@ const ALWAYS: &[&str] = &[
     "--audio-file-auto=no",
     "--demuxer-mkv-subtitle-preroll=yes",
     "--demuxer-mkv-subtitle-preroll-secs=2",
+    // Both as `spots.rs` counts them.
     "--sub-font-size=52",
+    "--sub-margin-y=34",
 ];
 
 /// How mpv shows a film in a window of ours.
@@ -111,10 +122,11 @@ const FILM: &str = "POLARITY_FILM";
 const MIB: u64 = 1024 * 1024;
 const LOCAL_FORWARD_BYTES: u64 = 32 * MIB;
 const LOCAL_BACK_BYTES: u64 = 16 * MIB;
-const STREAM_FORWARD_BYTES: u64 = 512 * MIB;
-const STREAM_BACK_DEFAULT_BYTES: u64 = 64 * MIB;
+// macOS runs libmpv in-process on unified memory; cap demuxer buffers to avoid multi-GB peak retention.
+const STREAM_FORWARD_BYTES: u64 = if cfg!(target_os = "macos") { 96 * MIB } else { 512 * MIB };
+const STREAM_BACK_DEFAULT_BYTES: u64 = if cfg!(target_os = "macos") { 32 * MIB } else { 64 * MIB };
 const STREAM_BACK_MIN_BYTES: u64 = 24 * MIB;
-const STREAM_BACK_MAX_BYTES: u64 = 256 * MIB;
+const STREAM_BACK_MAX_BYTES: u64 = if cfg!(target_os = "macos") { 64 * MIB } else { 256 * MIB };
 const BACK_BUFFER_SECS: f64 = 30.0;
 
 const WATCHED: &[&str] = &[
@@ -154,6 +166,24 @@ const PASSED: &str = polar_player::tune::PASSTHROUGH_CODECS;
 const VOICES: &str = "lavfi=[pan=5.1|FL=0.7*FL|FR=0.7*FR|FC=1.4*FC|LFE=0.7*LFE|BL=0.5*BL+0.5*SL|BR=0.5*BR+0.5*SR,\
     alimiter=limit=0.95:level=0]";
 const VOICES_IN_STEREO: &str = "lavfi=[highpass=f=100,equalizer=f=2500:t=q:w=1.2:g=4,alimiter=limit=0.95:level=0]";
+/// Brings what is quiet and what is loud closer together, slowly enough that nobody hears it work.
+const EVEN: &str = "lavfi=[acompressor=threshold=-32dB:ratio=5:knee=6:attack=15:release=450:makeup=12dB,\
+    alimiter=limit=0.7:level=0]";
+/// Goes last, or mpv makes 16 bits of what the others leave.
+const FINE: &str = "lavfi=[aformat=sample_fmts=flt]";
+/// Subtitles that are nothing but words in brackets. mpv leaves these in, and its stricter way takes "They said:" too.
+const ONLY_SOUNDS: &str = r"^(?:\s*-?\s*\([^()]*\)\s*(?:\\N)?)+$";
+
+/// The filters for a film whose voices are to be louder, if it says how many `channels` it has, and which is to be
+/// about as loud all the time.
+fn sound_filters(channels: Option<i64>, is_even: bool) -> String {
+    let voices = channels.map(|channels| if channels > 2 { VOICES } else { VOICES_IN_STEREO });
+    let mut all: Vec<_> = voices.into_iter().chain(is_even.then_some(EVEN)).collect();
+    if !all.is_empty() {
+        all.push(FINE);
+    }
+    all.join(",")
+}
 
 /// So many pictures left out in so many seconds of a film are more than a hiccup. After a skip it takes
 /// a moment until they count.
@@ -161,7 +191,7 @@ const BEHIND: (i64, f64) = (20, 5.0);
 const SETTLES: f64 = 2.0;
 
 /// How long mpv may take to open its pipe.
-const PATIENCE: Duration = Duration::from_secs(8);
+const PATIENCE: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrackKind {
@@ -185,6 +215,10 @@ pub struct Track {
     pub channels: Option<i64>,
     /// It came from an add-on.
     pub is_added: bool,
+    /// Subtitles that only say what is foreign in the film, such as signs.
+    pub is_forced: bool,
+    /// Subtitles that also say what can be heard.
+    pub tells_sounds: bool,
 }
 
 /// Parts of an episode that can be left out, from one second to another.
@@ -268,6 +302,8 @@ pub enum News {
     Chapters(Vec<Chapter>),
     /// How many pictures it has in a second.
     Rate(f64),
+    /// How many times as wide as high it is.
+    Shape(f64),
     /// The graphics chip can't draw the film as fast as it goes.
     Behind,
     /// The film is over.
@@ -314,7 +350,7 @@ impl Backend {
                 return Ok(Ready { film: Film::new(url, Vec::new(), true), torrent: None });
             }
             if stream.info_hash.is_some() {
-                let playing = backend.torrents.open(&stream, episode, tell).await?;
+                let playing = backend.torrents.open(&stream, episode, backend.memory().torrents, tell).await?;
                 return Ok(Ready { film: Film::new(playing.url.clone(), Vec::new(), false), torrent: Some(playing) });
             }
             let url = stream.url.as_deref().ok_or(t("This source can't be played here."))?;
@@ -406,6 +442,7 @@ fn arguments(
     pipe: &str,
     window: Option<isize>,
     settings: &Settings,
+    memory: &Memory,
     shaders: &Path,
     own: Option<&Path>,
 ) -> Vec<String> {
@@ -419,15 +456,30 @@ fn arguments(
     all.push(format!("--demuxer-lavf-o={RECONNECT}"));
     all.push(format!("--gpu-shader-cache-dir={}", shaders.display()));
     all.extend(window.filter(|window| *window != INSIDE).map(|window| format!("--wid={window}")));
-    all.extend(look(&settings.subtitle_style).into_iter().map(|(name, value)| format!("--{name}={value}")));
+    let look = look(&settings.subtitle_style);
+    all.extend(look.iter().map(|(name, value)| format!("--{name}={value}")));
+    // Words that `spots.rs` places are drawn by another part of mpv, and look the same.
+    let same = ["font", "color", "border-color", "border-size", "shadow-offset", "back-color", "border-style"];
+    let of_words = look.iter().filter_map(|(name, value)| Some((name.strip_prefix("sub-")?, value)));
+    all.extend(of_words.filter(|(name, _)| same.contains(name)).map(|(name, value)| format!("--osd-{name}={value}")));
+    all.push(format!("--osd-font-size={}", spots::LINE * f64::from(settings.subtitle_style.size) / 100.0));
     let code = |language: &str| language.chars().all(|letter| letter.is_ascii_alphanumeric() || letter == '-');
+    // A second language is only one that does as well if there is a first one.
+    let both = |first: &str, second: &str| {
+        let second = Some(second).filter(|second| !second.is_empty() && *second != first && code(second));
+        [first].into_iter().chain(second).collect::<Vec<_>>().join(",")
+    };
     if !settings.audio_language.is_empty() && code(&settings.audio_language) {
-        all.push(format!("--alang={}", settings.audio_language));
+        all.push(format!("--alang={}", both(&settings.audio_language, &memory.fallback_audio)));
+    }
+    if memory.hides_sounds {
+        all.push("--sub-filter-sdh=yes".into());
+        all.push(format!("--sub-filter-jsre={ONLY_SOUNDS}"));
     }
     if settings.subtitle_language.is_empty() {
         all.push("--sid=no".into());
     } else if code(&settings.subtitle_language) {
-        all.push(format!("--slang={}", settings.subtitle_language));
+        all.push(format!("--slang={}", both(&settings.subtitle_language, &memory.fallback_subtitles)));
         // Those that only translate what is foreign in a film are still shown.
         let matching = if settings.subtitle_mode == "foreign" { "forced" } else { "yes" };
         all.push(format!("--subs-with-matching-audio={matching}"));
@@ -573,6 +625,7 @@ pub struct Player {
     runtime: tokio::runtime::Handle,
     bars: Arc<Mutex<Bars>>,
     bars_on: Arc<AtomicBool>,
+    placing: Arc<Mutex<Placing>>,
     is_local: Arc<AtomicBool>,
     #[cfg(any(not(windows), feature = "inside"))]
     core: Option<Arc<polarity_film::inside::Core>>,
@@ -583,7 +636,10 @@ impl Drop for Player {
         // The last one that has it waits until mpv has ended.
         #[cfg(any(not(windows), feature = "inside"))]
         if let Some(core) = self.core.take() {
-            self.runtime.spawn_blocking(move || drop(core));
+            self.runtime.spawn_blocking(move || {
+                drop(core);
+                crate::release_unused_memory();
+            });
         }
         self.stopping.store(true, Ordering::Release);
         if let Some(mut child) = self.process.lock().unwrap_or_else(PoisonError::into_inner).take() {
@@ -637,9 +693,10 @@ impl Player {
         let shaders = backend.folders.cache.join("shaders");
         let memory = backend.memory();
         let own = memory.has_own_mpv.then_some(backend.folders.mpv.as_path()).filter(|own| own.is_dir());
-        let mut arguments = arguments(&pipe, window, &settings, &shaders, own);
+        let mut arguments = arguments(&pipe, window, &settings, &memory, &shaders, own);
         if let Some(fonts) = own_fonts(&settings.subtitle_style, &backend.folders.cache) {
             arguments.push(format!("--sub-fonts-dir={}", fonts.display()));
+            arguments.push(format!("--osd-fonts-dir={}", fonts.display()));
         }
         if window.is_none() {
             arguments.extend(["--vo=null".into(), "--ao=null".into(), "--force-window=no".into()]);
@@ -695,6 +752,10 @@ impl Player {
         let bars_on = Arc::new(AtomicBool::new(false));
         let is_local = Arc::new(AtomicBool::new(false));
         let (cut, cut_on, local_flag) = (bars.clone(), bars_on.clone(), is_local.clone());
+        let style = &settings.subtitle_style;
+        let placing = Placing::new(memory.spots, f64::from(style.size) / 100.0, style.raise.min(90).into());
+        let placing = Arc::new(Mutex::new(placing));
+        let places = placing.clone();
         backend.spawn(async move {
             let mut connection = connect(has_process.then_some(&own), &own_stopping, &pipe).await;
             let old =
@@ -741,7 +802,9 @@ impl Player {
                 }
             }
             match connection {
-                Ok(Some(connection)) => serve(connection, taken, &told, &cut, &cut_on, &local_flag, answers).await,
+                Ok(Some(connection)) => {
+                    serve(connection, taken, &told, (&cut, &cut_on), &places, &local_flag, answers).await
+                }
                 Ok(None) if !own_stopping.load(Ordering::Acquire) => tracing::error!("mpv ended before it listened"),
                 Ok(None) => {}
                 Err(error) => tracing::error!("mpv does not listen: {error}"),
@@ -755,6 +818,7 @@ impl Player {
             runtime,
             bars,
             bars_on,
+            placing,
             is_local,
             #[cfg(any(not(windows), feature = "inside"))]
             core,
@@ -827,10 +891,9 @@ impl Player {
         self.set("secondary-sid", id.map_or(json!("no"), Value::from));
     }
 
-    /// Makes voices louder in a film with so many `channels`, or leaves the sound as it is.
-    pub fn lift_voices(&self, channels: Option<i64>) {
-        let filter = channels.map_or("", |channels| if channels > 2 { VOICES } else { VOICES_IN_STEREO });
-        self.order(json!(["af", "set", filter]));
+    /// Makes voices louder in a film with so many `channels`, and all of it about as loud.
+    pub fn shape_sound(&self, channels: Option<i64>, is_even: bool) {
+        self.order(json!(["af", "set", sound_filters(channels, is_even)]));
     }
 
     /// Cuts black bars that are part of the picture, as far as the window has room for more of it.
@@ -838,6 +901,18 @@ impl Player {
         self.bars_on.store(is_on, Ordering::Release);
         let orders = self.bars.lock().unwrap_or_else(PoisonError::into_inner).turn(is_on);
         orders.into_iter().for_each(|order| self.order(order));
+    }
+
+    /// Where subtitles are, and what they say now.
+    pub fn placing(&self) -> Placing {
+        self.placing.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// Changes where subtitles are, or what is in their way.
+    pub fn place(&self, change: impl FnOnce(&mut Placing)) {
+        let mut placing = self.placing.lock().unwrap_or_else(PoisonError::into_inner);
+        change(&mut placing);
+        placing.orders().into_iter().for_each(|order| self.order(order));
     }
 
     /// Shows each picture exactly as long as the others, for screens that go well with the film.
@@ -867,9 +942,10 @@ struct CommandLine<'a> {
 }
 
 #[derive(Default)]
-enum IpcData {
+pub(crate) enum IpcData {
     #[default]
     Null,
+    Text(String),
     Bool(bool),
     Int(i64),
     Uint(u64),
@@ -910,7 +986,14 @@ impl IpcData {
         }
     }
 
-    fn as_value(&self) -> &Value {
+    pub(crate) fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::Text(text) => Some(text),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn as_value(&self) -> &Value {
         match self {
             Self::Json(v) => v,
             _ => &Value::Null,
@@ -953,12 +1036,12 @@ impl<'de> Deserialize<'de> for IpcData {
                 Ok(IpcData::Float(v))
             }
 
-            fn visit_str<E>(self, _v: &str) -> Result<Self::Value, E> {
-                Ok(IpcData::Null)
+            fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(IpcData::Text(v.to_owned()))
             }
 
-            fn visit_string<E>(self, _v: String) -> Result<Self::Value, E> {
-                Ok(IpcData::Null)
+            fn visit_string<E>(self, v: String) -> Result<Self::Value, E> {
+                Ok(IpcData::Text(v))
             }
 
             fn visit_seq<A: serde::de::SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
@@ -995,15 +1078,15 @@ async fn serve(
     connection: line::Connection,
     mut orders: UnboundedReceiver<Value>,
     told: &UnboundedSender<News>,
-    bars: &Mutex<Bars>,
-    bars_on: &AtomicBool,
+    (bars, bars_on): (&Mutex<Bars>, &AtomicBool),
+    placing: &Mutex<Placing>,
     is_local: &AtomicBool,
     answers: UnboundedSender<Value>,
 ) {
     let (reader, mut writer) = tokio::io::split(connection);
     let write = async {
         let mut buf = Vec::with_capacity(1024);
-        for (index, name) in bars::WATCHED.iter().chain(WATCHED).enumerate() {
+        for (index, name) in bars::WATCHED.iter().chain(WATCHED).chain(spots::WATCHED).enumerate() {
             serde_json::to_writer(&mut buf, &ObserveCommand { command: ("observe_property", index + 1, name) })?;
             buf.push(b'\n');
         }
@@ -1042,6 +1125,12 @@ async fn serve(
                         )
                     {
                         answers.unbounded_send(order).ok();
+                    }
+                }
+                if let Some(event @ ("start-file" | "property-change")) = event {
+                    let mut placing = placing.lock().unwrap_or_else(PoisonError::into_inner);
+                    if placing.hear(event, name, &message.data) {
+                        placing.orders().into_iter().for_each(|order| drop(answers.unbounded_send(order)));
                     }
                 }
                 let news = listener.hear_ipc(&message);
@@ -1177,6 +1266,10 @@ impl Listener {
                 }
             }
             "container-fps" => data.as_f64().map(News::Rate),
+            "video-params" => {
+                let side = |name| data.as_value().get(name).and_then(Value::as_f64).filter(|side| *side > 0.0);
+                Some(News::Shape(side("dw")? / side("dh")?))
+            }
             "track-list" => {
                 let tracks: Vec<Track> = data.as_value().as_array()?.iter().filter_map(track).collect();
                 if self.last_tracks.as_deref() == Some(tracks.as_slice()) {
@@ -1276,9 +1369,17 @@ fn track(data: &Value) -> Option<Track> {
         TrackKind::Subtitles => {
             about.extend(title.filter(|title| language.is_some() && *title != name).map(str::to_owned));
             about.extend((flag("forced") && about.is_empty()).then(|| t("Only what is foreign").to_owned()));
+            // Only these have fonts, colours and places of their own.
+            about.extend(
+                (matches!(text("codec"), Some("ass" | "ssa")) && !name.eq_ignore_ascii_case("ass"))
+                    .then(|| "ASS".to_owned()),
+            );
         }
     }
     let about = (!about.is_empty()).then(|| about.join(" · "));
+    let says = title.unwrap_or_default().to_lowercase();
+    let is_one_of =
+        |names: &[&str]| says.split(|letter: char| !letter.is_alphanumeric()).any(|word| names.contains(&word));
     // mpv counts what is on, and the second one is above the picture.
     let is_second = flag("selected") && data.get("main-selection").and_then(Value::as_i64) == Some(1);
     Some(Track {
@@ -1291,6 +1392,8 @@ fn track(data: &Value) -> Option<Track> {
         is_second,
         channels: data.get("demux-channel-count").and_then(Value::as_i64),
         is_added: flag("external"),
+        is_forced: flag("forced") || is_one_of(&["forced", "signs"]) && !is_one_of(&["full", "dialogue", "dialog"]),
+        tells_sounds: flag("hearing-impaired") || is_one_of(&["sdh", "cc", "hoh"]),
     })
 }
 
@@ -1389,6 +1492,7 @@ mod tests {
             { "id": 1, "type": "sub", "lang": "dut", "title": "SDH", "external": false },
             { "id": 2, "type": "sub", "forced": true, "lang": "ger" },
             { "id": 3, "type": "sub" },
+            { "id": 4, "type": "sub", "lang": "eng", "title": "Signs & Songs", "codec": "ass" },
         ]);
         let News::Tracks(tracks) = Listener::default().property("track-list", &list).unwrap() else { panic!() };
         let names: Vec<_> =
@@ -1402,8 +1506,42 @@ mod tests {
                 ("Dutch", Some("SDH"), false),
                 ("German", Some("Only what is foreign"), false),
                 ("Track 3", None, false),
+                ("English", Some("Signs & Songs · ASS"), false),
             ]
         );
+    }
+
+    #[test]
+    fn tracks_tell_what_they_are_for() {
+        let list = json!([
+            { "id": 1, "type": "sub", "lang": "eng", "title": "Signs & Songs" },
+            { "id": 2, "type": "sub", "lang": "eng", "title": "Full + Signs" },
+            { "id": 3, "type": "sub", "lang": "eng", "forced": true },
+            { "id": 4, "type": "sub", "lang": "eng", "title": "English (SDH)" },
+            { "id": 5, "type": "sub", "lang": "eng", "hearing-impaired": true },
+            { "id": 6, "type": "sub", "lang": "eng", "title": "Accents" },
+        ]);
+        let News::Tracks(tracks) = Listener::default().property("track-list", &list).unwrap() else { panic!() };
+        let forced: Vec<_> = tracks.iter().filter(|track| track.is_forced).map(|track| track.id).collect();
+        let sounds: Vec<_> = tracks.iter().filter(|track| track.tells_sounds).map(|track| track.id).collect();
+        assert_eq!((forced, sounds), (vec![1, 3], vec![4, 5]));
+    }
+
+    #[test]
+    fn mpv_hears_of_both_languages() {
+        let settings = Settings { audio_language: "ja".into(), subtitle_language: "nl".into(), ..Settings::default() };
+        let memory = Memory {
+            fallback_audio: "en".into(),
+            fallback_subtitles: "nl".into(),
+            hides_sounds: true,
+            ..Memory::default()
+        };
+        let all = arguments("pipe", None, &settings, &memory, Path::new("shaders"), None);
+        for one in ["--alang=ja,en", "--slang=nl", "--sub-filter-sdh=yes"] {
+            assert!(all.iter().any(|own| own == one), "{one}");
+        }
+        assert_eq!(sound_filters(None, false), "");
+        assert_eq!(sound_filters(Some(6), true), format!("{VOICES},{EVEN},{FINE}"));
     }
 
     #[test]
@@ -1486,7 +1624,7 @@ mod tests {
         let mut until = |wanted: &dyn Fn(&News) -> bool| {
             let begun = Instant::now();
             loop {
-                assert!(begun.elapsed() < Duration::from_secs(20), "mpv says nothing of the kind");
+                assert!(begun.elapsed() < Duration::from_secs(40), "mpv says nothing of the kind");
                 let next = futures::executor::block_on(news.next()).expect("mpv goes on");
                 assert!(!matches!(next, News::Gone | News::Failed(_)), "{next:?}");
                 if wanted(&next) {

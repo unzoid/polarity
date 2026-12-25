@@ -2,6 +2,7 @@
 
 use crate::downloads::Download;
 use crate::marks::Marked;
+use crate::memory::AnimeNames;
 use crate::say;
 use polar_addon::MetaPreview;
 pub use polar_addon::{Meta, Person, Video};
@@ -53,6 +54,12 @@ pub struct Title {
     pub anime: bool,
     /// Such as `Episode 5`, for what airs these days.
     pub note: Option<String>,
+    /// When the next episode of an anime comes out, in seconds since 1970.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub airs: Option<u64>,
+    /// Its name is in the language somebody chose, so no logo in another one takes its place.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_written: bool,
     /// The season to begin with, for anime that is listed season by season.
     #[serde(default)]
     pub season: Option<u32>,
@@ -179,13 +186,20 @@ impl Title {
             certification: preview.certification,
             anime: false,
             note: None,
+            airs: None,
+            is_written: false,
             season: None,
             id: preview.id,
             imdb,
         }
     }
 
-    pub fn from_anime(item: AnimeItem) -> Self {
+    pub fn from_anime(item: AnimeItem, names: AnimeNames) -> Self {
+        let name = match names {
+            AnimeNames::English => None,
+            AnimeNames::Romaji => item.titles.romaji,
+            AnimeNames::Japanese => item.titles.native,
+        };
         let mut wide: Vec<_> = [item.background, item.poster_fallback, item.poster].into_iter().flatten().collect();
         wide.dedup();
         let note = item
@@ -198,16 +212,18 @@ impl Title {
             imdb: imdb_id(&item.id),
             tmdb: item.tmdb_id.map(u64::from),
             id: item.id,
-            name: item.name,
+            is_written: name.is_some(),
+            logo: item.logo.filter(|_| name.is_none()),
+            name: name.unwrap_or(item.name),
             year: item.year,
             rating: item.score.filter(|score| *score > 0.0),
             genres: item.genres,
             overview: item.description.filter(|text| !text.trim().is_empty()),
             certification: item.certification,
             wide,
-            logo: item.logo,
             anime: true,
             note,
+            airs: item.airing.map(|airing| airing.airing_at).filter(|at| *at > 0),
             season: item.season_hint,
         }
     }
@@ -263,6 +279,8 @@ impl Title {
             overview: None,
             certification: None,
             note: None,
+            airs: None,
+            is_written: false,
             season: None,
         }
     }
@@ -281,7 +299,8 @@ impl Title {
             self.imdb = Some(imdb.to_owned());
         }
         self.tmdb = art.tmdb.or(self.tmdb);
-        if let Some(logo) = art.logo.as_deref().filter(|value| self.logo.as_deref() != Some(*value)) {
+        if let Some(logo) = art.logo.as_deref().filter(|value| !self.is_written && self.logo.as_deref() != Some(*value))
+        {
             self.logo = Some(logo.to_owned());
         }
         if let Some(certification) =
@@ -292,6 +311,22 @@ impl Title {
         if let Some(wide) = art.wide.as_deref().filter(|value| self.wide.first().map(String::as_str) != Some(*value)) {
             self.wide.retain(|known| known != wide);
             self.wide.insert(0, wide.to_owned());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_somebody_chose_is_not_covered_by_a_logo() {
+        let art = Art { logo: Some("logo".into()), certification: Some("16".into()), ..Art::default() };
+        for is_written in [false, true] {
+            let mut title = Title { is_written, ..Title::of_file("a.mkv".as_ref()) };
+            title.learn(&art);
+            assert_eq!(title.logo.is_none(), is_written);
+            assert_eq!(title.certification.as_deref(), Some("16"));
         }
     }
 }

@@ -13,6 +13,7 @@ publish = false
 anyhow = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
 futures = { version = "0.3", default-features = false, features = ["alloc", "std", "async-await"] }
+mimalloc = "3.7.3"
 reqwest = { version = "0.12", default-features = false, features = ["json", "gzip", "rustls-tls", "http2"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -52,6 +53,38 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 opt-level = 2
 debug = false
+
+# These check every message to Objective-C and every call to the graphics card, about a third of the work of a frame on macOS.
+# What is written here keeps its own checks.
+[profile.dev.package.objc2]
+opt-level = 2
+debug = false
+debug-assertions = false
+
+[profile.dev.package.wgpu]
+opt-level = 2
+debug = false
+debug-assertions = false
+
+[profile.dev.package.wgpu-core]
+opt-level = 2
+debug = false
+debug-assertions = false
+
+[profile.dev.package.wgpu-hal]
+opt-level = 2
+debug = false
+debug-assertions = false
+
+[profile.dev.package.wgpu-types]
+opt-level = 2
+debug = false
+debug-assertions = false
+
+[profile.dev.package.naga]
+opt-level = 2
+debug = false
+debug-assertions = false
 
 [profile.release]
 debug = false

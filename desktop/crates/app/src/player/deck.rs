@@ -16,6 +16,8 @@ pub const HIGH: f64 = 56.0;
 /// From the lower edge of the window, and from its sides.
 pub const EDGE: f64 = 24.0;
 const SIDE: f64 = 40.0;
+/// The same in a small window, on all sides.
+pub const NARROW: f64 = 12.0;
 /// A button, and from the edge of the glass to it.
 pub const CELL: f64 = 44.0;
 const INSET: f64 = 6.0;
@@ -44,12 +46,23 @@ pub enum Part {
     Tracks,
     Episodes,
     More,
+    /// The film in a small window.
+    Small,
     Screen,
 }
 
 /// Those of them that are buttons.
-pub const BUTTONS: [Part; 8] =
-    [Part::Play, Part::Back, Part::Forward, Part::Volume, Part::Tracks, Part::Episodes, Part::More, Part::Screen];
+pub const BUTTONS: [Part; 9] = [
+    Part::Play,
+    Part::Back,
+    Part::Forward,
+    Part::Volume,
+    Part::Tracks,
+    Part::Episodes,
+    Part::More,
+    Part::Small,
+    Part::Screen,
+];
 const LEFT: [Part; 3] = [Part::Play, Part::Back, Part::Forward];
 
 /// Where everything on it is, in the points of the window.
@@ -65,24 +78,37 @@ pub struct Deck {
     window: Size,
 }
 
+/// Buttons beside each other, and where each begins.
+fn row(parts: &[Part], from: f64) -> Vec<(Part, f64)> {
+    parts.iter().enumerate().map(|(index, part)| (*part, from + CELL * index as f64)).collect()
+}
+
 impl Deck {
-    /// `digits` is how wide the widest time is on each side.
-    pub fn new(window: Size, has_episodes: bool, digits: [f64; 2]) -> Self {
+    /// Without the parts it `lacks`. `digits` is how wide the widest time is on each side.
+    pub fn new(window: Size, lacks: &[Part], digits: [f64; 2]) -> Self {
         let width = (window.width - 2.0 * SIDE).min(WIDEST.max(window.width * PART)).round();
         let bar = rect(((window.width - width) / 2.0).round(), window.height - EDGE - HIGH, width, HIGH);
-        let right = [Part::Volume, Part::Tracks, Part::Episodes, Part::More, Part::Screen];
-        let right = right.into_iter().filter(|part| *part != Part::Episodes || has_episodes);
+        let right = [Part::Volume, Part::Tracks, Part::Episodes, Part::More, Part::Small, Part::Screen];
+        let right = right.into_iter().filter(|part| !lacks.contains(part));
         let right: Vec<_> = right.collect();
         let from = bar.min_x() + INSET;
         let to = bar.max_x() - INSET - CELL * right.len() as f64;
-        let row = |parts: &[Part], from: f64| -> Vec<_> {
-            parts.iter().enumerate().map(|(index, part)| (*part, from + CELL * index as f64)).collect()
-        };
         let place = |x: f64, digits: f64| rect(x, bar.min_y(), digits, HIGH);
         let times = [place(from + CELL * 3.0 + BESIDE, digits[0]), place(to - BESIDE - digits[1], digits[1])];
         let start = times[0].max_x() + APART;
         let line = rect(start, bar.center().y, (times[1].min_x() - APART - start).max(1.0), 0.0);
         Self { bar, cells: [row(&LEFT, from), row(&right, to)].concat(), line, times, window }
+    }
+
+    /// What is left of it in a small window: the first three buttons and the timeline.
+    pub fn small(window: Size) -> Self {
+        let bar = rect(NARROW, window.height - NARROW - HIGH, (window.width - 2.0 * NARROW).max(1.0), HIGH);
+        let from = bar.min_x() + INSET;
+        let start = from + CELL * LEFT.len() as f64 + BESIDE;
+        let line = rect(start, bar.center().y, (bar.max_x() - INSET - APART - start).max(1.0), 0.0);
+        // Nobody reads times there.
+        let times = [line.min_x(), line.max_x()].map(|x| rect(x, bar.min_y(), 0.0, HIGH));
+        Self { bar, cells: row(&LEFT, from), line, times, window }
     }
 
     /// Its buttons, from the left.
@@ -198,6 +224,8 @@ pub struct Look {
     pub times: Option<Rc<[Paragraph; 2]>>,
     /// How much brighter the second one is, for the mouse is on it.
     pub lit_rest: f64,
+    /// There is none before it is known how long the film is.
+    pub has_line: bool,
     pub time: Bar,
     pub chapters: Rc<[f64]>,
     /// Where the film was before a long way.
@@ -231,6 +259,8 @@ impl Look {
             let y = first.center().y - DIGITS.line_height / 2.0;
             all.add_sublayer(&text_at(passed, first.max_x() - passed.width(), y, white(0.92), window));
             all.add_sublayer(&text_at(rest, last.min_x(), y, white(0.62 + 0.38 * self.lit_rest), window));
+        }
+        if self.has_line {
             let gaps: Vec<_> = self.chapters.iter().map(|part| snap(self.deck.x(*part), window)).collect();
             all.add_sublayer(&self.time.layer(&gaps));
             if let Some((part, seen)) = self.before {
@@ -268,7 +298,7 @@ mod tests {
     use uiui::geometry::{point, size};
 
     fn deck(width: f64, height: f64) -> Deck {
-        Deck::new(size(width, height), true, [50.0, 56.0])
+        Deck::new(size(width, height), &[], [50.0, 56.0])
     }
 
     #[test]
@@ -284,7 +314,7 @@ mod tests {
         for width in [960.0, 1280.0, 1920.0, 3840.0] {
             let deck = deck(width, 800.0);
             let parts = [Part::Play, Part::Back, Part::Forward, Part::Time, Part::Rest, Part::Volume, Part::Tracks];
-            let parts = parts.into_iter().chain([Part::Episodes, Part::More, Part::Screen]);
+            let parts = parts.into_iter().chain([Part::Episodes, Part::More, Part::Small, Part::Screen]);
             let middles: Vec<_> = parts.map(|part| (part, deck.cell(part).center())).collect();
             assert!(middles.windows(2).all(|pair| pair[0].1.x < pair[1].1.x));
             for (part, middle) in middles {
@@ -292,6 +322,18 @@ mod tests {
             }
             assert!(deck.line.size.width > 300.0);
             assert_eq!(deck.at(deck.times[0].center()), None, "a press on the time goes nowhere");
+        }
+    }
+
+    #[test]
+    fn a_small_window_has_room_for_what_is_left() {
+        for (width, height) in [(280.0, 158.0), (480.0, 270.0)] {
+            let deck = Deck::small(size(width, height));
+            for part in [Part::Play, Part::Back, Part::Forward, Part::Time] {
+                assert_eq!(deck.at(deck.cell(part).center()), Some(part));
+            }
+            assert!(deck.line.size.width > 80.0 && deck.line.max_x() < deck.bar.max_x());
+            assert!(deck.bar.min_y() > 36.0 + 2.0 * NARROW, "what is at the top lies on it");
         }
     }
 

@@ -279,7 +279,7 @@ fn picture(width: u32, height: u32, at: impl Fn(f64, f64) -> Ink) -> ImageData {
             );
         }
     }
-    ImageData { width, height, pixels }
+    ImageData::new(width, height, pixels)
 }
 
 fn make(kind: Kind) -> ImageData {
@@ -375,7 +375,7 @@ fn blurred_beam() -> ImageData {
     let byte = |part: f64| (part.clamp(0.0, 1.0) * 255.0).round() as u8;
     let pixels =
         plane.iter().flat_map(|[red, green, blue, alpha]| [blue, green, red, alpha].map(|part| byte(*part))).collect();
-    ImageData { width: columns as u32, height: rows as u32, pixels }
+    ImageData::new(columns as u32, rows as u32, pixels)
 }
 
 /// A line along the inside of a capsule.

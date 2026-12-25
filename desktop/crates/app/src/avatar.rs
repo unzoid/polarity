@@ -22,8 +22,8 @@ const DRAWINGS: [(&str, &[u8]); 22] = drawings![
     zuzu, momo, tok, fig
 ];
 
-const MAX_DRAWN_ENTRIES: usize = 96;
-const MAX_DRAWN_BYTES: usize = 12 * 1024 * 1024;
+const MAX_DRAWN_ENTRIES: usize = if cfg!(target_os = "macos") { 48 } else { 96 };
+const MAX_DRAWN_BYTES: usize = if cfg!(target_os = "macos") { 4 * 1024 * 1024 } else { 12 * 1024 * 1024 };
 
 #[derive(Default)]
 struct DrawnCache {
@@ -34,7 +34,7 @@ struct DrawnCache {
 
 impl DrawnCache {
     fn byte_len(image: &Option<Rc<ImageData>>) -> usize {
-        image.as_ref().map_or(0, |data| data.pixels.len())
+        image.as_ref().map_or(0, |data| data.byte_len())
     }
 
     fn get(&mut self, key: (&'static str, u32)) -> Option<Option<Rc<ImageData>>> {
@@ -146,9 +146,10 @@ mod tests {
         for (id, _) in avatars() {
             let picture = drawn(id, 48, &renderer).unwrap_or_else(|| panic!("{id} has none"));
             assert_eq!((picture.width, picture.height), (48, 48));
-            assert!(picture.pixels.as_chunks::<4>().0.iter().any(|pixel| pixel[3] > 40), "nothing is seen of {id}");
+            let pixels = picture.pixels();
+            assert!(pixels.as_chunks::<4>().0.iter().any(|pixel| pixel[3] > 40), "nothing is seen of {id}");
             assert!(
-                picture.pixels.as_chunks::<4>().0.iter().all(|pixel| pixel[..3].iter().all(|value| *value <= pixel[3])),
+                pixels.as_chunks::<4>().0.iter().all(|pixel| pixel[..3].iter().all(|value| *value <= pixel[3])),
                 "{id}"
             );
         }

@@ -5,6 +5,7 @@ use crate::backend::{Backend, Settings};
 use crate::channel::IS_RELEASED;
 use crate::keep;
 use crate::presence::Presence;
+use crate::spots::Spots;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -22,12 +23,29 @@ pub struct Memory {
     pub volume: f64,
     pub is_muted: bool,
     pub window: Option<Place>,
+    /// Where a film last was in a small window.
+    pub small_window: Option<Place>,
     pub episodes: Look,
     pub ratings: Ratings,
     /// What was searched for, the last one first.
     pub searches: Vec<String>,
     /// The next episode of an anime is the next one that the story needs.
     pub skips_extras: bool,
+    /// Anime has a page, shelves and results of its own.
+    pub shows_anime: bool,
+    /// How the names of anime are written on cards.
+    pub anime_names: AnimeNames,
+    /// Cards of anime say when the next episode comes out.
+    pub shows_countdowns: bool,
+    /// The calendar has whole months instead of weeks.
+    pub shows_months: bool,
+    /// Sources in 4K are left out for anime. Nearly all of them were made larger from 1080p.
+    pub leaves_out_large_anime: bool,
+    pub torrents: Torrenting,
+    /// Those of the features of sources that are asked for from the beginning, if there are any with them.
+    pub wants: Vec<String>,
+    /// What the filters do not want comes last instead of going away.
+    pub keeps_unwanted: bool,
     /// Windows says when an episode comes out.
     pub tells_episodes: bool,
     /// Windows says when a download has ended, unless the window is in front.
@@ -41,6 +59,8 @@ pub struct Memory {
     pub fits_screen: bool,
     /// The language of the subtitles above the picture.
     pub second_subtitles: Option<String>,
+    /// Where subtitles are on the picture.
+    pub spots: Spots,
     /// After the end of a film or a season, somebody is asked how it was.
     pub asks_rating: bool,
     /// The user rates from 0.0 to 10.0 and not in stars.
@@ -83,6 +103,81 @@ pub struct Memory {
     pub limits: BTreeMap<String, Limit>,
     /// When all came over from the app before this one. Nothing is left of that one when this is gone.
     pub came_over: Option<u64>,
+    /// The languages of subtitles and of sound that do if there are none in the first one.
+    pub fallback_subtitles: String,
+    pub fallback_audio: String,
+    /// Subtitles leave out what is only written for those who can't hear.
+    pub hides_sounds: bool,
+    /// What is quiet in a film becomes louder, and what is loud quieter.
+    pub evens_sound: bool,
+    pub skips_credits: bool,
+    /// So many seconds before the end the next episode is offered, if the settings don't want it at the credits.
+    pub offers_next: u32,
+    /// Another source is played if one fails.
+    pub tries_others: bool,
+    /// The next episode is played from the release this one is of.
+    pub keeps_release: bool,
+    /// How fast a film goes while the mouse is held down on it, in tenths. Zero is not at all.
+    pub hold_speed: u32,
+    /// The pictures the settings hide are out of focus instead of gone.
+    pub blurs_stills: bool,
+    pub home: Vec<HomeRow>,
+    /// The window goes to the tray when it is closed.
+    pub stays_open: bool,
+}
+
+/// A row on the first page, where somebody wants it. Those that are not known here are where they always are.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HomeRow {
+    pub id: String,
+    /// What somebody calls it.
+    pub name: Option<String>,
+    pub is_hidden: bool,
+}
+
+/// All of `ids` as somebody arranged them. A new one goes behind the one it always follows.
+pub fn arranged(ids: &[&str], own: &[HomeRow]) -> Vec<HomeRow> {
+    let mut all: Vec<HomeRow> = Vec::with_capacity(ids.len());
+    for row in own.iter().filter(|row| ids.contains(&row.id.as_str())) {
+        if all.iter().all(|known| known.id != row.id) {
+            all.push(row.clone());
+        }
+    }
+    for (index, id) in ids.iter().enumerate() {
+        if all.iter().any(|row| row.id == *id) {
+            continue;
+        }
+        let before = index.checked_sub(1).and_then(|before| all.iter().position(|row| row.id == ids[before]));
+        let row = HomeRow { id: (*id).to_owned(), ..HomeRow::default() };
+        all.insert(before.map_or(0, |before| before + 1), row);
+    }
+    all
+}
+
+/// The language the name of an anime is written in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AnimeNames {
+    #[default]
+    English,
+    /// Japanese in Latin letters.
+    Romaji,
+    Japanese,
+}
+
+/// What torrents may take of this computer and its connection. Nothing goes out unless somebody turns that on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Torrenting {
+    /// In gigabytes. Zero is as much as there is.
+    pub room: u32,
+    /// In megabits each second. Zero is as fast as it goes.
+    pub down: u32,
+    /// The same for what is given to others, or nothing if they get nothing.
+    pub up: Option<u32>,
+    /// They go on getting it after the end.
+    pub keeps_sharing: bool,
 }
 
 /// How the episodes of a season are laid out.
@@ -143,6 +238,7 @@ impl Memory {
             volume: own.volume,
             is_muted: own.is_muted,
             window: own.window,
+            small_window: own.small_window,
             searches: own.searches,
             keys: own.keys,
             buttons: own.buttons,
@@ -191,10 +287,19 @@ impl Default for Memory {
             volume: 1.0,
             is_muted: false,
             window: None,
+            small_window: None,
             episodes: Look::default(),
             ratings: Ratings::default(),
             searches: Vec::new(),
             skips_extras: false,
+            shows_anime: true,
+            anime_names: AnimeNames::default(),
+            shows_countdowns: true,
+            shows_months: false,
+            leaves_out_large_anime: false,
+            torrents: Torrenting::default(),
+            wants: Vec::new(),
+            keeps_unwanted: false,
             tells_episodes: false,
             tells_downloads: false,
             lifts_voices: false,
@@ -202,6 +307,7 @@ impl Default for Memory {
             cuts_bars: false,
             fits_screen: false,
             second_subtitles: None,
+            spots: Spots::default(),
             asks_rating: true,
             rates_in_numbers: false,
             shows_badges: true,
@@ -223,6 +329,18 @@ impl Default for Memory {
             takes_links: IS_RELEASED,
             limits: BTreeMap::new(),
             came_over: None,
+            fallback_subtitles: String::new(),
+            fallback_audio: String::new(),
+            hides_sounds: false,
+            evens_sound: false,
+            skips_credits: false,
+            offers_next: 15,
+            tries_others: true,
+            keeps_release: true,
+            hold_speed: 20,
+            blurs_stills: false,
+            home: Vec::new(),
+            stays_open: false,
         }
     }
 }
@@ -391,6 +509,18 @@ mod tests {
         assert_eq!((memory.volume, memory.language.as_str(), memory.searches.len()), (0.3, "nl", 1));
         drop(backend);
         std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn rows_are_where_somebody_put_them_and_new_ones_where_they_belong() {
+        let row = |id: &str, is_hidden| HomeRow { id: id.into(), is_hidden, ..HomeRow::default() };
+        let ids = |own: &[HomeRow]| -> Vec<String> {
+            arranged(&["going", "mine", "films", "shows"], own).into_iter().map(|row| row.id).collect()
+        };
+        assert_eq!(ids(&[]), ["going", "mine", "films", "shows"]);
+        let own = [row("shows", false), row("gone", false), row("going", true), row("shows", true)];
+        assert_eq!(ids(&own), ["shows", "going", "mine", "films"]);
+        assert!(arranged(&["going"], &own)[0].is_hidden);
     }
 
     #[test]

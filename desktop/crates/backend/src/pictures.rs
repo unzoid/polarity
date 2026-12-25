@@ -53,7 +53,7 @@ const LARGEST_FILE: usize = 24 << 20;
 const DISK_LIMIT: u64 = 768 << 20;
 const AT_ONCE: usize = 16;
 const STALE_TEMP_AGE: Duration = Duration::from_secs(60);
-const MAX_DECODE_ALLOC: u64 = 192 << 20;
+const MAX_DECODE_ALLOC: u64 = if cfg!(target_os = "macos") { 64 << 20 } else { 192 << 20 };
 
 type InFlight = Mutex<HashMap<String, broadcast::Sender<Result<Arc<[u8]>, String>>>>;
 
@@ -123,11 +123,12 @@ pub fn sizes(url: &str) -> Vec<(u32, String)> {
 impl Pictures {
     pub fn new(http: reqwest::Client, folder: PathBuf) -> Self {
         let cores = std::thread::available_parallelism().map_or(4, usize::from);
+        let max_decoders = (cores / 2).clamp(2, if cfg!(target_os = "macos") { 4 } else { 6 });
         Self {
             http,
             folder,
             downloads: Semaphore::new(AT_ONCE),
-            decoders: Semaphore::new((cores / 2).clamp(2, 6)),
+            decoders: Semaphore::new(max_decoders),
             film_jobs: Semaphore::new((cores / 2).clamp(1, 3)),
             in_flight_http: Mutex::default(),
             in_flight_films: Mutex::default(),

@@ -145,7 +145,7 @@ impl Sight {
             told.unbounded_send(()).ok();
         });
         let below: Rc<dyn Below> = film.clone();
-        set_below(Some(below), window);
+        set_below(Some(&below), window);
         let seen = Rc::downgrade(&film);
         let _following = window.spawn(cx, async move |cx| {
             while frames.next().await.is_some() {

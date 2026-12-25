@@ -98,7 +98,7 @@ impl Store {
                         .map(|picture| {
                             let picture = picture?;
                             let (width, height) = (picture.width, picture.height);
-                            Some((Rc::new(ImageData { width, height, pixels: picture.pixels }), 1.0))
+                            Some((Rc::new(ImageData::new(width, height, picture.pixels)), 1.0))
                         })
                         .collect();
                     if let Some(cover) = store.covers.0.get_mut(&id) {

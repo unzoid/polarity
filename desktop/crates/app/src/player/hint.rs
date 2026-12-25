@@ -337,7 +337,7 @@ mod tests {
     use super::*;
 
     fn deck() -> Deck {
-        Deck::new(size(1280.0, 720.0), true, [50.0, 56.0])
+        Deck::new(size(1280.0, 720.0), &[], [50.0, 56.0])
     }
 
     fn rests(hint: &mut Hint) {

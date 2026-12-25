@@ -1,6 +1,10 @@
 //! Films, shows and anime in a native window.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(target_os = "macos")]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 mod about;
 mod accounts;
 mod addons;
@@ -27,6 +31,7 @@ mod dial;
 mod downloads;
 mod empty;
 mod episodes;
+mod flags;
 mod form;
 mod found;
 mod friends;
@@ -43,6 +48,7 @@ mod logos;
 mod moment;
 mod news;
 mod opinion;
+mod order;
 mod pad;
 mod page;
 mod party;
@@ -50,12 +56,14 @@ mod pen;
 mod person;
 #[cfg(feature = "picture")]
 mod picture;
+mod placer;
 mod player;
 mod playlists;
 mod qr;
 mod quiet;
 mod ratings;
 mod reading;
+mod rows;
 mod saved;
 mod screen;
 mod scroll;
@@ -74,6 +82,8 @@ mod store;
 mod strip;
 mod symbols;
 mod title_bar;
+#[cfg(windows)]
+mod tray;
 mod trust;
 mod tv;
 mod update;
@@ -274,6 +284,8 @@ fn listen(folders: &Folders) {
 }
 
 fn main() -> anyhow::Result<()> {
+    #[cfg(target_os = "macos")]
+    uiui::set_idle_reclaim_hook(polarity_backend::release_unused_memory);
     let options = options()?;
     if options.forget {
         return polarity_backend::schemes::forget().and(notices::forget());
@@ -314,7 +326,7 @@ fn main() -> anyhow::Result<()> {
         #[cfg(windows)]
         drop(asked);
         uiui::init(cx).and_then(|()| design::add_fonts(cx)).expect("register the bundled fonts");
-        design::dress(&backend.core.settings(), options.appearance, cx);
+        design::dress(&backend.core.settings(), &backend.memory(), options.appearance, cx);
         let (bounds, screen) = place(&options, backend.memory().window, cx);
         let mut window = WindowOptions {
             window_bounds: Some(bounds),

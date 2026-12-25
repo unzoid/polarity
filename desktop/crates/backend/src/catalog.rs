@@ -5,7 +5,7 @@
 
 use crate::ages::Limit;
 use crate::keep::{self, Kept, now};
-use crate::memory;
+use crate::memory::{self, AnimeNames};
 use crate::title::{Art, ArtKey, Kind, Title};
 use crate::tmdb::{Shelf, Tmdb};
 use crate::words::t;
@@ -75,6 +75,10 @@ impl List {
     }
 
     /// Searches are asked once. Everything else is likely to be seen again.
+    fn is_anime(&self) -> bool {
+        matches!(self, Self::Anime(_) | Self::AnimeGenre { .. } | Self::AnimeSearch(_))
+    }
+
     fn is_kept(&self) -> bool {
         !self.is_search()
     }
@@ -123,9 +127,9 @@ const MOST_MISSES: usize = 2_000;
 const META_LASTS: u64 = 6 * 60 * 60;
 const PERSON_LASTS: u64 = 7 * 24 * 60 * 60;
 /// Bounded in-memory LRU capacities for recently read disk cache entries.
-const MEM_LISTS: usize = 48;
-const MEM_METAS: usize = 24;
-const MEM_PEOPLE: usize = 16;
+const MEM_LISTS: usize = if cfg!(target_os = "macos") { 24 } else { 48 };
+const MEM_METAS: usize = if cfg!(target_os = "macos") { 12 } else { 24 };
+const MEM_PEOPLE: usize = if cfg!(target_os = "macos") { 8 } else { 16 };
 /// Disk cache limits applied lazily in the background.
 const LISTS_DISK_LIMIT: u64 = 16 << 20;
 const METAS_DISK_LIMIT: u64 = 32 << 20;
@@ -382,7 +386,21 @@ impl Catalog {
     }
 
     fn key(&self, list: &List) -> String {
-        format!("{} {}", self.source(), serde_json::to_string(list).unwrap_or_default())
+        format!("{} {}", self.source_of(list), serde_json::to_string(list).unwrap_or_default())
+    }
+
+    /// The same with what is wanted of anime.
+    fn source_of(&self, list: &List) -> String {
+        let source = self.source();
+        if !list.is_anime() {
+            return source.into_owned();
+        }
+        self.memory.with(|memory| match (memory.shows_anime, memory.anime_names) {
+            (false, _) => format!("{source} -anime"),
+            (_, AnimeNames::English) => source.into_owned(),
+            (_, AnimeNames::Romaji) => format!("{source} romaji"),
+            (_, AnimeNames::Japanese) => format!("{source} japanese"),
+        })
     }
 
     /// The first page as it was last time, and whether it is still new enough.
@@ -585,7 +603,7 @@ impl Catalog {
     }
 
     pub(crate) async fn fetch_all(&self, list: &List, cursor: Option<u32>) -> anyhow::Result<Page> {
-        let source = self.source().into_owned();
+        let source = self.source_of(list);
         let flight_key = ListFlightKey { source: source.clone(), list: list.clone(), cursor };
         let page = self
             .list_flight
@@ -618,6 +636,11 @@ impl Catalog {
         let index = self.core.indexer();
         let previews = |previews: Vec<_>| previews.into_iter().map(Title::from_preview).collect::<Vec<_>>();
         let number = cursor.unwrap_or(1);
+        let (shows_anime, names) = self.memory.with(|memory| (memory.shows_anime, memory.anime_names));
+        if list.is_anime() && !shows_anime {
+            return Ok(Page::default());
+        }
+        let anime_title = |item| Title::from_anime(item, names);
         Ok(match list {
             List::Titles { kind, shelf, genre } => {
                 if let Some(tmdb) = self.tmdb() {
@@ -654,7 +677,7 @@ impl Catalog {
                     AnimeShelf::Popular => popular,
                     AnimeShelf::Movies => movies,
                 };
-                Page { titles: items.into_iter().map(Title::from_anime).collect(), next: Some(2) }
+                Page { titles: items.into_iter().map(anime_title).collect(), next: Some(2) }
             }
             List::Anime(_) | List::AnimeGenre { .. } | List::AnimeSearch(_) => {
                 let (anime, lists) = (&self.core.anime_catalog, &self.core.anime_lists);
@@ -685,7 +708,7 @@ impl Catalog {
                 };
                 let found = found.map_err(anyhow::Error::msg)?;
                 let next = found.has_next_page.then_some(number + 1);
-                Page { titles: found.items.into_iter().map(Title::from_anime).collect(), next }
+                Page { titles: found.items.into_iter().map(anime_title).collect(), next }
             }
         })
     }

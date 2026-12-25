@@ -32,7 +32,7 @@ pub fn draw(options: &Options) -> anyhow::Result<()> {
     cx.executor().allow_parking();
     cx.update(uiui::init)?;
     cx.update(|cx| design::add_fonts(cx))?;
-    cx.update(|cx| design::dress(&backend.core.settings(), options.appearance, cx));
+    cx.update(|cx| design::dress(&backend.core.settings(), &backend.memory(), options.appearance, cx));
     let [width, height] = options.size.unwrap_or(crate::SIZE);
     let extent = size(px(width), px(height));
     let (own, tab, link) = (backend.clone(), options.tab, options.link.clone());
@@ -223,7 +223,7 @@ fn read_film() -> Option<std::rc::Rc<uiui::layer::ImageData>> {
     let [width, height] = size[..] else { return None };
     pixels.drain(..8);
     (pixels.len() == 4 * width as usize * height as usize)
-        .then(|| std::rc::Rc::new(uiui::layer::ImageData { width, height, pixels }))
+        .then(|| std::rc::Rc::new(uiui::layer::ImageData::new(width, height, pixels)))
 }
 
 /// A Windows bitmap file, top row first.

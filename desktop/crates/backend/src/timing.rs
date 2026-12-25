@@ -366,6 +366,65 @@ fn with_lines(file: &[u8], lines: &[Line]) -> Vec<u8> {
     out
 }
 
+/// When an event of Advanced SubStation is seen, what stands before its two times and what behind.
+fn event(row: &[u8]) -> Option<(Line, &[u8], &[u8])> {
+    if !row.starts_with(b"Dialogue:") {
+        return None;
+    }
+    let mut commas = row.iter().enumerate().filter(|(_, byte)| **byte == b',').map(|(at, _)| at);
+    let [first, second, third] = [commas.next()?, commas.next()?, commas.next()?];
+    let line = Line { from: time(&row[first + 1..second])?, to: time(&row[second + 1..third])? };
+    Some((line, &row[..=first], &row[third..]))
+}
+
+/// What is said in such a file, in order. Songs and signs would only confuse what is in time with what.
+fn said(file: &[u8]) -> Vec<Line> {
+    let is_sign = |text: &[u8]| {
+        [&b"\\pos"[..], b"\\move", b"\\k", b"\\K"].iter().any(|own| text.windows(own.len()).any(|part| part == *own))
+    };
+    let events = file.split(|byte| *byte == b'\n').filter_map(event);
+    let mut said: Vec<Line> =
+        events.filter(|(line, _, text)| line.to > line.from && !is_sign(text)).map(|(line, ..)| line).collect();
+    said.sort_by(|one, other| one.from.total_cmp(&other.from));
+    said.dedup();
+    said
+}
+
+/// The same file with every event moved as what is said around it was, from `own` to `fitted`.
+fn with_said(file: &[u8], own: &[Line], fitted: &[Line]) -> Vec<u8> {
+    let write_time = |out: &mut Vec<u8>, time: f64| {
+        let all = (time.max(0.0) * 100.0).round() as u64;
+        let _ = write!(out, "{}:{:02}:{:02}.{:02}", all / 360_000, all / 6000 % 60, all / 100 % 60, all % 100);
+    };
+    let mut out = Vec::with_capacity(file.len());
+    for row in file.split_inclusive(|byte| *byte == b'\n') {
+        let near = |line: &Line| own.partition_point(|own| own.from <= line.from).saturating_sub(1);
+        match event(row)
+            .and_then(|(line, head, rest)| Some((line, own.get(near(&line))?, fitted.get(near(&line))?, head, rest)))
+        {
+            Some((line, own, fitted, head, rest)) => {
+                let speed = (fitted.to - fitted.from) / (own.to - own.from);
+                out.extend_from_slice(head);
+                write_time(&mut out, fitted.from + (line.from - own.from) * speed);
+                out.push(b',');
+                write_time(&mut out, fitted.from + (line.to - own.from) * speed);
+                out.extend_from_slice(rest);
+            }
+            None => out.extend_from_slice(row),
+        }
+    }
+    out
+}
+
+/// A file of subtitles in time with the film, unless it is already or belongs to another one.
+fn in_time(file: &[u8], film: &[Line]) -> Option<Vec<u8>> {
+    if ending(file) == "ass" {
+        let own = said(file);
+        return Some(with_said(file, &own, &fit(&own, film)?));
+    }
+    Some(with_lines(file, &fit(&lines(file), film)?))
+}
+
 /// How fine it is looked, and how far, in seconds.
 const STEP: f64 = 0.05;
 const REACH: f64 = 90.0;
@@ -522,8 +581,8 @@ impl Backend {
         let (file, own) = tokio::join!(self.subtitle_file(&url), own);
         let kept = async {
             let file = file?;
-            let (file, is_timed) = tokio::task::spawn_blocking(move || match fit(&lines(&file), &own) {
-                Some(fitted) => (with_lines(&file, &fitted), true),
+            let (file, is_timed) = tokio::task::spawn_blocking(move || match in_time(&file, &own) {
+                Some(timed) => (timed, true),
                 None => (file, false),
             })
             .await?;
@@ -740,6 +799,41 @@ mod tests {
         assert!(written.windows(12).any(|part| part == b"Caf\xE9 --> bar"));
         let web = b"WEBVTT\n\n00:01.000 --> 00:02.000 align:start\nHi\n";
         assert_eq!(with_lines(web, &lines(web)), b"WEBVTT\n\n00:00:01.000 --> 00:00:02.000 align:start\nHi\n");
+    }
+
+    #[test]
+    fn songs_and_signs_move_with_what_is_said() {
+        let film = talk(60, 5);
+        let stamp = |time: f64| {
+            let all = (time * 100.0).round() as u64;
+            format!("{}:{:02}:{:02}.{:02}", all / 360_000, all / 6000 % 60, all / 100 % 60, all % 100)
+        };
+        let event = |line: &Line, text: &str| {
+            format!("Dialogue: 0,{},{},Default,,0,0,0,,{text}\r\n", stamp(line.from), stamp(line.to))
+        };
+        let write = |late: f64| {
+            let late = |line: &Line| Line { from: line.from + late, to: line.to + late };
+            // A sign is written before what is said, though it is seen later.
+            let mut file = "[Script Info]\r\nPlayResY: 720\r\n\r\n[Events]\r\n".to_owned();
+            file += &event(&late(&film[30]), r"{\pos(10,20)}HARBOUR, OPEN");
+            for line in &film {
+                file += &event(&late(line), r"Well, {\i1}yes{\i0}");
+            }
+            file.into_bytes()
+        };
+        let timed = in_time(&write(7.0), &film).expect("it is late");
+        let times = |file: &[u8]| -> Vec<Line> {
+            file.split(|byte| *byte == b'\n').filter_map(super::event).map(|(line, ..)| line).collect()
+        };
+        let (timed_lines, right) = (times(&timed), times(&write(0.0)));
+        assert_eq!(timed_lines.len(), right.len());
+        for (line, right) in timed_lines.iter().zip(&right) {
+            assert!((line.from - right.from).abs() < 0.03 && (line.to - right.to).abs() < 0.03, "{line:?} {right:?}");
+        }
+        let text = String::from_utf8(timed).unwrap();
+        assert!(text.starts_with("[Script Info]\r\nPlayResY: 720\r\n"));
+        assert!(text.contains(r",Default,,0,0,0,,{\pos(10,20)}HARBOUR, OPEN"));
+        assert_eq!(in_time(&write(0.0), &film), None);
     }
 
     /// Reads and fits real files: `FILM=film.mkv SUBTITLES=folder cargo test --release real_files -- --ignored --nocapture`

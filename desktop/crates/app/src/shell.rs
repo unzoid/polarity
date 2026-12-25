@@ -114,7 +114,12 @@ pub struct Shell {
     /// The sheet of the watch party, while it is open.
     room: Option<gpui::WeakEntity<Room>>,
     focus: FocusHandle,
+    /// It is there while the window is hidden.
+    #[cfg(windows)]
+    tray: Option<crate::tray::Tray>,
     tabs: Entity<GlassTabs>,
+    /// What they lead to.
+    shown_tabs: Vec<Tab>,
     field: Entity<TextField>,
     /// What the field lies on.
     glass: GlassPanel,
@@ -194,16 +199,10 @@ impl Shell {
         let host = cx.new(PresentationHost::new);
         host.update(cx, |host, cx| host.set_safe_area(gpui::Edges { top: px(SHEET_EDGE), ..Default::default() }, cx));
         // Only the page one is on lies on glass.
-        let tabs = cx.new(|cx| {
-            let mut tabs = GlassTabs::new(Tab::ALL.map(Tab::title), Some(tab as usize), cx);
-            tabs.set_bare(true, cx);
-            tabs
-        });
+        let shown_tabs = Tab::shown(store.read(cx).backend.with_memory(|memory| memory.shows_anime));
+        let tab = if shown_tabs.contains(&tab) { tab } else { Tab::Home };
+        let tabs = Self::tabs(&shown_tabs, tab, window, cx);
         let field = cx.new(|cx| TextField::new(t("Films, shows, anime"), cx).style(TextFieldStyle::Bare));
-        cx.subscribe_in(&tabs, window, |shell, _, ValueChanged(index): &ValueChanged<usize>, window, cx| {
-            shell.show_tab(Tab::ALL[*index], window, cx);
-        })
-        .detach();
         cx.subscribe_in(&field, window, |shell, _, event: &TextFieldEvent, window, cx| match event {
             TextFieldEvent::Changed => shell.typed(false, cx),
             TextFieldEvent::Submitted => {
@@ -303,8 +302,11 @@ impl Shell {
         .detach();
         let own = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
-            own.update(cx, |shell, cx| shell.save(window, cx)).ok();
-            true
+            own.update(cx, |shell, cx| {
+                shell.save(window, cx);
+                !shell.stay(window, cx)
+            })
+            .unwrap_or(true)
         });
         cx.observe(&host, |_, _, cx| cx.notify()).detach();
         let mut pages: [Option<Entity<Page>>; 4] = [None, None, None, None];
@@ -377,6 +379,7 @@ impl Shell {
             room: None,
             focus,
             tabs,
+            shown_tabs,
             field,
             glass: GlassPanel::capsule(),
             tab,
@@ -401,6 +404,8 @@ impl Shell {
             interrupted: None,
             player: None,
             leaving: None,
+            #[cfg(windows)]
+            tray: None,
             who: None,
             flown: None,
             face: Rc::default(),
@@ -439,8 +444,8 @@ impl Shell {
         let now = self.now(cx);
         if self.dressed != now {
             self.dressed = now;
-            let values = self.store.read(cx).backend.core.settings();
-            crate::design::dress(&values, None, cx);
+            let backend = self.store.read(cx).backend.clone();
+            crate::design::dress(&backend.core.settings(), &backend.memory(), None, cx);
         }
     }
 
@@ -701,6 +706,39 @@ impl Shell {
         host.update(cx, |host, cx| host.turn_sheet(sheet, window, cx));
     }
 
+    fn tabs(shown: &[Tab], tab: Tab, window: &mut Window, cx: &mut Context<Self>) -> Entity<GlassTabs> {
+        let tabs = cx.new(|cx| {
+            let at = shown.iter().position(|own| *own == tab);
+            let mut tabs = GlassTabs::new(shown.iter().map(|tab| tab.title()), at, cx);
+            tabs.set_bare(true, cx);
+            tabs
+        });
+        cx.subscribe_in(&tabs, window, |shell, _, ValueChanged(index): &ValueChanged<usize>, window, cx| {
+            if let Some(tab) = shell.shown_tabs.get(*index) {
+                shell.show_tab(*tab, window, cx);
+            }
+        })
+        .detach();
+        tabs
+    }
+
+    /// Anime can be turned off, and on again.
+    fn match_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let shown = Tab::shown(self.store.read(cx).backend.with_memory(|memory| memory.shows_anime));
+        if shown == self.shown_tabs {
+            return;
+        }
+        if !shown.contains(&self.tab) {
+            self.tab = Tab::Home;
+        }
+        self.tabs = Self::tabs(&shown, self.tab, window, cx);
+        self.shown_tabs = shown;
+    }
+
+    fn place_of_tab(&self, tab: Tab) -> Option<usize> {
+        self.shown_tabs.iter().position(|own| *own == tab)
+    }
+
     fn ensure_page(&mut self, tab: Tab, cx: &mut Context<Self>) -> Option<Entity<Page>> {
         if tab == Tab::Library {
             return None;
@@ -939,9 +977,9 @@ impl Shell {
             // The settings are in the place of all else.
             _ if self.settings.is_some() => {}
             Does::Tab { is_next } => {
-                let count = Tab::ALL.len();
-                let next = self.tab as usize + if is_next { 1 } else { count - 1 };
-                self.show_tab(Tab::ALL[next % count], window, cx);
+                let count = self.shown_tabs.len();
+                let next = self.place_of_tab(self.tab).unwrap_or(0) + if is_next { 1 } else { count - 1 };
+                self.show_tab(self.shown_tabs[next % count], window, cx);
             }
             Does::Search => {
                 self.start_search(window, cx);
@@ -1017,9 +1055,13 @@ impl Shell {
 
     /// Writes down what is lost when the window closes.
     fn save(&self, window: &Window, cx: &mut Context<Self>) {
-        let place = place(window, cx);
+        let mut place = place(window, cx);
         if let Some(player) = &self.player {
-            player.update(cx, |player, cx| player.save(cx));
+            player.update(cx, |player, cx| {
+                player.save(cx);
+                player.keep_small_place(window, cx);
+                place = player.whole_place().or(place.take());
+            });
         }
         self.store.read(cx).backend.remember(|memory| memory.window = place.or(memory.window.take()));
     }
@@ -1087,6 +1129,7 @@ impl Shell {
     }
 
     fn show_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(place) = self.place_of_tab(tab) else { return };
         if self.tab == tab && self.browsing.is_empty() && !self.searching {
             match self.page().cloned() {
                 Some(page) => page.update(cx, |page, cx| page.scroll_up(cx)),
@@ -1104,7 +1147,7 @@ impl Shell {
             self.ensure_page(tab, cx);
         }
         self.browsing.clear();
-        self.tabs.update(cx, |tabs, cx| tabs.choose(Some(tab as usize), cx));
+        self.tabs.update(cx, |tabs, cx| tabs.choose(Some(place), cx));
         self.end_search(window, cx);
         if tv::is_on(cx) && !self.tabs.focus_handle(cx).is_focused(window) {
             self.start_at_top(cx);
@@ -1373,7 +1416,7 @@ impl Shell {
                 tokio::select! { link = links.recv() => link, Some(link) = asked.recv() => Some(link) }
             {
                 let opened = shell.update_in(cx, |shell, window, cx| {
-                    window.activate_window();
+                    shell.come_back(window);
                     shell.open_link(link, window, cx);
                 });
                 if opened.is_err() {
@@ -1382,6 +1425,40 @@ impl Shell {
             }
         })
         .detach();
+    }
+
+    /// Hides the window instead of closing it, if somebody wants that. A film ends all the same.
+    #[cfg_attr(target_os = "linux", expect(unused_variables, reason = "there is no place for it to go"))]
+    fn stay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        #[cfg(not(target_os = "linux"))]
+        if self.store.read(cx).backend.with_memory(|memory| memory.stays_open) {
+            #[cfg(windows)]
+            match crate::tray::Tray::new(window, cx) {
+                Ok(tray) => self.tray = Some(tray),
+                Err(error) => {
+                    tracing::warn!("nothing beside the clock, so the app ends: {error:#}");
+                    return false;
+                }
+            }
+            if let Some(player) = self.player.clone() {
+                player.update(cx, |player, cx| player.end(window, cx));
+            }
+            #[cfg(windows)]
+            crate::tray::hide(window);
+            #[cfg(target_os = "macos")]
+            cx.hide();
+            return true;
+        }
+        false
+    }
+
+    /// Shows the window again, wherever it is.
+    pub fn come_back(&mut self, window: &Window) {
+        #[cfg(windows)]
+        if self.tray.take().is_some() {
+            crate::tray::show(window);
+        }
+        window.activate_window();
     }
 
     /// The titles that are open, the one on top last.
@@ -1739,7 +1816,8 @@ impl Shell {
             self.searching = false;
             self.typing = None;
             self.glow.forget();
-            self.tabs.update(cx, |tabs, cx| tabs.choose(Some(self.tab as usize), cx));
+            let place = self.place_of_tab(self.tab);
+            self.tabs.update(cx, |tabs, cx| tabs.choose(place, cx));
             window.focus(&self.focus, cx);
             cx.notify();
         }
@@ -1866,8 +1944,7 @@ impl Shell {
             "left" if modifiers.alt => self.back(window, cx),
             // A row that is picked up is put down first.
             "escape"
-                if plain
-                    && self.settings.clone().is_some_and(|settings| settings.update(cx, crate::addons::let_go)) =>
+                if plain && self.settings.clone().is_some_and(|settings| settings.update(cx, crate::order::let_go)) =>
             {
                 true
             }
@@ -2207,7 +2284,7 @@ fn change(backend: &Arc<Backend>, act: &str, title: &Title, id: &str, going: Opt
 }
 
 /// Where the window is, or was before it filled the screen.
-fn place(window: &Window, cx: &gpui::App) -> Option<memory::Place> {
+pub fn place(window: &Window, cx: &gpui::App) -> Option<memory::Place> {
     let screen = window.display(cx)?.uuid().ok()?.to_string();
     let bounds = window.window_bounds();
     let is_maximized = matches!(bounds, gpui::WindowBounds::Maximized(_));
@@ -2338,6 +2415,7 @@ impl Render for Shell {
         if let Some(frames) = cx.try_global::<crate::Frames>() {
             frames.0.borrow_mut().push(std::time::SystemTime::now());
         }
+        self.match_tabs(window, cx);
         let is_film = self.player.as_ref().is_some_and(|player| !player.read(cx).is_over_page());
         let is_shut = !is_film && (self.login.is_some() || self.who.is_some());
         let (key, content) = if is_film {
@@ -2376,8 +2454,11 @@ impl Render for Shell {
             ))
         });
         let over = |id: &'static str| flow(id).absolute().inset_0().keeps_size();
-        let notes = (!is_shut).then(|| self.together.read(cx).notes(self.is_room_open()));
-        let invite = self.people.as_ref().filter(|_| !is_shut).map(|people| People::invite(people, window, cx));
+        // A small window is only for the film.
+        let is_small = self.player.as_ref().is_some_and(|player| player.read(cx).is_small());
+        let notes = (!is_shut && !is_small).then(|| self.together.read(cx).notes(self.is_room_open()));
+        let invite =
+            self.people.as_ref().filter(|_| !is_shut && !is_small).map(|people| People::invite(people, window, cx));
         let pen = self.pen.clone().map(|pen| (("pen", pen.entity_id()), div().size_full().child(pen)));
         // The window can be moved by its bar also while a sheet lies over it.
         let has_sheet = !is_film

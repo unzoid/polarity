@@ -158,6 +158,7 @@ impl Updating {
             }
         };
         Dialog {
+            picture: None,
             title: title.into(),
             message: message.into(),
             actions,

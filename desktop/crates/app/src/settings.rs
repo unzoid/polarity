@@ -2,10 +2,10 @@
 
 use crate::about::{self, About};
 use crate::accounts::{self, Account};
-use crate::addons::{self, Addons};
+use crate::addons::{self, Addon};
 use crate::bring::{self, Bring};
 use crate::card::{arrived, pixels};
-use crate::design::{self, BAR, SLIDE, TITLE, button, color, glass, heading, plate_at};
+use crate::design::{self, BAR, SLIDE, Stills, TITLE, button, color, glass, heading};
 use crate::dev_database::{self, Database};
 use crate::downloads;
 use crate::empty::{self, Empty};
@@ -15,6 +15,10 @@ use crate::guard;
 use crate::home::{self, Home};
 use crate::keyed::{self, Keys};
 use crate::keys::Act;
+use crate::order::{self, Ordered};
+use crate::placer::{Placed, Placer};
+use crate::quiet::chip;
+use crate::rows::{HomeRow, HomeRows};
 use crate::scroll::{Scroll, Scrolls, measure, scroll_bar, ways};
 use crate::shortcuts;
 use crate::steer::{reach, steer};
@@ -22,13 +26,13 @@ use crate::store::{Shown, Store, plain_words};
 use crate::{symbols, title_bar};
 use gpui::{
     AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyDownEvent,
-    PathPromptOptions, SharedString, Task, Window, canvas, div, prelude::*, px, rgb,
+    PathPromptOptions, SharedString, Task, Window, canvas, div, prelude::*, px,
 };
 use polarity_backend::ages::{Limit, STEPS};
 use polarity_backend::backend::Settings as Values;
 use polarity_backend::languages::LANGUAGES;
 use polarity_backend::many;
-use polarity_backend::memory::Memory;
+use polarity_backend::memory::{AnimeNames, Memory};
 use polarity_backend::pictures::CLOUDS;
 use polarity_backend::player::{DYSLEXIC, FONT};
 use polarity_backend::presence::Presence;
@@ -45,10 +49,9 @@ use uiui::flow::flow;
 use uiui::geometry::{rect, size};
 use uiui::layer::{Contents, CornerCurve, Layer};
 use uiui::letters::morph;
-use uiui::mark::Mark;
 use uiui::{
-    Dialog, DialogAction, GlassButton, GlassButtonSize, PresentationHost, PresentationResult, Select, SelectOption,
-    Slider, Symbol, TextField, TextFieldEvent, ValueChanged,
+    Dialog, DialogAction, GlassButton, GlassButtonEvent, GlassButtonSize, PresentationHost, PresentationResult, Select,
+    SelectOption, Slider, Symbol, TextField, TextFieldEvent, ValueChanged,
 };
 
 const SECTION_GAP: f32 = 32.0;
@@ -75,6 +78,8 @@ const EDGE: f32 = 10.0;
 const PANEL_RADIUS: f64 = 20.0;
 /// How wide rows get at most.
 const COLUMN: f32 = 680.0;
+/// All that belongs to one part in the sidebar.
+const PART: &str = "part";
 /// How high a part is in the sidebar, how far apart they are and their groups, and how far below the field they begin.
 const ITEMS: [f32; 4] = [34.0, 2.0, 18.0, 20.0];
 /// The same in a window that is too low for that.
@@ -101,6 +106,8 @@ pub enum Part {
     Playback,
     Sources,
     Subtitles,
+    Anime,
+    Torrents,
     Addons,
     Services,
     Import,
@@ -118,7 +125,7 @@ impl Part {
     // In every language.
     const GROUPS: [(&'static str, &'static [Self]); 4] = [
         ("General", &[Self::Account, Self::Appearance, Self::Catalog, Self::Notifications, Self::Shortcuts]),
-        ("Watching|settings", &[Self::Playback, Self::Sources, Self::Subtitles]),
+        ("Watching|settings", &[Self::Playback, Self::Subtitles, Self::Sources, Self::Torrents, Self::Anime]),
         ("Connections", &[Self::Addons, Self::Services, Self::Import]),
         ("Polarity", &[Self::Storage, Self::About]),
     ];
@@ -135,6 +142,8 @@ impl Part {
             Self::Playback => t("Playback"),
             Self::Sources => t("Sources"),
             Self::Subtitles => t("Subtitles"),
+            Self::Anime => t("Anime"),
+            Self::Torrents => t("Torrents"),
             Self::Addons => t("Add-ons"),
             Self::Services => t("Services"),
             Self::Import => t("Import"),
@@ -153,6 +162,8 @@ impl Part {
             Self::Playback => symbols::PLAY_CIRCLE,
             Self::Sources => symbols::STACK,
             Self::Subtitles => symbols::CAPTIONS,
+            Self::Anime => symbols::SPARKLE,
+            Self::Torrents => symbols::SWAP,
             Self::Addons => symbols::PUZZLE,
             Self::Services => symbols::LINK,
             Self::Import => symbols::TRAY,
@@ -165,7 +176,15 @@ impl Part {
 struct Line {
     label: &'static str,
     about: Option<&'static str>,
+    /// Whether it has any use as the settings are.
+    counts: fn(&Values, &Memory) -> bool,
     control: Control,
+}
+
+impl Line {
+    fn only(self, counts: fn(&Values, &Memory) -> bool) -> Self {
+        Self { counts, ..self }
+    }
 }
 
 /// Something at the end of a row that the arrow keys can go to.
@@ -180,10 +199,12 @@ struct Group {
     heading: &'static str,
     lines: Vec<Line>,
     /// Whether it has any use as the settings are.
-    counts: fn(&Values) -> bool,
+    counts: fn(&Values, &Memory) -> bool,
+    /// What is said below it.
+    note: Option<&'static str>,
 }
 
-fn always(_: &Values) -> bool {
+fn always(_: &Values, _: &Memory) -> bool {
     true
 }
 
@@ -246,9 +267,9 @@ pub struct Settings {
     /// The part that was drawn last.
     was: Part,
     /// What lies below the part that is seen, and below a result.
-    chosen: Mark,
-    pointed: Mark,
     find: Entity<TextField>,
+    /// Subtitles on something like a film.
+    placer: Entity<Placer>,
     /// All that is nothing but rows.
     groups: Vec<Group>,
     key: Entity<TextField>,
@@ -256,7 +277,8 @@ pub struct Settings {
     save_key_enabled: bool,
     remove_key: Entity<GlassButton>,
     key_asked: Asked,
-    pub addons: Addons,
+    pub addons: Ordered<Addon>,
+    pub home_rows: Ordered<HomeRow>,
     link: Entity<TextField>,
     add: Entity<GlassButton>,
     add_enabled: bool,
@@ -356,6 +378,17 @@ fn gigabytes(number: f64) -> String {
     if number == 0.0 { t("Any").to_owned() } else { format!("{number} GB") }
 }
 
+fn most_gigabytes(number: u32) -> String {
+    if number == 0 { t("No limit").to_owned() } else { format!("{number} GB") }
+}
+
+fn most_megabits(number: u32) -> String {
+    if number == 0 { t("No limit").to_owned() } else { format!("{number} Mbit/s") }
+}
+
+/// Features that sources may be asked to have, of all there are.
+const WANTS: [&str; 7] = ["Dolby Vision", "HDR", "HDR10+", "Remux", "Atmos", "HEVC", "10-bit"];
+
 type Read<T> = fn(&Values) -> T;
 
 /// Makes the rows of the parts, each bound to its setting.
@@ -383,7 +416,7 @@ impl Maker<'_, '_> {
                 settings.change(move |values| write(values, on), cx);
             })
             .detach();
-        Line { label, about, control: control(switch) }
+        Line { label, about, counts: always, control: control(switch) }
     }
 
     /// The same for what only this app knows.
@@ -398,16 +431,11 @@ impl Maker<'_, '_> {
         let switch = switch(on, label, self.cx);
         self.cx
             .subscribe(&switch, move |settings, _, ValueChanged(on): &ValueChanged<bool>, cx| {
-                settings.store.update(cx, |store, cx| {
-                    let told = store.backend.memory().tells_episodes;
-                    store.backend.remember(|memory| write(memory, *on));
-                    if store.backend.memory().tells_episodes != told {
-                        store.refresh_calendar(cx);
-                    }
-                });
+                let on = *on;
+                settings.remember(|memory| write(memory, on), cx);
             })
             .detach();
-        Line { label, about, control: control(switch) }
+        Line { label, about, counts: always, control: control(switch) }
     }
 
     fn choice(
@@ -430,7 +458,7 @@ impl Maker<'_, '_> {
                 settings.change(move |values| write(values, &id), cx);
             })
             .detach();
-        Line { label, about, control: control(select) }
+        Line { label, about, counts: always, control: control(select) }
     }
 
     /// The same for what only this app knows.
@@ -451,15 +479,61 @@ impl Maker<'_, '_> {
         self.cx
             .subscribe(&select, move |settings, _, ValueChanged(id): &ValueChanged<SharedString>, cx| {
                 if let Some((value, _)) = options.iter().find(|(_, title)| *title == id.as_ref()) {
-                    settings.store.update(cx, |store, cx| {
-                        store.backend.remember(|memory| write(memory, *value));
-                        // Scores are written on many cards.
-                        store.refresh_own(cx);
-                    });
+                    settings.remember(|memory| write(memory, *value), cx);
                 }
             })
             .detach();
-        Line { label, about, control: control(select) }
+        Line { label, about, counts: always, control: control(select) }
+    }
+
+    /// The same for what is partly in one place and partly in the other.
+    fn both_choice<T: Copy + PartialEq + 'static>(
+        &mut self,
+        label: &'static str,
+        about: Option<&'static str>,
+        options: &'static [(T, &'static str)],
+        read: fn(&Values, &Memory) -> T,
+        write: (fn(&mut Values, T), fn(&mut Memory, T)),
+    ) -> Line {
+        let titles: Vec<_> = options.iter().map(|(_, title)| SelectOption::new(*title, t(title))).collect();
+        let now = read(&self.values, &self.memory);
+        let now = options.iter().find(|(value, _)| *value == now).map_or("", |(_, title)| title);
+        let (host, window) = (self.host.clone(), &mut *self.window);
+        let select = self
+            .cx
+            .new(|cx| Select::new(host, label, titles, window, cx).size(GlassButtonSize::Small, cx).select(now, cx));
+        self.cx
+            .subscribe(&select, move |settings, _, ValueChanged(id): &ValueChanged<SharedString>, cx| {
+                if let Some((value, _)) = options.iter().find(|(_, title)| *title == id.as_ref()) {
+                    settings.remember(|memory| write.1(memory, *value), cx);
+                    settings.change(move |values| write.0(values, *value), cx);
+                }
+            })
+            .detach();
+        Line { label, about, counts: always, control: control(select) }
+    }
+
+    /// A language that does if there is nothing in the first one.
+    fn fallback(
+        &mut self,
+        label: &'static str,
+        about: &'static str,
+        read: fn(&Memory) -> String,
+        write: fn(&mut Memory, &str),
+    ) -> Line {
+        let languages = std::iter::once(("", "None")).chain(LANGUAGES.iter().copied());
+        let options: Vec<_> = languages.map(|(id, title)| SelectOption::new(id, t(title))).collect();
+        let (host, now) = (self.host.clone(), read(&self.memory));
+        let window = &mut *self.window;
+        let select = self
+            .cx
+            .new(|cx| Select::new(host, label, options, window, cx).size(GlassButtonSize::Small, cx).select(now, cx));
+        self.cx
+            .subscribe(&select, move |settings, _, ValueChanged(id): &ValueChanged<SharedString>, cx| {
+                settings.remember(|memory| write(memory, id), cx);
+            })
+            .detach();
+        Line { label, about: Some(about), counts: always, control: control(select) }
     }
 
     /// Some numbers to choose from. One that another app has set is among them.
@@ -487,7 +561,36 @@ impl Maker<'_, '_> {
                 }
             })
             .detach();
-        Line { label, about, control: control(select) }
+        Line { label, about, counts: always, control: control(select) }
+    }
+
+    /// The same for what only this app knows.
+    fn own_numbers(
+        &mut self,
+        label: &'static str,
+        about: Option<&'static str>,
+        numbers: &[f64],
+        name: fn(u32) -> String,
+        read: fn(&Memory) -> u32,
+        write: fn(&mut Memory, u32),
+    ) -> Line {
+        let now = read(&self.memory);
+        let options: Vec<_> = with(numbers, now.into())
+            .into_iter()
+            .map(|number| SelectOption::new(number.to_string(), name(number as u32)))
+            .collect();
+        let (host, window) = (self.host.clone(), &mut *self.window);
+        let select = self.cx.new(|cx| {
+            Select::new(host, label, options, window, cx).size(GlassButtonSize::Small, cx).select(now.to_string(), cx)
+        });
+        self.cx
+            .subscribe(&select, move |settings, _, ValueChanged(id): &ValueChanged<SharedString>, cx| {
+                if let Ok(number) = id.parse() {
+                    settings.remember(|memory| write(memory, number), cx);
+                }
+            })
+            .detach();
+        Line { label, about, counts: always, control: control(select) }
     }
 
     fn text(
@@ -514,7 +617,7 @@ impl Maker<'_, '_> {
             })
             .detach();
         let wide = self.cx.new(|_| Wide(field));
-        Line { label, about, control: control(wide) }
+        Line { label, about, counts: always, control: control(wide) }
     }
 
     fn discord(&mut self) -> Group {
@@ -528,7 +631,7 @@ impl Maker<'_, '_> {
             |memory| memory.presence,
             |memory, presence| memory.presence = presence,
         );
-        Group { part: Part::Services, heading: "", lines: vec![line], counts: always }
+        Group { part: Part::Services, heading: "", lines: vec![line], counts: always, note: None }
     }
 
     fn slider(&mut self, label: &'static str, range: [f64; 2], read: Read<f64>, write: fn(&mut Values, f64)) -> Line {
@@ -547,7 +650,26 @@ impl Maker<'_, '_> {
             })
             .detach();
         let wide = self.cx.new(|_| Wide(slider));
-        Line { label, about: None, control: control(wide) }
+        Line { label, about: None, counts: always, control: control(wide) }
+    }
+
+    /// Where subtitles are is changed on the picture above the rows.
+    fn places(&mut self) -> Line {
+        let reset = self.cx.new(|cx| GlassButton::title(t("Reset"), cx).size(GlassButtonSize::Small));
+        self.cx
+            .subscribe(&reset, |settings, _, event: &GlassButtonEvent, cx| {
+                if *event == GlassButtonEvent::Pressed {
+                    settings.change(|values| values.subtitle_style.raise = 0, cx);
+                    settings.placer.clone().update(cx, |placer, cx| placer.reset(cx));
+                }
+            })
+            .detach();
+        Line {
+            label: t("Position"),
+            about: Some(t("Drag the words in the picture")),
+            counts: always,
+            control: control(reset),
+        }
     }
 
     /// Much is written down as the window opens, so another language needs a new start.
@@ -569,7 +691,7 @@ impl Maker<'_, '_> {
                 settings.ask_restart(t("The other language is there after a restart."), window, cx);
             })
             .detach();
-        Line { label, about: None, control: control(select) }
+        Line { label, about: None, counts: always, control: control(select) }
     }
 
     /// What may be seen here, for whoever has no limit in their profile.
@@ -599,8 +721,8 @@ impl Maker<'_, '_> {
             })
             .detach();
         let about = Some(t("Titles without an age are hidden too"));
-        let line = Line { label, about, control: control(select) };
-        Group { part: Part::Catalog, heading: "", lines: vec![line], counts: uses_tmdb }
+        let line = Line { label, about, counts: always, control: control(select) };
+        Group { part: Part::Catalog, heading: "", lines: vec![line], counts: |values, _| uses_tmdb(values), note: None }
     }
 
     fn stremio(&mut self) -> Line {
@@ -614,7 +736,7 @@ impl Maker<'_, '_> {
             })
             .detach();
         let about = Some(t("Websites use them to add an add-on or to show a title"));
-        Line { label, about, control: control(switch) }
+        Line { label, about, counts: always, control: control(switch) }
     }
 
     fn own_mpv(&mut self) -> Line {
@@ -634,12 +756,15 @@ impl Maker<'_, '_> {
             })
             .detach();
         let about = Some(t("From a folder that opens when you turn this on. They count from the next film"));
-        Line { label, about, control: control(switch) }
+        Line { label, about, counts: always, control: control(switch) }
     }
 
     fn general(&mut self) -> [Group; 7] {
+        // In every language.
+        const STILLS: &[(Stills, &str)] = &[(Stills::Shown, "Show"), (Stills::Dim, "Blur"), (Stills::Hidden, "Hide")];
         let look = Group {
             counts: always,
+            note: None,
             part: Part::Appearance,
             heading: "",
             lines: vec![
@@ -673,10 +798,18 @@ impl Maker<'_, '_> {
                     |values| values.card_size.clone(),
                     |values, id| values.card_size = id.to_owned(),
                 ),
+                #[cfg(not(target_os = "linux"))]
+                self.own_switch(
+                    t("Keep running when closed"),
+                    Some(if cfg!(windows) { t("With an icon beside the clock") } else { t("It stays in the Dock") }),
+                    |memory| memory.stays_open,
+                    |memory, on| memory.stays_open = on,
+                ),
             ],
         };
         let home = Group {
             counts: always,
+            note: None,
             part: Part::Appearance,
             heading: t("Home"),
             lines: vec![
@@ -694,12 +827,6 @@ impl Maker<'_, '_> {
                     |values, id| values.start_page = id.to_owned(),
                 ),
                 self.switch(
-                    t("Show Continue Watching"),
-                    Some(t("It is always in the library")),
-                    |values| values.show_continue_watching,
-                    |values, on| values.show_continue_watching = on,
-                ),
-                self.switch(
                     t("Rotate featured titles"),
                     None,
                     |values| values.hero_autoplay,
@@ -715,14 +842,23 @@ impl Maker<'_, '_> {
         };
         let spoilers = Group {
             counts: always,
+            note: None,
             part: Part::Appearance,
             heading: t("Spoilers"),
             lines: vec![
-                self.switch(
-                    t("Hide pictures of episodes"),
+                self.both_choice(
+                    t("Pictures of episodes"),
                     Some(t("Until you have watched them")),
-                    |values| values.hide_episode_thumbs,
-                    |values, on| values.hide_episode_thumbs = on,
+                    STILLS,
+                    |values, memory| match (values.hide_episode_thumbs, memory.blurs_stills) {
+                        (false, _) => Stills::Shown,
+                        (true, true) => Stills::Dim,
+                        (true, false) => Stills::Hidden,
+                    },
+                    (
+                        |values, stills| values.hide_episode_thumbs = stills != Stills::Shown,
+                        |memory, stills| memory.blurs_stills = stills == Stills::Dim,
+                    ),
                 ),
                 self.switch(
                     t("Hide descriptions of episodes"),
@@ -734,6 +870,7 @@ impl Maker<'_, '_> {
         };
         let search = Group {
             counts: always,
+            note: None,
             part: Part::Catalog,
             heading: t("Search"),
             lines: vec![self.own_switch(
@@ -749,7 +886,8 @@ impl Maker<'_, '_> {
             )],
         };
         let catalog = Group {
-            counts: has_key,
+            counts: |values, _| has_key(values),
+            note: None,
             part: Part::Catalog,
             heading: "",
             lines: vec![
@@ -769,7 +907,8 @@ impl Maker<'_, '_> {
             ],
         };
         let parts = Group {
-            counts: uses_tmdb,
+            counts: |values, _| uses_tmdb(values),
+            note: None,
             part: Part::Catalog,
             heading: t("What TMDB is used for"),
             lines: vec![
@@ -807,6 +946,7 @@ impl Maker<'_, '_> {
         };
         let notices = Group {
             counts: always,
+            note: None,
             part: Part::Notifications,
             heading: "",
             lines: vec![
@@ -827,10 +967,20 @@ impl Maker<'_, '_> {
         [look, home, spoilers, catalog, parts, search, notices]
     }
 
-    fn playback(&mut self) -> [Group; 5] {
+    fn playback(&mut self) -> [Group; 4] {
+        // In every language.
+        const NEXT: &[(Option<u32>, &str)] = &[
+            (None, "At the credits"),
+            (Some(15), "15 seconds before the end"),
+            (Some(30), "30 seconds before the end"),
+            (Some(60), "1 minute before the end"),
+            (Some(120), "2 minutes before the end"),
+        ];
+        const HOLD: &[(u32, &str)] = &[(0, "Off"), (15, "1.5×"), (20, "2×"), (30, "3×")];
         let languages = || std::iter::once(("", t("Original"))).chain(LANGUAGES.iter().copied());
         let player = Group {
             counts: always,
+            note: None,
             part: Part::Playback,
             heading: t("Player"),
             lines: vec![
@@ -877,6 +1027,13 @@ impl Maker<'_, '_> {
                     |values| values.controls_hide_secs.into(),
                     |values, number| values.controls_hide_secs = number as u32,
                 ),
+                self.own_choice(
+                    t("Hold to speed up"),
+                    Some(t("While the mouse is held down on the film")),
+                    HOLD,
+                    |memory| memory.hold_speed,
+                    |memory, speed| memory.hold_speed = speed,
+                ),
                 self.switch(
                     t("Remember the speed"),
                     Some(t("The next film plays as fast as the last one")),
@@ -899,6 +1056,7 @@ impl Maker<'_, '_> {
         };
         let picture = Group {
             counts: always,
+            note: None,
             part: Part::Playback,
             heading: t("Picture and Sound"),
             lines: vec![
@@ -909,6 +1067,20 @@ impl Maker<'_, '_> {
                     |values| values.audio_language.clone(),
                     |values, id| values.audio_language = id.to_owned(),
                 ),
+                self.fallback(
+                    t("Fallback audio language"),
+                    t("If there is nothing in the first one"),
+                    |memory| memory.fallback_audio.clone(),
+                    |memory, id| memory.fallback_audio = id.to_owned(),
+                )
+                .only(|values, _| !values.audio_language.is_empty()),
+                self.own_switch(
+                    t("Night Mode"),
+                    Some(t("Quiet scenes are louder, and loud ones quieter")),
+                    |memory| memory.evens_sound,
+                    |memory, on| memory.evens_sound = on,
+                )
+                .only(|_, memory| !memory.passes_sound),
                 #[cfg(windows)]
                 self.own_switch(
                     t("Match the screen to the film"),
@@ -940,6 +1112,7 @@ impl Maker<'_, '_> {
         };
         let episodes = Group {
             counts: always,
+            note: None,
             part: Part::Playback,
             heading: t("Episodes"),
             lines: vec![
@@ -948,6 +1121,18 @@ impl Maker<'_, '_> {
                     None,
                     |values| values.autoplay_next,
                     |values, on| values.autoplay_next = on,
+                ),
+                self.both_choice(
+                    t("Offer the next episode"),
+                    None,
+                    NEXT,
+                    |values, memory| (values.next_up_timing == "end").then_some(memory.offers_next),
+                    (
+                        |values, before| {
+                            values.next_up_timing = if before.is_some() { "end" } else { "credits" }.to_owned();
+                        },
+                        |memory, before| memory.offers_next = before.unwrap_or(memory.offers_next),
+                    ),
                 ),
                 self.numbers(
                     t("Ask if I am still watching"),
@@ -976,6 +1161,12 @@ impl Maker<'_, '_> {
                     |values, on| values.auto_skip_recaps = Some(on),
                 ),
                 self.own_switch(
+                    t("Skip credits automatically"),
+                    Some(t("To what comes after them, or to the next episode")),
+                    |memory| memory.skips_credits,
+                    |memory, on| memory.skips_credits = on,
+                ),
+                self.own_switch(
                     t("Ask for a rating"),
                     Some(t("After the end of a film or a season, unless you rated it before")),
                     |memory| memory.asks_rating,
@@ -998,43 +1189,9 @@ impl Maker<'_, '_> {
                 ),
             ],
         };
-        let same = ("same", t("Same as others"));
-        let others = |first: &'static str| LANGUAGES.iter().copied().filter(move |(code, _)| *code != first);
-        let anime = Group {
-            counts: always,
-            part: Part::Playback,
-            heading: t("Anime"),
-            lines: vec![
-                self.choice(
-                    t("Anime audio"),
-                    None,
-                    [same, ("ja", "Japanese")].into_iter().chain(others("ja")),
-                    |values| {
-                        if values.anime_audio_language == "original" {
-                            "ja".into()
-                        } else {
-                            values.anime_audio_language.clone()
-                        }
-                    },
-                    |values, id| values.anime_audio_language = id.to_owned(),
-                ),
-                self.choice(
-                    t("Anime subtitles"),
-                    None,
-                    [same, ("", t("Off"))].into_iter().chain(others("")),
-                    |values| values.anime_subtitle_language.clone(),
-                    |values, id| values.anime_subtitle_language = id.to_owned(),
-                ),
-                self.own_switch(
-                    t("Skip filler episodes"),
-                    Some(t("And those that only tell an anime again")),
-                    |memory| memory.skips_extras,
-                    |memory, on| memory.skips_extras = on,
-                ),
-            ],
-        };
         let sources = Group {
             counts: always,
+            note: None,
             part: Part::Sources,
             heading: "",
             lines: vec![
@@ -1043,6 +1200,18 @@ impl Maker<'_, '_> {
                     Some(t("Starts right away instead of showing the list")),
                     |values| values.auto_pick_source,
                     |values, on| values.auto_pick_source = on,
+                ),
+                self.own_switch(
+                    t("Try another source if one fails"),
+                    Some(t("Up to three. A torrent never takes the place of a link")),
+                    |memory| memory.tries_others,
+                    |memory, on| memory.tries_others = on,
+                ),
+                self.own_switch(
+                    t("Stay with the same release"),
+                    Some(t("When you go on with a title or to its next episode")),
+                    |memory| memory.keeps_release,
+                    |memory, on| memory.keeps_release = on,
                 ),
                 self.switch(
                     t("Prefer my screen's resolution"),
@@ -1098,15 +1267,174 @@ impl Maker<'_, '_> {
                     |values| values.exclude_keywords.clone(),
                     |values, words| values.exclude_keywords = words.to_owned(),
                 ),
+                self.own_switch(
+                    t("Filters hide other sources"),
+                    Some(t("Otherwise those that match only come first")),
+                    |memory| !memory.keeps_unwanted,
+                    |memory, on| memory.keeps_unwanted = !on,
+                ),
             ],
         };
-        [player, picture, episodes, anime, sources]
+        [player, picture, episodes, sources]
+    }
+
+    fn anime(&mut self) -> [Group; 3] {
+        // In every language.
+        const NAMES: &[(AnimeNames, &str)] =
+            &[(AnimeNames::English, "English"), (AnimeNames::Romaji, "Romaji"), (AnimeNames::Japanese, "Japanese")];
+        let same = ("same", t("Same as others"));
+        let others = |first: &'static str| LANGUAGES.iter().copied().filter(move |(code, _)| *code != first);
+        let page = Group {
+            counts: always,
+            note: None,
+            part: Part::Anime,
+            heading: "",
+            lines: vec![
+                self.own_switch(
+                    t("Show anime"),
+                    Some(t("With a page of its own, and in search")),
+                    |memory| memory.shows_anime,
+                    |memory, on| memory.shows_anime = on,
+                ),
+                self.own_switch(
+                    t("Show when the next episode airs"),
+                    Some(t("On the cards of anime that still go on")),
+                    |memory| memory.shows_countdowns,
+                    |memory, on| memory.shows_countdowns = on,
+                ),
+            ],
+        };
+        let languages = Group {
+            counts: always,
+            note: None,
+            part: Part::Anime,
+            heading: t("Languages"),
+            lines: vec![
+                self.own_choice(
+                    t("Names of anime"),
+                    None,
+                    NAMES,
+                    |memory| memory.anime_names,
+                    |memory, names| memory.anime_names = names,
+                ),
+                self.choice(
+                    t("Anime audio"),
+                    None,
+                    [same, ("ja", "Japanese")].into_iter().chain(others("ja")),
+                    |values| {
+                        if values.anime_audio_language == "original" {
+                            "ja".into()
+                        } else {
+                            values.anime_audio_language.clone()
+                        }
+                    },
+                    |values, id| values.anime_audio_language = id.to_owned(),
+                ),
+                self.choice(
+                    t("Anime subtitles"),
+                    None,
+                    [same, ("", t("Off"))].into_iter().chain(others("")),
+                    |values| values.anime_subtitle_language.clone(),
+                    |values, id| values.anime_subtitle_language = id.to_owned(),
+                ),
+            ],
+        };
+        let episodes = Group {
+            counts: always,
+            note: None,
+            part: Part::Anime,
+            heading: t("Episodes and Sources"),
+            lines: vec![
+                self.own_switch(
+                    t("Skip filler episodes"),
+                    Some(t("And those that only tell an anime again")),
+                    |memory| memory.skips_extras,
+                    |memory, on| memory.skips_extras = on,
+                ),
+                self.own_switch(
+                    t("Leave out 4K sources"),
+                    Some(t("Most anime is drawn in 1080p or less")),
+                    |memory| memory.leaves_out_large_anime,
+                    |memory, on| memory.leaves_out_large_anime = on,
+                ),
+            ],
+        };
+        [page, languages, episodes]
+    }
+
+    fn torrents(&mut self) -> [Group; 3] {
+        const UP: &[(Option<u32>, &str)] = &[
+            (None, "Off"),
+            (Some(1), "1 Mbit/s"),
+            (Some(2), "2 Mbit/s"),
+            (Some(4), "4 Mbit/s"),
+            (Some(8), "8 Mbit/s"),
+            (Some(16), "16 Mbit/s"),
+            (Some(0), "No limit"),
+        ];
+        let limits = Group {
+            counts: always,
+            note: None,
+            part: Part::Torrents,
+            heading: "",
+            lines: vec![
+                self.own_numbers(
+                    t("Space on the disk"),
+                    Some(t("What was watched longest ago goes first")),
+                    &[0.0, 10.0, 20.0, 50.0, 100.0],
+                    most_gigabytes,
+                    |memory| memory.torrents.room,
+                    |memory, room| memory.torrents.room = room,
+                ),
+                self.own_numbers(
+                    t("Download speed"),
+                    None,
+                    &[0.0, 10.0, 25.0, 50.0, 100.0, 250.0],
+                    most_megabits,
+                    |memory| memory.torrents.down,
+                    |memory, down| memory.torrents.down = down,
+                ),
+                self.own_switch(
+                    t("Explain torrents first"),
+                    None,
+                    |memory| !memory.knows_torrents,
+                    |memory, on| memory.knows_torrents = !on,
+                ),
+            ],
+        };
+        let sharing = Group {
+            counts: always,
+            note: Some(t("Others who share a file can see your IP address while it plays.")),
+            part: Part::Torrents,
+            heading: t("Sharing"),
+            lines: vec![self.own_choice(
+                t("Upload"),
+                Some(t("Parts of what you watch, to others who watch the same")),
+                UP,
+                |memory| memory.torrents.up,
+                |memory, up| memory.torrents.up = up,
+            )],
+        };
+        let after = Group {
+            counts: |_, memory| memory.torrents.up.is_some(),
+            note: None,
+            part: Part::Torrents,
+            heading: "",
+            lines: vec![self.own_switch(
+                t("Keep uploading after the end"),
+                Some(t("Until Polarity is closed")),
+                |memory| memory.torrents.keeps_sharing,
+                |memory, on| memory.torrents.keeps_sharing = on,
+            )],
+        };
+        [limits, sharing, after]
     }
 
     fn subtitles(&mut self) -> [Group; 2] {
         let languages = || std::iter::once(("", t("Off"))).chain(LANGUAGES.iter().copied());
         let which = Group {
             counts: always,
+            note: None,
             part: Part::Subtitles,
             heading: "",
             lines: vec![
@@ -1117,18 +1445,33 @@ impl Maker<'_, '_> {
                     |values| values.subtitle_language.clone(),
                     |values, id| values.subtitle_language = id.to_owned(),
                 ),
+                self.fallback(
+                    t("Fallback language"),
+                    t("If there is nothing in the first one"),
+                    |memory| memory.fallback_subtitles.clone(),
+                    |memory, id| memory.fallback_subtitles = id.to_owned(),
+                )
+                .only(|values, _| !values.subtitle_language.is_empty()),
                 self.choice(
                     t("Show subtitles"),
-                    None,
+                    Some(t("Foreign signs and lines are always shown")),
                     [("always", t("Always")), ("foreign", t("Only for foreign audio"))],
                     |values| values.subtitle_mode.clone(),
                     |values, id| values.subtitle_mode = id.to_owned(),
+                )
+                .only(|values, _| !values.subtitle_language.is_empty()),
+                self.own_switch(
+                    t("Hide descriptions of sounds"),
+                    Some(t("Such as [door creaks], for those who can't hear")),
+                    |memory| memory.hides_sounds,
+                    |memory, on| memory.hides_sounds = on,
                 ),
             ],
         };
         const FROM_FILE: &str = "from-subtitles";
         let look = Group {
             counts: always,
+            note: None,
             part: Part::Subtitles,
             heading: t("Style"),
             lines: vec![
@@ -1153,12 +1496,7 @@ impl Maker<'_, '_> {
                     |values| values.subtitle_style.size.into(),
                     |values, value| values.subtitle_style.size = value.round() as u32,
                 ),
-                self.slider(
-                    t("Position"),
-                    [0.0, 40.0],
-                    |values| values.subtitle_style.raise.into(),
-                    |values, value| values.subtitle_style.raise = value.round() as u32,
-                ),
+                self.places(),
                 self.choice(
                     t("Colour"),
                     None,
@@ -1239,6 +1577,14 @@ impl Settings {
         .detach();
         let backend = store.read(cx).backend.clone();
         let values = backend.core.settings();
+        let memory = backend.memory();
+        let second = memory.second_subtitles.iter().map(|_| t("Second Subtitles").to_owned()).collect();
+        let words = [vec![t("This is how subtitles will look.").to_owned()], second];
+        let placer = cx.new(|_| Placer::over_sample(memory.spots, words, &values));
+        cx.subscribe(&placer, |settings, _, Placed(spots): &Placed, cx| {
+            settings.store.read(cx).backend.remember(|memory| memory.spots = *spots);
+        })
+        .detach();
         let has_key = has_key(&values);
         let buttons_host = host.clone();
         let mut maker =
@@ -1247,7 +1593,15 @@ impl Settings {
         groups.extend(backend.unlimited_space().map(|space| maker.ages(space)));
         groups.extend(maker.playback());
         groups.extend(maker.subtitles());
-        groups.push(Group { counts: always, part: Part::Addons, heading: "", lines: vec![maker.stremio()] });
+        groups.extend(maker.anime());
+        groups.extend(maker.torrents());
+        groups.push(Group {
+            counts: always,
+            part: Part::Addons,
+            heading: "",
+            lines: vec![maker.stremio()],
+            note: None,
+        });
         groups.push(maker.discord());
 
         let key = cx.new(|cx| TextField::new(if has_key { t("A key is saved") } else { t("Your key") }, cx).secret());
@@ -1419,16 +1773,16 @@ impl Settings {
             writing: None,
             part,
             was: part,
-            chosen: Mark::default(),
-            pointed: Mark::default(),
             find,
             groups,
+            placer,
             key,
             save_key,
             save_key_enabled: false,
             remove_key,
             key_asked: Asked::Nothing,
-            addons: Addons::default(),
+            addons: Ordered::default(),
+            home_rows: Ordered::default(),
             link,
             add,
             add_enabled: false,
@@ -1451,12 +1805,15 @@ impl Settings {
             PresentationResult::Action(id) if id == guard::DROP => guard::drop_passkey(settings, cx),
             PresentationResult::Action(id) if id == home::LEAVE => home::leave(settings, cx),
             PresentationResult::Action(id) if id == home::DELETE => home::delete(settings, cx),
+            PresentationResult::Action(id) if id == home::SEAL => home::seal(settings, cx),
+            PresentationResult::Action(id) if id == home::RESET => home::reset_seal(settings, cx),
             PresentationResult::Action(id) if about::write(id, cx) => {}
             PresentationResult::Cancelled => guard::closed(settings, cx),
             _ => accounts::answered(settings, result, cx),
         })
         .detach();
         addons::list(&mut settings, window, cx);
+        settings.home_rows = HomeRows::list(&settings, window, cx);
         home::prepare(&mut settings, window, cx);
         settings
     }
@@ -1501,7 +1858,7 @@ impl Settings {
         if let Err(error) = backend.reset_settings() {
             tracing::error!("the settings were not reset: {error:#}");
         }
-        design::dress(&backend.core.settings(), None, cx);
+        design::dress(&backend.core.settings(), &backend.memory(), None, cx);
         cx.emit(Turned(Part::About));
     }
 
@@ -1534,13 +1891,42 @@ impl Settings {
 
     fn change(&mut self, change: impl Fn(&mut Values) + 'static, cx: &mut Context<Self>) {
         change(&mut self.values);
-        design::dress(&self.values, None, cx);
+        let memory = self.store.read(cx).backend.memory();
+        design::dress(&self.values, &memory, None, cx);
+        let values = &self.values;
+        self.placer.update(cx, |placer, _| placer.restyle(values));
         self.changes.push(Box::new(change));
         self.writing = Some(cx.spawn(async move |settings, cx| {
             cx.background_executor().timer(WRITING).await;
             settings.update(cx, |settings, cx| settings.write(cx)).ok();
         }));
         cx.notify();
+    }
+
+    pub fn shows_going(&self) -> bool {
+        self.values.show_continue_watching
+    }
+
+    pub fn show_going(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.change(move |values| values.show_continue_watching = on, cx);
+    }
+
+    /// Writes down what only this app knows, and asks again for what it changes.
+    pub fn remember(&self, change: impl FnOnce(&mut Memory), cx: &mut App) {
+        self.store.update(cx, |store, cx| {
+            let from = |memory: &Memory| (memory.shows_anime, memory.anime_names, memory.shows_countdowns);
+            let before = store.backend.with_memory(|memory| (memory.tells_episodes, from(memory)));
+            store.backend.remember(change);
+            let after = store.backend.with_memory(|memory| (memory.tells_episodes, from(memory)));
+            if after.0 != before.0 {
+                store.refresh_calendar(cx);
+            }
+            if after.1 != before.1 {
+                store.forget(|_| true, cx);
+            }
+            // Scores are written on many cards.
+            store.refresh_own(cx);
+        });
     }
 
     fn write(&mut self, cx: &mut App) {
@@ -1695,24 +2081,58 @@ impl Settings {
         if part == Part::Shortcuts {
             return shortcuts::view(self, &self.again, window, cx);
         }
-        let groups = self.groups.iter().filter(|group| group.part == part && (group.counts)(&self.values));
-        let cards = groups.map(|Group { heading, lines, .. }| {
+        let memory = self.store.read(cx).backend.memory();
+        let cards = self.groups_of(part, cx).into_iter().map(|Group { heading, lines, note, .. }| {
             let lines: Vec<_> = lines
                 .iter()
-                .map(|Line { label, about, control }| {
+                .filter(|line| (line.counts)(&self.values, &memory))
+                .map(|Line { label, about, control, .. }| {
                     row(*label, about.map(Into::into), Some(control(window, cx).into_any_element()), window, cx)
                 })
                 .collect();
-            section(*heading, lines, None, window, cx)
+            section(*heading, lines, note.map(Into::into), window, cx)
         });
         cards.collect()
     }
 
+    /// The groups of a part that have any use now.
+    fn groups_of(&self, part: Part, cx: &App) -> Vec<&Group> {
+        self.store.read(cx).backend.with_memory(|memory| {
+            let groups = self.groups.iter();
+            groups.filter(|group| group.part == part && (group.counts)(&self.values, memory)).collect()
+        })
+    }
+
+    /// Features to filter by from the beginning.
+    fn wants(&self, window: &mut Window, cx: &mut Context<Self>) -> Piece {
+        let wants = self.store.read(cx).backend.with_memory(|memory| memory.wants.clone());
+        let chips: Vec<_> = WANTS
+            .into_iter()
+            .map(|feature| {
+                let chosen = wants.iter().any(|want| want == feature);
+                chip(feature, feature, None, chosen, window, cx).on_click(cx.listener(move |settings, _, _, cx| {
+                    settings.remember(
+                        |memory| match memory.wants.iter().position(|want| want == feature) {
+                            Some(at) => drop(memory.wants.remove(at)),
+                            None => memory.wants.push(feature.to_owned()),
+                        },
+                        cx,
+                    );
+                    cx.notify();
+                }))
+            })
+            .collect();
+        let chips = Piece::new("wants", div().p(px(16.0)).flex().flex_wrap().gap(px(8.0)).children(chips));
+        let note = t("A filter for each of these is on as soon as there is a source that has it.");
+        section(t("Turn On When There Is One"), [chips], Some(note.into()), window, cx)
+    }
+
     /// All that can be found in a part.
-    fn named(&self, part: Part) -> Vec<Named> {
+    fn named(&self, part: Part, cx: &App) -> Vec<Named> {
         let named = |label: &str, about: &str| Named { label: label.to_owned().into(), about: about.to_owned().into() };
-        let groups = self.groups.iter().filter(|group| group.part == part && (group.counts)(&self.values));
-        let lines = groups.flat_map(|group| &group.lines);
+        let memory = self.store.read(cx).backend.memory();
+        let lines = self.groups_of(part, cx).into_iter().flat_map(|group| &group.lines);
+        let lines = lines.filter(|line| (line.counts)(&self.values, &memory));
         let mut all: Vec<_> = lines.map(|line| named(line.label, line.about.unwrap_or_default())).collect();
         match part {
             Part::Account => all.extend(home::NAMED.map(|(label, about)| named(t(label), about))),
@@ -1722,7 +2142,9 @@ impl Settings {
                     shortcuts::CONTROLLER.map(|name| named(t(name), "gamepad buttons tv xbox playstation nintendo")),
                 );
             }
+            Part::Appearance => all.extend(HomeRows::names().map(|label| named(label, "home shelves order name"))),
             Part::Catalog => all.push(named(t("TMDB key"), "artwork language cinemeta catalog")),
+            Part::Sources => all.push(named(t("Turn On When There Is One"), &WANTS.join(" "))),
             Part::Addons => {
                 all.extend(
                     self.addons.all.iter().map(|addon| named(&addon.name, addon.about.as_deref().unwrap_or_default())),
@@ -1757,8 +2179,10 @@ impl Settings {
             return hits;
         }
         for part in Part::GROUPS.iter().flat_map(|(_, parts)| *parts).copied().filter(|part| self.has(*part)) {
-            let own =
-                self.named(part).into_iter().filter(|named| finds(&named.label, &words) || finds(&named.about, &words));
+            let own = self
+                .named(part, cx)
+                .into_iter()
+                .filter(|named| finds(&named.label, &words) || finds(&named.about, &words));
             let own: Vec<_> = own.map(|named| Hit { part, label: Some(named.label) }).collect();
             if !own.is_empty() || finds(part.title(), &words) {
                 hits.push(Hit { part, label: None });
@@ -1821,6 +2245,8 @@ impl Settings {
                 let add = section(t("Add an add-on"), [field], Some(note), window, cx);
                 addons::view(self, window, cx).into_iter().chain([add]).collect()
             }
+            Part::Appearance => vec![HomeRows::view(self, window, cx)],
+            Part::Sources => vec![self.wants(window, cx)],
             Part::Account => home::view(&self.home, &self.store, window, cx),
             Part::Services => {
                 let accounts = (!self.accounts.is_empty()).then(|| accounts::view(&self.accounts, window, cx));
@@ -1889,7 +2315,7 @@ impl Settings {
     /// Up and down go through the parts, or through what is in one. Left and right change between the two.
     pub fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let key = event.keystroke.key.as_str();
-        if addons::key(self, key, cx) {
+        if order::key(self, key, cx) {
             return true;
         }
         if matches!(key, "up" | "down") && self.find.focus_handle(cx).is_focused(window) && !self.words(cx).is_empty() {
@@ -1958,8 +2384,6 @@ impl Settings {
             window.request_animation_frame();
         }
         let offset = self.list.offset(window.scale_factor());
-        let hover = color(DynamicColor::QUATERNARY_SYSTEM_FILL, window, cx);
-        let mark = self.pointed.view(plate_at(DynamicColor::TERTIARY_SYSTEM_FILL, 10.0));
         let rows = hits.into_iter().zip(tops).enumerate().map(|(index, (hit, top))| {
             let ink = DynamicColor::LABEL.with_alpha(0.72);
             let name = hit.label.clone().unwrap_or_else(|| hit.part.title().into());
@@ -1981,18 +2405,15 @@ impl Settings {
                 .text_size(px(14.0))
                 .line_height(px(18.0))
                 .text_color(color(ink, window, cx))
-                .map(|view| {
-                    if self.at == Some(index) {
-                        view.child(self.pointed.place())
-                    } else {
-                        view.hover(move |style| style.bg(hover))
-                    }
-                })
+                .group(PART)
+                .child(Self::ground(self.at == Some(index), window, cx))
                 .map(|view| match is_part {
-                    true => view.font_weight(FontWeight::MEDIUM).child(hit.part.symbol().icon(13.0, ink)),
+                    true => view
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(div().relative().child(hit.part.symbol().icon(13.0, ink))),
                     false => view.pl(px(10.0 + 13.0 * 24.0 / 17.0 + 10.0)),
                 })
-                .child(div().min_w_0().truncate().child(name))
+                .child(div().relative().min_w_0().truncate().child(name))
                 .on_click(cx.listener(move |settings, _, _, cx| {
                     settings.at = Some(index);
                     settings.open(hit.clone(), cx);
@@ -2010,7 +2431,6 @@ impl Settings {
                     cx.notify();
                 }
             }))
-            .child(mark)
             .children(rows)
             .into_any_element()
     }
@@ -2019,8 +2439,16 @@ impl Settings {
         self.find.read(cx).text().trim().to_lowercase()
     }
 
+    /// What lies behind the part that is chosen or pointed at. It has no id, so it comes and goes at once.
+    fn ground(chosen: bool, window: &Window, cx: &App) -> Div {
+        let fill = |own: DynamicColor| color(own, window, cx);
+        let (rest, hover) = (DynamicColor::TERTIARY_SYSTEM_FILL, DynamicColor::QUATERNARY_SYSTEM_FILL);
+        let (rest, hover) = (fill(rest), fill(hover));
+        let ground = div().absolute().inset_0().rounded(px(10.0));
+        if chosen { ground.bg(rest) } else { ground.group_hover(PART, move |style| style.bg(hover)) }
+    }
+
     fn item(&self, part: Part, chosen: bool, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let hover = color(DynamicColor::QUATERNARY_SYSTEM_FILL, window, cx);
         let ink = if chosen { DynamicColor::LABEL } else { DynamicColor::LABEL.with_alpha(0.72) };
         let focus_ring = crate::design::focus(window, cx);
         div()
@@ -2040,7 +2468,8 @@ impl Settings {
             .line_height(px(18.0))
             .font_weight(FontWeight::MEDIUM)
             .text_color(color(ink, window, cx))
-            .map(|view| if chosen { view.child(self.chosen.place()) } else { view.hover(move |style| style.bg(hover)) })
+            .group(PART)
+            .child(Self::ground(chosen, window, cx))
             .child(div().relative().child(part.symbol().icon(13.0, ink)))
             .child(div().relative().child(part.title()))
             .on_click(cx.listener(move |settings, _, _, cx| {
@@ -2097,11 +2526,8 @@ impl Settings {
             below_field.child(self.results(window, cx)).into_any_element()
         } else {
             let groups: Vec<_> = groups.collect();
-            let mark = self.chosen.view(plate_at(DynamicColor::TERTIARY_SYSTEM_FILL, 10.0));
             let groups = groups.into_iter().map(|group| group.relative());
-            below_field
-                .child(div().relative().flex().flex_col().gap(px(apart)).child(mark).children(groups))
-                .into_any_element()
+            below_field.child(div().relative().flex().flex_col().gap(px(apart)).children(groups)).into_any_element()
         };
         div()
             .absolute()
@@ -2159,63 +2585,10 @@ impl Settings {
         .inset_0()
     }
 
-    /// How subtitles look, on something like a film.
+    /// How subtitles look, on something like a film, and where they are.
     fn sample(&self, window: &mut Window, cx: &mut App) -> Div {
-        const HEIGHT: f32 = 230.0;
-        let style = &self.values.subtitle_style;
-        let parse = |text: &str| u32::from_str_radix(text.trim_start_matches('#'), 16).unwrap_or(0xff_ffff);
-        let edge = match style.outline.as_str() {
-            "none" => 0.0,
-            "medium" => 1.6,
-            "thick" => 2.4,
-            _ => 1.0,
-        };
-        let size = 21.0 * style.size as f32 / 100.0;
-        // DirectWrite knows this one as a weight of its family.
-        let (family, weight) = match style.font.strip_suffix(" Semibold") {
-            Some(family) => (family, FontWeight::SEMIBOLD),
-            None => (style.font.as_str(), FontWeight::NORMAL),
-        };
-        let family = SharedString::from(family.to_owned());
-        let line = |ink: gpui::Hsla, x: f32, y: f32| {
-            div()
-                .absolute()
-                .left(px(x))
-                .top(px(y))
-                .w_full()
-                .text_center()
-                .font_family(family.clone())
-                .font_weight(weight)
-                .text_size(px(size))
-                .line_height(px(size * 1.3))
-                .text_color(ink)
-                .child(t("This is how subtitles will look."))
-        };
-        let around =
-            [(-1.0, -1.0), (0.0, -1.0), (1.0, -1.0), (-1.0, 0.0), (1.0, 0.0), (-1.0, 1.0), (0.0, 1.0), (1.0, 1.0)];
-        let outline = rgb(parse(&style.outline_color)).into();
-        let raise = 14.0 + HEIGHT * style.raise as f32 / 100.0;
-        div().h(px(HEIGHT)).w_full().relative().child(self.sky(HEIGHT, window, cx)).child(
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .bottom(px(raise))
-                .h(px(size * 1.3))
-                .flex()
-                .justify_center()
-                .when(style.background > 0, |view| {
-                    view.child(
-                        div()
-                            .w(px(size * 13.0))
-                            .h_full()
-                            .rounded(px(4.0))
-                            .bg(gpui::black().opacity(style.background as f32 / 100.0)),
-                    )
-                })
-                .when(edge > 0.0, |view| view.children(around.map(|(x, y)| line(outline, x * edge, y * edge))))
-                .child(line(rgb(parse(&style.color)).into(), 0.0, 0.0)),
-        )
+        const HEIGHT: f32 = 300.0;
+        div().h(px(HEIGHT)).w_full().relative().child(self.sky(HEIGHT, window, cx)).child(self.placer.clone())
     }
 }
 

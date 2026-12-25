@@ -4,6 +4,7 @@
 use crate::bring::{explain, outcome};
 use crate::design::color;
 use crate::go::Go;
+use crate::logos::letterboxd_picture;
 use crate::spinner::SMALL;
 use crate::store::{Playlist, Store};
 use crate::symbols;
@@ -307,7 +308,8 @@ impl Name {
                 let mut actions = vec![cancel, main(DONE, t("Create"))];
                 // A list from elsewhere has titles of its own.
                 if titles.is_empty() {
-                    actions.push(DialogAction::new(FROM_ELSEWHERE, t("Import from Letterboxd…")).keeps_open());
+                    let action = DialogAction::new(FROM_ELSEWHERE, t("Import from Letterboxd…")).keeps_open();
+                    actions.push(DialogAction { picture: letterboxd_picture(11, cx), ..action });
                 }
                 let title = t("New Playlist").into();
                 Dialog { title, actions, content: content(Some(name)), ..Dialog::default() }
@@ -319,6 +321,7 @@ impl Name {
                 ..Dialog::default()
             },
             (Step::Link, _) => Dialog {
+                picture: letterboxd_picture(18, cx),
                 title: t("Import from Letterboxd").into(),
                 message: told.clone().unwrap_or_else(about),
                 actions: vec![cancel, main(LOOK_UP, t("Import")).keeps_open()],
@@ -326,6 +329,7 @@ impl Name {
                 ..Dialog::default()
             },
             (Step::Looking, _) => Dialog {
+                picture: letterboxd_picture(18, cx),
                 title: t("Import from Letterboxd").into(),
                 message: about(),
                 actions: vec![cancel, main(LOOK_UP, t("Import")).disabled()],
@@ -333,6 +337,7 @@ impl Name {
                 ..Dialog::default()
             },
             (Step::Missing, _) => Dialog {
+                picture: letterboxd_picture(18, cx),
                 title: t("Import from Letterboxd").into(),
                 message: told.clone().unwrap_or_default(),
                 actions: vec![DialogAction::new(CANCEL, t("OK")).preferred().cancels()],

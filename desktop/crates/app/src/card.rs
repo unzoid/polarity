@@ -12,8 +12,10 @@ use gpui::{
     canvas, div, prelude::*, px,
 };
 use polarity_backend::badges::Badge;
+use polarity_backend::calendar::until_second;
 use polarity_backend::pictures::Fit;
 use polarity_backend::title::Title;
+use polarity_backend::words::joined;
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
@@ -51,6 +53,19 @@ const WORDS: f64 = 0.45;
 /// How much of a card its logo takes at most.
 const LOGO: [f64; 2] = [0.58, 0.36];
 
+/// How a card is seen that has become smaller, up to a picture beside some words.
+#[derive(Clone, Copy, Debug)]
+pub struct Small {
+    /// Of its own size.
+    pub part: f64,
+    /// Its corners, as they are seen.
+    pub radius: f64,
+    /// How much of what stands on it is gone, from 0 to 1.
+    pub quiet: f64,
+    /// How far to the right it can be pressed.
+    pub reach: f32,
+}
+
 #[derive(Clone, Default)]
 pub struct Face {
     pub art: Vec<String>,
@@ -66,6 +81,8 @@ pub struct Face {
     pub is_watched: bool,
     /// It is not out yet.
     pub is_ahead: bool,
+    /// Its picture is out of focus, as it could tell too much.
+    pub is_dim: bool,
     /// Its words stand beside it, so there are none on it.
     pub is_bare: bool,
     /// Whether it is chosen, while some of the cards can be.
@@ -78,6 +95,7 @@ pub struct Face {
     pub title: Option<Rc<Title>>,
     /// What it tells without being asked.
     pub tells: Option<Badge>,
+    pub small: Option<Small>,
 }
 
 impl Face {
@@ -86,21 +104,29 @@ impl Face {
             store.look_up(title, cx);
             store.is_looking(title)
         });
+        // Only what airs these days has a note of its own.
+        let airs = title.airs.filter(|_| store.read(cx).backend.with_memory(|memory| memory.shows_countdowns));
+        let line = match (&title.note, airs.and_then(until_second)) {
+            (Some(note), Some(until)) => Some(joined(&[note.as_str(), &until], " · ").into()),
+            (note, until) => note.clone().or(until).map(Into::into),
+        };
         Self {
             art: title.wide.clone(),
             logo: title.logo.clone(),
             logo_may_come,
             name: title.name.clone().into(),
-            line: title.note.clone().map(Into::into),
+            line,
             progress: None,
             is_watched: false,
             is_ahead: false,
+            is_dim: false,
             is_bare: false,
             pick: None,
             fan: None,
             colors: None,
             title: Some(title.clone()),
             tells: None,
+            small: None,
         }
     }
 
@@ -140,7 +166,7 @@ impl Taken {
     pub fn of(id: &ElementId, window: &Window, cx: &App) -> Option<Self> {
         let feel = find(id, window, cx)?;
         let picture = feel.read(cx).picture.as_ref()?.upgrade()?;
-        let Drawn { layer, mark, .. } = draw(&picture, 0.0, CARD_RADIUS, window, cx);
+        let Drawn { layer, mark, .. } = draw(&picture, 0.0, CARD_RADIUS, 0.0, window, cx);
         layer.set_transform(Affine::IDENTITY);
         Some(Self { feel, extent: picture.extent, picture: layer, mark })
     }
@@ -184,7 +210,7 @@ impl Origin {
     pub fn of(id: &ElementId, window: &Window, cx: &App) -> Option<Self> {
         let feel = find(id, window, cx)?;
         let picture = feel.read(cx).picture.as_ref()?.upgrade()?;
-        let Drawn { face, corner, .. } = draw(&picture, 0.0, CARD_RADIUS, window, cx);
+        let Drawn { face, corner, .. } = draw(&picture, 0.0, CARD_RADIUS, 0.0, window, cx);
         face.remove_from_superlayer();
         let extent = picture.extent;
         let mark = picture.logo.as_ref().map(|(data, _)| {
@@ -439,7 +465,7 @@ impl Feel {
 fn zoom(feel: &Entity<Feel>, picture: &Picture, window: &Window, cx: &App) -> Zoom {
     let (place, lend) = (feel.clone(), feel.clone());
     // The sheet has corners of its own for it.
-    let Drawn { layer, face, name, corner, .. } = draw(picture, 0.0, 0.0, window, cx);
+    let Drawn { layer, face, name, corner, .. } = draw(picture, 0.0, 0.0, 0.0, window, cx);
     // In the points of the card, which is seen this much larger on the sheet.
     let header = header(window);
     let larger = header.width / picture.extent.width;
@@ -616,12 +642,14 @@ pub fn card(
     let logo_fit = logo_pixels([extent.width * LOGO[0], extent.height * LOGO[1]], scale);
     let poster = poster(extent);
     let (art, logo, fan) = store.update(cx, |store, cx| {
-        let fit = if face.fan.is_some() {
+        let fit = if face.fan.is_some() || face.is_dim {
             Fit::Blurred
         } else if face.progress.is_some() {
             veiled_pixels(extent, scale)
         } else {
-            pixels(extent, scale)
+            // A small one is made for its size. Made smaller only as it is drawn, it would be rough.
+            let part = face.small.filter(|small| small.quiet >= 1.0).map_or(1.0, |small| small.part);
+            pixels(size(extent.width * part, extent.height * part), scale)
         };
         let art = if face.art.is_empty() { Shown::Missing } else { store.first_picture(&face.art, fit, cx) };
         let logo = face.logo.as_ref().map_or(Shown::Missing, |logo| store.picture(logo, logo_fit, cx));
@@ -735,6 +763,8 @@ pub fn card(
         (line_shaped, name_shaped)
     });
     let (label, is_ahead, pick) = (face.name.clone(), face.is_ahead, face.pick);
+    let small = face.small.unwrap_or(Small { part: 1.0, radius: CARD_RADIUS, quiet: 0.0, reach: extent.width as f32 });
+    let [wide, high] = [extent.width, extent.height].map(|side| px((side * small.part) as f32));
     let picture = Rc::new(Picture { extent, named, seen, badge, art, logo, fan, face, line_shaped, name_shaped });
     feel.update(cx, |feel, _| feel.picture = Some(CachedPicture::from_picture(&picture)));
     let (hover, down, up, out) = (feel.clone(), feel.clone(), feel.clone(), feel.clone());
@@ -758,8 +788,8 @@ pub fn card(
         .aria_label(label)
         .when_some(pick, |card, is_chosen| card.aria_selected(is_chosen))
         .track_focus(&focus)
-        .w(px(extent.width as f32))
-        .h(px(extent.height as f32))
+        .w(px(small.reach))
+        .h(high)
         .flex_none()
         .on_hover(move |hovered, _, cx| {
             hover.update(cx, |feel, cx| {
@@ -807,14 +837,21 @@ pub fn card(
                     if lent {
                         return;
                     }
-                    let layer = draw(&picture, growth, CARD_RADIUS, window, cx).layer;
+                    let mut layer = draw(&picture, growth, small.radius / small.part, small.quiet, window, cx).layer;
+                    if small.part != 1.0 {
+                        let whole = Layer::new();
+                        whole.set_transform(Affine::scale(small.part, small.part));
+                        whole.add_sublayer(&layer);
+                        layer = whole;
+                    }
                     uiui::paint(&layer, bounds.origin, window.content_mask().bounds, window);
                     if focus.is_focused(window) && window.is_focus_visible() {
-                        ring(bounds, CARD_RADIUS, window, cx);
+                        ring(bounds, small.radius, window, cx);
                     }
                 },
             )
-            .size_full(),
+            .w(wide)
+            .h(high),
         )
 }
 
@@ -914,7 +951,8 @@ struct Drawn {
     mark: Option<Layer>,
 }
 
-fn draw(picture: &Picture, growth: f64, radius: f64, window: &Window, cx: &App) -> Drawn {
+/// Without what stands on the picture, as far as it is `quiet`.
+fn draw(picture: &Picture, growth: f64, radius: f64, quiet: f64, window: &Window, cx: &App) -> Drawn {
     let Picture { extent, art, logo, fan, face, named, seen, badge, line_shaped, name_shaped } = picture;
     let [progress, watched_part, choosing, chosen] = seen;
     let (extent, whole) = (*extent, Rect::from_size(*extent));
@@ -960,10 +998,18 @@ fn draw(picture: &Picture, growth: f64, radius: f64, window: &Window, cx: &App) 
         clip.add_sublayer(&hand(fan, poster(extent), growth, appearance));
     } else if !face.is_bare || face.progress.is_some() {
         let shade = shade(extent, *named);
-        shade.set_opacity(shown);
+        shade.set_opacity(shown * (1.0 - quiet));
         clip.add_sublayer(&shade);
     }
 
+    if quiet >= 1.0 {
+        let (name, corner) = (Layer::new(), at(0.0, extent.height));
+        return Drawn { layer: root, face: rounded, name, corner, mark: None };
+    }
+    let over = Layer::new();
+    over.set_frame(whole);
+    over.set_opacity(1.0 - quiet);
+    clip.add_sublayer(&over);
     let on_picture = shown > 0.4 || face.colors.is_some();
     let ink = if on_picture { Color::WHITE } else { DynamicColor::LABEL.resolve(appearance) };
     let ink = if face.is_ahead { ink.with_alpha(0.6) } else { ink };
@@ -973,13 +1019,13 @@ fn draw(picture: &Picture, growth: f64, radius: f64, window: &Window, cx: &App) 
     if *watched_part > 0.0 {
         let mark = watched(at(begin(extent.width - 32.0, 22.0, extent.width), 10.0), window);
         mark.set_opacity(*watched_part);
-        clip.add_sublayer(&mark);
+        over.add_sublayer(&mark);
     }
     if let Some((badge, told)) = badge
         && let Some(plate) = badges::plate(*badge, extent.width, 10.0, 10.0 - 5.0 * (1.0 - told), true, window, cx)
     {
         plate.set_opacity(*told);
-        clip.add_sublayer(&plate);
+        over.add_sublayer(&plate);
     }
     // How much was seen stands before the words about it, as on an Apple TV.
     let mut before = 0.0;
@@ -995,7 +1041,7 @@ fn draw(picture: &Picture, growth: f64, radius: f64, window: &Window, cx: &App) 
         seen.set_frame(rect(begin(0.0, wide * progress, wide), 0.0, wide * progress, 4.0));
         seen.set_background(ink);
         track.add_sublayer(&seen);
-        clip.add_sublayer(&track);
+        over.add_sublayer(&track);
         if face.line.is_some() { before = SEEN + 9.0 } else { bottom -= 14.0 }
     }
     if let Some(line) = &face.line {
@@ -1009,13 +1055,14 @@ fn draw(picture: &Picture, growth: f64, radius: f64, window: &Window, cx: &App) 
         };
         let alpha = if face.progress.is_some() { 0.92 } else { 0.78 };
         let left = begin(inset + before, text.width(), extent.width);
-        clip.add_sublayer(&text_at(text, left, bottom - 18.0, ink.with_alpha(alpha * ink.alpha), window));
+        over.add_sublayer(&text_at(text, left, bottom - 18.0, ink.with_alpha(alpha * ink.alpha), window));
         bottom -= 22.0;
     }
     let name = Layer::new();
     name.set_frame(whole);
     name.set_anchor_point(at(0.0, 0.0));
     name.set_position(at(0.0, 0.0));
+    name.set_opacity(1.0 - quiet);
     root.add_sublayer(&name);
     let mut corner = at(begin(inset, 0.0, extent.width), bottom);
     if let Some((data, opacity)) = logo {

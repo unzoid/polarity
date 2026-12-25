@@ -3,18 +3,19 @@
 use crate::addons;
 use crate::design::button;
 use crate::form::{Note, Piece, icon, marked_row, row, section};
+use crate::logos::letterboxd;
 use crate::settings::{Settings, field};
 use crate::steer::reach;
 use crate::store::Store;
 use crate::symbols;
 use futures::StreamExt as _;
 use futures::channel::mpsc;
-use gpui::{Context, Entity, PathPromptOptions, SharedString, Task, Window, prelude::*};
+use gpui::{AnyElement, Context, Entity, PathPromptOptions, SharedString, Task, Window, prelude::*};
 use polarity_backend::import::{Brought, Problem};
 use polarity_backend::words::{self, t};
 use polarity_backend::{many, older, say};
 use std::path::{Path, PathBuf};
-use uiui::{GlassButton, GlassButtonSize, Symbol, TextField, TextFieldEvent};
+use uiui::{GlassButton, GlassButtonSize, TextField, TextFieldEvent};
 
 /// The Polarity before this one.
 // In every language.
@@ -61,12 +62,13 @@ impl From {
         }
     }
 
-    fn symbol(self) -> Symbol {
+    fn mark(self) -> AnyElement {
         match self {
-            Self::Backup => symbols::DISK,
-            Self::Letterboxd | Self::List => symbols::FILM,
-            Self::Stremio => symbols::PLAY_CIRCLE,
-            Self::Older => symbols::TV,
+            Self::Backup => icon(symbols::DISK).into_any_element(),
+            // As wide as the others.
+            Self::Letterboxd | Self::List => letterboxd(9.0).into_any_element(),
+            Self::Stremio => icon(symbols::PLAY_CIRCLE).into_any_element(),
+            Self::Older => icon(symbols::TV).into_any_element(),
         }
     }
 
@@ -330,7 +332,7 @@ pub fn view(settings: &Settings, window: &mut Window, cx: &mut Context<Settings>
         }
         let told = way.told.clone().unwrap_or_else(|| way.from.about().into());
         let choose = Some(reach(&way.button, window, cx).into_any_element());
-        rows.push(marked_row(icon(way.from.symbol()), way.from.name(), Some(told), choose, window, cx));
+        rows.push(marked_row(way.from.mark(), way.from.name(), Some(told), choose, window, cx));
     }
     let note = t("What is here already stays. What is newer here counts.").into();
     all.push(section(t("Import"), rows, Some(note), window, cx));

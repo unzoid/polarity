@@ -56,6 +56,7 @@ acts! {
     Quieter: Player, "quieter", t("Volume down"), ["down"];
     Mute: Player, "mute", t("Mute"), ["m"];
     FullScreen: Player, "fullscreen", t("Full screen"), ["f"];
+    Small: Player, "small", t("Picture in picture"), ["i"];
     Skip: Player, "skip", t("Skip an intro or a recap"), ["s"];
     Next: Player, "next", t("Next episode"), ["n"];
     Previous: Player, "previous", t("Previous episode"), ["p"];
@@ -272,6 +273,7 @@ mod tests {
         let expected = Changed::from([
             ("mute".into(), keys(&["a"])),
             ("audio".into(), keys(&[])),
+            ("small".into(), keys(&[])),
             ("skip".into(), keys(&["i", "u"])),
             ("episodes".into(), keys(&[])),
             ("search".into(), keys(&["/", "ctrl-k"])),

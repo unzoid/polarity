@@ -2,8 +2,8 @@
 
 use crate::card::{Face, card, pixels};
 use crate::design::{
-    self, COLUMNS, HEADLINE, SHEET_INSET, SMALL_GAP, button, color, day, glide, heading, paragraph, sheet_height,
-    sheet_width,
+    self, COLUMNS, HEADLINE, SHEET_INSET, SMALL_GAP, Stills, button, color, day, glide, heading, paragraph,
+    sheet_height, sheet_width,
 };
 use crate::detail::SIDEWAYS;
 use crate::dial::{self, Stand};
@@ -22,6 +22,7 @@ use polarity_backend::fillers::{Extra, Extras};
 use polarity_backend::library::Progress;
 use polarity_backend::many;
 use polarity_backend::memory::Look;
+use polarity_backend::pictures::Fit;
 use polarity_backend::say;
 use polarity_backend::title::{Meta, Title, Video};
 use polarity_backend::words::t;
@@ -299,8 +300,10 @@ impl Episode<'_> {
 
     fn face_with_until(&self, until: Option<&str>) -> Face {
         let mut face = face(self.title, self.video, self.progress, self.watched);
-        if design::looks().hides_stills && self.is_new() {
-            face.art = self.title.wide.first().cloned().into_iter().collect();
+        match design::looks().stills {
+            Stills::Dim if self.is_new() => face.is_dim = true,
+            Stills::Hidden if self.is_new() => face.art = self.title.wide.first().cloned().into_iter().collect(),
+            _ => {}
         }
         face.line = self.download.clone().or(self.extra.map(|extra| extra.name().to_owned())).map(Into::into);
         if self.is_current {
@@ -355,7 +358,8 @@ impl Episode<'_> {
         let watched_id = ElementId::from((ElementId::from(id.clone()), "watched"));
         let watched = glide(watched_id, f64::from(u8::from(face.is_watched)), window, cx);
         let (still, scale) = (size(STILL[0].into(), STILL[1].into()), window.scale_factor());
-        let art = match store.update(cx, |store, cx| store.first_picture(&face.art, pixels(still, scale), cx)) {
+        let fit = if face.is_dim { Fit::Blurred } else { pixels(still, scale) };
+        let art = match store.update(cx, |store, cx| store.first_picture(&face.art, fit, cx)) {
             Shown::Ready { data, since } => {
                 let part = cx.background_executor().now().saturating_duration_since(since).as_secs_f64() / 0.28;
                 if part < 1.0 {

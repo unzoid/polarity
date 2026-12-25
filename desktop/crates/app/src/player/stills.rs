@@ -24,7 +24,7 @@ impl Own {
     pub fn take(&mut self, made: Made) {
         let number = (made.at / self.step).round() as u32;
         let picture = made.picture;
-        let data = ImageData { width: picture.width, height: picture.height, pixels: picture.pixels };
+        let data = ImageData::new(picture.width, picture.height, picture.pixels);
         self.made.retain(|(other, _)| *other != number);
         self.made.push((number, Rc::new(data)));
         if self.made.len() > KEPT {

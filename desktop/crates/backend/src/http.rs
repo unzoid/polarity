@@ -33,7 +33,7 @@ fn common() -> reqwest::ClientBuilder {
         .http2_keep_alive_interval(Duration::from_secs(25))
         .http2_keep_alive_timeout(Duration::from_secs(10))
         .http2_keep_alive_while_idle(false)
-        .pool_idle_timeout(Duration::from_secs(90))
-        .pool_max_idle_per_host(8)
+        .pool_idle_timeout(Duration::from_secs(if cfg!(target_os = "macos") { 30 } else { 90 }))
+        .pool_max_idle_per_host(if cfg!(target_os = "macos") { 4 } else { 8 })
         .user_agent(AGENT)
 }

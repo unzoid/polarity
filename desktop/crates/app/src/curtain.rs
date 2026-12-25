@@ -462,7 +462,7 @@ mod tests {
 
     #[test]
     fn a_picture_covers_the_whole_window() {
-        let data = ImageData { width: 160, height: 90, pixels: Vec::new() };
+        let data = ImageData::new(160, 90, Vec::new());
         for whole in [rect(0.0, 0.0, 1000.0, 1000.0), rect(5.0, 9.0, 2000.0, 500.0)] {
             let frame = covering(&data, whole);
             assert!(frame.min_x() <= whole.min_x() + 1e-9 && frame.max_x() >= whole.max_x() - 1e-9);

@@ -58,7 +58,7 @@ mod tests {
     use std::time::Duration;
 
     fn picture(width: u32, height: u32) -> Rc<ImageData> {
-        Rc::new(ImageData { width, height, pixels: Vec::new() })
+        Rc::new(ImageData::new(width, height, Vec::new()))
     }
 
     #[test]

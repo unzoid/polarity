@@ -1,7 +1,7 @@
 //! What comes after an episode, on a card over its credits. A ring around it tells when it begins by itself.
 
 use super::{Beside, Player, Way};
-use crate::design::{looks, plate_at, rounded};
+use crate::design::{Stills, looks, plate_at, rounded};
 use crate::symbols;
 use gpui::{Context, FontWeight, PathBuilder, Role, SharedString, Window, canvas, div, point, prelude::*, px};
 use polarity_backend::pictures::Fit;
@@ -26,6 +26,8 @@ pub struct Next {
     name: SharedString,
     place: Option<SharedString>,
     art: Vec<String>,
+    /// Its picture is out of focus, as it could tell too much.
+    is_dim: bool,
 }
 
 impl Next {
@@ -34,14 +36,17 @@ impl Next {
             Beside::Episode(video) => {
                 let place = SharedString::from(format!("S{} E{}", video.season, video.episode));
                 let title = &player.watch.title;
-                let still = video.thumbnail.iter().filter(|_| !looks().hides_stills);
+                let still = video.thumbnail.iter().filter(|_| looks().stills != Stills::Hidden);
+                let is_dim = looks().stills == Stills::Dim;
                 let (name, place) = match video.title.trim() {
                     "" => (place, None),
                     name => (name.to_owned().into(), Some(place)),
                 };
-                Self { name, place, art: still.chain(title.wide.first()).cloned().collect() }
+                Self { name, place, art: still.chain(title.wide.first()).cloned().collect(), is_dim }
             }
-            Beside::File(file) => Self { name: Title::of_file(&file).name.into(), place: None, art: Vec::new() },
+            Beside::File(file) => {
+                Self { name: Title::of_file(&file).name.into(), place: None, art: Vec::new(), is_dim: false }
+            }
         })
     }
 }
@@ -78,7 +83,8 @@ impl Player {
         let scale = window.scale_factor();
         let [wide, high] = PICTURE.map(|side| (side * scale).round() as u32);
         let art = self.store.update(cx, |store, cx| {
-            store.first_picture(&next.art, Fit::Cover { width: wide, height: high }, cx).data().cloned()
+            let fit = if next.is_dim { Fit::Blurred } else { Fit::Cover { width: wide, height: high } };
+            store.first_picture(&next.art, fit, cx).data().cloned()
         });
         self.next_glass.set_opacity(seen);
         let picture = canvas(

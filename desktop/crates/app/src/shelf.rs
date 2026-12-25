@@ -1,6 +1,6 @@
 //! A row of cards that goes on to the right.
 
-use crate::card::{Face, SHADOW, card};
+use crate::card::{Face, SHADOW, Small, card};
 use crate::design::{Grid, HEADING_GAP, TITLE, Turns, heading, looks};
 use crate::downloads;
 use crate::go::Go;
@@ -176,6 +176,28 @@ pub fn title_card(
     own_card(entry, extent, None, open, store, window, cx)
 }
 
+/// The same made smaller, up to a picture without anything on it.
+pub fn small_card(
+    entry: &Entry,
+    extent: Size,
+    small: Small,
+    store: &Entity<Store>,
+    window: &mut Window,
+    cx: &mut gpui::App,
+) -> Stateful<Div> {
+    let (own, go) = (store.clone(), entry.clone());
+    let open = move |zoom, _: &mut Window, cx: &mut gpui::App| own.update(cx, |_, cx| cx.emit(go.go(zoom)));
+    let small = Some(small);
+    // Nobody needs its logo as long as it is not seen.
+    let face = if small.is_some_and(|small| small.quiet >= 1.0) {
+        let (art, name) = (entry.title.wide.clone(), entry.title.name.clone().into());
+        Face { art, name, small, is_bare: true, is_watched: entry.is_seen, ..Face::default() }
+    } else {
+        Face { small, ..entry.face(store, cx) }
+    };
+    own_card_of(entry, face, extent, open, store, window, cx)
+}
+
 /// The same where a click can mean something else. `pick` says whether it is chosen while titles can be.
 pub fn own_card(
     entry: &Entry,
@@ -187,6 +209,18 @@ pub fn own_card(
     cx: &mut gpui::App,
 ) -> Stateful<Div> {
     let face = Face { pick, ..entry.face(store, cx) };
+    own_card_of(entry, face, extent, open, store, window, cx)
+}
+
+fn own_card_of(
+    entry: &Entry,
+    face: Face,
+    extent: Size,
+    open: impl Fn(Zoom, &mut Window, &mut gpui::App) + 'static,
+    store: &Entity<Store>,
+    window: &mut Window,
+    cx: &mut gpui::App,
+) -> Stateful<Div> {
     let (own, shared) = (store.clone(), entry.clone());
     card(entry.key.clone(), face, extent, store, open, window, cx).on_mouse_down(
         MouseButton::Right,

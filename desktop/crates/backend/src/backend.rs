@@ -117,11 +117,11 @@ pub(crate) fn connect_index(core: &AppCore, http: &reqwest::Client) {
 
 impl Backend {
     pub fn open(folders: Folders, secrets: ArcSecretStore) -> anyhow::Result<Arc<Self>> {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .thread_name("backend")
-            .enable_all()
-            .build()?;
+        let mut builder = tokio::runtime::Builder::new_multi_thread();
+        builder.worker_threads(2).thread_name("backend").enable_all();
+        #[cfg(target_os = "macos")]
+        builder.max_blocking_threads(8).thread_keep_alive(Duration::from_secs(2));
+        let runtime = builder.build()?;
         // Some services start tasks of their own as they are made.
         let _inside = runtime.enter();
         let http = http::builder().build()?;

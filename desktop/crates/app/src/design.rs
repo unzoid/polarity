@@ -7,6 +7,7 @@ use gpui::{
     canvas, div, prelude::*, px,
 };
 use polarity_backend::backend::Settings;
+use polarity_backend::memory::Memory;
 use polarity_backend::player::DYSLEXIC_FILES;
 use std::borrow::Cow;
 use std::cell::Cell;
@@ -120,19 +121,28 @@ pub fn glass(button: &Entity<GlassButton>, window: &mut Window, cx: &mut App) ->
     reach(button, window, cx).child(above)
 }
 
+/// How pictures of episodes are that nobody has seen, as they could tell too much.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stills {
+    Shown,
+    /// Out of focus.
+    Dim,
+    /// The picture of the show is there instead.
+    Hidden,
+}
+
 /// What the settings change in how pages look.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Looks {
     /// How many more cards are beside each other than there would be.
     pub columns: isize,
     pub shows_going: bool,
-    /// Of episodes nobody has seen.
-    pub hides_stills: bool,
+    pub stills: Stills,
     pub hides_words: bool,
 }
 
 thread_local! {
-    static LOOKS: Cell<Looks> = const { Cell::new(Looks { columns: 0, shows_going: true, hides_stills: false, hides_words: false }) };
+    static LOOKS: Cell<Looks> = const { Cell::new(Looks { columns: 0, shows_going: true, stills: Stills::Shown, hides_words: false }) };
 }
 
 /// Read for every frame, so it isn't looked up in the settings each time.
@@ -208,7 +218,7 @@ pub fn add_fonts(cx: &App) -> anyhow::Result<()> {
 }
 
 /// Colours, letters and movement as the settings want them, or in the appearance the command line asks for.
-pub fn dress(settings: &Settings, wanted: Option<Appearance>, cx: &mut App) {
+pub fn dress(settings: &Settings, memory: &Memory, wanted: Option<Appearance>, cx: &mut App) {
     LOOKS.set(Looks {
         columns: match settings.card_size.as_str() {
             "small" => 1,
@@ -216,7 +226,11 @@ pub fn dress(settings: &Settings, wanted: Option<Appearance>, cx: &mut App) {
             _ => 0,
         },
         shows_going: settings.show_continue_watching,
-        hides_stills: settings.hide_episode_thumbs,
+        stills: match (settings.hide_episode_thumbs, memory.blurs_stills) {
+            (false, _) => Stills::Shown,
+            (true, true) => Stills::Dim,
+            (true, false) => Stills::Hidden,
+        },
         hides_words: settings.hide_episode_descriptions,
     });
     uiui::set_font((settings.ui_font != INTER).then_some(FAMILY));
@@ -373,7 +387,7 @@ pub fn raster(svg: &[u8], width: u32, height: u32, renderer: &gpui::SvgRenderer)
         let alpha = u16::from(pixel[3]);
         pixel[..3].iter_mut().for_each(|value| *value = ((u16::from(*value) * alpha + 127) / 255) as u8);
     }
-    Some(Rc::new(ImageData { width, height, pixels }))
+    Some(Rc::new(ImageData::new(width, height, pixels)))
 }
 
 /// A fade between two colours, from the top of `frame` to its bottom.

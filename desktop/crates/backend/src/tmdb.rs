@@ -270,6 +270,8 @@ impl Listed {
             logo: None,
             anime: false,
             note: None,
+            airs: None,
+            is_written: false,
             season: None,
         })
     }

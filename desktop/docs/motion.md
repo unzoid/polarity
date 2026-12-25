@@ -185,6 +185,16 @@ A search that finds only one group of titles gives it the whole page. The row wa
 so it never becomes a grid and a row again. The cards that were seen whole stay where they are. All others come where
 they belong in the grid, and none flies over another one.
 
+## A week that becomes a month
+
+It is in `week.rs`. One number, the zoom, says where everything is between the two, so fingers can hold it anywhere.
+
+- The week becomes one row of the month. Its cards shrink into the small pictures, its numbers go to the middle of
+  their days, and the names of the days go above all rows. None of them is there twice.
+- The other weeks come from above and below. They are gone before they reach the names of the days.
+- Let go, it goes on with `travels()` from the speed it had. With reduced motion one fades into the other.
+- A click on a day opens its week. From one month to the next it slides, as weeks do.
+
 ## A menu of a button without glass
 
 Such as those in the bar of the player. The glass of the menu comes out of nothing and melts away again on the way

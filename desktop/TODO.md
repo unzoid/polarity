@@ -37,6 +37,9 @@ Use `--data <folder>` with a fresh folder to try an isolated profile. Run the te
    - A list from Letterboxd in the new dialog. Its steps were seen, but no real list was asked for
    - The names and signs of the buttons of a PlayStation and a Nintendo controller. They were only seen in pictures
    - The restart after another language was chosen
+   - Another source in place of one that fails, with real add-ons. The choice of the next one has tests
+   - The right-click menu of the icon beside the clock, and the icon after Explorer was restarted
+   - Staying open on a Mac after the window is closed. The code was only checked by the compiler
    - The setup on a computer that never had Polarity
    - Everything on macOS and Linux. The code was only checked by the compiler. The player that is part of the program there, and the glass drawn by wgpu, ran on Windows. The disk image and the packages were never made
    - Ratings of MDBList and OMDb, and the pictures of Seekr for the timeline. They need keys of their own. A stand-in answered
@@ -51,7 +54,7 @@ Use `--data <folder>` with a fresh folder to try an isolated profile. Run the te
 
 ## To decide
 
-- **Uploading.** This app uploads nothing. The current one uploads up to 4 Mbit/s while a torrent plays, which can make torrents with few seeds faster.
+- **Uploading.** It is off until somebody turns it on in Settings, Torrents. The current app uploads up to 4 Mbit/s from the start. That choice is not taken over.
 - **What’s New.** It names what is better, not what is missing. Those who cast or use the sleep timer will look for them, see the last part of this list. Its words are in `news.rs`, go over them before the release.
 - **The current app.** By its code it refuses torrents above its cache limit, 20 GB unless changed, so larger films fail there. The faster skips are only in `vendor/librqbit` here. Both could go into the current app.
 

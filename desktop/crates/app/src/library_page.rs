@@ -751,6 +751,13 @@ impl Library {
     fn pick_by_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let modifiers = event.keystroke.modifiers;
         let command = modifiers.secondary(cx) && !modifiers.alt && !modifiers.shift;
+        if self.part == Part::Calendar && command {
+            match event.keystroke.key.as_str() {
+                "-" => self.week.update(cx, |week, cx| week.zoom(true, None, cx)),
+                "=" | "+" => self.week.update(cx, |week, cx| week.zoom(false, None, cx)),
+                _ => {}
+            }
+        }
         if !self.can_pick() {
             return;
         }
@@ -1236,9 +1243,18 @@ impl Render for Library {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::pick_by_key))
             .on_scroll(cx.listener(|library, event: &gpui::ScrollEvent, _, cx| {
+                if event.modifiers.control && library.part == Part::Calendar {
+                    let [_, down] = ways(&event.delta).0;
+                    return library.week.update(cx, |week, cx| week.zoom_by_wheel(down, event.position, cx));
+                }
                 let ([_, down], exact) = ways(&event.delta);
                 if library.scroll.wheel(down, exact, cx.background_executor().now()) {
                     cx.notify();
+                }
+            }))
+            .on_pinch(cx.listener(|library, event: &gpui::PinchEvent, _, cx| {
+                if library.part == Part::Calendar {
+                    library.week.update(cx, |week, cx| week.pinch(event, cx));
                 }
             }))
             .child(flow("part").absolute().inset_0().keeps_size().way(self.way, 0.0).item(shown, content))

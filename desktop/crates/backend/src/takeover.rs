@@ -13,7 +13,7 @@ use crate::dev_database;
 use crate::folders::Folders;
 use crate::keep;
 use crate::languages::normalize_language;
-use crate::memory::{self, Memory};
+use crate::memory::{self, Memory, Torrenting};
 use crate::security::{level, session_of, verified};
 use crate::sync::now;
 use crate::title::Title;
@@ -256,6 +256,7 @@ fn lock(written: &Value) -> Lock {
     let pending = match written["pending"].as_str() {
         Some("set") => Some(LockPending::Set),
         Some("remove") => Some(LockPending::Remove),
+        Some("reset") => Some(LockPending::Reset),
         _ => None,
     };
     Lock { passphrase: text("passphrase"), previous: text("previous"), pending }
@@ -296,6 +297,7 @@ fn remembered(kept: &Kept, data: &Value, account: &TakenAccount, space: &str) ->
     let prefs = kept.value("polar.prefs");
     let is = |name: &str, usual: bool| prefs[name].as_bool().unwrap_or(usual);
     let says = |name: &str| prefs[name].as_str().unwrap_or_default();
+    let number = |name: &str| prefs[name].as_f64().map_or(0, |number| number.round() as u32);
     // Versions before had a switch for each of the ways to cut.
     let is_cut = match says("cropMode") {
         "" => is("autocrop", false) || is("videoFill", false),
@@ -325,6 +327,16 @@ fn remembered(kept: &Kept, data: &Value, account: &TakenAccount, space: &str) ->
         volume: kept.value("polar.volume").as_f64().unwrap_or(1.0).clamp(0.0, 1.0),
         searches: searches.unwrap_or_default(),
         skips_extras: is("animeSkipFiller", false),
+        shows_anime: is("animeEnabled", true),
+        anime_names: read(&prefs["animeTitles"]).unwrap_or_default(),
+        shows_countdowns: is("animeCardCountdown", true),
+        leaves_out_large_anime: is("animeNo4k", false),
+        // What goes out is asked for again, as it does not by itself here.
+        torrents: Torrenting {
+            room: number("torrentCacheGb"),
+            down: number("torrentSpeedMbps"),
+            ..Torrenting::default()
+        },
         tells_episodes: is("notifyEpisodes", false),
         tells_downloads: is("notifyDownloads", false),
         lifts_voices: is("dialogueBoost", false),

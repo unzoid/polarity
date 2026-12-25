@@ -47,6 +47,8 @@ pub struct Source {
     /// Those of [`FEATURES`] it has.
     pub features: Vec<&'static str>,
     pub bytes: Option<u64>,
+    /// How many share it, if the add-on writes that. It is only shown, nothing is sorted by it.
+    pub seeders: Option<u32>,
     /// Who made the file.
     pub group: Option<String>,
     /// Codes of what is spoken, as far as that is told.
@@ -104,6 +106,11 @@ impl Source {
         self.stream.info_hash.is_some()
     }
 
+    /// Whether the same people made it as large as the other one.
+    fn is_of_group(&self, other: &Self) -> bool {
+        self.group.is_some() && self.group == other.group && self.lines == other.lines
+    }
+
     /// Whether this app can play it. The rest leads to other apps and sites.
     pub fn is_playable(&self) -> bool {
         self.file.is_some() || is_playable_stream(&self.stream)
@@ -148,12 +155,77 @@ pub fn used(sources: &[Source], stream: &Stream) -> Option<usize> {
     (likeness > 0).then_some(index)
 }
 
+/// What another episode is played from after `last`: the same release, as soon as it is there, and once all are, one
+/// that is much like it. Without `keeps` it is the best one.
+pub fn following<'a>(last: &Source, all: &'a [Source], is_done: bool, keeps: bool) -> Option<&'a Source> {
+    let mut safe = all.iter().filter(|source| source.is_safe());
+    if !keeps {
+        return safe.next().filter(|_| is_done);
+    }
+    let marked = |source: &&Source| source.addon == last.addon && source.likeness(&last.stream) > 0;
+    let same_group = |source: &&Source| source.is_of_group(last) && source.is_torrent() == last.is_torrent();
+    let same = |source: &&Source| source.addon == last.addon && source.lines == last.lines;
+    let found = safe.clone().find(marked);
+    if found.is_some() || !is_done {
+        return found;
+    }
+    safe.clone().find(same_group).or_else(|| safe.clone().find(same)).or_else(|| safe.next())
+}
+
+/// What is played instead of `last`, which failed as others of the `failed` ones did. A link never becomes a torrent,
+/// as others see who gets that.
+pub fn instead<'a>(last: &Source, failed: &[Stream], all: &'a [Source]) -> Option<&'a Source> {
+    let failed_before = |source: &Source| failed.iter().any(|stream| source.likeness(stream) >= 2);
+    let left = all
+        .iter()
+        .filter(|source| source.is_safe() && !failed_before(source) && (last.is_torrent() || !source.is_torrent()));
+    left.min_by_key(|source| (!source.is_of_group(last), source.lines != last.lines))
+}
+
 /// The first line that is not only what the badges say already.
 fn name_of(stream: &Stream) -> String {
     let hinted = stream.behavior_hints.as_ref().and_then(|hints| hints.get("filename")?.as_str());
     let written = [&stream.title, &stream.description, &stream.name];
     let lines = written.into_iter().flatten().flat_map(|text| text.lines()).map(str::trim);
     hinted.map(str::trim).into_iter().chain(lines).find(|line| !line.is_empty()).unwrap_or_default().to_owned()
+}
+
+/// The number at the start of `text`, such as `1,204` or `1.2k`.
+fn count_at(text: &str) -> Option<u32> {
+    let text = text.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, ':' | '=' | '\u{fe0f}'));
+    let end = text.find(|c: char| !c.is_ascii_digit() && !matches!(c, '.' | ',')).unwrap_or(text.len());
+    let (number, rest) = (text[..end].trim_end_matches(['.', ',']), &text[end..]);
+    if number.starts_with(|c: char| c.is_ascii_digit()) && rest.starts_with(['k', 'K']) {
+        return Some((number.replace(',', ".").parse::<f64>().ok()? * 1e3).round() as u32);
+    }
+    // A comma or a point stands before three figures, or the number ends there.
+    let mut parts = number.split(['.', ',']);
+    let mut whole = parts.next()?.to_owned();
+    parts.take_while(|part| part.len() == 3).for_each(|part| whole.push_str(part));
+    whole.parse().ok()
+}
+
+/// How many share a file, from `👤 184`, `Seeders: 184` or `184 seeders`.
+fn seeders_of(stream: &Stream) -> Option<u32> {
+    let read = |line: &str| {
+        if let Some((_, after)) = ["👤", "👥", "🌱"].iter().find_map(|mark| line.split_once(mark)) {
+            return count_at(after);
+        }
+        let line = line.to_ascii_lowercase();
+        ["seeders", "seeds"].iter().find_map(|word| {
+            let (before, after) = line.split_once(word)?;
+            let before = before.trim_end();
+            let start = before
+                .rfind(|c: char| !c.is_ascii_digit() && !matches!(c, '.' | ','))
+                .map_or(0, |at| at + before[at..].chars().next().map_or(1, char::len_utf8));
+            count_at(after).or_else(|| count_at(&before[start..]))
+        })
+    };
+    [&stream.title, &stream.description, &stream.name]
+        .into_iter()
+        .flatten()
+        .flat_map(|text| text.lines())
+        .find_map(read)
 }
 
 fn is_playable_stream(stream: &Stream) -> bool {
@@ -178,6 +250,7 @@ impl From<RankedStream> for Source {
                 count += 1;
             }
         }
+        let seeders = seeders_of(&ranked.stream);
         Self {
             name: name_of(&ranked.stream),
             stream: ranked.stream,
@@ -185,6 +258,7 @@ impl From<RankedStream> for Source {
             lines: quality.resolution,
             features: features[..count].to_vec(),
             bytes: quality.size_bytes,
+            seeders,
             group: quality.source,
             languages: quality.languages,
             subtitles: quality.subtitle_languages,
@@ -295,6 +369,8 @@ impl Backend {
             told.unbounded_send(Found { sources: own.iter().cloned().collect(), ..Found::default() }).ok();
         }
         let (core, video, cache) = (self.core.clone(), video.to_owned(), self.folders.cache.clone());
+        let (most, leaves_out_large) =
+            self.with_memory(|memory| (memory.torrents.most_bytes(), memory.leaves_out_large_anime));
         self.spawn(async move {
             let work = async {
                 let ids = [video];
@@ -343,6 +419,9 @@ impl Backend {
                             continue;
                         }
                         let mut source = Source::from(stream);
+                        if is_anime && leaves_out_large && source.lines.is_some_and(|lines| lines > 1440) {
+                            continue;
+                        }
                         source.reasons = reasons(&scored, source.lines, screen);
                         source.points = scored.into_iter().map(|why| (why.reason, why.points)).collect();
                         if source.is_torrent()
@@ -356,7 +435,7 @@ impl Backend {
                                 free_checked.store(true, Ordering::Release);
                                 room
                             };
-                            source.is_too_large = bytes > room;
+                            source.is_too_large = bytes > room.min(most.unwrap_or(u64::MAX));
                         }
                         sources.push(source);
                     }
@@ -432,6 +511,20 @@ mod tests {
     }
 
     #[test]
+    fn seeders_are_read_from_what_the_add_on_writes() {
+        let told = |text: &str| seeders_of(&Stream { title: Some(text.into()), ..Stream::default() });
+        assert_eq!(told("Open.Film.1080p.mkv\n👤 184 💾 2.1 GB ⚙️ Files"), Some(184));
+        assert_eq!(told("👥 1,204 · 💾 12.5 GB"), Some(1204));
+        assert_eq!(told("🌱 1.2k"), Some(1200));
+        assert_eq!(told("Seeders: 7 | Size: 3 GB"), Some(7));
+        assert_eq!(told("3 GB, 42 seeders"), Some(42));
+        assert_eq!(told("👤 0"), Some(0));
+        for text in ["Open.Film.2160p.mkv", "12.5 GB", "👤 many", "The.Seeds.2024.mkv\n2 GB"] {
+            assert_eq!(told(text), None, "{text}");
+        }
+    }
+
+    #[test]
     fn what_was_played_from_before_is_found_again() {
         let stream = |url: &str, file: &str, group: &str| Stream {
             url: Some(url.into()),
@@ -453,6 +546,51 @@ mod tests {
         let release = used("https://example.org/before", "zero.mkv", "large");
         assert!(matches!(release.as_deref(), Some("two.mkv" | "three.mkv")), "the same release of another episode");
         assert_eq!(used("https://example.org/before", "zero.mkv", ""), None);
+    }
+
+    fn one(addon: &str, name: &str, lines: u16, group: Option<&str>, is_torrent: bool) -> Source {
+        let stream = match is_torrent {
+            true => Stream { info_hash: Some(format!("{name:0<40}")), ..Stream::default() },
+            false => Stream { url: Some(format!("https://example.org/{name}")), ..Stream::default() },
+        };
+        let (addon, name, group) = (addon.to_owned(), name.to_owned(), group.map(str::to_owned));
+        Source { stream, addon, name, lines: Some(lines), group, ..Source::default() }
+    }
+
+    #[test]
+    fn the_next_episode_is_of_the_same_release() {
+        let last = one("Files", "last", 1080, Some("Open"), false);
+        let all = [
+            one("Files", "best", 2160, Some("Other"), false),
+            one("Files", "size", 1080, Some("Other"), false),
+            one("More", "group", 1080, Some("Open"), false),
+        ];
+        let name = |found: Option<&Source>| found.map(|source| source.name.clone());
+        assert_eq!(name(following(&last, &all, false, true)), None, "the same one may still come");
+        assert_eq!(name(following(&last, &all, true, true)).as_deref(), Some("group"));
+        assert_eq!(name(following(&last, &all[..2], true, true)).as_deref(), Some("size"));
+        assert_eq!(name(following(&last, &all[..1], true, true)).as_deref(), Some("best"));
+        assert_eq!(name(following(&last, &all, true, false)).as_deref(), Some("best"));
+    }
+
+    #[test]
+    fn another_source_takes_the_place_of_one_that_failed() {
+        let last = one("Files", "last", 1080, Some("Open"), false);
+        let all = [
+            one("Files", "best", 2160, None, false),
+            one("Files", "torrent", 1080, Some("Open"), true),
+            last.clone(),
+            one("More", "size", 1080, None, false),
+        ];
+        let mut failed = vec![last.stream.clone()];
+        for expected in ["size", "best"] {
+            let next = instead(&last, &failed, &all).expect("there is one");
+            assert_eq!(next.name, expected);
+            failed.push(next.stream.clone());
+        }
+        assert!(instead(&last, &failed, &all).is_none(), "only a torrent is left");
+        let torrent = one("Files", "other", 1080, Some("Open"), true);
+        assert_eq!(instead(&torrent, &failed, &all).map(|source| source.name.as_str()), Some("torrent"));
     }
 
     #[test]

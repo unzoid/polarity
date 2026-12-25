@@ -12,7 +12,7 @@ pub const ACCOUNTS: &str =
     "Uses the APIs of Trakt, Simkl, AniList and MyAnimeList, but is not endorsed or certified by any of them.";
 
 /// Each with what comes from it.
-pub fn credits() -> [(&'static str, &'static str); 21] {
+pub fn credits() -> [(&'static str, &'static str); 22] {
     [
         ("TMDB", t("Films, shows, people and artwork, with your own key")),
         ("Cinemeta and Metahub (Stremio)", t("Films, shows and artwork")),
@@ -34,6 +34,7 @@ pub fn credits() -> [(&'static str, &'static str); 21] {
         ("Simkl and Trakt", t("What you watched there, from simkl.com and trakt.tv")),
         ("Notionists by Zoish and Thumbs by DiceBear", t("The pictures of the profiles")),
         ("Jebulon, Wikimedia Commons (CC0)", t("The clouds behind the subtitles in Settings")),
+        ("flag-icons by Panayiotis Lipiridis (MIT)", t("The flags beside languages")),
         ("Simple Icons", t("The marks of other services, which belong to them")),
     ]
 }

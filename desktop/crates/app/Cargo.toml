@@ -34,11 +34,14 @@ qrcodegen = "1.8"
 
 [target.'cfg(windows)'.dependencies]
 polarity-film.workspace = true
-windows = { workspace = true, features = ["Foundation", "Gaming_Input", "Win32_Foundation", "Win32_Graphics_Direct3D11", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_UI_WindowsAndMessaging"] }
+windows = { workspace = true, features = ["Foundation", "Gaming_Input", "Win32_Foundation", "Win32_Graphics_Direct3D11", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(not(windows))'.dependencies]
 gpui_renderer_wgpu.workspace = true
 polarity-film.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+mimalloc.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
