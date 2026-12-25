@@ -1,0 +1,92 @@
+{
+  "polar.prefs": {
+    "askRating": false,
+    "saveRecentSearches": true,
+    "notifyEpisodes": true,
+    "notifyDownloads": true,
+    "dialogueBoost": true,
+    "passthrough": false,
+    "cropMode": "bars",
+    "frameRateMatch": "seamless",
+    "secondSubtitles": true,
+    "secondSubtitleLanguage": "nld",
+    "animeSkipFiller": true,
+    "pauseOnMinimize": true,
+    "hdrOutput": "sdr",
+    "hwdec": false,
+    "torrentNotice": false,
+    "discordPresence": "title",
+    "uiSounds": true
+  },
+  "polar.volume": "0.4",
+  "polar.tvMode": "0",
+  "polar.lastProfile": "aaaaaaaa-0000-4000-8000-000000000001",
+  "polar.settingsOwner": "aaaaaaaa-0000-4000-8000-000000000001",
+  "polar.recentSearches.local": ["nobody"],
+  "polar.recentSearches.aaaaaaaa-0000-4000-8000-000000000001": ["Café", "日本語"],
+  "polar.pinTries": { "aaaaaaaa-0000-4000-8000-000000000002": { "fails": 3, "until": 1900000000000 } },
+  "polar.keybinds": { "mute": ["a"], "fullscreen": ["Mod+Shift+f", "Plus"], "screenshot": ["F9"] },
+  "polar.padBindings": {
+    "nav": {
+      "a": "select", "b": "back", "x": "search", "y": "options",
+      "lb": "prevTab", "rb": "nextTab", "view": "menu", "menu": "menu"
+    },
+    "player": {
+      "a": "playPause", "b": "back", "x": "tracks", "y": "sources",
+      "lb": "sources", "rb": "skipOrNext", "view": "speed", "menu": "playPause"
+    }
+  },
+  "polar.playlists.local": {
+    "playlists": [
+      {
+        "id": "bbbbbbbb-0000-4000-8000-000000000001",
+        "name": "Before the account",
+        "items": [{ "id": "tt0000001", "type": "movie", "name": "One" }],
+        "updatedAt": 1700000000000
+      }
+    ],
+    "dirty": [],
+    "pulledAt": null
+  },
+  "polar.playlists.aaaaaaaa-0000-4000-8000-000000000001": {
+    "playlists": [
+      {
+        "id": "bbbbbbbb-0000-4000-8000-000000000002",
+        "name": "Für später",
+        "items": [
+          { "id": "tt0000001", "type": "movie", "name": "One", "poster": "https://example.org/one.jpg" },
+          { "id": "tt0000002", "type": "series", "name": "Two" }
+        ],
+        "updatedAt": 1700000000001
+      },
+      { "id": "bbbbbbbb-0000-4000-8000-000000000003", "name": "", "items": [], "updatedAt": 1700000000002, "deleted": true }
+    ],
+    "dirty": ["bbbbbbbb-0000-4000-8000-000000000003"],
+    "pulledAt": "2026-01-01T00:00:00+00:00"
+  },
+  "polar.playQueue.aaaaaaaa-0000-4000-8000-000000000001": [
+    { "uid": "q-1", "metaId": "tt0000002", "type": "series", "name": "Two", "videoId": "tt0000002:1:3", "season": 1, "episode": 3, "addedAt": 1700000000003 },
+    { "uid": "q-2", "metaId": "tt0000002", "type": "series", "name": "Two", "videoId": "tt0000002:1:4", "season": 1, "episode": 4, "addedAt": 1700000000004 },
+    { "uid": "q-3", "metaId": "tt0000003", "type": "movie", "name": "Three", "poster": "https://example.org/three.jpg", "addedAt": 1700000000005 }
+  ],
+  "polar.profiles.cccccccc-0000-4000-8000-000000000001": [
+    { "id": "aaaaaaaa-0000-4000-8000-000000000001", "name": "Robin", "avatar": "amber", "position": 0 },
+    {
+      "id": "aaaaaaaa-0000-4000-8000-000000000002", "name": "Sam", "avatar": "mint", "position": 1,
+      "lock": { "pin": "s1$invented", "viewingLimit": 12, "hideUnrated": true }
+    }
+  ],
+  "polar.settingsSync.local": {
+    "doc": { "settings": { "seekStep": 5 }, "keybinds": {}, "prefs": {} },
+    "at": 0
+  },
+  "polar.settingsSync.aaaaaaaa-0000-4000-8000-000000000001": {
+    "doc": { "settings": { "seekStep": 15 }, "keybinds": { "mute": ["a"] }, "prefs": { "askRating": false } },
+    "at": 1700000000006
+  },
+  "polar.settingsSync.aaaaaaaa-0000-4000-8000-000000000002": {
+    "doc": { "settings": { "seekStep": 20 }, "keybinds": {}, "prefs": {}, "unopened": "s1.invented" },
+    "at": 1700000000007,
+    "draft": { "settings": { "seekStep": 30 }, "keybinds": {}, "prefs": {} }
+  }
+}

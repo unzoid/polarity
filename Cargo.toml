@@ -1,10 +1,11 @@
 [workspace]
 resolver = "2"
 members = ["crates/account", "crates/addon", "crates/anime", "crates/app", "crates/cast", "crates/ffi", "crates/index", "crates/library", "crates/party", "crates/player", "crates/torrent", "src-tauri"]
-exclude = ["crates/uniffi-bindgen"]
+# The desktop app is a workspace of its own (desktop/Cargo.toml).
+exclude = ["crates/uniffi-bindgen", "desktop"]
 
 [workspace.package]
-version = "0.25.0"
+version = "0.26.0"
 edition = "2021"
 license = "MIT"
 

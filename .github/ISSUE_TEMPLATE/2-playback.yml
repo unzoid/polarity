@@ -68,9 +68,9 @@ body:
   - type: textarea
     id: steplog
     attributes:
-      label: The player's step log
+      label: Log
       description: |
-        In the player, open the step log (the steps shown while a video loads) and copy what it says. Remove any link it shows. polar.log helps too (Windows `%LOCALAPPDATA%\app.getpolar.desktop\logs`, macOS `~/Library/Logs/app.getpolar.desktop`, Linux `~/.local/share/app.getpolar.desktop/logs`).
+        On a computer, Settings → About → Log shows polarity.log. Copy what it says around the time it went wrong. On a phone, tablet or TV, open the step log in the player (the steps shown while a video loads) and copy what it says. Remove any link it shows.
       render: text
   - type: checkboxes
     id: privacy

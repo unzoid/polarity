@@ -1,0 +1,9 @@
+# What the services call this app. These are no secrets, every copy of the app shows them.
+[env]
+POLARITY_ANILIST = "61288"
+POLARITY_MAL = "d42990816cee729db1cd6dca7afc8dd6"
+POLARITY_TRAKT = "a6zLXSccj1-q3VcGjKA3orsH7SHidCEdqCrnHKv8Gqk"
+POLARITY_SIMKL = "0db35aecf6d888ea11e1a5de5a78847ef3599d00138550db184b34174dff8023"
+POLARITY_DISCORD = "1568225292877701221"
+# The page where a browser asks for a passkey.
+POLARITY_PASSKEYS = "https://getpolar.app/passkey/"

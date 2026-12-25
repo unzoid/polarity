@@ -49,9 +49,9 @@ const PARTIAL_DEBOUNCE: Duration = Duration::from_millis(60);
 const SUBTITLE_TAIL_CAP: Duration = Duration::from_millis(1_500);
 /// Windows Credential Manager refuses entries over 2,560 bytes; other platforms allow large entries.
 #[cfg(windows)]
-pub(crate) const MAX_SECRET_ENTRY: usize = 2048;
+pub const MAX_SECRET_ENTRY: usize = 2048;
 #[cfg(not(windows))]
-pub(crate) const MAX_SECRET_ENTRY: usize = 1 << 20;
+pub const MAX_SECRET_ENTRY: usize = 1 << 20;
 
 fn encode_place(place: Place) -> u8 {
     match place {
@@ -1094,6 +1094,11 @@ impl AppCore {
     pub fn progress_for(&self, meta_id: &str) -> Vec<Progress> {
         let store = self.store.locked();
         store.data.space().map(|s| s.progress_for(meta_id)).unwrap_or_default()
+    }
+
+    pub fn progress_for_many(&self, meta_ids: &[String]) -> Vec<(Vec<usize>, Vec<Progress>)> {
+        let store = self.store.locked();
+        store.data.space().map(|s| s.progress_for_many(meta_ids)).unwrap_or_default()
     }
 
     pub fn progress_save(&self, progress: Progress) -> Result<(), AppError> {

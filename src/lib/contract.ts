@@ -168,6 +168,7 @@ export const contract = {
     resolution: true,
     sizeBytes: true,
     source: true,
+    subtitleLanguages: true,
     tags: true,
   } satisfies Keys<StreamQuality>,
   Video: { episode: true, id: true, overview: true, rating: true, released: true, season: true, tag: true, thumbnail: true, title: true } satisfies Keys<Video>,

@@ -244,6 +244,42 @@ impl AccountState {
     }
 }
 
+/// An account that an earlier Polarity kept on this computer in its own way.
+#[derive(Default)]
+pub struct TakenAccount {
+    pub session: Option<AuthSession>,
+    pub cache: AccountCache,
+    /// Passphrases and secrets, by profile (`"local"` for the device's own).
+    pub private: HashMap<String, ProfilePrivate>,
+}
+
+impl TakenAccount {
+    /// Writes it where [`AccountState::open`] reads, so it has to run before that. What is already there stays,
+    /// and the session comes last: without one, nothing else is used.
+    pub fn put(&self, data_dir: &std::path::Path, raw_secrets: ArcSecretStore) -> Result<(), AppError> {
+        let secrets = Chunked::new(raw_secrets, MAX_SECRET_ENTRY);
+        let is_free = |key: &str| match secrets.get(key) {
+            Ok(value) => Ok(value.is_none()),
+            Err(e) => Err(AppError::Storage(format!("keychain read failed: {e}"))),
+        };
+        for (space, private) in &self.private {
+            let key = AccountState::private_key(space);
+            if is_free(&key)? {
+                save_keychain_json(&secrets, &key, private)?;
+            }
+        }
+        let cache_path = data_dir.join("account.json");
+        if !cache_path.exists() {
+            let bytes = serde_json::to_vec(&self.cache).map_err(|e| AppError::Storage(e.to_string()))?;
+            write_atomic(&cache_path, &bytes).map_err(|e| AppError::Storage(e.to_string()))?;
+        }
+        match &self.session {
+            Some(session) if is_free(SESSION_KEY)? => save_keychain_json(&secrets, SESSION_KEY, session),
+            _ => Ok(()),
+        }
+    }
+}
+
 fn load_keychain_json<T: serde::de::DeserializeOwned>(store: &Chunked<ArcSecretStore>, key: &str) -> Option<T> {
     let bytes = store.get(key).ok().flatten()?;
     serde_json::from_slice(&bytes).ok()
@@ -312,6 +348,36 @@ impl AppCore {
     pub async fn account_verify_code(&self, email: &str, code: &str) -> Result<AccountStatus, AppError> {
         let session = self.account.client()?.verify_otp(email, code).await.map_err(map_account_error)?;
         self.finish_sign_in(session).await
+    }
+
+    /// Takes a session that Supabase Auth hands out in some other way, such as after a second step or for a passkey.
+    /// `ask` gets the valid access token of whoever is signed in, or `None`. Nothing is refreshed meanwhile, because
+    /// the refresh token from before may end the session once `ask` has succeeded.
+    pub async fn account_take_session<F>(
+        &self,
+        ask: impl FnOnce(Option<String>) -> F,
+    ) -> Result<AccountStatus, AppError>
+    where
+        F: std::future::Future<Output = Result<AuthSession, AppError>>,
+    {
+        if self.account.session.locked().is_none() {
+            return self.finish_sign_in(ask(None).await?).await;
+        }
+        self.account.valid_access_token().await?;
+        let _refresh_guard = self.account.refresh_lock.lock().await;
+        let gen = self.account.lifecycle_generation();
+        let current = self
+            .account
+            .session
+            .locked()
+            .clone()
+            .ok_or_else(|| map_account_error(AccountError::Unauthorized("Sign in to sync your account.".into())))?;
+        let next = ask(Some(current.access_token)).await?;
+        if next.user.id != current.user.id {
+            return Err(AppError::Invalid("That session belongs to another account.".into()));
+        }
+        self.account.set_session_if_generation(Some(next), gen)?;
+        Ok(self.account_status())
     }
 
     /// Starts a TV / device-code sign-in request so another signed-in device can approve this one.
@@ -1903,6 +1969,78 @@ mod tests {
             load_keychain_json::<AuthSession>(&core.account.secrets, SESSION_KEY).is_none(),
             "JWT was resurrected in Keychain after sign-out!"
         );
+    }
+
+    #[test]
+    fn a_taken_account_is_there_when_the_core_opens() {
+        let taken = |token: &str| TakenAccount {
+            session: Some(AuthSession {
+                // Larger than one entry of the keychain of Windows.
+                access_token: token.repeat(3000),
+                refresh_token: "again".into(),
+                expires_at: 1,
+                user: polar_account::AccountUser {
+                    id: "u-1".into(),
+                    email: "alice@example.com".into(),
+                    new_email: None,
+                },
+            }),
+            cache: AccountCache {
+                active_profile_id: Some("p-1".into()),
+                settings_owner: Some("p-1".into()),
+                saved_settings: HashMap::from([("p-1".into(), SavedSettingsState::default())]),
+                ..AccountCache::default()
+            },
+            private: HashMap::from([(
+                "p-1".into(),
+                ProfilePrivate {
+                    lock: Lock { passphrase: Some(token.into()), ..Lock::default() },
+                    ..ProfilePrivate::default()
+                },
+            )]),
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = ArcSecretStore::new(Arc::new(MemSecrets::default()));
+        for token in ["a", "b"] {
+            taken(token).put(dir.path(), secrets.clone()).unwrap();
+            let state = AccountState::open(dir.path(), secrets.clone());
+            let session = state.session.locked().clone().unwrap();
+            assert_eq!(session.access_token, "a".repeat(3000), "what is there stays");
+            assert_eq!(state.active_space(), "p-1");
+            assert_eq!(state.read_private("p-1").lock.passphrase.as_deref(), Some("a"));
+        }
+        assert!(TakenAccount::default().put(dir.path(), ArcSecretStore::unavailable()).is_ok(), "it asks for nothing");
+        assert!(taken("a").put(dir.path(), ArcSecretStore::unavailable()).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_session_from_elsewhere_replaces_only_that_of_the_same_account() {
+        let session = |token: &str, id: &str| AuthSession {
+            access_token: token.into(),
+            refresh_token: format!("{token} again"),
+            expires_at: (now() / 1000) + 3600,
+            user: polar_account::AccountUser { id: id.into(), email: "alice@example.com".into(), new_email: None },
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = Arc::new(MemSecrets::default());
+        let paths = PlatformPaths::under(dir.path().to_path_buf());
+        let core = AppCore::open(paths, ArcSecretStore::new(secrets.clone()), Arc::new(NoopEventSink)).unwrap();
+        assert!(core.configure_account("http://127.0.0.1:9", "PUB_KEY"));
+        core.account.replace_session_and_bump(Some(session("first", "u-1"))).unwrap();
+
+        core.account_take_session(|token| async move {
+            assert_eq!(token.as_deref(), Some("first"));
+            Ok(session("second", "u-1"))
+        })
+        .await
+        .unwrap();
+        let kept = || load_keychain_json::<AuthSession>(&core.account.secrets, SESSION_KEY).unwrap();
+        assert_eq!((kept().access_token.as_str(), kept().refresh_token.as_str()), ("second", "second again"));
+        assert_eq!(core.account.valid_access_token().await.unwrap(), "second");
+
+        assert!(core.account_take_session(|_| async { Ok(session("third", "u-2")) }).await.is_err());
+        assert!(core.account_take_session(|_| async { Err(AppError::Invalid("no".into())) }).await.is_err());
+        assert_eq!(kept().access_token, "second");
     }
 
     #[tokio::test]

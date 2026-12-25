@@ -149,6 +149,7 @@ pub struct MatchContext {
     pub connection_mbps: Option<f64>,
     pub runtime_sec: Option<f64>,
     pub audio_language: String,
+    pub subtitle_language: String,
     pub own_language: Option<String>,
     pub preferred_tags: Vec<String>,
     pub preferred_groups: Vec<String>,
@@ -468,6 +469,10 @@ fn score_one(
         add(format!("{name} {kind} decoded"), pts);
     }
 
+    if !ctx.subtitle_language.is_empty() && q.subtitle_languages.iter().any(|l| lang_matches(l, &ctx.subtitle_language))
+    {
+        add(format!("Subtitles in {}", ctx.subtitle_language), 6.0);
+    }
     if let (Some(pref), Some((want, want_base))) = (prep.pref_raw, prep.pref_norm.as_ref()) {
         if q.languages.iter().any(|l| lang_matches_normalized(l, want, want_base)) {
             add(format!("Audio in {pref}"), 8.0);

@@ -7,8 +7,7 @@
 //!
 //! A dev build is also an app of its own next to the released one, "Polarity Dev": its own
 //! identifier (so its own install folder, app data, keychain entries and single-instance lock),
-//! link scheme and window title. `devConf` in scripts/devChannel.ts sets the bundle's side; the
-//! names the code needs at build time are here.
+//! link scheme and window title. They are the ones desktop/crates/backend/src/channel.rs has.
 
 use serde::Serialize;
 
@@ -21,7 +20,7 @@ pub const DEV: bool = match CHANNEL {
     Some(c) => matches!(c.as_bytes(), b"dev"),
     None => false,
 };
-/// The app's identifier, as tauri.conf.json (or a dev build's overlay) gives it to the bundle.
+/// The app's identifier, as tauri.conf.json gives it to a release.
 #[cfg_attr(mobile, allow(dead_code))]
 pub const IDENTIFIER: &str = if DEV { "app.getpolar.desktop.dev" } else { "app.getpolar.desktop" };
 /// The scheme of links into the app: `polarity://`, or `polarity-dev://` for a dev build.

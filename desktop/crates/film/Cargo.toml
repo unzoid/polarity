@@ -1,0 +1,46 @@
+[package]
+name = "polarity-film"
+description = "Lets the glass above a film see it"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+# The library mpv loads, and the side of it that is built into the app.
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[features]
+# mpv inside the app on Windows too, to try it out: `cargo run -p polarity-film --features inside --example inside`.
+inside = ["dep:libloading", "windows/Win32_Graphics_OpenGL", "windows/Win32_UI_WindowsAndMessaging"]
+
+[dependencies]
+anyhow.workspace = true
+
+[target.'cfg(not(windows))'.dependencies]
+libloading = "0.8"
+
+[target.'cfg(windows)'.dependencies]
+libloading = { version = "0.8", optional = true }
+windows = { workspace = true, features = [
+    "Win32_Devices_Display",
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Threading",
+] }
+
+
+[[example]]
+name = "inside"
+required-features = ["inside"]
+
+[[example]]
+name = "watch"

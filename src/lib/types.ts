@@ -214,6 +214,8 @@ export interface StreamQuality {
   direct: boolean;
   /** Audio languages the source mentions (ISO 639-1, or "multi"); empty when it says nothing. */
   languages?: string[];
+  /** Explicitly advertised subtitle tracks, separate from audio. */
+  subtitleLanguages?: string[];
   /** "Remux", "Atmos", "HDR10+", "10-bit"… */
   tags?: string[];
   /** The group named in the release ("[Group] Show - 01", "Movie.2024.1080p.WEB-DL-GROUP"). */

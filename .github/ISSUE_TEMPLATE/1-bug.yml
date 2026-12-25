@@ -68,7 +68,7 @@ body:
     attributes:
       label: Screenshots, video or log
       description: |
-        Drop images or a short video here. The log is polar.log: `%LOCALAPPDATA%\app.getpolar.desktop\logs` on Windows, `~/Library/Logs/app.getpolar.desktop` on macOS, `~/.local/share/app.getpolar.desktop/logs` on Linux.
+        Drop images or a short video here. On a computer, Settings → About → Log shows the log. It is polarity.log (polar.log up to version 0.25): `%LOCALAPPDATA%\app.getpolar.desktop\logs` on Windows, `~/Library/Logs/app.getpolar.desktop` on macOS, `~/.local/share/app.getpolar.desktop/logs` on Linux.
   - type: checkboxes
     id: privacy
     attributes:

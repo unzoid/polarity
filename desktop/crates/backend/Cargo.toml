@@ -1,0 +1,64 @@
+[package]
+name = "polarity-backend"
+description = "Catalogs, sources, torrents and mpv for Polarity, without any interface"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints.clippy]
+type_complexity = "allow"
+
+[features]
+# mpv inside the app on Windows too, for tests with `POLARITY_LIBMPV=<folder>`.
+inside = ["dep:polarity-film", "polarity-film/inside"]
+
+[dependencies]
+anyhow.workspace = true
+base64 = "0.22"
+chrono.workspace = true
+fast_image_resize = "5"
+flate2 = "1"
+futures.workspace = true
+getrandom = "0.3"
+image = { version = "0.25", default-features = false, features = ["ico", "jpeg", "png", "webp"] }
+keyring = "4.2"
+polar-account.workspace = true
+polar-addon.workspace = true
+polar-anime.workspace = true
+polar-app.workspace = true
+polar-index.workspace = true
+polar-library.workspace = true
+polar-party.workspace = true
+polar-player.workspace = true
+polar-torrent.workspace = true
+minisign-verify = "0.3"
+regex = "1"
+reqwest.workspace = true
+resvg = { version = "0.51", default-features = false }
+semver = { version = "1", features = ["serde"] }
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tokio-tungstenite = { version = "0.30.0", default-features = false }
+uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(not(windows))'.dependencies]
+libc = "0.2"
+polarity-film.workspace = true
+rusqlite = { version = "0.32", features = ["bundled"] }
+sys-locale = "0.3"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3"
+
+[target.'cfg(windows)'.dependencies]
+polarity-film = { workspace = true, optional = true }
+snap = "1"
+windows = { workspace = true, features = ["Data_Xml_Dom", "Foundation", "Foundation_Collections", "UI_Notifications", "Win32_Globalization", "Win32_Graphics_Gdi", "Win32_System_Registry", "Win32_UI_WindowsAndMessaging", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_UI_Shell", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_Security"] }
+
+[dev-dependencies]
+rusqlite = { version = "0.32", features = ["bundled"] }
+snap = "1"
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }

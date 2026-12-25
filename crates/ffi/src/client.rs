@@ -1251,6 +1251,11 @@ impl PolarClient {
                 connection_mbps,
                 runtime_sec,
                 audio_language: effective_audio,
+                subtitle_language: if is_anime && settings.anime_subtitle_language != "same" {
+                    settings.anime_subtitle_language
+                } else {
+                    settings.subtitle_language
+                },
                 own_language,
                 preferred_tags: settings.source_auto_tags,
                 now_ms: polar_app::store::now(),

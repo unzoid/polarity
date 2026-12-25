@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<title>Polarity</title>
+<link rel="icon" href="data:image/svg+xml;base64,{{icon}}">
+<style>
+  @font-face { font-family: Inter; font-weight: 400; src: url(data:font/woff2;base64,{{regular}}) format("woff2") }
+  @font-face { font-family: Inter; font-weight: 600; src: url(data:font/woff2;base64,{{semibold}}) format("woff2") }
+  :root {
+    --ground: #08090c; --ink: #fff; --quiet: #ebebf599; --blue: #0a84ff; --wrong: #ff6961;
+    --light: #0a84ff66; --far: #3a5bff38; --plate: #ffffff14; --edge: #ffffff24; --shade: #0008;
+    --springy: linear(0, .009, .035 2.1%, .141, .281 6.7%, .723 12.9%, .938 16.7%, 1.017, 1.077, 1.121, 1.149 24.3%, 1.159, 1.163, 1.161, 1.154 29.9%, 1.129 32.8%, 1.051 39.6%, 1.017 43.1%, .991, .977 51%, .974 53.8%, .975 57.1%, .997 69.8%, 1.003 76.9%, 1.004 83.8%, 1);
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      --ground: #f5f6fa; --ink: #0b0b0f; --quiet: #3c3c43b8; --blue: #007aff; --wrong: #d70015;
+      --light: #5eb0ff80; --far: #8fa4ff4d; --plate: #ffffffb8; --edge: #ffffff; --shade: #1b3a6b26;
+    }
+  }
+  * { box-sizing: border-box }
+  body {
+    margin: 0; min-height: 100dvh; display: grid; grid-template-rows: auto 1fr; justify-items: center;
+    background: var(--ground); color: var(--ink); overflow: hidden;
+    font: 400 16px/1.5 Inter, system-ui, sans-serif; letter-spacing: -.011em; text-align: center;
+    -webkit-font-smoothing: antialiased; font-synthesis: none;
+  }
+  /* The light over the pole, just below the edge of the page. */
+  body::before {
+    content: ""; position: fixed; inset: 0; z-index: -1;
+    background:
+      radial-gradient(60% 46% at 50% 112%, var(--light), transparent 70%),
+      radial-gradient(110% 74% at 50% 122%, var(--far), transparent 72%);
+  }
+  /* Keeps the dark from falling into steps. */
+  body::after {
+    content: ""; position: fixed; inset: 0; z-index: -1; opacity: .05; mix-blend-mode: overlay;
+    background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='240' height='240'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2'/%3E%3C/filter%3E%3Crect width='240' height='240' filter='url(%23n)'/%3E%3C/svg%3E");
+  }
+  .brand { height: 26px; margin-top: 40px; fill: currentColor }
+  /* The sign stays where it is from one page to the next. */
+  main { width: min(420px, 100vw - 48px); padding-top: max(32px, 50vh - 252px) }
+  .sign {
+    position: relative; display: grid; place-items: center; width: 88px; height: 88px; margin: 0 auto 28px; border-radius: 50%;
+    background: var(--plate); box-shadow: inset 0 1px 0 var(--edge), inset 0 0 0 1px color-mix(in srgb, var(--edge) 45%, transparent), 0 18px 40px -12px var(--shade);
+  }
+  .sign svg { grid-area: 1 / 1; width: 38px; height: 38px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; transition: opacity .2s, scale .45s var(--springy), filter .2s }
+  .sign path { stroke-dasharray: 1; stroke-dashoffset: 0; transition: stroke-dashoffset .45s cubic-bezier(.3, 0, .1, 1) .06s }
+  .ring { position: absolute; inset: -5px; width: auto !important; height: auto !important; color: var(--blue); stroke-width: 1.3 !important; animation: turn .9s linear infinite }
+  .ring circle { stroke-dasharray: .28 1 }
+  @keyframes turn { to { rotate: 1turn } }
+  .check { color: var(--blue); stroke-width: 2.2 !important }
+  .cross { color: var(--wrong) }
+  body:not([data-state=ready], [data-state=waiting]) .key,
+  body:not([data-state=waiting]) .ring,
+  body:not([data-state=done]) .check,
+  body:not([data-state=failed]) .cross { opacity: 0; filter: blur(3px); scale: .7 }
+  body:not([data-state=done]) .check path, body:not([data-state=failed]) .cross path { stroke-dashoffset: 1 }
+  h1 { margin: 0; font-size: 30px; line-height: 1.2; font-weight: 600; letter-spacing: -.022em; text-wrap: balance }
+  p { margin: 10px 0 0; color: var(--quiet); text-wrap: balance }
+  h1:empty, p:empty, h1:empty + p { margin-top: 0 }
+  button {
+    height: 50px; min-width: 220px; margin-top: 32px; padding: 0 28px; border: 0; border-radius: 25px; cursor: pointer;
+    background: var(--blue); color: #fff; font: inherit; font-weight: 600; box-shadow: inset 0 1px 0 #ffffff40;
+    transition: scale .35s var(--springy), opacity .2s, filter .15s;
+  }
+  button:hover { filter: brightness(1.08) }
+  button:active { scale: .965; transition-duration: .1s }
+  button:focus-visible { outline: 3px solid color-mix(in srgb, var(--blue) 55%, transparent); outline-offset: 3px }
+  button:disabled { opacity: .45; cursor: default; filter: none }
+  .wrong { min-height: 24px; margin-top: 16px; color: var(--wrong); opacity: 0; translate: 0 -4px; transition: opacity .2s, translate .35s var(--springy) }
+  .wrong:not(:empty) { opacity: 1; translate: 0 }
+  @media (prefers-reduced-motion: reduce) { *, *::before { transition-duration: .01s !important; translate: none !important } .ring { animation-duration: 2.4s } }
+</style>
+<body data-state="{{state}}">
+<svg class="brand" viewBox="13 24 232 62" role="img" aria-label="Polarity"><path d="M13.88 85.08V39.256H22.008V43.672C23.2453 41.9653 24.7813 40.6853 26.616 39.832 C28.4933 38.936 30.52 38.488 32.696 38.488C35.768 38.488 38.392 39.2347 40.568 40.728 C42.7867 42.2213 44.472 44.2267 45.624 46.744C46.8187 49.2187 47.416 51.9707 47.416 55 C47.416 58.0293 46.8187 60.824 45.624 63.384C44.4293 65.944 42.7227 67.992 40.504 69.528 C38.328 71.0213 35.7253 71.768 32.696 71.768C30.008 71.768 27.768 71.2133 25.976 70.104 C24.2267 68.9947 22.9253 67.8427 22.072 66.648V85.08H13.88ZM30.52 64.6 C32.2267 64.6 33.72 64.1733 35 63.32C36.28 62.424 37.2827 61.2507 38.008 59.8 C38.7333 58.3493 39.096 56.7493 39.096 55C39.096 52.9947 38.6907 51.3093 37.88 49.944 C37.112 48.536 36.0667 47.4693 34.744 46.744C33.464 46.0187 32.056 45.656 30.52 45.656 C28.8987 45.656 27.448 46.0613 26.168 46.872C24.888 47.6827 23.864 48.8133 23.096 50.264 C22.3707 51.672 22.008 53.2933 22.008 55.128C22.008 56.8773 22.3707 58.4773 23.096 59.928 C23.8213 61.3787 24.824 62.5307 26.104 63.384C27.384 64.1947 28.856 64.6 30.52 64.6ZM94.7003 71V26.2 H102.892V71H94.7003ZM120.428 71.768C118.551 71.768 116.802 71.384 115.18 70.616 C113.559 69.848 112.236 68.76 111.212 67.352C110.231 65.9013 109.74 64.1947 109.74 62.232 C109.74 59.8853 110.316 57.9653 111.468 56.472C112.62 54.9787 114.199 53.8693 116.204 53.144 C118.252 52.4187 120.535 52.056 123.052 52.056H130.604C130.604 50.6053 130.37 49.3893 129.9 48.408 C129.474 47.4267 128.812 46.68 127.916 46.168C127.063 45.6133 125.996 45.336 124.716 45.336 C123.223 45.336 121.879 45.6773 120.684 46.36C119.532 47 118.828 48.088 118.572 49.624H110.38 C110.594 47.32 111.383 45.336 112.748 43.672C114.114 42.008 115.863 40.728 117.996 39.832 C120.13 38.936 122.412 38.488 124.844 38.488C127.831 38.488 130.348 39.0427 132.396 40.152 C134.487 41.2613 136.087 42.84 137.196 44.888C138.306 46.8933 138.86 49.2827 138.86 52.056V61.72 C138.946 62.6587 139.287 63.2987 139.884 63.64C140.482 63.9813 141.271 64.152 142.252 64.152V71 C140.247 71 138.562 70.808 137.196 70.424C135.874 70.04 134.786 69.4853 133.932 68.76 C133.079 67.992 132.354 67.032 131.756 65.88C130.775 67.544 129.239 68.952 127.148 70.104 C125.1 71.2133 122.86 71.768 120.428 71.768ZM122.796 65.176C124.204 65.176 125.484 64.856 126.636 64.216 C127.831 63.576 128.791 62.68 129.516 61.528C130.242 60.376 130.604 59.0533 130.604 57.56V57.304H123.564 C122.626 57.304 121.73 57.4533 120.876 57.752C120.023 58.008 119.34 58.4347 118.828 59.032 C118.316 59.5867 118.06 60.3547 118.06 61.336C118.06 62.6587 118.508 63.64 119.404 64.28 C120.343 64.8773 121.474 65.176 122.796 65.176ZM148.2 71V39.256H156.328V43.992 C157.438 42.2 158.846 40.8347 160.552 39.896C162.259 38.9573 164.158 38.488 166.248 38.488V47.064 H164.072C161.47 47.064 159.528 47.6827 158.248 48.92C156.968 50.1573 156.328 52.2267 156.328 55.128V71 H148.2ZM176.491 35.16C175.041 35.16 173.782 34.648 172.715 33.624 C171.691 32.5573 171.179 31.2987 171.179 29.848C171.179 28.3547 171.691 27.096 172.715 26.072 C173.782 25.048 175.041 24.536 176.491 24.536C177.985 24.536 179.243 25.048 180.267 26.072 C181.291 27.096 181.803 28.3547 181.803 29.848C181.803 31.2987 181.291 32.5573 180.267 33.624 C179.243 34.648 177.985 35.16 176.491 35.16ZM172.395 71V39.256H180.587V71H172.395ZM201.055 71 C197.642 71 195.061 70.168 193.311 68.504C191.605 66.84 190.751 64.344 190.751 61.016V46.104H186.655 V39.256H190.751V31.512H198.943V39.256H206.175V46.104H198.943V61.08 C198.943 62.2747 199.263 63.0853 199.903 63.512C200.543 63.9387 201.375 64.152 202.399 64.152H206.175V71 H201.055ZM215.957 85.08L222.933 69.528L210.069 39.256H219.221L227.413 60.888L235.797 39.256H244.437 L224.597 85.08H215.957Z M58.3 26.2H86.2V33.1H70.08L82.49 44.15A16.7 15.95 0 1 1 66.56 40.46L58.3 33.1ZM62.5 55.82 a8.6 8.95 0 1 0 17.2 0a8.6 8.95 0 1 0 -17.2 0Z"/></svg>
+<main>
+  <div class="sign" aria-hidden="true">
+    <svg class="key" viewBox="0 0 24 24"><circle cx="8.2" cy="15.8" r="4.2"/><path pathLength="1" d="M11.2 12.8l8.6-8.6"/><path pathLength="1" d="M15.8 8.2l3 3"/></svg>
+    <svg class="check" viewBox="0 0 24 24"><path pathLength="1" d="M5.2 12.7l4.5 4.6L18.8 7"/></svg>
+    <svg class="cross" viewBox="0 0 24 24"><path pathLength="1" d="M12 6v7.4"/><path pathLength="1" d="M12 17.6v.02"/></svg>
+    <svg class="ring" viewBox="0 0 24 24"><circle cx="12" cy="12" r="11.2" pathLength="1"/></svg>
+  </div>
+  <h1>{{title}}</h1>
+  <p id="text">{{text}}</p>
+  {{more}}
+</main>
+</html>

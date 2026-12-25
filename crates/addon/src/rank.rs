@@ -99,6 +99,8 @@ pub struct StreamQuality {
     /// Audio languages the row mentions (ISO 639-1, plus "multi"), from flags
     /// and words like "ITA" or "LATINO". Empty when it says nothing.
     pub languages: Vec<&'static str>,
+    /// Only languages explicitly labelled as subtitles.
+    pub subtitle_languages: Vec<&'static str>,
     /// Release details worth filtering on: "Remux", "Atmos", "HDR10+", "10-bit"…
     pub tags: Vec<&'static str>,
     /// Who made the file: the group named in the release ("[Group] Show - 01",
@@ -465,6 +467,9 @@ fn parse_quality_from_text(stream: &Stream, text: &str) -> StreamQuality {
     let mut has_dub = false;
     let mut codec_bits: u8 = 0;
     let mut langs: Vec<&'static str> = Vec::new();
+    let mut subtitles = Vec::new();
+    // None outside an explicitly labelled audio or subtitle list.
+    let mut track_list = None;
     let mut push_lang = |l: &'static str| {
         if !langs.contains(&l) {
             langs.push(l);
@@ -696,6 +701,39 @@ fn parse_quality_from_text(stream: &Stream, text: &str) -> StreamQuality {
             continue;
         }
 
+        // Keep labelled track lists separate. "JPN Audio / ENG Subs" does
+        // not advertise an English dub. End a list at the next unrelated tag.
+        let word = &text[start..end];
+        let marker = |s: &str| ["sub", "subs", "subtitle", "subtitles"].iter().any(|m| s.eq_ignore_ascii_case(m));
+        if marker(word) || word.eq_ignore_ascii_case("audio") {
+            track_list = Some(marker(word));
+            continue;
+        }
+        let next = text[end..]
+            .trim_start_matches([' ', '.', '_', '-'])
+            .split(|c: char| !c.is_ascii_alphabetic())
+            .next()
+            .unwrap_or_default();
+        let suffix = marker(next);
+        let audio_suffix = next.eq_ignore_ascii_case("audio") || next.eq_ignore_ascii_case("dub");
+        if track_list.is_some() || suffix || audio_suffix {
+            let lower = word.to_ascii_lowercase();
+            let lang = word_language_ci(&lower)
+                .or_else(|| upper_language_name(&word.to_ascii_uppercase()))
+                .or_else(|| track_language_code(&lower));
+            if let Some(l) = lang {
+                if suffix || (track_list == Some(true) && !audio_suffix) {
+                    if !subtitles.contains(&l) {
+                        subtitles.push(l);
+                    }
+                } else {
+                    push_lang(l);
+                }
+                continue;
+            }
+        }
+        track_list = None;
+
         // Case-sensitive exact tags / ALL-CAPS full language names before lowercasing.
         if wlen == 3 && tok == b"WEB" {
             tag_bits |= BIT_WEBDL;
@@ -840,6 +878,7 @@ fn parse_quality_from_text(stream: &Stream, text: &str) -> StreamQuality {
         low_quality_source,
         direct: stream.url.as_deref().is_some_and(|s| !s.trim().is_empty()),
         languages: langs,
+        subtitle_languages: subtitles,
         tags,
         source: release_source(stream),
     }
@@ -924,6 +963,16 @@ fn group_of(release: &str) -> Option<String> {
         return None;
     }
     Some(g.to_owned())
+}
+
+// Two-letter words are too ambiguous in titles. Accept them only in track labels.
+fn track_language_code(lower: &str) -> Option<&'static str> {
+    const CODES: &[&str] = &[
+        "en", "es", "fr", "de", "it", "pt", "nl", "sv", "da", "no", "fi", "pl", "cs", "sk", "hu", "ro", "bg", "hr",
+        "sr", "sl", "el", "tr", "ru", "uk", "ar", "he", "fa", "hi", "ta", "te", "th", "vi", "id", "ms", "ja", "ko",
+        "zh",
+    ];
+    CODES.iter().copied().find(|&code| code == lower)
 }
 
 fn word_language_ci(lower: &str) -> Option<&'static str> {
@@ -1758,6 +1807,15 @@ mod tests {
 
     #[test]
     fn finds_languages_tags_multi_subs_and_dubs() {
+        let tracks = parse_quality(&stream("Addon", "JPN Audio / ENG Subs"));
+        assert_eq!(tracks.languages, ["ja"]);
+        assert_eq!(tracks.subtitle_languages, ["en"]);
+        let tracks = parse_quality(&stream("Addon", "English Audio | Subtitles: Dutch, FRA"));
+        assert_eq!(tracks.languages, ["en"]);
+        assert_eq!(tracks.subtitle_languages, ["nl", "fr"]);
+        let tracks = parse_quality(&stream("Addon", "Audio: Japanese | Subs: EN, NL"));
+        assert_eq!(tracks.languages, ["ja"]);
+        assert_eq!(tracks.subtitle_languages, ["en", "nl"]);
         let langs = |title: &str| parse_quality(&stream("Addon\n1080p", title)).languages;
         let q = parse_quality(&stream(
             "Addon 4k",

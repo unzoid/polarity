@@ -18,7 +18,7 @@ const channel = import.meta.env.VITE_POLAR_CHANNEL;
  * left out of the bundle. scripts/releaseBundle.ts checks that it is.
  */
 export const buildChannel: BuildChannel = channel === "release" || channel === "dev" ? channel : "local";
-/** A dev build is an app of its own next to the released one (scripts/devChannel.ts, `devConf`): its name and link scheme. */
+/** A dev build is an app of its own next to the released one (desktop/crates/backend/src/channel.rs): its name and link scheme. */
 export const appName = buildChannel === "dev" ? "Polarity Dev" : "Polarity";
 export const linkScheme = buildChannel === "dev" ? "polarity-dev" : "polarity";
 /** The short hash of the commit this build is made from. */

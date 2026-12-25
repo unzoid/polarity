@@ -1,0 +1,329 @@
+//! Somebody who made films, and which ones, on a sheet above that of the title they were found on.
+
+use crate::card::pixels;
+use crate::design::{COLUMNS, SHEET_INSET, SMALL_GAP, TITLE, button, color, day, paragraph, sheet_height, sheet_width};
+use crate::detail::{SIDEWAYS, name_bar_shared};
+use crate::empty::{self, Empty};
+use crate::reading::{Reading, paint_words};
+use crate::scroll::{Scroll, Scrolls, scroll_bar, ways};
+use crate::shelf::{Entry, title_card};
+use crate::spinner::SMALL;
+use crate::steer::{reach, steer};
+use crate::store::{Shown, Store, plain_words};
+use gpui::{
+    App, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent, SharedString, Task, Window, canvas, div,
+    prelude::*, px,
+};
+use polarity_backend::catalog::works;
+use polarity_backend::say;
+use polarity_backend::title::{Person, PersonPage};
+use polarity_backend::words::t;
+use std::rc::Rc;
+use uiui::colors::DynamicColor;
+use uiui::flow::flow;
+use uiui::geometry::{rect, size};
+use uiui::layer::{Contents, Layer};
+use uiui::text::{Paragraph, TextStyle};
+use uiui::{GlassButton, GlassButtonSize, GlassTabs, Symbol, ValueChanged};
+
+const PORTRAIT: f32 = 112.0;
+const TOP: f32 = 36.0;
+
+pub struct Close;
+
+pub struct Portrait {
+    store: Entity<Store>,
+    /// As the title told of them.
+    person: Rc<Person>,
+    name: SharedString,
+    has_page: bool,
+    photo: Option<String>,
+    biography: Option<SharedString>,
+    facts: Vec<SharedString>,
+    name_cache: Option<(u32, u32, Rc<Paragraph>, f32)>,
+    facts_cache: Option<(u32, u32, Vec<(Rc<Paragraph>, f32)>)>,
+    works: Vec<(&'static str, Vec<Entry>)>,
+    part: usize,
+    /// Where the films of another part come from.
+    way: f64,
+    parts: Option<Entity<GlassTabs>>,
+    failed: Option<SharedString>,
+    reading: Reading,
+    scroll: Scroll,
+    focus: FocusHandle,
+    close: Entity<GlassButton>,
+    _asking: Option<Task<()>>,
+}
+
+impl EventEmitter<Close> for Portrait {}
+
+impl Scrolls for Portrait {
+    fn scroll(&mut self) -> &mut Scroll {
+        &mut self.scroll
+    }
+}
+
+impl Focusable for Portrait {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+/// A round picture of somebody.
+pub fn disc(
+    photo: Option<&str>,
+    side: f32,
+    store: &Entity<Store>,
+    window: &mut Window,
+    cx: &mut App,
+) -> impl IntoElement + use<> {
+    let extent = size(side.into(), side.into());
+    let photo = photo.map_or(Shown::Missing, |url| {
+        store.update(cx, |store, cx| store.picture(url, pixels(extent, window.scale_factor()), cx))
+    });
+    let photo = photo.data().cloned();
+    canvas(
+        |_, _, _| {},
+        move |bounds, (), window, cx| {
+            let whole = rect(0.0, 0.0, extent.width, extent.height);
+            let disc = Layer::new();
+            disc.set_frame(whole);
+            disc.set_corner_radius(extent.width / 2.0);
+            disc.set_masks_to_bounds(true);
+            disc.set_background(DynamicColor::TERTIARY_SYSTEM_FILL.resolve(crate::design::appearance(window, cx)));
+            if let Some(data) = photo {
+                let picture = Layer::new();
+                picture.set_frame(whole);
+                picture.set_contents(Contents::Image { data, tint: None });
+                disc.add_sublayer(&picture);
+            }
+            uiui::paint(&disc, bounds.origin, window.content_mask().bounds, window);
+        },
+    )
+    .flex_none()
+    .size(px(side))
+}
+
+impl Portrait {
+    pub fn new(person: Rc<Person>, id: u64, store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let close = button(
+            |cx| GlassButton::symbol(Symbol::XMARK, t("Close"), cx).size(GlassButtonSize::Medium),
+            window,
+            cx,
+            |_, _, cx| cx.emit(Close),
+        );
+        cx.observe(&store, |_, _, cx| cx.notify()).detach();
+        let backend = store.read(cx).backend.clone();
+        let name: SharedString = person.name.clone().into();
+        let mut portrait = Self {
+            store,
+            person,
+            name,
+            has_page: false,
+            photo: None,
+            biography: None,
+            facts: Vec::new(),
+            name_cache: None,
+            facts_cache: None,
+            works: Vec::new(),
+            part: 0,
+            way: 0.0,
+            parts: None,
+            failed: None,
+            reading: Reading::default(),
+            scroll: Scroll::default(),
+            focus: cx.focus_handle(),
+            close,
+            _asking: None,
+        };
+        let known = backend.catalog.remembered_person(id);
+        let is_fresh = known.as_ref().is_some_and(|(_, fresh)| *fresh);
+        if let Some((page, _)) = known {
+            portrait.learn(page, cx);
+        }
+        if !is_fresh {
+            let catalog = backend.catalog.clone();
+            let asking = backend.spawn(async move { catalog.person(id).await });
+            portrait._asking = Some(cx.spawn(async move |portrait, cx| {
+                let Ok(page) = asking.await else { return };
+                portrait
+                    .update(cx, |portrait, cx| {
+                        match page {
+                            Ok(page) => portrait.learn(page, cx),
+                            Err(error) if !portrait.has_page => {
+                                tracing::info!("no more about somebody: {error:#}");
+                                portrait.failed = Some(plain_words(&error));
+                            }
+                            Err(_) => {}
+                        }
+                        cx.notify();
+                    })
+                    .ok();
+            }));
+        }
+        portrait
+    }
+
+    fn learn(&mut self, page: PersonPage, cx: &mut Context<Self>) {
+        let entry =
+            |(title, part): (_, Option<String>)| Entry { note: part.map(Into::into), ..Entry::of(Rc::new(title)) };
+        self.works =
+            works(&page).into_iter().map(|(name, titles)| (name, titles.into_iter().map(entry).collect())).collect();
+        self.photo = page.photo;
+        self.biography = page.biography.map(Into::into);
+        let born = match (page.born.as_deref().and_then(day), &page.birthplace) {
+            (Some(day), Some(place)) => Some(say!("Born {day} in {place}"; day = day, place = place)),
+            (Some(day), None) => Some(say!("Born {day}"; day = day)),
+            (None, Some(place)) => Some(say!("Born in {place}"; place = place)),
+            (None, None) => None,
+        };
+        let died = page.died.as_deref().and_then(day).map(|day| say!("Died {day}"; day = day));
+        self.facts = born.into_iter().chain(died).map(Into::into).collect();
+        self.facts_cache = None;
+        self.has_page = true;
+        self.part = 0;
+        self.parts = (self.works.len() > 1).then(|| {
+            let names: Vec<_> = self.works.iter().map(|(name, _)| *name).collect();
+            let parts = cx.new(|cx| GlassTabs::new(names, Some(0), cx));
+            cx.subscribe(&parts, |portrait, _, ValueChanged(index): &ValueChanged<usize>, cx| {
+                portrait.way = if *index < portrait.part { -SIDEWAYS } else { SIDEWAYS };
+                portrait.part = *index;
+                cx.notify();
+            })
+            .detach();
+            parts
+        });
+    }
+
+    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let is_plain = !event.keystroke.modifiers.modified();
+        if is_plain && steer(&mut self.scroll, &event.keystroke.key, &self.focus, window, cx) {
+            cx.stop_propagation();
+            cx.notify();
+        }
+    }
+}
+
+impl Render for Portrait {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.scroll.advance(cx.background_executor().now()) {
+            window.request_animation_frame();
+        }
+        let (width, height) = (sheet_width(window), sheet_height(window));
+        let room = width - 2.0 * SHEET_INSET;
+        let scale = window.scale_factor();
+        let offset = self.scroll.offset(scale);
+        let store = self.store.clone();
+        let place = |y: f32| div().absolute().left(px(SHEET_INSET)).w(px(room)).top(px(y - offset));
+        let mut views = Vec::new();
+
+        let photo = self.photo.as_deref().or(self.person.photo.as_deref());
+        // The button to close is at the right.
+        let beside = room - PORTRAIT - 22.0 - 40.0;
+        let (beside_bits, scale_bits) = (beside.to_bits(), crate::design::lettering(window));
+        if self.name_cache.as_ref().is_none_or(|(w, s, _, _)| *w != beside_bits || *s != scale_bits) {
+            let p = Rc::new(paragraph(&self.name, TITLE, beside.into(), 2, window));
+            let h = p.line_count() as f32 * TITLE.line_height as f32;
+            self.name_cache = Some((beside_bits, scale_bits, p, h));
+        }
+        if self.facts_cache.as_ref().is_none_or(|(w, s, _)| *w != beside_bits || *s != scale_bits) {
+            let shaped = self
+                .facts
+                .iter()
+                .map(|fact| {
+                    let p = Rc::new(paragraph(fact, TextStyle::FOOTNOTE, beside.into(), 2, window));
+                    let h = p.line_count() as f32 * TextStyle::FOOTNOTE.line_height as f32;
+                    (p, h)
+                })
+                .collect();
+            self.facts_cache = Some((beside_bits, scale_bits, shaped));
+        }
+        let (_, _, name_p, name_h) = self.name_cache.as_ref().expect("populated above");
+        let name = paint_words(Rc::clone(name_p), *name_h, DynamicColor::LABEL);
+        let facts: Vec<_> = self
+            .facts_cache
+            .as_ref()
+            .expect("populated above")
+            .2
+            .iter()
+            .map(|(p, h)| paint_words(Rc::clone(p), *h, DynamicColor::SECONDARY_LABEL))
+            .collect();
+        let words = div().w(px(beside)).flex().flex_col().gap(px(3.0)).child(name).children(facts);
+        let head = place(TOP).h(px(PORTRAIT)).flex().items_center().gap(px(22.0));
+        views.push(head.child(disc(photo, PORTRAIT, &store, window, cx)).child(words).into_any_element());
+        let mut y = TOP + PORTRAIT + 24.0;
+        let head = std::mem::take(&mut views);
+
+        if let Some(biography) = self.biography.clone() {
+            let (view, own) =
+                self.reading.view(biography, room, window, cx, |portrait: &mut Self| &mut portrait.reading);
+            views.push(place(y).child(view).into_any_element());
+            y += own + 26.0;
+        }
+        if let Some(parts) = &self.parts {
+            views.push(place(y).flex().child(reach(parts, window, cx)).into_any_element());
+            y += 36.0 + 18.0;
+        }
+        let above = std::mem::take(&mut views);
+        let entries = self.works.get(self.part).map_or(&[][..], |(_, entries)| entries);
+        if entries.is_empty() {
+            let secondary = color(DynamicColor::SECONDARY_LABEL, window, cx);
+            let view = place(y + 30.0).flex().justify_center().text_size(px(15.0)).text_color(secondary);
+            views.push(
+                match (self.has_page, &self.failed) {
+                    (false, None) => view.child(SMALL.element(secondary)),
+                    (_, Some(failed)) => view.child(failed.clone()),
+                    (true, None) => view.child(
+                        Empty::new(&empty::SCREEN, t("No titles"))
+                            .line(t("No films or shows are known."))
+                            .small()
+                            .view(window, cx),
+                    ),
+                }
+                .into_any_element(),
+            );
+            y += 180.0;
+        }
+        let own = ((room - (COLUMNS - 1) as f32 * SMALL_GAP) / COLUMNS as f32).floor();
+        let extent = size(own.into(), f64::from((own * 9.0 / 16.0).round()));
+        let step = extent.height as f32 + SMALL_GAP;
+        for (index, entry) in entries.iter().enumerate() {
+            let at = y + (index / COLUMNS) as f32 * step;
+            if at - offset < height + 40.0 && at - offset + step > -40.0 {
+                let card = title_card(entry, extent, &store, window, cx);
+                let x = (index % COLUMNS) as f32 * (own + SMALL_GAP);
+                views.push(place(at).left(px(SHEET_INSET + x)).w(px(own)).child(card).into_any_element());
+            }
+        }
+        y += (entries.len().div_ceil(COLUMNS) as f32 * step - SMALL_GAP).max(0.0);
+        self.scroll.set_limit(f64::from(y + SHEET_INSET - height).max(0.0));
+
+        let sheet = || div().size_full().relative();
+        let layer = |id: &'static str| flow(id).absolute().inset_0().keeps_size();
+        let below = layer("below").way(self.way, 0.0).item(self.part, sheet().children(views));
+        let shown = if self.has_page { "page" } else { "wait" };
+        let below = layer("page").item(shown, sheet().child(below).children(above));
+
+        let seen = ((offset - TOP) / 24.0).clamp(0.0, 1.0);
+        let name_seen = ((offset - TOP - PORTRAIT / 2.0) / 24.0).clamp(0.0, 1.0);
+        let bar = (seen > 0.0).then(|| name_bar_shared(self.name.clone(), seen, name_seen, window, cx));
+        div()
+            .id("person")
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key))
+            .size_full()
+            .relative()
+            .overflow_hidden()
+            .on_scroll(cx.listener(|portrait, event: &gpui::ScrollEvent, _, cx| {
+                let ([_, down], exact) = ways(&event.delta);
+                if portrait.scroll.wheel(down, exact, cx.background_executor().now()) {
+                    cx.notify();
+                }
+            }))
+            .child(below)
+            .children(head)
+            .children(bar)
+            .child(div().absolute().top(px(16.0)).right(px(16.0)).child(reach(&self.close, window, cx)))
+            .child(scroll_bar(&mut self.scroll, [76.0, 24.0], window, cx))
+    }
+}

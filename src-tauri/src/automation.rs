@@ -1,4 +1,4 @@
-//! WebDriver sessions on Windows (e2e/app/smoke.ts through tauri-driver).
+//! WebDriver sessions on Windows (through tauri-driver).
 //!
 //! msedgedriver gives WebView2 its DevTools port and profile folder through
 //! `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` and `WEBVIEW2_USER_DATA_FOLDER`.

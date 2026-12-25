@@ -263,6 +263,26 @@ impl Space {
             .collect()
     }
 
+    /// Scan the history once. Each group carries its request positions so aliases share
+    /// one copy of the episodes, including across the native bridge.
+    pub fn progress_for_many(&self, meta_ids: &[String]) -> Vec<(Vec<usize>, Vec<Progress>)> {
+        if meta_ids.is_empty() || self.progress.is_empty() {
+            return Vec::new();
+        }
+        let aliases = self.aliases();
+        let mut groups: HashMap<&str, (Vec<usize>, Vec<Progress>)> = HashMap::with_capacity(meta_ids.len());
+        for (i, id) in meta_ids.iter().enumerate() {
+            groups.entry(aliases.canonical(id)).or_default().0.push(i);
+        }
+        for p in self.progress.values() {
+            let id = if aliases.is_empty() { &p.meta_id[..] } else { aliases.canonical(&p.meta_id) };
+            if let Some((_, rows)) = groups.get_mut(id) {
+                rows.push(p.clone());
+            }
+        }
+        groups.into_values().filter(|(_, rows)| !rows.is_empty()).collect()
+    }
+
     pub fn progress_save(&mut self, entries: Vec<Progress>, at: u64) {
         if entries.is_empty() {
             return;
@@ -724,6 +744,26 @@ pub(crate) mod tests {
         put_lib(&mut s, "tt0000002", 5);
         put_prog(&mut s, "tt0000002", "tt0000002:1:1", 5, 300.0);
         s
+    }
+
+    #[test]
+    fn batched_progress_matches_individual_queries_including_aliases_and_missing_titles() {
+        let mut s = kitsu_show_and_another_series();
+        put_prog(&mut s, "tt1", "tt1:1:2", 12, 125.0);
+        put_prog(&mut s, "tt3", "tt3:1:1", 13, 12.0);
+        let ids = ["tt1", "anilist:1", "kitsu:5", "tt1", "tt0000002", "missing"].map(String::from);
+        for linked in [false, true] {
+            if linked {
+                s.links.insert(1, link(1, "tt1", Some(5), 10));
+            }
+            let groups = s.progress_for_many(&ids);
+            assert_eq!(groups.len(), if linked { 2 } else { 3 });
+            for (i, id) in ids.iter().enumerate() {
+                let rows = groups.iter().find(|(positions, _)| positions.contains(&i));
+                let videos = |rows: &[Progress]| rows.iter().map(|p| p.video_id.clone()).collect::<Vec<_>>();
+                assert_eq!(rows.map(|(_, rows)| videos(rows)).unwrap_or_default(), videos(&s.progress_for(id)));
+            }
+        }
     }
 
     fn assert_back_on(s: &Space, id: &str) {
