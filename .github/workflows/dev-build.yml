@@ -54,23 +54,24 @@ jobs:
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.DEV_UPDATER_PRIVATE_KEY_PASSWORD }}
       VITE_POLAR_CHANNEL: dev
       VERSION: ${{ needs.meta.outputs.version }}
-      POLAR_DISCORD_CLIENT_ID: ${{ vars.DEV_DISCORD_CLIENT_ID }}
+      DEV_UPDATER_PUBLIC_KEY: ${{ vars.DEV_UPDATER_PUBLIC_KEY }}
+      DEV_DISCORD_CLIENT_ID: ${{ vars.DEV_DISCORD_CLIENT_ID }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - uses: ./.github/actions/setup-desktop
         with:
-          shared-key: desktop-release
+          workspace: desktop
+          shared-key: desktop-app-release
           save-cache: 'true'
           dev-debug: ''
           bun: 'true'
+          linux-deps: 'true'
+          linux-extra: file
           windows-mpv: 'true'
           windows-mpv-mode: full
-      - name: Dev build settings
-        env: { PUBKEY: '${{ vars.DEV_UPDATER_PUBLIC_KEY }}' }
-        run: bun scripts/devChannel.ts conf "$VERSION" "$GITHUB_RUN_NUMBER" "$PUBKEY" > "$RUNNER_TEMP/dev.conf.json"
       - uses: ./.github/actions/build-desktop
-        with: { channel: dev, version: '${{ needs.meta.outputs.version }}', extra-conf: '${{ runner.temp }}/dev.conf.json', gh-token: '${{ github.token }}' }
+        with: { channel: dev, version: '${{ needs.meta.outputs.version }}', gh-token: '${{ github.token }}' }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: 'dev-desktop-${{ matrix.name }}', path: 'out/*', if-no-files-found: error, compression-level: 0, retention-days: 7 }
 

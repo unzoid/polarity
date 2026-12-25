@@ -5,9 +5,8 @@ import { defineConfig, devices } from "@playwright/test";
  * builds fake.html into e2e/.dist and serves it statically, where src/lib/platform/fake
  * stands in for the native shell, so no Rust, add-on, account or network is involved.
  *
- * POLAR_E2E_CHROMIUM=<path> runs the Chromium projects with that browser
- * instead of Playwright's own download (and leaves WebKit out), for machines
- * where `playwright install` can't fetch browsers.
+ * POLAR_E2E_CHROMIUM=<path> runs them with that browser instead of Playwright's
+ * own download, for machines where `playwright install` can't fetch browsers.
  */
 const chromium = process.env.POLAR_E2E_CHROMIUM;
 const PORT = Number(process.env.PORT ?? 5199);
@@ -42,8 +41,5 @@ export default defineConfig({
     // The timing tests (Chromium only: they read its trace). CI runs them in a job of their own with one
     // worker, so nothing else shares the CPU while they measure (#481).
     { name: "timing", testMatch: /performance\.spec/, use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 }, trace: "off" } },
-    ...(chromium
-      ? []
-      : [{ name: "desktop-webkit", testIgnore: /(tv|phone|performance)\.spec/, use: { ...devices["Desktop Safari"], viewport: { width: 1440, height: 900 } } }]),
   ],
 });

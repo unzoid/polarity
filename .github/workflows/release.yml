@@ -38,10 +38,13 @@ jobs:
         with: { persist-credentials: false }
       - uses: ./.github/actions/setup-desktop
         with:
-          shared-key: desktop-release
+          workspace: desktop
+          shared-key: desktop-app-release
           save-cache: 'true'
           dev-debug: ''
           bun: 'true'
+          linux-deps: 'true'
+          linux-extra: file
           windows-mpv: 'true'
           windows-mpv-mode: full
       - name: Check version and secrets

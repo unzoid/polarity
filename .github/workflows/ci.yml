@@ -181,40 +181,6 @@ jobs:
             e2e/.results
           retention-days: 14
 
-  e2e-webkit:
-    name: End to end (desktop-webkit)
-    if: github.ref != 'refs/heads/ui/mobile-polish'
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    container:
-      image: mcr.microsoft.com/playwright:v1.64.1-noble@sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f
-      options: --user 1001
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { persist-credentials: false }
-      - name: Install Bun
-        run: |
-          npm install --no-save --prefix "$RUNNER_TEMP/bun" bun@1.4.4
-          echo "$RUNNER_TEMP/bun/node_modules/.bin" >> "$GITHUB_PATH"
-      - run: bun install --frozen-lockfile
-      - name: Ensure WebKit browser
-        run: |
-          for attempt in 1 2 3; do
-            timeout 300 bunx playwright install webkit && exit 0
-            echo "::warning::Installing WebKit failed or stalled (attempt $attempt of 3)"
-          done
-          exit 1
-      - run: bun run e2e --project=desktop-webkit
-      - name: Keep the report, traces and screenshots
-        if: failure() || cancelled()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: e2e-report-webkit
-          path: |
-            e2e/.report
-            e2e/.results
-          retention-days: 14
-
   rust:
     name: Rust tests (${{ matrix.os }})
     if: github.ref != 'refs/heads/ui/mobile-polish'
@@ -264,6 +230,50 @@ jobs:
           windows-mpv-mode: standin
       - name: Clippy
         run: cargo clippy --workspace --all-targets --features polar-index/server --locked -- -D warnings
+
+  desktop:
+    name: Desktop app (${{ matrix.os }})
+    if: github.ref != 'refs/heads/ui/mobile-polish'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults:
+      run: { shell: bash }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: ./.github/actions/setup-desktop
+        with:
+          workspace: desktop
+          shared-key: desktop-app
+          save-cache: ${{ github.ref == 'refs/heads/master' }}
+          dev-debug: '0'
+          bun: 'true'
+          linux-deps: 'true'
+          linux-extra: mpv libmpv2
+          windows-mpv: 'true'
+          windows-mpv-mode: bin
+      - name: Put mpv where the tests look for it
+        if: runner.os != 'Linux'
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install mpv
+          elif [ -s src-tauri/vendor/mpv/mpv.exe ]; then
+            cygpath -w "$PWD/src-tauri/vendor/mpv" >> "$GITHUB_PATH"
+          fi
+      - name: Clippy
+        working-directory: desktop
+        run: cargo clippy --workspace --all-targets --features polarity/picture --locked -- -D warnings
+      - name: Tests
+        working-directory: desktop
+        run: cargo test --workspace --features polarity/picture --locked
+      - name: Install, update and remove it with the Windows setup
+        if: runner.os == 'Windows'
+        env: { POLARITY_TEST_SETUP: '1' }
+        run: bun test tests/desktopSetup.test.ts
 
   android:
     name: Android build (debug)
@@ -830,3 +840,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable branch
         with: { toolchain: stable, components: rustfmt }
       - run: cargo fmt --all --check
+      - name: Formatting of the desktop app
+        working-directory: desktop
+        run: |
+          rustup toolchain install --no-self-update
+          cargo fmt -p polarity -p polarity-backend -p polarity-film --check

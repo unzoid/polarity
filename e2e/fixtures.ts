@@ -26,32 +26,14 @@ export const test = base.extend<{
   appStorage: [null, { option: true }],
   appInitScript: [null, { option: true }],
   appRoutes: [null, { option: true }],
-  app: async ({ page, baseURL, tv, account, appQuery, appStorage, appInitScript, appRoutes, browserName }, use) => {
+  app: async ({ page, baseURL, tv, account, appQuery, appStorage, appInitScript, appRoutes }, use) => {
     const errors: string[] = [];
-    const refused = new Set<string>();
     const appOrigin = new URL(baseURL!).origin;
     const isBlockedExternal = (url: URL) =>
       url.origin !== appOrigin && url.protocol.startsWith("http") && url.host !== "media.example";
-    page.on("pageerror", (e) => {
-      if (browserName === "webkit" && refusedLoad(e, refused, isBlockedExternal)) return;
-      errors.push(String(e));
-    });
-    await page.route(isBlockedExternal, (route) => {
-      const reqUrl = route.request().url();
-      refused.add(reqUrl);
-      try { refused.add(new URL(reqUrl).href); } catch {}
-      return route.abort("blockedbyclient");
-    });
+    page.on("pageerror", (e) => errors.push(String(e)));
+    await page.route(isBlockedExternal, (route) => route.abort("blockedbyclient"));
     await serveMedia(page);
-    if (browserName === "webkit") {
-      await page.addInitScript(() =>
-        document.addEventListener("DOMContentLoaded", () => {
-          const s = document.createElement("style");
-          s.textContent = "*, *::before, *::after { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }";
-          document.head.append(s);
-        }),
-      );
-    }
     if (tv) await page.addInitScript(() => localStorage.setItem("polar.tvMode", "1"));
     if (appStorage) await page.addInitScript(applyStorage, appStorage);
     if (appInitScript) await page.addInitScript(appInitScript);
@@ -71,17 +53,6 @@ export const test = base.extend<{
 });
 
 export { expect };
-
-function refusedLoad(e: Error, refused: Set<string>, isBlockedExternal: (url: URL) => boolean): boolean {
-  for (const c of [e.message, String(e), (e.stack ?? "").split("\n")[0]]) {
-    const m = /^Fetch API cannot load (.+?) due to access control checks\.$/.exec((c ?? "").split("\n")[0]);
-    if (!m) continue;
-    const norm = m[1].replace(/^(https?):\s+\//, "$1://");
-    if (refused.has(norm)) return true;
-    try { const u = new URL(norm); if (refused.has(u.href) || isBlockedExternal(u)) return true; } catch {}
-  }
-  return false;
-}
 
 export const card = (page: Page, name: string) => page.getByRole("button", { name: new RegExp(`^${name}\\b`) }).first();
 export const clock = (page: Page) => page.locator(".player-remaining").textContent();

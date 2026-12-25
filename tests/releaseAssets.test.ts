@@ -12,10 +12,9 @@ const unixOnly = test.skipIf(process.platform === "win32");
 const V = "1.2.3";
 const root = join(import.meta.dir, "..");
 
-/** What the Release workflow's jobs collect, as Tauri, Gradle and the mpv scripts name it. */
+/** What the Release workflow's jobs collect, as desktopBundle.ts, Gradle and the mpv scripts name it. */
 const BUILT = [
   `Polarity_${V}_x64-setup.exe`,
-  `Polarity_${V}_x64_en-US.msi`,
   `Polarity_${V}_x64_mpv-sources.tar`,
   `Polarity_${V}_x64_mpv.zip`,
   `Polarity_${V}_aarch64.dmg`,
@@ -32,7 +31,6 @@ const BUILT = [
 
 const NAMES = [
   `Polarity-${V}-Windows-x64-setup.exe`,
-  `Polarity-${V}-Windows-x64.msi`,
   `Sources-Polarity-${V}-Windows-x64-mpv.tar`,
   `Tools-Polarity-${V}-Windows-x64-mpv.zip`,
   `Polarity-${V}-macOS-arm64.dmg`,
@@ -81,14 +79,15 @@ test("the feed has the updater entries every release has had, pointing at the ne
   );
   const url = (n: string) => `https://github.com/unzoid/polarity/releases/download/v${V}/${n}`;
   expect(platforms["windows-x86_64"]).toEqual({ signature: `sig of Polarity-${V}-Windows-x64-setup.exe`, url: url(`Polarity-${V}-Windows-x64-setup.exe`) });
-  expect(platforms["windows-x86_64-msi"].url).toBe(url(`Polarity-${V}-Windows-x64.msi`));
+  // Copies that came with the .msi of earlier releases go on with the setup.
+  expect(platforms["windows-x86_64-msi"]).toEqual(platforms["windows-x86_64"]);
   expect(platforms["darwin-aarch64"].url).toBe(url(`Polarity-${V}-macOS-arm64.app.tar.gz`));
   expect(platforms["linux-x86_64-appimage"].url).toBe(url(`Polarity-${V}-Linux-x64.AppImage`));
 });
 
-test("a file without a signature has no updater entry; the .msi stands in for a missing setup", () => {
-  const platforms = feedPlatforms([`Polarity-${V}-Windows-x64.msi`, `Polarity-${V}-Linux-x64.AppImage`], V, (n) => (n.endsWith(".msi") ? "s" : undefined));
-  expect(Object.keys(platforms).sort()).toEqual(["windows-x86_64", "windows-x86_64-msi"]);
+test("a file without a signature has no updater entry", () => {
+  const platforms = feedPlatforms([`Polarity-${V}-Windows-x64-setup.exe`, `Polarity-${V}-Linux-x64.AppImage`], V, (n) => (n.endsWith(".AppImage") ? "s" : undefined));
+  expect(Object.keys(platforms).sort()).toEqual(["linux-x86_64", "linux-x86_64-appimage"]);
 });
 
 test("the notes open with downloads by platform, then what's new, then the bundled components' sources", () => {
@@ -99,7 +98,11 @@ test("the notes open with downloads by platform, then what's new, then the bundl
   for (const n of NAMES.filter((n) => n.startsWith("Polarity-") && !n.endsWith(".app.tar.gz"))) expect(downloads).toContain(`[\`${n}\`](`);
   expect(downloads).not.toContain(".app.tar.gz");
   expect(downloads).not.toContain("Sources-");
-  expect(downloads).toMatch(/setup\.exe`\]\([^)]+\): the installer \(recommended\)/);
+  expect(downloads).toMatch(/setup\.exe`\]\([^)]+\): the installer/);
+  // The Linux app plays with the libmpv of the system.
+  expect(downloads).toMatch(/AppImage`\]\([^)]+\): .*`libmpv2`.*`mpv-libs`/);
+  expect(downloads).toContain("`libmpv1` on Ubuntu 22.04");
+  expect(downloads).toContain("For a .deb or .rpm, install the new package over the old one.");
   expect(downloads).toMatch(/debug\.apk`\]\([^)]+\): a debug build/);
   expect(downloads).toMatch(/unsigned\.ipa`\]\([^)]+\): an unsigned build/);
   expect(notes).toContain("- Things got better");
@@ -129,7 +132,7 @@ unixOnly("release-publish drafts the release with the new names, no signatures, 
     const built = join(dir, "release");
     mkdirSync(join(built, "arm64", "debug"), { recursive: true });
     for (const f of BUILT) writeFileSync(f.endsWith(".apk") ? join(built, "arm64", "debug", f) : join(built, f), f);
-    for (const f of [`Polarity_${V}_x64-setup.exe`, `Polarity_${V}_x64_en-US.msi`, `Polarity_${V}_aarch64.app.tar.gz`, `Polarity_${V}_amd64.AppImage`]) {
+    for (const f of [`Polarity_${V}_x64-setup.exe`, `Polarity_${V}_aarch64.app.tar.gz`, `Polarity_${V}_amd64.AppImage`]) {
       writeFileSync(join(built, `${f}.sig`), `sig of ${f}\n`);
     }
     writeFileSync(join(dir, "notes.md"), "- New things\n");

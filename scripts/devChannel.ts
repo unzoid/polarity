@@ -1,5 +1,5 @@
 // Rolling dev-channel release helper (.github/workflows/dev-build.yml).
-// Usage: bun scripts/devChannel.ts version <run> | conf <version> <run> <pubkey> | publish <dir> <version> <run> <commit>
+// Usage: bun scripts/devChannel.ts version <run> | publish <dir> <version> <run> <commit>
 import { existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -21,22 +21,6 @@ export function devVersion(tags: string[], run: number): string {
   }
   const [x, y, z] = newest ?? [0, 0, 0];
   return `${x}.${y}.${z + 1}-dev.${run}`;
-}
-
-export const DEV_APP = { productName: "Polarity Dev", mainBinaryName: "polarity-dev", identifier: "app.getpolar.desktop.dev", scheme: "polarity-dev" };
-
-export function devConf(version: string, run: number, pubkey: string, platform: string = process.platform) {
-  if (!pubkey.trim()) throw new Error("No dev updater public key");
-  const { scheme, ...app } = DEV_APP;
-  return {
-    ...app,
-    version,
-    bundle: { macOS: { bundleVersion: String(run) } },
-    plugins: {
-      updater: { pubkey: pubkey.trim(), endpoints: [FEED] },
-      "deep-link": { desktop: { schemes: platform === "darwin" ? [scheme, "stremio"] : [scheme] } },
-    },
-  };
 }
 
 export const padded = (run: number) => String(run).padStart(4, "0");
@@ -140,15 +124,15 @@ export const buildName = (b: Pick<DevBuild, "commit" | "version">) => `Dev build
 type DevPlatform = "Windows" | "macOS" | "Linux";
 const DEV_PLATFORMS: DevPlatform[] = ["Windows", "macOS", "Linux"];
 const INSTALLERS: { platform: DevPlatform; end: RegExp; label: string; text: string }[] = [
-  { platform: "Windows", end: /-Windows-x64(?:-\d+)?-setup\.exe$/, label: "setup.exe", text: "the installer. It adds Microsoft's WebView2 if it's missing." },
+  { platform: "Windows", end: /-Windows-x64(?:-\d+)?-setup\.exe$/, label: "setup.exe", text: "the installer, for Windows 10 and 11." },
   {
     platform: "macOS",
     end: /-macOS-arm64(?:-\d+)?\.dmg$/,
     label: "dmg",
     text: 'for Apple silicon. Open it and drag Polarity Dev to Applications. Not notarized: the first time, right-click it in Applications and choose **Open**. If macOS says it\'s damaged, run `xattr -cr "/Applications/Polarity Dev.app"`.',
   },
-  { platform: "Linux", end: /-Linux-x64(?:-\d+)?\.AppImage$/, label: "AppImage", text: "runs on most distributions and updates itself. Playback uses your system's mpv." },
-  { platform: "Linux", end: /-Linux-x64(?:-\d+)?\.deb$/, label: "deb", text: "for Debian, Ubuntu and their relatives; installs mpv with it." },
+  { platform: "Linux", end: /-Linux-x64(?:-\d+)?\.AppImage$/, label: "AppImage", text: "runs on most distributions and updates itself. Playback uses your system's libmpv." },
+  { platform: "Linux", end: /-Linux-x64(?:-\d+)?\.deb$/, label: "deb", text: "for Debian, Ubuntu and their relatives; installs libmpv with it." },
 ];
 const SOURCES_TEXT: Record<DevPlatform, string> = {
   Windows: "mpv.exe and every library built into it, with the build scripts.",
@@ -186,7 +170,7 @@ export function releaseNotes(builds: DevBuild[], assets: string[]): string {
   });
   return `**${buildName(now)}**, build ${now.build}, ${day(now.date)}: ${now.title}
 
-Development builds of the \`dev\` branch, for testing. Polarity Dev installs next to Polarity, updates from this entry only, never to or from a release, and has no database built in. The previous ${KEEP - 1} builds stay here for going back (Settings → About → Earlier builds).
+Development builds of the \`dev\` branch, for testing. Polarity Dev installs next to Polarity, updates from this entry only, never to or from a release, and has no database built in. The previous ${KEEP - 1} builds stay here: to go back to one, install it over the newer one.
 
 ## Downloads
 
@@ -257,10 +241,9 @@ function publish(dir: string, version: string, build: number, commit: string) {
 if (import.meta.main) {
   const [cmd, ...args] = process.argv.slice(2);
   if (cmd === "version") console.log(devVersion((run("git", ["tag", "--list", "v*"]) ?? "").split("\n"), Number(args[0])));
-  else if (cmd === "conf") console.log(JSON.stringify(devConf(args[0], Number(args[1]), args[2] ?? "")));
   else if (cmd === "publish" && args.length === 4 && existsSync(args[0])) publish(args[0], args[1], Number(args[2]), args[3]);
   else {
-    console.error("Usage: bun scripts/devChannel.ts version <run> | conf <version> <run> <pubkey> | publish <dir> <version> <run> <commit>");
+    console.error("Usage: bun scripts/devChannel.ts version <run> | publish <dir> <version> <run> <commit>");
     process.exit(1);
   }
 }

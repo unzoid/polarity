@@ -2,13 +2,11 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-  DEV_APP,
   FEED,
   KEEP,
   buildFeed,
   buildList,
   buildOf,
-  devConf,
   devFileName,
   devVersion,
   keptBuilds,
@@ -41,29 +39,8 @@ test("a dev build sorts above the release it follows and below the next one", ()
   expect(compareVersions("0.18.1-dev.9", "0.18.1-dev.9")).toBe(0);
 });
 
-test("the overlay points the updater at the dev feed with the dev key", () => {
-  const conf = devConf("0.18.1-dev.57", 57, " PUBKEY\n");
-  expect(conf.version).toBe("0.18.1-dev.57");
-  expect(conf.plugins.updater).toEqual({ pubkey: "PUBKEY", endpoints: [FEED] });
+test("installed dev builds ask the dev release for their update", () => {
   expect(FEED).toBe("https://github.com/unzoid/polarity/releases/download/dev/latest.json");
-  expect(conf.bundle.macOS.bundleVersion).toBe("57");
-  expect(() => devConf("0.18.1-dev.57", 57, "")).toThrow();
-});
-
-test("a dev build is its own app next to the released one", () => {
-  const conf = devConf("0.18.1-dev.57", 57, "PUBKEY", "win32");
-  expect(conf.productName).toBe("Polarity Dev");
-  expect(conf.mainBinaryName).toBe("polarity-dev");
-  expect(conf.identifier).toBe("app.getpolar.desktop.dev");
-  expect(conf.plugins["deep-link"].desktop.schemes).toEqual(["polarity-dev"]);
-  expect(devConf("0.18.1-dev.57", 57, "PUBKEY", "darwin").plugins["deep-link"].desktop.schemes).toEqual(["polarity-dev", "stremio"]);
-  // The shell and the web view build in the same names; the released app keeps its own.
-  const shell = readFileSync(join(import.meta.dir, "../src-tauri/src/dev_channel.rs"), "utf8");
-  const released = JSON.parse(readFileSync(join(import.meta.dir, "../src-tauri/tauri.conf.json"), "utf8"));
-  expect(shell).toContain(`if DEV { "${DEV_APP.identifier}" } else { "${released.identifier}" }`);
-  expect(shell).toContain(`if DEV { "${DEV_APP.scheme}" } else { "${released.plugins["deep-link"].desktop.schemes[0]}" }`);
-  expect(shell).toContain(`if DEV { "${DEV_APP.productName}" } else { "${released.productName}" }`);
-  expect(released.identifier).not.toBe(DEV_APP.identifier);
 });
 
 test("files are named platform first, then by a padded build number", () => {
@@ -193,7 +170,7 @@ test("the notes: this build's downloads by platform, then the earlier builds wit
   expect(at("**Windows**")).toBeLessThan(at("**macOS**"));
   expect(at("**macOS**")).toBeLessThan(at("**Linux**"));
   expect(at("**Linux**")).toBeLessThan(at("## Earlier builds"));
-  expect(notes).toContain(`- [\`Polarity-Dev-Windows-x64-0007-setup.exe\`](${url("Polarity-Dev-Windows-x64-0007-setup.exe")}): the installer.`);
+  expect(notes).toContain(`- [\`Polarity-Dev-Windows-x64-0007-setup.exe\`](${url("Polarity-Dev-Windows-x64-0007-setup.exe")}): the installer, `);
   expect(notes).toContain(`- [\`Polarity-Dev-Linux-x64-0007.deb\`](${url("Polarity-Dev-Linux-x64-0007.deb")})`);
   expect(notes).toContain("| Build | Commit | Date | Pull request | Windows | macOS | Linux |");
   expect(notes).toContain(

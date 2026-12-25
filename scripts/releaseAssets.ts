@@ -37,15 +37,14 @@ function androidArch(file: string): string {
 }
 
 /**
- * The release name of a file the build jobs collected (Tauri's bundle names, Gradle's APK, the mpv
- * source archives); null for updater signatures and for anything the release doesn't carry.
+ * The release name of a file the build jobs collected (scripts/desktopBundle.ts' names, Gradle's APK, the
+ * mpv source archives); null for updater signatures and for anything the release doesn't carry.
  */
 export function releaseFile(file: string, version: string): ReleaseFile | null {
   const app = (platform: Platform, tail: string, kind: Kind = "app"): ReleaseFile => ({ name: `Polarity-${version}-${platform}-${tail}`, platform, kind });
   const sources = (platform: Platform, tail: string): ReleaseFile => ({ name: `Sources-Polarity-${version}-${platform}-${tail}`, platform, kind: "sources" });
   if (file.endsWith(".sig")) return null;
   if (/_x64-setup\.exe$/.test(file)) return app("Windows", "x64-setup.exe");
-  if (/_x64_en-US\.msi$/.test(file)) return app("Windows", "x64.msi");
   if (/_x64_mpv-sources\.tar$/.test(file)) return sources("Windows", "x64-mpv.tar");
   if (/_x64_mpv\.zip$/.test(file)) return { name: `Tools-Polarity-${version}-Windows-x64-mpv.zip`, platform: "Windows", kind: "tool" };
   if (/_aarch64\.dmg$/.test(file)) return app("macOS", "arm64.dmg");
@@ -72,7 +71,8 @@ type Platforms = Record<string, { signature: string; url: string }>;
  * The updater's entries: `{os}-{arch}` is the default, `{os}-{arch}-{installer}` lets a copy installed
  * one way update the same way. The keys are the ones every release since 0.1.3 has had, so installed
  * copies keep finding their update whatever the files are called; the installers are recognised by
- * their content, not their names (tauri-plugin-updater). `signature` answers for a release name.
+ * their content, not their names (tauri-plugin-updater). Up to 0.25.0 there was a .msi too: copies
+ * installed with it get the setup, which removes them. `signature` answers for a release name.
  */
 export function feedPlatforms(names: string[], version: string, signature: (name: string) => string | undefined): Platforms {
   const entry = (tail: string) => {
@@ -80,15 +80,14 @@ export function feedPlatforms(names: string[], version: string, signature: (name
     const sig = names.includes(name) ? signature(name)?.trim() : undefined;
     return sig ? { signature: sig, url: download(version, name) } : undefined;
   };
-  const nsis = entry("Windows-x64-setup.exe");
-  const msi = entry("Windows-x64.msi");
+  const setup = entry("Windows-x64-setup.exe");
   const mac = entry("macOS-arm64.app.tar.gz");
   const appimage = entry("Linux-x64.AppImage");
   const platforms: Platforms = {};
   const add = (key: string, value: Platforms[string] | undefined) => value && (platforms[key] = value);
-  add("windows-x86_64", nsis ?? msi);
-  add("windows-x86_64-nsis", nsis);
-  add("windows-x86_64-msi", msi);
+  add("windows-x86_64", setup);
+  add("windows-x86_64-nsis", setup);
+  add("windows-x86_64-msi", setup);
   add("darwin-aarch64", mac);
   add("darwin-aarch64-app", mac);
   add("linux-x86_64", appimage);
@@ -98,16 +97,19 @@ export function feedPlatforms(names: string[], version: string, signature: (name
 
 /** What each file people download is for, by the end of its name. */
 const FOR_PEOPLE: { platform: Platform; tail: string; text: string }[] = [
-  { platform: "Windows", tail: "x64-setup.exe", text: "the installer (recommended). It adds Microsoft's WebView2 if it's missing." },
-  { platform: "Windows", tail: "x64.msi", text: "the same app as a Windows Installer package, for installing with deployment tools." },
+  { platform: "Windows", tail: "x64-setup.exe", text: "the installer, for Windows 10 and 11." },
   {
     platform: "macOS",
     tail: "arm64.dmg",
     text: "for Apple silicon. Open it and drag Polarity to Applications. Not notarized yet: the first time, right-click Polarity in Applications and choose **Open**. If macOS says it's damaged, run `xattr -cr /Applications/Polarity.app`.",
   },
-  { platform: "Linux", tail: "x64.AppImage", text: "runs on most distributions and updates itself. Playback uses your system's mpv: install `mpv` with your package manager." },
-  { platform: "Linux", tail: "x64.deb", text: "for Debian, Ubuntu and their relatives; installs mpv with it." },
-  { platform: "Linux", tail: "x64.rpm", text: "for Fedora, openSUSE and their relatives; installs mpv with it." },
+  {
+    platform: "Linux",
+    tail: "x64.AppImage",
+    text: "uses your system's libmpv for playback. Install `libmpv2` on recent Debian and Ubuntu, `libmpv1` on Ubuntu 22.04, `mpv-libs` on Fedora or `mpv` on Arch.",
+  },
+  { platform: "Linux", tail: "x64.deb", text: "for Debian, Ubuntu and their relatives; installs libmpv with it." },
+  { platform: "Linux", tail: "x64.rpm", text: "for Fedora, openSUSE and their relatives; installs libmpv with it." },
   { platform: "Android", tail: "arm64-debug.apk", text: "a debug build for 64-bit phones (preview). Install it with your phone set to allow apps from this source. It doesn't update itself yet." },
   { platform: "Android", tail: "universal-debug.apk", text: "a debug build for phones and the emulator (preview). Install it with your phone set to allow apps from this source. It doesn't update itself yet." },
   {
@@ -143,7 +145,7 @@ export function releaseNotes(version: string, names: string[], whatsNew: string)
   return `## Downloads
 
 ${downloads.join("\n")}
-Already installed? Polarity updates itself and asks you to restart when it's ready.
+Polarity offers in-app updates on Windows, macOS and the Linux AppImage. For a .deb or .rpm, install the new package over the old one.
 
 ## What's new
 
@@ -186,7 +188,7 @@ export function runCmd(cwd: string, cmd: string, cmdArgs: string[], env?: Record
 
 /** Resolves Tauri updater signing key env vars from env or `~/.tauri/polar.key`. */
 export function signingEnv(extra: Record<string, string> = {}): Record<string, string> {
-  const env: Record<string, string> = { VITE_POLAR_CHANNEL: "release", ...extra };
+  const env: Record<string, string> = { ...extra };
   if (!process.env.TAURI_SIGNING_PRIVATE_KEY) {
     const keyPath = join(homedir(), ".tauri", "polar.key");
     if (!existsSync(keyPath)) {

@@ -1,9 +1,9 @@
 // Builds the Apple Silicon macOS app with libmpv bundled and publishes it as a GitHub pre-release.
 // Usage: bun scripts/release-mac.ts <x.y.z[-pre]> <notes.md> [--draft] [--no-build] [--no-account]
-import { copyFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { spawnSync } from "node:child_process";
-import { requireAccountEnv } from "./accountEnv";
+import { minimumMac } from "./desktopBundle";
 import { packMacSources } from "./macSources";
 import { parseReleaseCli, releaseFile, REPO, runCmd, signingEnv } from "./releaseAssets";
 
@@ -26,22 +26,13 @@ if (!git("branch", "-r", "--contains", head)) {
   process.exit(1);
 }
 if (!flags.has("--no-build")) {
-  requireAccountEnv(root, flags);
   run("bun", ["scripts/bundle-libmpv.ts"]);
-  run(
-    "bunx",
-    [
-      "tauri", "build", "--bundles", "app,dmg",
-      "-c", "src-tauri/vendor/libmpv/tauri.conf.json",
-      "-c", JSON.stringify({ version, bundle: { macOS: { signingIdentity: "-", hardenedRuntime: false } } }),
-    ],
-    signingEnv({ CI: "true" }),
-  );
+  run("bun", ["scripts/desktopBundle.ts", "release", "--version", version, ...(flags.has("--no-account") ? ["--no-account"] : [])], signingEnv());
 }
 
-const bundle = join(root, "target", "release", "bundle");
-const dmg = join(bundle, "dmg", `Polarity_${version}_aarch64.dmg`);
-const update = join(bundle, "macos", "Polarity.app.tar.gz");
+const bundle = join(root, "desktop", "target", "bundle");
+const dmg = join(bundle, `Polarity_${version}_aarch64.dmg`);
+const update = join(bundle, `Polarity_${version}_aarch64.app.tar.gz`);
 const formulae = join(root, "src-tauri", "vendor", "libmpv", "formulae.json");
 for (const f of [dmg, update, `${update}.sig`, formulae]) {
   if (!existsSync(f)) {
@@ -57,11 +48,11 @@ const updateOut = join(bundle, releaseFile(`Polarity_${version}_aarch64.app.tar.
 copyFileSync(dmg, dmgOut);
 copyFileSync(update, updateOut);
 copyFileSync(`${update}.sig`, `${updateOut}.sig`);
-const minos = readFileSync(join(bundle, "macos", "Polarity.app", "Contents", "Info.plist"), "utf8").match(/LSMinimumSystemVersion<\/key>\s*<string>([^<]+)/)?.[1];
+const minos = minimumMac(join(root, "src-tauri", "vendor", "libmpv"));
 const bodyPath = join(bundle, "release-body-mac.md");
 writeFileSync(
   bodyPath,
-  `Polarity for macOS (Apple Silicon${minos ? `, macOS ${minos} or later` : ""}). A preview of the Mac app.
+  `Polarity for macOS (Apple Silicon, macOS ${minos} or later). A preview of the Mac app.
 
 **Install:** download \`${basename(dmgOut)}\`, open it and drag Polarity to Applications. The app isn't notarized yet, so the first time, right-click Polarity in Applications and choose **Open**, then **Open** again. If macOS says it's damaged, run \`xattr -cr /Applications/Polarity.app\` in Terminal.
 

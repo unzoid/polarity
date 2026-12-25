@@ -1,5 +1,5 @@
 // A connection code for a dev build's database (src/lib/account/devDatabase.ts, docs/dev-channel.md):
-// pasted in a dev build's Settings → Advanced → Database. It holds the project's address and its
+// pasted in a dev build's settings, under Database. It holds the project's address and its
 // publishable key; share it with the team privately.
 //
 //   bun scripts/devDatabaseCode.ts https://<project>.supabase.co <publishable key>
