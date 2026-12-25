@@ -78,6 +78,17 @@ pub(crate) fn tab_title(appearance: Appearance) -> Filter {
     vibrant(matrix)
 }
 
+/// Darkens the glass below, for the row of a menu that is pointed at. A gray can't be seen on glass that is about
+/// as bright. A thin black can't be seen on dark glass, so there a little is taken away on top of it.
+pub(crate) fn shade(appearance: Appearance) -> Filter {
+    let (kept, less) = if appearance == Appearance::Dark { (0.88, 0.055) } else { (0.92, 0.0) };
+    let mut matrix = shifted(-less);
+    for row in 0..3 {
+        matrix.0[6 * row] = kept;
+    }
+    vibrant(matrix)
+}
+
 fn shifted(by: f32) -> ColorMatrix {
     let mut matrix = ColorMatrix::IDENTITY;
     for row in 0..3 {
@@ -117,4 +128,21 @@ fn adaptive(color: Color, appearance: Appearance) -> ColorMatrix {
         matrix[row * 5 + 4] = saturation * bias + gray * (channel - if dark { 0.0 } else { 0.5 });
     }
     ColorMatrix(matrix)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_row_that_is_pointed_at_is_seen_on_any_glass() {
+        // How bright the glass of a menu is, from one over black to one over white.
+        for (appearance, glass) in [(Appearance::Dark, [0.125, 0.3, 0.5]), (Appearance::Light, [0.55, 0.8, 1.0])] {
+            let Filter::VibrantColorMatrix { matrix, .. } = shade(appearance) else { panic!("no matrix") };
+            for before in glass {
+                let after = matrix.0[0] * before + matrix.0[4];
+                assert!(after >= 0.0 && before - after > 10.0 / 255.0, "{appearance:?}: {before} becomes {after}");
+            }
+        }
+    }
 }

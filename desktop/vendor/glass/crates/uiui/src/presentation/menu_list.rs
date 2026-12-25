@@ -5,7 +5,7 @@ use crate::animation::{Animated, Spring, ease_in_out};
 use crate::colors::DynamicColor;
 use crate::control::Environment;
 use crate::glass::Appearance;
-use crate::ink::Ink;
+use crate::ink::{self, Ink};
 use crate::menu::{Menu, MenuItem, MenuLayout};
 use crate::symbol::{Symbol, SymbolWeight, center_on_pixels};
 use crate::text::{Alignment, Paragraph, TextStyle, text_layer};
@@ -100,7 +100,8 @@ impl Highlight {
     fn new(environment: &Environment) -> Self {
         let layer = Layer::new();
         layer.set_corner_curve(CornerCurve::Continuous);
-        layer.set_background(DynamicColor::TERTIARY_SYSTEM_FILL.resolve(environment.appearance));
+        layer.set_background(Color::BLACK);
+        layer.set_filters(vec![ink::shade(environment.appearance)]);
         layer.set_opacity(0.0);
         Self { layer, frame: Default::default(), opacity: Animated::default(), radius: 0.0 }
     }
