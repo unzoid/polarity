@@ -31,7 +31,16 @@ installed by the user.
 | The desktop Settings window's layout and look (`src/styles/settings-t3.css`, `src/components/SettingsOverlay.tsx`): T3 Code's settings (T3 Tools Inc.; github.com/pingdotgg/t3code, commit 7985efc), its Tailwind classes and theme values rewritten as plain CSS; no T3 Code name, logo or other branding is used | MIT | `src/styles/settings-t3.LICENSE-t3code.txt` (T3 Code's licence, unchanged); no package is installed |
 | Icons of the desktop Settings window's sidebar, header and selects: `lucide-react` 0.564.0 (Lucide Contributors; partly from Feather, Cole Bemis) | ISC (parts from Feather: MIT) | `lucide-react` in `package.json`, pinned; its `LICENSE` has both texts |
 | Smart Search local index (`crates/index/src/smart_search.rs`, `scripts/smart-search/`): `flate2` (already in `Cargo.lock`), Wikidata metadata, and `sentence-transformers/static-retrieval-mrl-en-v1` vocabulary weights | MIT OR Apache-2.0 (`flate2`); CC0 (Wikidata); Apache-2.0 (`static-retrieval-mrl-en-v1`) | `Cargo.lock`; index bundle `polar-search-v1.bin` is fetched/cached at runtime in `app_cache_dir`, not bundled in the app binary; credited in Settings → About → Credits |
-| npm and Rust dependencies | Each package's own | `bun.lock`, `Cargo.lock` |
+| Desktop controls and shaders | MIT | GPUI Glass in `desktop/vendor/glass`, including `LICENSE`, `LICENSE-UiUi` and `crates/uiui_shaders/wgsl/ipr/LICENSE` |
+| Desktop windowing, rendering and playback engine changes | Apache-2.0 | GPUI in `desktop/vendor/glass/vendor/gpui` and librqbit in `desktop/vendor/librqbit`. Each includes `LICENSE-APACHE`. [The vendor notes](../desktop/vendor/README.md) describe the changes. |
+| Desktop fonts | SIL Open Font License 1.1 | Polarity Sans in `desktop/crates/app/fonts`, Inter in `desktop/vendor/glass/crates/uiui/fonts` and OpenDyslexic from `src-tauri/fonts` |
+| Desktop avatars and subtitle preview | CC0 | Notionists by Zoish and Thumbs by DiceBear in `desktop/crates/app/art/avatars`. The preview uses a photograph of clouds by Jebulon from Wikimedia Commons. |
+| npm and Rust dependencies | Each package's own | `bun.lock`, `Cargo.lock`, `desktop/Cargo.lock` |
+
+The desktop installer includes a list of the Rust dependencies for its platform and their licence notices.
+`scripts/desktopBundle.ts` collects them together with the font and shader notices in `licenses/Polarity.txt`
+on Windows and `Contents/Resources/licenses/Polarity.txt` on macOS. Linux packages use
+`/usr/share/doc/<package>/copyright`. Linux playback uses the system's libmpv.
 
 Third-party logos (TMDB's in Settings → About → Credits) are shown only as credits and links to
 those services, following their guidelines.

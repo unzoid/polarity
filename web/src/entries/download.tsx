@@ -34,7 +34,7 @@ const NOTES = [
   {
     id: "note-windows",
     term: "Windows",
-    body: "The installer isn’t code-signed yet, so SmartScreen may warn before it runs. It adds Microsoft’s WebView2 if it’s missing.",
+    body: "The installer includes the player. It isn’t code-signed yet, so SmartScreen may warn before it runs.",
   },
   {
     id: "note-macos",
@@ -44,7 +44,7 @@ const NOTES = [
   {
     id: "note-linux",
     term: "Linux",
-    body: "The .deb and .rpm install mpv with it. Videos play in the system web view, so which formats play depends on the GStreamer plugins installed.",
+    body: "The .deb and .rpm install libmpv for playback. For the AppImage, install libmpv with your package manager. Polarity shows the package name if it’s missing.",
   },
   {
     id: "note-ios",
@@ -59,7 +59,7 @@ const NOTES = [
   {
     id: "note-updates",
     term: "Updates",
-    body: "On Windows, macOS and the Linux AppImage, the app updates itself when a new version is out.",
+    body: "On Windows, macOS and the Linux AppImage, Polarity offers to install new versions. For a .deb or .rpm, install the new package over the old one.",
   },
   {
     id: "note-releases",

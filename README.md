@@ -47,9 +47,9 @@ and on Linux as an AppImage, the app updates itself when a new version is out.
 
 | Platform | File | Needs |
 |---|---|---|
-| Windows | `Polarity-<version>-Windows-x64-setup.exe`, or the `.msi` | Windows 10 or 11, 64-bit. The installer adds Microsoft's WebView2 if it's missing. |
-| macOS | `Polarity-<version>-macOS-arm64.dmg` | macOS 11 or later on Apple Silicon |
-| Linux | `Polarity-<version>-Linux-x64.AppImage`, `.deb` or `.rpm` | 64-bit, with glibc as new as Ubuntu 22.04's. The `.deb` and `.rpm` install mpv with it. |
+| Windows | `Polarity-<version>-Windows-x64-setup.exe` | Windows 10 or 11, 64-bit |
+| macOS | `Polarity-<version>-macOS-arm64.dmg` | macOS 26 or later on Apple Silicon |
+| Linux | `Polarity-<version>-Linux-x64.AppImage`, `.deb` or `.rpm` | 64-bit, with glibc as new as Ubuntu 22.04's. The `.deb` and `.rpm` install libmpv. For the AppImage, install libmpv with your package manager. |
 | Android (preview) | `Polarity-<version>-Android-arm64-debug.apk` | A debug build for 64-bit phones; doesn't update itself yet |
 | iOS (preview) | `Polarity-<version>-iOS-arm64-unsigned.ipa` | Unsigned: installs only once you sign it yourself |
 
@@ -63,76 +63,87 @@ and on Linux as an AppImage, the app updates itself when a new version is out.
 <table>
   <tr>
     <td width="50%" valign="top">
-      <img src="readme-images/show.webp" alt="A made-up show's page: season tabs and a row of episode cards, the next one to watch marked Up Next">
+      <img src="readme-images/show.webp" alt="A made-up show's page: its picture, what it is about, and a list of episodes with the next one marked">
       <h3>Browse</h3>
       <ul>
-        <li>Home with a featured hero, Continue Watching and trending rows</li>
-        <li>Hide titles you've watched, or any title, from Home and browsing; clear several from Continue Watching at once</li>
-        <li>Series and Movies pages, and browsing by genre</li>
-        <li>An Anime section with its own search, details and episode lists</li>
-        <li>Search with recent searches</li>
-        <li>IMDb ratings on cards and title pages, and trailers on the title backdrop</li>
-        <li>Age ratings on title pages, and a limit that hides titles rated above an age</li>
-        <li>Pages for the cast and directors with their other titles, and a title's extras such as featurettes and clips (with a TMDB key)</li>
-        <li>A show's episode ratings season by season, in one table</li>
-        <li>A calendar built from the shows in your library and the ones you're watching</li>
-        <li>Notifications when a show you follow has a new episode or season, or a download finishes (off until you turn them on)</li>
+        <li>Home with featured titles, Continue Watching and trending rows</li>
+        <li>Pages for movies, shows and anime, sorted into categories</li>
+        <li>Search by name or by what a title is about, with recent searches</li>
+        <li>Badges for new seasons, the most popular titles and great awards</li>
+        <li>IMDb ratings; scores from Rotten Tomatoes, Metacritic and others with your own MDBList or OMDb key</li>
+        <li>A show's episode ratings season by season, as a table or a line</li>
+        <li>Trailers, and pages for cast and crew with their other titles</li>
+        <li>An age limit for a profile that hides titles rated above it (with a TMDB key)</li>
+        <li>A calendar of the shows you follow, and notifications when an episode comes out or a download finishes (off until you turn them on)</li>
       </ul>
     </td>
     <td width="50%" valign="top">
-      <img src="readme-images/settings.webp" alt="Settings open on Subtitles &amp; Audio: audio and subtitle languages, dialogue boost, volume levelling and a preview of the subtitle style">
+      <img src="readme-images/player.webp" alt="The player: a frame of Sintel with the title above it and a glass bar with the timeline and the buttons below">
+      <br>
+      <sub><i>Sintel</i>, © copyright Blender Foundation | durian.blender.org, <a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a></sub>
       <h3>Watch</h3>
       <ul>
-        <li>Plays most files with mpv, inside the app window (Windows, macOS)</li>
-        <li>Source, subtitles, audio and speed from the player bar</li>
-        <li>Episodes in the player, and a Next Episode button</li>
-        <li>Shows in another episode order than aired (DVD, absolute, story arcs), where TMDB lists one</li>
-        <li>Skip intros and recaps, and skip filler episodes in anime</li>
-        <li>Subtitle, sound and picture settings that apply straight away, even mid-video</li>
-        <li>Black bars inside the picture cropped away with mpv, if you turn it on</li>
-        <li>Source filters, a check of each stream before it plays, and what each source carries</li>
-        <li>Video files on your computer, with the rest of their folder as episodes</li>
-        <li>Resume where you left off, and AirPlay on macOS</li>
-        <li>Paused for a moment, the title, its overview and cast over the dimmed picture</li>
-        <li>With Trakt or Simkl linked, a card to rate a film or show when you finish it</li>
+        <li>Plays most files with mpv, HDR and Dolby Vision included</li>
+        <li>Sources, episodes, subtitles, sound and speed from the player bar, and a Next Episode button</li>
+        <li>Picks the best source by your rules, or shows the list with filters and what each source carries</li>
+        <li>Skips intros and recaps, and filler episodes in anime</li>
+        <li>Pictures of the film as you point at the timeline</li>
+        <li>Two subtitles at once, subtitle timing and look, dialogue boost, and black bars cropped away</li>
+        <li>Can match the screen's refresh rate to the film</li>
+        <li>Video files on your computer: open one, or drop it on the window</li>
+        <li>Resume where you left off, on this computer or another</li>
       </ul>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="readme-images/library.webp" alt="The Library: Saved, Playlists, Downloads and Watched, then a row of recently saved made-up titles">
+      <img src="readme-images/library.webp" alt="The library: tabs for the list, the calendar, playlists, history and downloads above a grid of made-up titles">
       <h3>Library</h3>
       <ul>
-        <li>Watchlist, history and your own playlists</li>
-        <li>Search, filter and sort your saved and watched titles by type, status, genre, year and rating</li>
-        <li>Export your library and history to a file, and import it on another device or profile</li>
-        <li>Downloads to watch later, a single episode or a whole season, in the folder you choose</li>
-        <li>Keep the next episodes of a show downloaded as you watch (while the app is open)</li>
-        <li>A right-click menu on any card for quick actions</li>
+        <li>Your list, history and playlists, with your own ratings and notes</li>
+        <li>Sort and filter them, and change many titles at once</li>
+        <li>Downloads to watch later, a single episode or a whole season, in the folder you choose; new episodes of a show can follow by themselves (while the app is open)</li>
+        <li>Import from Stremio and Letterboxd, and a backup of your list, history and playlists as a file</li>
+        <li>AniList, MyAnimeList, Trakt and Simkl kept up to date with what you watch</li>
+        <li>A right-click menu on every title for quick actions</li>
       </ul>
     </td>
     <td width="50%" valign="top">
-      <img src="readme-images/party.webp" alt="A watch party's panel in the player: the party code, who's watching, the host's settings, and a field to watch a link together">
+      <img src="readme-images/settings.webp" alt="Settings open on Shortcuts: the parts on the left, and every shortcut with its keys on the right">
+      <h3>Make it yours</h3>
+      <ul>
+        <li>Other keys for every shortcut, and other work for every button of a controller</li>
+        <li>TV mode for the couch, with a controller, a remote or the arrow keys</li>
+        <li>Light, dark or like your system, cards in three sizes, and less motion if you want it calm</li>
+        <li>Pictures and descriptions of episodes hidden until you've watched them</li>
+        <li>Font, size, colour and place of the subtitles</li>
+        <li>Rules for sources: which come first, how large they may be, and which words rule one out</li>
+        <li>25 languages, right-to-left ones included</li>
+      </ul>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" valign="top">
       <h3>Together</h3>
       <ul>
-        <li>Optional accounts and profiles with their own avatars, synced between your devices</li>
-        <li>A PIN on a profile, and a viewing limit kept on the profile that only someone with a parent's PIN can change</li>
-        <li>Watch parties that keep everyone's player in step, with a code to join and host controls</li>
-        <li>Show on Discord that you're watching (the default, desktop), what you're watching, or nothing, with a button to watch the same title, and Discord's own Join for your watch party</li>
-        <li>TV mode for the couch, with a controller or the arrow keys</li>
+        <li>Optional accounts and profiles with their own pictures, synced between your devices</li>
+        <li>A PIN on a profile, and an age limit for those who should have one</li>
+        <li>Watch parties that keep everyone's player in step, with a code to join, a chat and rules for the host</li>
+        <li>Friends, who can see that you're here and join your party if you let them</li>
+        <li>Show on Discord that you're watching (the default), what you're watching, or nothing</li>
       </ul>
     </td>
   </tr>
 </table>
 
-<sub>The four pictures above show made-up titles with drawn placeholder art.</sub>
+<sub>Apart from the player's, the pictures above show made-up titles with drawn art.</sub>
 
 <details>
 <summary><b>TV mode and controllers</b></summary>
 
-TV mode has big cards, a clock, and everything reachable with a controller, a remote or the arrow keys. Switch to it
-and back with <kbd>F10</kbd>, or in Settings → Controls & TV. Controllers drive the same actions as the keyboard,
-so a rebound shortcut moves the controller button with it.
+TV mode makes everything larger and reachable with a controller, a remote or the arrow keys. Switch to it and back with
+<kbd>F10</kbd>, or in the menu of your profile. Controllers work outside of it too, and every button can be given other work
+in Settings → Shortcuts.
 
 <img src="readme-images/tvmode.webp" alt="TV mode's home screen, with Sintel, Tears of Steel and Big Buck Bunny in Continue Watching" width="900">
 
@@ -147,27 +158,32 @@ Every other title on screen is made up.</sub>
 <details>
 <summary><b>Keyboard shortcuts</b></summary>
 
-Every shortcut can be changed, or given a second key, in Settings → Controls & TV. <kbd>Ctrl</kbd> is <kbd>⌘</kbd> on a Mac.
+Every shortcut can be changed in Settings → Shortcuts. <kbd>Ctrl</kbd> is <kbd>⌘</kbd> on a Mac.
 
 | While watching | Keys |
 |---|---|
 | Play / pause | <kbd>Space</kbd>, <kbd>K</kbd> |
 | Skip back / forward | <kbd>←</kbd> <kbd>→</kbd>, <kbd>J</kbd> <kbd>L</kbd> |
+| Go to the start | <kbd>Home</kbd> |
 | Volume up / down | <kbd>↑</kbd> <kbd>↓</kbd> |
 | Mute | <kbd>M</kbd> |
-| Fullscreen | <kbd>F</kbd> |
-| Skip intro / recap | <kbd>S</kbd> |
-| Next episode | <kbd>N</kbd> |
-| Subtitles & audio | <kbd>C</kbd> |
+| Full screen | <kbd>F</kbd> |
+| Skip an intro or a recap | <kbd>S</kbd> |
+| Previous / next episode | <kbd>P</kbd> <kbd>N</kbd> |
 | Episodes | <kbd>E</kbd> |
-| Sources | <kbd>O</kbd> |
-| Playback speed | <kbd>R</kbd> |
+| Change source | <kbd>O</kbd> |
+| Subtitles | <kbd>C</kbd> |
+| Audio | <kbd>A</kbd> |
+| Slower / faster | <kbd>[</kbd> <kbd>]</kbd> |
+| Crop black bars | <kbd>Z</kbd> |
 
 | Anywhere | Keys |
 |---|---|
-| Search (while browsing) | <kbd>/</kbd>, <kbd>Ctrl</kbd>+<kbd>K</kbd> |
+| Search | <kbd>/</kbd>, <kbd>Ctrl</kbd>+<kbd>F</kbd> |
 | Open a file | <kbd>Ctrl</kbd>+<kbd>O</kbd> |
-| Switch TV / desktop mode | <kbd>F10</kbd> |
+| Settings | <kbd>Ctrl</kbd>+<kbd>,</kbd> |
+| Home, Movies, Shows, Anime, Library | <kbd>Ctrl</kbd>+<kbd>1</kbd> to <kbd>5</kbd> |
+| TV mode | <kbd>F10</kbd> |
 
 </details>
 
@@ -176,22 +192,22 @@ Every shortcut can be changed, or given a second key, in Settings → Controls &
 
 > [!IMPORTANT]
 > When one of your own add-ons returns a torrent stream, the desktop and Android apps play it with a built-in engine, after a
-> one-time notice of what that does: while it plays, Polarity downloads the file from other people who share it
-> and uploads the parts it has to them, and they can see your IP address. You're responsible for what you play.
+> one-time notice of what that does: while it plays, Polarity downloads the file from other people who share it, and
+> they can see your IP address. You're responsible for what you play.
 
-For torrents from your add-ons, Settings → Sources → Torrent Sources has a cache limit, an upload limit (on by default) and an optional download
-limit. Nothing is shared after playback unless you turn that on.
+The desktop app uploads nothing.
 
-On Android, torrent streams from your add-ons wait for Wi-Fi unless "Play torrent streams on mobile data" is on,
-the engine stops when Polarity has been in the background for half a minute, and nothing is shared after playback
-while battery saver is on. iPhone and iPad don't play them.
+On Android, the parts it has are uploaded to the others while it plays, up to a limit you can change, and nothing is
+shared after playback unless you turn that on.
+Torrent streams from your add-ons wait for Wi-Fi there unless "Play torrent streams on mobile data" is on, and the engine
+stops when Polarity has been in the background for half a minute. iPhone and iPad don't play them.
 
 </details>
 
 ## Getting started
 
-1. Open Settings → Add-ons and add the URL of an add-on you use (one that follows the Stremio add-on protocol).
-2. Optionally add a free TMDB API key in Settings → Services, for logos, sharper posters and episode details.
+1. Open Settings → Add-ons and add the link of an add-on you use (one that follows the Stremio add-on protocol).
+2. Optionally add a free TMDB API key in Settings → Catalog, for artwork, descriptions and a catalog in your language.
 
 > [!TIP]
 > You don't need an account. Polarity works fully signed out, an account only adds sync between your devices,
@@ -201,20 +217,27 @@ while battery saver is on. iPhone and iPad don't play them.
 
 > [!IMPORTANT]
 > Signed in, your API keys and add-on URLs sync between your devices and are stored readable on the server,
-> protected by your sign-in. Set a passphrase in Settings → Account → API keys and addons and they travel
-> encrypted instead; each device asks for the passphrase once.
+> protected by your sign-in. Set a passphrase in Settings → Account and they travel encrypted instead; each device
+> asks for the passphrase once.
 
 <details>
 <summary><b>Where settings, keys and the library are kept</b></summary>
 
-Settings, the library and history are kept in `polarity.json` in the app's data folder (called `polar.json` in
-earlier versions; the first start renames it and keeps the old one as `polar.json.moved`). API keys, add-on
-URLs and your sign-in session are kept in the system's keychain (Keychain on macOS, Credential Manager on
-Windows, the Secret Service such as GNOME Keyring or KWallet on Linux), under `app.getpolar.desktop`.
-Where there is none (phones for now, a Linux desktop without a Secret Service) they stay in `polarity.json`:
-on Linux and macOS only your user account can read it, and Windows keeps app data per user, but it isn't
-encrypted, so other programs running as you can read your keys. Settings → Account → API keys and addons
-says which applies on your device.
+Settings, the library and history are kept in `polarity.json` in the app's data folder:
+`%APPDATA%\app.getpolar.desktop` on Windows, `~/Library/Application Support/app.getpolar.desktop` on macOS,
+`~/.local/share/app.getpolar.desktop` on Linux. API keys, add-on links and your sign-in are kept in the system's
+keychain (Keychain on macOS, Credential Manager on Windows, the Secret Service such as GNOME Keyring or KWallet on
+Linux), under `app.getpolar.desktop`. Where there is none (phones for now, a Linux desktop without a Secret Service)
+they stay in a file in that folder: on Linux and macOS only your user account can read it, and Windows keeps app data
+per user, but it isn't encrypted, so other programs running as you can read your keys.
+
+When updating from 0.25 or earlier, close Polarity and install the new version over the old one.
+Open it with the same system account. On first launch it imports profiles, the library, history, downloads,
+playlists, settings, shortcuts and linked services. You may need to sign in again.
+
+If the old storage is busy, close the old app and restart Polarity. It retries on launch for up to three days.
+After a successful import, Polarity keeps the old web storage and a copy of the library
+(`polarity.before.json`) for 30 days. Keep a separate backup if you plan to go back to an older version.
 
 What the project's own services keep, and why: [PRIVACY.md](PRIVACY.md). The terms of using them: [TERMS.md](TERMS.md).
 
@@ -223,9 +246,9 @@ What the project's own services keep, and why: [PRIVACY.md](PRIVACY.md). The ter
 <details>
 <summary><b>Logs</b></summary>
 
-When something goes wrong, `polar.log` says what: `%LOCALAPPDATA%\app.getpolar.desktop\logs` on Windows,
+When something goes wrong, `polarity.log` says what (`polar.log` on Android): `%LOCALAPPDATA%\app.getpolar.desktop\logs` on Windows,
 `~/Library/Logs/app.getpolar.desktop` on macOS, `~/.local/share/app.getpolar.desktop/logs` on Linux. It
-names hosts and reasons, never keys, links or what you watch, and stays under about 2 MB.
+names hosts and reasons, never keys, links or what you watch, and stays under about 2 MB. Settings → About shows it too.
 
 </details>
 
@@ -255,10 +278,11 @@ No. Polarity is MIT-licensed, every feature is in the free app, and donations un
 </details>
 
 <details>
-<summary><b>Why does a video play differently on Linux?</b></summary>
+<summary><b>What happened to the app I had before version 0.26?</b></summary>
 
-On Windows and macOS, mpv plays inside the app window. On Linux, mpv can't draw into the app's window yet, so
-videos play in the system web view (WebKitGTK), and which formats play depends on the GStreamer plugins installed.
+The desktop app was rewritten: it is a program of its own now, drawn by the graphics card, and no longer a web page in a
+window. It updates like any other version and brings your data along. Some things of the old one aren't in it yet;
+[desktop/TODO.md](desktop/TODO.md) lists them.
 
 </details>
 
@@ -273,22 +297,36 @@ problems go privately, as [SECURITY.md](SECURITY.md) says, never in a public iss
 
 ## Building from source
 
-You'll need [Rust](https://rustup.rs) and [Bun](https://bun.sh), and for your platform:
+The desktop app is in `desktop/`. You'll need [Rust](https://rustup.rs) (it fetches the version it wants by itself), and
+for your platform:
 
-- **Windows:** the MSVC C++ Build Tools. `bun run app` fetches the mpv build the app bundles: CI's copy through the
-  GitHub CLI (`gh`, signed in), or else the one the newest release attaches.
+- **Windows:** the MSVC C++ Build Tools with a Windows SDK, and [mpv](https://mpv.io). An installed Polarity or an
+  `mpv.exe` in your `PATH` will do.
 - **macOS:** Xcode's command line tools, and libmpv (`brew install mpv`).
-- **Linux:** the WebKitGTK and Tauri build packages, on Debian or Ubuntu
-  `libwebkit2gtk-4.1-dev libsoup-3.0-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev libudev-dev`.
+- **Linux:** libmpv for playback (`libmpv2` on recent Debian and Ubuntu, `libmpv1` on Ubuntu 22.04).
+  On Debian or Ubuntu, install `libfontconfig-dev libudev-dev libwayland-dev libxkbcommon-x11-dev pkg-config` to build.
+
+```sh
+cd desktop
+cargo build
+cargo run -p polarity
+```
+
+What you build this way calls itself Polarity Native and keeps its data apart from an installed Polarity.
+`--data <folder>` starts it with a folder of its own.
+
+To build an installer, disk image or Linux package, run these commands from the repository root with [Bun](https://bun.sh).
 
 ```sh
 bun install
-bun run app
+bun scripts/desktopBundle.ts local
 ```
 
-Notifications (Settings → Notifications) show only from an installed or bundled build: on macOS the `.app`
-(`bunx tauri build --debug --bundles app`), not the bare binary `bun run app` starts; on Windows the installed app,
-whose Start menu shortcut carries the app's id.
+The Android app is a web page in a window: React in `src/`, and Tauri around it in `src-tauri/`. `bun run app` starts it on
+a computer. On Windows it fetches the mpv build the app bundles: CI's copy through the GitHub CLI (`gh`, signed in),
+or else the one the newest release attaches. Linux needs Tauri's packages for it, on Debian or Ubuntu
+`libwebkit2gtk-4.1-dev libsoup-3.0-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev libudev-dev`.
+The apps for iPhone, iPad and Apple TV are written in Swift, in `apple/` and `apple-tv/`.
 
 Accounts and watch parties need a Supabase project: copy `.env.example` to `.env` and fill it in. Leave it out and the app runs without accounts.
 
@@ -302,23 +340,28 @@ bun run index
 
 ```mermaid
 flowchart LR
-  UI["Interface<br>React, TypeScript<br>src/"] <-->|commands, events| Shell["Native shell<br>Tauri, Rust<br>src-tauri/"]
-  Shell --> Core["Core crates<br>add-on protocol, library,<br>anime ids, player rules<br>crates/"]
-  Shell --> Player["mpv"]
+  Desktop["Windows, macOS, Linux<br>Rust, GPUI<br>desktop/"] --> Core["Core crates<br>add-on protocol, library,<br>anime ids, player rules<br>crates/"]
+  Android["Android<br>React, Tauri<br>src/, src-tauri/"] --> Core
+  Apple["iPhone, iPad, Apple TV<br>SwiftUI<br>apple/, apple-tv/"] --> Core
+  Desktop & Android & Apple --> Player["mpv"]
   Core -->|HTTP| Addons["Add-ons the user installed"]
   Core -->|HTTP| Meta["Metadata services<br>TMDB and others"]
-  UI -->|sign-in, sync,<br>watch parties| Supabase["Supabase<br>optional"]
+  Core -->|sign-in, sync,<br>watch parties| Supabase["Supabase<br>optional"]
 ```
 
-Checks to run before a pull request: `bun run typecheck`, `bun run test`, and `cargo test --workspace`; CI runs these and the Playwright tests (`bun run e2e`) on every push, and a smoke test of the built app nightly.
+Checks to run before a pull request: in `desktop/`, `cargo test --workspace --features polarity/picture`; in the root,
+`bun run typecheck`, `bun run test` and `cargo test --workspace`. CI runs these, Clippy and the Playwright tests of the
+web interface (`bun run e2e`) on every push, and a smoke test of the desktop app nightly.
+How the desktop app moves and plays: [desktop/docs/motion.md](desktop/docs/motion.md),
+[desktop/docs/player.md](desktop/docs/player.md).
 
 To take an issue, comment `/assign` on it (no access to the repository needed); `/unassign` gives it back.
 What the project won't accept, and the rules coding agents follow: [CONTRIBUTING.md](CONTRIBUTING.md),
 [AGENTS.md](AGENTS.md). Security research and reports: [SECURITY.md](SECURITY.md).
 
 Screenshots and recordings for the README use openly licensed films or made-up titles only:
-[docs/screenshots.md](docs/screenshots.md) explains how to play a film in Polarity, how to credit it, and how
-`scripts/readme-shots.ts` makes the pictures above.
+[docs/screenshots.md](docs/screenshots.md) explains how to credit a film and how `scripts/readme-shots.ts` makes the
+pictures above.
 
 ## Licence
 
@@ -342,4 +385,6 @@ owners. Which services, and on what terms: [docs/data-sources.md](docs/data-sour
 
 ## Built with
 
-[Tauri](https://tauri.app) and Rust for the app shell, React and TypeScript for the interface, and [mpv](https://mpv.io) for playback.
+[GPUI](https://github.com/zed-industries/gpui) and Rust for the desktop app, with controls that began as a port of
+[UiUi](https://github.com/ktiays/UiUi), and [mpv](https://mpv.io) for playback. React and [Tauri](https://tauri.app) for Android, and SwiftUI for
+iPhone, iPad and Apple TV.

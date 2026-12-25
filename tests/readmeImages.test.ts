@@ -17,8 +17,8 @@ test("readme-images holds only what the README shows", () => {
   expect(files.map((f) => `readme-images/${f}`).sort()).toEqual([...new Set(local)].sort());
 });
 
-// scripts/readme-shots.ts --only show,library,party,settings: the fake shell's made-up titles, no film.
-const MADE_UP = ["readme-images/show.webp", "readme-images/library.webp", "readme-images/party.webp", "readme-images/settings.webp"];
+// scripts/readme-shots.ts show,library,settings: made-up titles, no film.
+const MADE_UP = ["readme-images/show.webp", "readme-images/library.webp", "readme-images/settings.webp"];
 
 test("a credit for the films follows each screenshot of them", () => {
   for (const path of local.filter((p) => !MADE_UP.includes(p))) {

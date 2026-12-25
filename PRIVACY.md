@@ -1,9 +1,10 @@
 # Privacy Policy
 
-Last updated: 07/11/2026
+Last updated: 25/12/2026
 
 Polarity is a media player. This page says what it stores about you, where, and who else your device talks to while
-you use it. It's written from what the app does today; where something isn't settled yet, it says so.
+you use it. It's written from what the app does today; where something isn't settled yet, it says so. The app for
+computers was made anew in version 0.26, and what is only true of older ones is marked as such.
 
 ## Who is responsible
 
@@ -57,20 +58,26 @@ kept for 1 day, so something you delete is gone from them a day later.
 
 ## What stays on your device
 
+When you upgrade from desktop version 0.25 or earlier, Polarity makes a local copy of your library
+(`polarity.before.json`) before importing your data. The old web storage may also contain settings and
+sign-in data. After a successful import, Polarity keeps these files for 30 days and then removes them
+the next time it runs long enough to finish cleanup. If the import fails, the backup stays on the device.
+
 These never go to the account server:
 
-- **The log** (`polar.log`, at most 1 MB plus one older copy). It records what went wrong, never your keys, add-on
-  or stream links, or what you watch. It leaves your device only if you copy it yourself, for example with "Copy
-  details" on a playback error, which is redacted the same way.
-- **Recent searches**, while "Remember recent searches" is on (Settings → Browsing).
+- **The log** (`polarity.log` on a computer, `polar.log` on Android, at most 1 MB plus one older copy). It records what
+  went wrong, never your keys, add-on or stream links, or what you watch. It leaves your device only if you copy it
+  yourself, for example with "Copy details" on a playback error on Android, which is redacted the same way.
+- **Recent searches**, while "Remember recent searches" is on (Settings → Browsing). On a computer it's "Remember
+  searches" in Settings → Catalog.
 - **Notifications**, if you turn any on (Settings → Notifications, off by default): which episodes of the shows you
   follow were already out, so the next check can tell what's new. The checks look those shows up as title pages do;
   the notes are shown by your system, and there is no notification server.
-- **Picked tracks**: the audio track, subtitles and subtitle delay you pick for a source, so they come back when that
-  source plays again; up to 500 sources, stored without the link or the title. Settings → About → Cache shows and
-  clears them, and resetting a title's progress removes its own.
-- **Caches** of catalog and anime data (most kept up to a day, the anime id list a week). Settings → About → Cache
-  shows and clears them.
+- **Picked tracks**, on Android: the audio track, subtitles and subtitle delay you pick for a source, so they come back
+  when that source plays again; up to 500 sources, stored without the link or the title. Settings → About → Cache shows
+  and clears them, and resetting a title's progress removes its own.
+- **Caches** of catalog and anime data (most kept up to a day, the anime id list a week). Settings → About → Cache, on a
+  computer Settings → Storage, shows and clears them.
 - **Downloads**, **local files** you open (and their Recent files list and where you stopped in them), and the
   **Stremio export file** if you import one: it's read on your device and only the library and add-ons you choose are
   kept.
@@ -81,11 +88,13 @@ These never go to the account server:
   letterboxd.com (as opening it in a browser would) for its name and films, then looks each film up in the catalog.
   Only the playlist you make is kept.
 - **API keys and add-on links** on your device are kept in the system's keychain where there is one.
-- **Discord Rich Presence** talks only to the Discord app on the same computer, while something plays. By default it
-  shows only that you're watching something in Polarity, no title; in Settings → Playback → Show on Discord you can
-  turn it off, or choose to show the title you're watching. What it shows appears on your Discord profile, so Discord
-  and the people who can see your profile see it, under [Discord's privacy policy](https://discord.com/privacy).
-  People who see it may also see:
+- **Discord status** talks only to the Discord app on the same computer, while something plays. By default it shows
+  only that you're watching something in Polarity, no title; in Settings → Services → Discord status you can turn it
+  off, or choose to show the title you're watching. What it shows appears on your Discord profile, so Discord and the
+  people who can see your profile see it, under [Discord's privacy policy](https://discord.com/privacy). It carries no
+  stream links, add-on links or anything about you.
+
+  Up to version 0.25 it was set in Settings → Playback → Show on Discord, and people who see it may also see:
   - **Watch in Polarity** (only when it shows the title, and not in a watch party others can join from Discord):
     a link to a page on getpolar.app carrying the title's public id (IMDb's or Kitsu's), which opens that title in
     their own Polarity. That page only opens Polarity on the visitor's computer (or offers the download): it looks
@@ -101,11 +110,12 @@ These never go to the account server:
     Polarity; it reads nothing about them from Discord beyond the request.
 
   Neither carries stream links, add-on links or anything about you.
-- **Starting Polarity from Discord:** so that Discord can start Polarity when you press Join on a friend's
-  profile, the desktop app registers itself with Discord as the app to start for Polarity's Discord application,
-  as Discord's own developer library does: a `discord-<application id>` link registration for your user on
+- **Starting Polarity from Discord**, up to version 0.25: so that Discord can start Polarity when you press Join on a
+  friend's profile, the desktop app registers itself with Discord as the app to start for Polarity's Discord
+  application, as Discord's own developer library does: a `discord-<application id>` link registration for your user on
   Windows (registry) and Linux (a hidden desktop file), and a small file in Discord's own folder on macOS
-  (`~/Library/Application Support/discord/games`). It names only the Polarity program; nothing is sent anywhere.
+  (`~/Library/Application Support/discord/games`). It names only the Polarity program; nothing is sent anywhere. Newer
+  versions add no such registration, and leave one that is there.
 
 - **The browser extension "Open in Polarity"**, if you install it, runs only on the film, TV, anime and YouTube
   sites it lists. There it reads the page's address and, where that alone doesn't say which title it is, the
@@ -136,7 +146,8 @@ terms apply:
   you ask them about. Add-ons with a catalog that takes a search also receive what you type in search. Polarity
   doesn't choose, check or vouch for them.
 - **Torrent playback:** while a torrent source plays (and afterwards, only if you turned on Keep sharing after playback), the
-  other people in that torrent see your IP address and which pieces of the file you download and upload.
+  other people in that torrent see your IP address and which pieces of the file you download and upload. On a computer
+  nothing is uploaded since version 0.26.
 - **Linked list accounts:** only for a profile that links an AniList or MyAnimeList account in Settings → Services.
   The anime episodes and films it watches, and the changes you make on an anime's page, go to that service under
   your account, and its list is read to show and import it. The sign-in and what is read from the list stay on your
@@ -160,7 +171,8 @@ terms apply:
   Settings.
 - **Sign-in check:** Cloudflare Turnstile, only if the account server asks for one before sending a login code.
 - **Trailers and YouTube links:** IMDb's video files, or YouTube's player in its privacy-enhanced mode
-  (youtube-nocookie.com), when you open a trailer or play a YouTube link put on with "Watch a link".
+  (youtube-nocookie.com), when you open a trailer or play a YouTube link put on with "Watch a link". On a computer,
+  since version 0.26, a trailer on YouTube opens in your browser instead, and YouTube links aren't played.
 
 The full list of data sources, with what each is used for, is in Settings → About → Credits.
 
@@ -178,8 +190,8 @@ Anyone with the party code can join until the host locks the party.
 
 ## Friends
 
-Friends is on for a new profile until you turn it off in Settings → Account → Friends (profiles made before it became
-the default keep what they had). A profile with Friends on has a friend code; someone who has the code can send it a
+Friends is on for a new profile until you turn it off in Settings → Account → Friends, on a computer in the options of
+the Friends page (profiles made before it became the default keep what they had). A profile with Friends on has a friend code; someone who has the code can send it a
 friend request, which you accept or decline. You can remove or block a friend at any time.
 
 Your friends (only those you accepted) see your profile name and avatar and, while the app is open:

@@ -11,6 +11,11 @@ const read = (path: string) => readFileSync(join(ROOT, path), "utf8");
 const flat = (path: string) => read(path).replace(/\s+/g, " ");
 const privacy = flat("PRIVACY.md");
 const terms = flat("TERMS.md");
+// The app for computers, which has settings of its own.
+const desktop = readdirSync(join(ROOT, "desktop/crates/app/src"))
+  .filter((f) => f.endsWith(".rs"))
+  .map((f) => read(`desktop/crates/app/src/${f}`))
+  .join("\n");
 const migrations = readdirSync(join(ROOT, "supabase/migrations"))
   .map((f) => read(`supabase/migrations/${f}`))
   .join("\n");
@@ -34,6 +39,8 @@ test("Settings → About and the sign-in screen show both links", () => {
   const about = SETTINGS.filter((s) => s.page === "about").map((s) => s.title);
   expect(about).toContain("Privacy Policy");
   expect(about).toContain("Terms of Use");
+  expect(desktop).toContain(`const PRIVACY: &str = "${PRIVACY_URL}"`);
+  expect(desktop).toContain(`const TERMS: &str = "${TERMS_URL}"`);
 });
 
 test("both files give a contact address, and only the project's own on getpolar.app", () => {
@@ -56,6 +63,9 @@ test("the settings the files send people to exist under those names", () => {
     "browsing:Remember recent searches",
   ]) {
     expect(titles).toContain(t);
+  }
+  for (const t of ["Delete account", "Remember searches", "Storage", "Discord status", "Turn Friends Off"]) {
+    expect(desktop).toContain(`t("${t}")`);
   }
   expect(privacy).toContain("Settings → Account → Delete account");
   expect(terms).toContain("Keep sharing after playback");
@@ -81,7 +91,7 @@ test("90-day clearing of removals, as PRIVACY.md says", () => {
 test("#245: no placeholder is left, and the filled-in values are there", () => {
   for (const text of [privacy, terms]) {
     expect(text).not.toMatch(/to fill in|to be added/i);
-    expect(text).toContain("Last updated: 07/11/2026");
+    expect(text).toMatch(/Last updated: \d{2}\/\d{2}\/\d{4}\b/);
   }
   expect(privacy).toContain("Hosted in the EU: Supabase's eu-west-3 region (Paris, France).");
   expect(privacy).toContain("are kept for 1 day");

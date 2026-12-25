@@ -1,6 +1,6 @@
 # Terms of Use
 
-Last updated: 07/11/2026
+Last updated: 25/12/2026
 
 These terms apply to the Polarity app and its account service. Polarity is a project run by the maintainers of the
 [github.com/unzoid/polarity](https://github.com/unzoid/polarity) repository. Contact: support@getpolar.app, or an issue on that repository.
@@ -17,7 +17,8 @@ install and for what you play with them: only use Polarity for content you're en
 
 When you play a torrent source, Polarity downloads it from other people and uploads parts of it to them while it
 plays, up to the upload limit in Settings → Sources. If you turn on Keep sharing after playback, it goes on uploading
-until you quit Polarity. The other people in a torrent can see your IP address.
+until you quit Polarity. On a computer it uploads nothing since version 0.26. The other people in a torrent can see your
+IP address.
 
 ## Accounts
 

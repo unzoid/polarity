@@ -1,6 +1,6 @@
 # Screenshots and recordings
 
-README images show only openly licensed works or made-up titles, never frames or art of copyrighted films or TV shows (`AGENTS.md`, [licensing.md](licensing.md)). Image presence and credits in `README.md` are checked by `tests/readmeImages.test.ts` and `tests/repoPolicy.test.ts`.
+README images show only openly licensed works or made-up titles, never frames or art of copyrighted films or TV shows (`AGENTS.md`, [licensing.md](licensing.md)). Image presence and credits in `README.md` are checked by `tests/readmeImages.test.ts`.
 
 ## Open films and required credits
 
@@ -20,15 +20,15 @@ All three Blender Foundation open movies are licensed under [Creative Commons At
 
 ## Regenerating README screenshots
 
-- **Home & TV mode (`home.webp`, `tvmode.webp`):** download the three films from [download.blender.org/durian/movies](https://download.blender.org/durian/movies/), [/demo/movies/ToS](https://download.blender.org/demo/movies/ToS/), and [/peach/bigbuckbunny_movies](https://download.blender.org/peach/bigbuckbunny_movies/), then run with an H.264-capable Chrome/Chromium (`POLAR_E2E_CHROMIUM` if needed):
-  ```sh
-  bun scripts/readme-shots.ts --sintel Sintel.2010.1080p.mkv \
-    --tears-of-steel tears_of_steel_720p.mov --big-buck-bunny big_buck_bunny_720p_h264.mov
-  ```
-- **Feature table (`show.webp`, `library.webp`, `party.webp`, `settings.webp`):** uses only drawn placeholder art and made-up titles (no film files needed):
-  ```sh
-  bun scripts/readme-shots.ts --only show,library,party,settings
-  ```
+The desktop app draws its own pages, without a window. `scripts/readme-shots.ts` fills a temporary data folder with made-up titles, whose art it draws itself (`scripts/drawnArt.ts`), and with frames of the three films, which it takes from [media.xiph.org](https://media.xiph.org/). No other service is asked. `mpv` has to be on the `PATH`.
+
+```sh
+cd desktop && cargo build -p polarity -p polarity-film --features polarity/picture && cd ..
+bun scripts/readme-shots.ts               # or only some of them: show,library
+```
+
+- **With films (`home.webp`, `player.webp`, `tvmode.webp`):** the credits stand below each of them in the README.
+- **Only made-up titles (`show.webp`, `library.webp`, `settings.webp`):** no credit is needed.
 - **Live player captures:** run `bun scripts/open-films-addon.ts` (add `http://127.0.0.1:7878/manifest.json` in Settings → Add-ons, pass `--file tt1254207=/path/to/big_buck_bunny.mov` for local playback), capture without desktop chrome, and remove the local add-on afterwards.
 
 ## Pre-commit check
