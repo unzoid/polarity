@@ -44,6 +44,8 @@ pub struct Doc {
 pub enum LockPending {
     Set,
     Remove,
+    /// Gives up what was sealed with a passphrase nobody knows any more.
+    Reset,
 }
 
 /// This device's passphrase state for a profile's secrets (kept in Keychain only).
@@ -84,8 +86,8 @@ pub struct SealingDecision {
 
 /// Mirrors `sealing(lock, remote)` in `src/lib/account/settingsDoc.ts`.
 pub fn sealing(lock: &Lock, remote: Option<&Map<String, Value>>) -> SealingDecision {
-    let Some(pass) = lock.passphrase.as_deref().filter(|s| !s.is_empty() && lock.pending != Some(LockPending::Remove))
-    else {
+    let goes = matches!(lock.pending, Some(LockPending::Remove | LockPending::Reset));
+    let Some(pass) = lock.passphrase.as_deref().filter(|s| !s.is_empty() && !goes) else {
         return SealingDecision { seal: None, forget: false };
     };
     let remote_sealed = remote.and_then(|r| r.get("sealed")).is_some_and(Value::is_string);

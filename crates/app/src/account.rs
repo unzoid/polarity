@@ -836,6 +836,14 @@ impl AppCore {
         Ok(())
     }
 
+    /// For a passphrase nobody knows any more: gives up the keys and add-ons that were sealed at the account, and
+    /// puts the ones of this device in their place on the next sync round.
+    pub fn account_reset_secrets(&self) -> Result<(), AppError> {
+        self.update_active_lock(|lock| *lock = Lock { pending: Some(LockPending::Reset), ..Lock::default() })?;
+        self.events.emit(AppEvent::AccountChanged);
+        Ok(())
+    }
+
     /// Lists local setups (guest `"local"` + other profiles on this device) that have API keys or
     /// add-ons available to copy into the active profile.
     pub fn account_setup_sources(&self) -> Vec<SetupSourceSummary> {
@@ -1129,7 +1137,11 @@ impl AppCore {
 
             let mut private = self.account.read_private(space);
             let saved = self.load_saved_doc_with_private(space, &private);
-            let local = self.current_local_doc_with_missing(saved.as_ref(), &private.missing_addons);
+            let mut local = self.current_local_doc_with_missing(saved.as_ref(), &private.missing_addons);
+            let resets = private.lock.pending == Some(LockPending::Reset);
+            if resets {
+                local.unopened = None;
+            }
             let seal_decision = sealing(&private.lock, remote.as_ref().map(|r| &r.data));
             if seal_decision.forget {
                 private.lock = Lock::default();
@@ -1173,6 +1185,10 @@ impl AppCore {
             self.ensure_sync_generation(expected_gen, space)?;
 
             let next = match (&remote, &theirs, &saved) {
+                (Some(_), Some(theirs_doc), _) if resets => {
+                    let base = saved.as_ref().map_or(&local, |saved_state| &saved_state.doc);
+                    merge_docs(base, &local, &Doc { unopened: None, ..theirs_doc.clone() })
+                }
                 (None, _, _) | (_, None, _) => local.clone(),
                 (Some(_), Some(theirs_doc), None) => first_doc(&local, theirs_doc),
                 (Some(_), Some(theirs_doc), Some(saved_state))
@@ -1210,7 +1226,7 @@ impl AppCore {
                 Some(LockPending::Set) => {
                     Lock { passphrase: private.lock.passphrase.clone(), previous: None, pending: None }
                 }
-                Some(LockPending::Remove) => Lock::default(),
+                Some(LockPending::Remove | LockPending::Reset) => Lock::default(),
                 None => private.lock.clone(),
             };
 
@@ -1637,6 +1653,22 @@ mod tests {
         assert!(!s3.settings_changed);
         assert!(!s3.secrets_locked);
         assert_eq!(core.settings().tmdb_key.as_deref(), Some("DESKTOP_TOKEN"));
+
+        // Another device seals everything anew, and nobody here knows with what.
+        {
+            let mut remote = remote_settings.lock().unwrap();
+            let at = remote["updated_at"].as_u64().unwrap();
+            remote["updated_at"] = json!(at + 1);
+            remote["data"]["sealed"] = json!(seal("forgotten", &desktop_secrets).unwrap());
+        }
+        assert!(core.account_sync_now().await.unwrap().secrets_locked);
+        core.account_reset_secrets().unwrap();
+        assert!(!core.account_sync_now().await.unwrap().secrets_locked);
+        assert_eq!(core.account_status().secrets_state, SecretsSyncState::Plain);
+        assert_eq!(core.settings().tmdb_key.as_deref(), Some("DESKTOP_TOKEN"));
+        let given = remote_settings.lock().unwrap()["data"].clone();
+        assert!(given.get("sealed").is_none());
+        assert_eq!(given["secrets"]["keys"]["tmdbKey"], "DESKTOP_TOKEN");
 
         // Sign out wipes session, drops profile space, and restores guest title + seekStep=15.
         let after_out = core.account_sign_out(false).await.unwrap();

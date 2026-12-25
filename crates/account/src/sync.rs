@@ -55,7 +55,9 @@ impl SecretsSyncState {
         if has_unopened {
             return Self::Locked;
         }
-        if lock.passphrase.as_deref().is_some_and(|p| !p.is_empty()) && lock.pending != Some(LockPending::Remove) {
+        if lock.passphrase.as_deref().is_some_and(|p| !p.is_empty())
+            && !matches!(lock.pending, Some(LockPending::Remove | LockPending::Reset))
+        {
             Self::Sealed
         } else {
             Self::Plain
