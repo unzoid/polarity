@@ -1,5 +1,6 @@
 //! A film, and what steers it on top of the picture.
 
+mod ahead;
 mod crown;
 mod deck;
 mod hint;
@@ -27,6 +28,7 @@ use crate::spinner::LARGE;
 use crate::store::{Shown, Store};
 use crate::video::{self, Sight, Video};
 use crate::{symbols, title_bar, tv};
+use ahead::{Ahead, Coming};
 use crown::Crown;
 use deck::{DIGITS, Deck, Glass, Look, Part};
 use futures::StreamExt as _;
@@ -51,7 +53,7 @@ use polarity_backend::player::{Chapter, News, Player as Mpv, Ready, Segments, Tr
 use polarity_backend::presence::Playing;
 use polarity_backend::say;
 use polarity_backend::scores::Previews;
-use polarity_backend::sources::{Found, Stream, following, instead};
+use polarity_backend::sources::{Following, Found, Source, Stream, first_following, instead};
 use polarity_backend::spots::{HIGH, Room};
 use polarity_backend::title::{self, Kind, Meta, Title};
 use polarity_backend::torrents::{EpisodeHint, Step};
@@ -104,6 +106,10 @@ const SAVED_EVERY: f64 = 10.0;
 const RETRIES: u32 = 3;
 /// The film may stand still for this long before it says so.
 const STALL: Duration = Duration::from_millis(250);
+/// The picture is over the film by then (`veil`).
+const COVERS: Duration = Duration::from_millis(200);
+/// Nothing is said about an episode that begins sooner than this.
+const QUIET: Duration = Duration::from_millis(700);
 /// How fast a film can go.
 const RATES: [f64; 7] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
 /// Where the credits probably are, from the end, and what is too short to have any. In seconds.
@@ -324,6 +330,12 @@ pub struct Player {
     /// The sources that did not play what is watched now.
     failed: Vec<Stream>,
     saved_at: f64,
+    /// When another episode was asked for that is not seen yet.
+    asked_at: Option<Instant>,
+    /// What the next episode will be played from, near the end of this one.
+    ahead: Option<Ahead>,
+    /// The source of the episode before, while one begins from a link that was checked ahead.
+    trusts: Option<Source>,
 
     /// Where the mouse was last.
     pointer: Option<Point<Pixels>>,
@@ -732,6 +744,9 @@ impl Player {
             retries: 0,
             failed: Vec::new(),
             saved_at: 0.0,
+            asked_at: None,
+            ahead: None,
+            trusts: None,
             pointer: None,
             held: None,
             held_from: 0.0,
@@ -1078,7 +1093,7 @@ impl Player {
         }
         self.ready = Some(ready);
         self.light.go(Near::Starting);
-        if !self.watch.source.is_torrent() {
+        if !self.watch.source.is_torrent() && !self.is_quick() {
             self.stage = Stage::Opening(t("Starting").into());
         }
         self.look_around(cx);
@@ -1194,6 +1209,7 @@ impl Player {
 
     fn fail(&mut self, words: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.light.go(Near::Lost);
+        self.asked_at = None;
         self.stage = Stage::Failed(words.into());
         self.keep_on(cx);
         self.hides_film = true;
@@ -1256,7 +1272,10 @@ impl Player {
                 if self.stage != Stage::Playing {
                     self.stage = Stage::Playing;
                     self.keep_on(cx);
-                    self.retries = 0;
+                    (self.retries, self.trusts) = (0, None);
+                    if let Some(asked) = self.asked_at.take() {
+                        tracing::info!("the next episode is seen after {} ms", asked.elapsed().as_millis());
+                    }
                     self.light.go(Near::Here);
                     self.show_film(window);
                     if self.stand == Stand::Fills {
@@ -1276,6 +1295,9 @@ impl Player {
                     self.save(cx);
                     self.retries = 0;
                     self.failed.clear();
+                }
+                if self.stage == Stage::Playing {
+                    self.look_ahead(window, cx);
                 }
                 if self.pass(before, window, cx) {
                     return;
@@ -1352,6 +1374,18 @@ impl Player {
                 if let (Some(mpv), Some(ready)) = (&self.mpv, &self.ready) {
                     mpv.play(ready, Some(self.position));
                 }
+            }
+            // A link may have ended since it was checked. It is no fault of its source.
+            News::Dropped | News::Failed(_) if self.trusts.is_some() => {
+                tracing::info!("what was lined up does not play: {news:?}");
+                let (last, at) = (self.trusts.take(), self.position);
+                self.leave(cx);
+                self.position = at;
+                self.refresh_next();
+                if let Some(last) = last {
+                    self.look_for(last, None, window, cx);
+                }
+                return;
             }
             News::Dropped => return self.give_up(t("The connection to this source was lost."), window, cx),
             News::Failed(error) => {
@@ -1545,6 +1579,7 @@ impl Player {
     /// Plays another episode, from a source like this one if there is one.
     fn go_to(&mut self, video: &title::Video, window: &mut Window, cx: &mut Context<Self>) {
         self.save(cx);
+        self.asked_at = Some(Instant::now());
         let last = self.watch.source.clone();
         let watch = Watch {
             video: video.id.clone(),
@@ -1554,33 +1589,89 @@ impl Player {
             from: None,
             ..Watch::clone(&self.watch)
         };
-        let backend = self.store.read(cx).backend.clone();
-        self.leave(cx);
+        let coming = self.ahead.take().and_then(|ahead| ahead.about(&video.id));
+        let found = match self.store.read(cx).backend.downloaded(&video.id) {
+            Some(own) => Some(Some(own.into())),
+            None => coming.as_ref().and_then(ahead::answer),
+        };
+        // The film goes on until its picture is over it. Behind that mpv goes on to the next one.
+        let is_ready = matches!(&found, Some(Some(found)) if Following::film(found).is_some());
+        if self.stage == Stage::Playing && is_ready {
+            if let Some(mpv) = &self.mpv {
+                mpv.hush();
+            }
+            self.let_go_of_film(cx);
+        } else {
+            self.leave(cx);
+        }
         self.position = self.left_at(&self.watch.id, &video.id, cx);
         self.watch = Rc::new(watch);
         self.cached_names = None;
         self.refresh_next();
-        if let Some(own) = backend.downloaded(&video.id) {
-            Rc::make_mut(&mut self.watch).source = own;
-            return self.open(window, cx);
-        }
         self.failed.clear();
+        match found {
+            Some(Some(found)) => self.take(found, last, window, cx),
+            // Nothing was found a while ago. By now there may be something.
+            Some(None) => self.look_for(last, None, window, cx),
+            None => self.look_for(last, coming, window, cx),
+        }
+    }
+
+    /// Plays what was found ahead. If nobody has to wait for it, nothing is said about it.
+    fn take(&mut self, found: Following, last: Source, window: &mut Window, cx: &mut Context<Self>) {
+        let film = found.film().cloned();
+        Rc::make_mut(&mut self.watch).source = found.source;
+        self.refresh_next();
+        let Some(film) = film.filter(|_| self.mpv.is_some()) else { return self.open(window, cx) };
+        self.trusts = Some(last);
+        if self.stage == Stage::Playing {
+            self.stage = Stage::Opening(SharedString::default());
+        }
+        self.keep_on(cx);
+        let covers = if self.veil.value > 0.998 { Duration::ZERO } else { COVERS };
+        self.opening = Some(cx.spawn(async move |player, cx| {
+            cx.background_executor().timer(covers).await;
+            if player.update(cx, |player, cx| player.begin(film.into(), cx)).is_err() {
+                return;
+            }
+            cx.background_executor().timer(QUIET).await;
+            player
+                .update(cx, |player, cx| {
+                    if player.is_quick() {
+                        player.stage = Stage::Opening(t("Starting").into());
+                        player.light.restart(Near::Starting);
+                        cx.notify();
+                    }
+                })
+                .ok();
+        }));
+        cx.notify();
+    }
+
+    /// Whether another episode begins that should be there in a moment.
+    fn is_quick(&self) -> bool {
+        matches!(&self.stage, Stage::Opening(words) if words.is_empty())
+    }
+
+    /// Looks for a source like `last` for what is watched now. Something may be `coming` already.
+    fn look_for(&mut self, last: Source, coming: Option<Coming>, window: &mut Window, cx: &mut Context<Self>) {
         self.stage = Stage::Opening(t("Looking for the episode").into());
         self.light.restart(Near::Sought);
-        let screen = screen(window, cx);
-        let mut answers = backend.find_sources(self.watch.title.kind, &video.id, None, screen);
-        let keeps = self.memory.keeps_release;
+        let (kind, video) = (self.watch.title.kind, self.watch.video.clone());
+        let (screen, keeps) = (screen(window, cx), self.memory.keeps_release);
+        let backend = self.store.read(cx).backend.clone();
         self.opening = Some(cx.spawn_in(window, async move |player, cx| {
-            let mut chosen = None;
-            while let Some(Found { sources, is_done, .. }) = answers.next().await {
-                chosen = following(&last, &sources, is_done, keeps).cloned();
-                if chosen.is_some() {
-                    break;
-                }
+            if let Some(coming) = coming
+                && let Ok(Some(found)) = coming.await
+            {
+                player.update_in(cx, |player, window, cx| player.take(found, last, window, cx)).ok();
+                return;
             }
+            let mut answers = backend.find_sources(kind, &video, None, screen);
+            let chosen = first_following(&last, keeps, &mut answers).await;
             player
                 .update_in(cx, |player, window, cx| match chosen {
-                    Some(source) => {
+                    Some((source, _)) => {
                         Rc::make_mut(&mut player.watch).source = source;
                         player.refresh_next();
                         player.open(window, cx);
@@ -1597,10 +1688,15 @@ impl Player {
         if let Some(mpv) = &self.mpv {
             mpv.stop();
         }
+        self.let_go_of_film(cx);
+        self.light.restart(Near::Found);
+    }
+
+    /// Forgets the film, and has its picture cover it.
+    fn let_go_of_film(&mut self, cx: &mut Context<Self>) {
         self.ready = None;
         self.reset(cx);
         self.hides_film = true;
-        self.light.restart(Near::Found);
     }
 
     /// Where somebody stopped in an episode, or its beginning.
@@ -1806,6 +1902,7 @@ impl Player {
         self.offered.clear();
         (self.segments, self.found_segments) = Default::default();
         self.beside = [None, None];
+        (self.ahead, self.trusts) = (None, None);
         self.has_next = false;
         self.goes_on = false;
     }
@@ -2083,7 +2180,7 @@ impl Player {
         (self.opening, self.hearing, self.looking) = (None, None, None);
         // The screen is as before once nobody holds it.
         (self.screen_for, self.pacing, self.keeps_on) = (None, None, None);
-        self.mpv = None;
+        (self.mpv, self.ahead) = (None, None);
         if let Some(sight) = self.sight.take() {
             sight.end(window);
         }
@@ -2984,6 +3081,7 @@ impl Player {
         let offer = self.shown_offer(self.position);
         let said = match &self.stage {
             _ if !is_here => None,
+            Stage::Opening(_) if self.is_quick() => None,
             Stage::Opening(opening) => Some(self.speed.clone().unwrap_or(opening.clone())),
             Stage::Playing if self.waiting => self.speed.clone(),
             Stage::Failed(failed) => Some(failed.clone()),
@@ -3094,7 +3192,7 @@ impl Player {
                 self.hides_film = false;
                 cx.defer_in(window, |player, window, cx| match player.stand {
                     Stand::Ends => player.end(window, cx),
-                    _ if player.stage != Stage::Playing => {
+                    _ if player.stage != Stage::Playing && !player.is_quick() => {
                         window.set_background_appearance(WindowBackgroundAppearance::Opaque)
                     }
                     _ => {}

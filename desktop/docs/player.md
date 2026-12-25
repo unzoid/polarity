@@ -31,6 +31,7 @@ One bar, and nothing on the film that isn't used. Point at something and what be
   not pause. It does nothing in a watch party. There is no key for it yet.
 - **The screen stays on.** The computer does not sleep while a film plays or the next episode is looked for, and may
   again once it is paused, fails or is closed. On Windows mpv does this as well, inside the app it does not.
+- **Nobody waits for the next episode.** It is ready before this one ends (below).
 - **Credits are skipped only if somebody wants that.** A scene of more than 15 s after them is still shown.
 
 ## Which subtitles and audio are chosen
@@ -44,6 +45,25 @@ One bar, and nothing on the film that isn't used. Point at something and what be
 
 Tracks with descriptions of sounds come last if those are hidden, and mpv takes the descriptions out of what is left.
 Night Mode evens out the sound (`EVEN` in the backend's `player.rs`). It does nothing for sound that is left to a receiver.
+
+## The next episode
+
+Two minutes before it is offered the app looks for it (`ahead.rs`), as the add-ons and the check of a link take seconds.
+
+1. The add-ons are asked, and a source like this one is chosen. A link is checked, and up to three others take the place
+   of one that fails. Its intro and subtitles are asked for as well.
+2. mpv gets the link as the second entry of its list (`Player::line_up`). It opens it once it has read all of this
+   episode, so the two never share the connection.
+3. When it begins, the picture covers the film in 0.2 s, mpv changes behind it, and the picture goes. Nothing is said
+   unless that takes more than 0.7 s.
+
+- A torrent is only chosen ahead. Nothing of it is opened or fetched before it plays.
+- A checked link counts for five minutes. After that it is checked again. One that ended all the same is looked for anew,
+  and only then another source is tried.
+- Who goes on while it is still looked for waits for that same answer, and nothing is asked twice.
+- mpv lines a link up only if it needs the same headers as this one. Others are still found and checked ahead.
+- Each film has a number, and what mpv tells about another one is left out. Otherwise the last seconds of an episode
+  would be kept as the place in the next one. mpv also tells only what is different, so it is asked for all of it anew.
 
 ## Picture in picture
 

@@ -3,10 +3,13 @@
 use crate::backend::Backend;
 use crate::languages;
 use crate::say;
+use crate::timing::Film;
 use crate::title::Kind;
 use crate::torrents::free_room;
 use crate::words::t;
+use futures::StreamExt as _;
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
+use futures::channel::oneshot;
 use polar_addon::RankedStream;
 pub use polar_addon::Stream;
 use polar_addon::episode::WantedEpisode;
@@ -15,6 +18,7 @@ use polar_app::playback::{DeviceProfile, MatchContext, ScoreReason, ScoredSource
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 /// What is good about a file, in the order it is told.
 pub const FEATURES: [&str; 17] = [
@@ -170,6 +174,87 @@ pub fn following<'a>(last: &Source, all: &'a [Source], is_done: bool, keeps: boo
         return found;
     }
     safe.clone().find(same_group).or_else(|| safe.clone().find(same)).or_else(|| safe.next())
+}
+
+/// The first of `answers` with something that follows `last`, and all that is known by then.
+pub async fn first_following(
+    last: &Source,
+    keeps: bool,
+    answers: &mut UnboundedReceiver<Found>,
+) -> Option<(Source, Found)> {
+    while let Some(found) = answers.next().await {
+        if let Some(source) = following(last, &found.sources, found.is_done, keeps) {
+            return Some((source.clone(), found));
+        }
+    }
+    None
+}
+
+/// What another episode will be played from, known before anybody waits for it.
+#[derive(Clone)]
+pub struct Following {
+    pub source: Source,
+    /// A link that was checked, and when. A torrent is only opened when it is played.
+    checked: Option<(Film, Instant)>,
+}
+
+impl From<Source> for Following {
+    /// What is on this computer needs no look.
+    fn from(source: Source) -> Self {
+        let file = source.file.as_ref().filter(|file| file.is_file()).and_then(|file| file.to_str());
+        let checked = file.map(|file| (Film::new(file.to_owned(), Vec::new(), true), Instant::now()));
+        Self { source, checked }
+    }
+}
+
+impl Following {
+    /// A link lasts for some time only.
+    const LASTS: Duration = Duration::from_secs(5 * 60);
+
+    /// What can be played without another look at it.
+    pub fn film(&self) -> Option<&Film> {
+        self.checked.as_ref().filter(|(_, at)| at.elapsed() < Self::LASTS).map(|(film, _)| film)
+    }
+
+    /// Whether it was a link that has to be looked at again.
+    pub fn is_old(&self) -> bool {
+        self.checked.is_some() && self.film().is_none()
+    }
+}
+
+/// The first of `answers` that can follow `last`. Links have to pass a `check`, and so many `others` take the place of
+/// one that doesn't. Nothing is done with a torrent before it plays.
+async fn choose_following<Checked: Future<Output = Result<Film, String>>>(
+    last: &Source,
+    keeps: bool,
+    others: usize,
+    answers: &mut UnboundedReceiver<Found>,
+    mut check: impl FnMut(&Source) -> Checked,
+) -> Option<Following> {
+    let (mut source, mut found) = first_following(last, keeps, answers).await?;
+    let mut failed = Vec::new();
+    loop {
+        if source.is_torrent() || source.file.is_some() {
+            return Some(source.into());
+        }
+        let error = match check(&source).await {
+            Ok(film) => return Some(Following { source, checked: Some((film, Instant::now())) }),
+            Err(error) => error,
+        };
+        tracing::info!("a source of the next episode does not open: {error}");
+        if others == 0 {
+            // Whoever plays it is told why.
+            return Some(Following { source, checked: None });
+        }
+        if failed.len() == others {
+            return None;
+        }
+        failed.push(source.stream.clone());
+        while !found.is_done {
+            found = answers.next().await?;
+        }
+        source = instead(&source, &failed, &found.sources)?.clone();
+    }
 }
 
 /// What is played instead of `last`, which failed as others of the `failed` ones did. A link never becomes a torrent,
@@ -478,6 +563,38 @@ impl Backend {
         hears
     }
 
+    /// Finds what `video` will be played from after `last`, and checks it if it is a link. So many `others` take the
+    /// place of one that fails. It ends as soon as nobody waits for it any more.
+    pub fn find_following(
+        self: &Arc<Self>,
+        kind: Kind,
+        video: &str,
+        last: Source,
+        screen: Screen,
+        keeps: bool,
+        others: usize,
+    ) -> oneshot::Receiver<Option<Following>> {
+        let (mut told, hears) = oneshot::channel();
+        let mut answers = self.find_sources(kind, video, None, screen);
+        let backend = self.clone();
+        self.spawn(async move {
+            let check = |source: &Source| {
+                let checked = backend.prepare(source, None, |_| {});
+                async move {
+                    let ready = checked.await.map_err(|error| error.to_string())?;
+                    ready.map(|ready| ready.film)
+                }
+            };
+            let work = choose_following(&last, keeps, others, &mut answers, check);
+            let found = tokio::select! {
+                () = told.cancellation() => return,
+                found = work => found,
+            };
+            told.send(found).ok();
+        });
+        hears
+    }
+
     /// Whether any add-on that is on could have sources.
     pub fn has_source_addons(self: &Arc<Self>) -> bool {
         use polar_addon::ManifestResource::{Full, Name};
@@ -591,6 +708,56 @@ mod tests {
         assert!(instead(&last, &failed, &all).is_none(), "only a torrent is left");
         let torrent = one("Files", "other", 1080, Some("Open"), true);
         assert_eq!(instead(&torrent, &failed, &all).map(|source| source.name.as_str()), Some("torrent"));
+    }
+
+    #[test]
+    fn the_next_episode_is_checked_before_somebody_wants_it() {
+        let last = one("Files", "last", 1080, Some("Open"), false);
+        let gone = one("Files", "gone", 1080, Some("Open"), false);
+        let other = one("Files", "other", 1080, None, false);
+        let torrent = one("Files", "torrent", 1080, Some("Open"), true);
+        // All that was looked at, and what came of it.
+        let choose = |answers: Vec<Vec<Source>>, others: usize| {
+            let (told, mut hears) = unbounded();
+            let most = answers.len();
+            for (index, sources) in answers.into_iter().enumerate() {
+                told.unbounded_send(Found { sources, is_done: index + 1 == most, ..Found::default() }).unwrap();
+            }
+            drop(told);
+            let mut looked = Vec::new();
+            let check = |source: &Source| {
+                looked.push(source.name.clone());
+                let url = source.stream.url.clone().unwrap_or_default();
+                std::future::ready(if source.name == "gone" {
+                    Err("gone".to_owned())
+                } else {
+                    Ok(Film::new(url, Vec::new(), false))
+                })
+            };
+            let found = futures::executor::block_on(choose_following(&last, true, others, &mut hears, check));
+            (looked, found.map(|found| (found.source.name.clone(), found.film().is_some())))
+        };
+        let named = |name: &str, is_checked| Some((name.to_owned(), is_checked));
+        assert_eq!(choose(vec![vec![other.clone()]], 3), (vec!["other".into()], named("other", true)));
+        // The other one only comes with the second answer.
+        let late = vec![vec![gone.clone()], vec![gone.clone(), torrent.clone(), other.clone()]];
+        assert_eq!(choose(late.clone(), 3), (vec!["gone".into(), "other".into()], named("other", true)));
+        assert_eq!(choose(late, 0), (vec!["gone".into()], named("gone", false)), "whoever plays it is told why");
+        assert_eq!(choose(vec![vec![gone, torrent.clone()]], 3), (vec!["gone".into()], None), "only a torrent is left");
+        assert_eq!(choose(vec![vec![torrent]], 3), (vec![], named("torrent", false)), "it waits until it plays");
+        assert_eq!(choose(vec![vec![]], 3), (vec![], None));
+    }
+
+    #[test]
+    fn a_checked_link_does_not_last() {
+        let film = Film::new("http://127.0.0.1/1.mkv".into(), Vec::new(), false);
+        let checked = |age: Duration| {
+            let at = Instant::now().checked_sub(age).expect("the computer runs for that long");
+            Following { source: Source::default(), checked: Some((film.clone(), at)) }
+        };
+        assert!(checked(Duration::from_secs(60)).film().is_some());
+        let old = checked(Following::LASTS + Duration::from_secs(1));
+        assert!(old.film().is_none() && old.is_old());
     }
 
     #[test]

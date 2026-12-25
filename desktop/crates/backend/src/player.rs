@@ -15,8 +15,8 @@ use crate::spots::{self, Placing};
 use crate::timing::{Fetched, Film};
 use crate::torrents::{EpisodeHint, Playing, Step};
 use crate::words::t;
-use futures::StreamExt as _;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
+use futures::{Stream, StreamExt as _};
 use polar_app::store::Settings;
 pub use polar_app::store::SubtitleStyle;
 use polar_player::headers::{mpv_fields, playback_headers};
@@ -25,9 +25,11 @@ use serde_json::{Value, json};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::task::{Poll, ready};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::task::JoinHandle;
@@ -39,7 +41,9 @@ const RECONNECT: &str = "reconnect=1,reconnect_streamed=1,reconnect_on_network_e
 const ALWAYS: &[&str] = &[
     "--profile=libmpv",
     "--idle=yes",
-    "--keep-open=yes",
+    // Also when another film is lined up. The app says when that begins.
+    "--keep-open=always",
+    "--prefetch-playlist=yes",
     "--background-color=#000000",
     "--volume-max=100",
     "--ytdl=no",
@@ -320,6 +324,12 @@ pub enum News {
 pub struct Ready {
     pub film: Film,
     torrent: Option<Playing>,
+}
+
+impl From<Film> for Ready {
+    fn from(film: Film) -> Self {
+        Self { film, torrent: None }
+    }
 }
 
 impl Ready {
@@ -618,9 +628,58 @@ pub(crate) async fn connect(
 /// In the place of a window: mpv is a part of the app.
 pub const INSIDE: isize = 0;
 
+/// Something mpv is to do. A film has a number, which mpv says again when it knows the film.
+struct Order {
+    command: Value,
+    film: Option<u64>,
+}
+
+impl From<Value> for Order {
+    fn from(command: Value) -> Self {
+        Self { command, film: None }
+    }
+}
+
+/// What mpv plays, and what it opens as soon as it has read all of that.
+#[derive(Default)]
+struct Row {
+    headers: Vec<String>,
+    /// Its number, its link and where it starts.
+    lined: Option<(u64, String, String)>,
+}
+
+/// Where a film starts, as mpv reads it.
+fn start(from: Option<f64>) -> String {
+    from.filter(|from| *from > 1.0).map_or("none".to_owned(), |from| format!("{from:.2}"))
+}
+
+/// What mpv tells about the film that is asked for now. What it still says about the one before is left out.
+pub struct AllNews {
+    news: UnboundedReceiver<(u64, News)>,
+    film: Arc<AtomicU64>,
+}
+
+impl Stream for AllNews {
+    type Item = News;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> Poll<Option<News>> {
+        loop {
+            let Some((film, news)) = ready!(self.news.poll_next_unpin(cx)) else { return Poll::Ready(None) };
+            // These two are about mpv and not about a film.
+            if film == self.film.load(Ordering::Acquire) || matches!(news, News::Paused(_) | News::Gone) {
+                return Poll::Ready(Some(news));
+            }
+        }
+    }
+}
+
 /// An mpv that runs. It ends with this.
 pub struct Player {
-    orders: UnboundedSender<Value>,
+    orders: UnboundedSender<Order>,
+    /// The number of the film that is asked for, and the last one that was given.
+    film: Arc<AtomicU64>,
+    films: AtomicU64,
+    row: Mutex<Row>,
     process: Process,
     stopping: Arc<AtomicBool>,
     runtime: tokio::runtime::Handle,
@@ -688,7 +747,7 @@ impl Player {
         window: Option<isize>,
         plugin: Option<(PathBuf, String)>,
         is_anime: bool,
-    ) -> anyhow::Result<(Self, UnboundedReceiver<News>)> {
+    ) -> anyhow::Result<(Self, AllNews)> {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let pipe = line::name(&format!("polarity-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
         let settings = languages::suited(backend.core.settings(), is_anime);
@@ -753,6 +812,8 @@ impl Player {
         let (bars, answers) = (Arc::<Mutex<Bars>>::default(), orders.clone());
         let bars_on = Arc::new(AtomicBool::new(false));
         let is_local = Arc::new(AtomicBool::new(false));
+        let film = Arc::new(AtomicU64::new(0));
+        let asked = film.clone();
         let (cut, cut_on, local_flag) = (bars.clone(), bars_on.clone(), is_local.clone());
         let style = &settings.subtitle_style;
         let placing = Placing::new(memory.spots, f64::from(style.size) / 100.0, style.raise.min(90).into());
@@ -773,7 +834,7 @@ impl Player {
                 })
                 .await;
                 if own_stopping.load(Ordering::Acquire) {
-                    told.unbounded_send(News::Gone).ok();
+                    told.unbounded_send((0, News::Gone)).ok();
                     return;
                 }
                 // An older one may not know all that was asked.
@@ -794,7 +855,7 @@ impl Player {
                                 let _ = child.wait();
                             })
                             .await;
-                            told.unbounded_send(News::Gone).ok();
+                            told.unbounded_send((0, News::Gone)).ok();
                             return;
                         }
                         connection = connect(Some(&own), &own_stopping, &pipe).await;
@@ -807,16 +868,21 @@ impl Player {
             }
             match connection {
                 Ok(Some(connection)) => {
-                    serve(connection, taken, &told, (&cut, &cut_on), (&places, &counted), &local_flag, answers).await
+                    let flags = (&*local_flag, &*asked);
+                    serve(connection, taken, &told, (&cut, &cut_on), (&places, &counted), flags, answers).await
                 }
                 Ok(None) if !own_stopping.load(Ordering::Acquire) => tracing::error!("mpv ended before it listened"),
                 Ok(None) => {}
                 Err(error) => tracing::error!("mpv does not listen: {error}"),
             }
-            told.unbounded_send(News::Gone).ok();
+            told.unbounded_send((0, News::Gone)).ok();
         });
+        let news = AllNews { news, film: film.clone() };
         let player = Self {
             orders,
+            film,
+            films: AtomicU64::new(0),
+            row: Mutex::default(),
             process,
             stopping,
             runtime,
@@ -838,33 +904,72 @@ impl Player {
     }
 
     fn order(&self, command: Value) {
-        self.orders.unbounded_send(command).ok();
+        self.orders.unbounded_send(command.into()).ok();
+    }
+
+    /// Hands a film to mpv, and says which number it has.
+    fn load(&self, film: &Film, start: &str, flags: &str) -> u64 {
+        let number = self.films.fetch_add(1, Ordering::Relaxed) + 1;
+        // Subtitles with the name of a file lie beside it.
+        let beside = if film.is_file { "exact" } else { "no" };
+        let options = json!({ "start": start, "sub-auto": beside });
+        let command = json!({ "name": "loadfile", "url": film.url, "flags": flags, "options": options });
+        self.orders.unbounded_send(Order { command, film: Some(number) }).ok();
+        number
     }
 
     pub fn set(&self, property: &str, value: impl Into<Value>) {
         self.order(json!(["set_property", property, value.into()]));
     }
 
-    /// Plays something instead of what plays now.
+    /// Plays something instead of what plays now. At once, if it is what was lined up.
     pub fn play(&self, ready: &Ready, from: Option<f64>) {
-        let Film { url, headers, is_file, .. } = &ready.film;
-        self.is_local.store(*is_file, Ordering::Release);
-        if *is_file {
+        let film = &ready.film;
+        let start = start(from);
+        let mut row = self.row.lock().unwrap_or_else(PoisonError::into_inner);
+        let lined = row
+            .lined
+            .take()
+            .filter(|(_, url, at)| !film.is_file && *url == film.url && *at == start && row.headers == film.headers);
+        self.is_local.store(film.is_file, Ordering::Release);
+        if film.is_file {
             self.set("demuxer-max-bytes", LOCAL_FORWARD_BYTES);
             self.set("demuxer-max-back-bytes", LOCAL_BACK_BYTES);
         } else {
             self.set("demuxer-max-bytes", STREAM_FORWARD_BYTES);
             self.set("demuxer-max-back-bytes", STREAM_BACK_DEFAULT_BYTES);
         }
-        self.set("http-header-fields", headers.clone());
-        self.set("pause", false);
         // Its number says nothing about the next film.
         self.choose_second(None);
-        let start = from.filter(|from| *from > 1.0).map_or("none".to_owned(), |from| format!("{from:.2}"));
-        // Subtitles with the name of a file lie beside it.
-        let beside = if *is_file { "exact" } else { "no" };
-        let options = json!({ "start": start, "sub-auto": beside });
-        self.order(json!({ "name": "loadfile", "url": url, "flags": "replace", "options": options }));
+        let number = match lined {
+            Some((number, ..)) => {
+                // By its place, as mpv may have gone there already if the film before broke off.
+                self.order(json!(["playlist-play-index", 1]));
+                // Not before, as mpv stops again at the end of a film.
+                self.set("pause", false);
+                number
+            }
+            None => {
+                self.set("http-header-fields", film.headers.clone());
+                self.set("pause", false);
+                self.load(film, &start, "replace")
+            }
+        };
+        self.film.store(number, Ordering::Release);
+        row.headers = film.headers.clone();
+    }
+
+    /// Has mpv open a link once it has read all of what plays now, so that [`Self::play`] has nothing to wait for. It
+    /// can be asked for again and again. mpv opens it with the headers it has now, so others have to wait.
+    pub fn line_up(&self, film: &Film, from: Option<f64>) {
+        let start = start(from);
+        let mut row = self.row.lock().unwrap_or_else(PoisonError::into_inner);
+        let is_there = row.lined.as_ref().is_some_and(|(_, url, at)| *url == film.url && *at == start);
+        if is_there || film.is_file || row.headers != film.headers {
+            return;
+        }
+        self.order(json!(["playlist-clear"]));
+        row.lined = Some((self.load(film, &start, "append"), film.url.clone(), start));
     }
 
     /// Goes to a time. Exactly there, or to the nearest picture that is quick to show.
@@ -877,8 +982,15 @@ impl Player {
         self.order(json!(["apply-profile", "fast"]));
     }
 
+    /// What plays is over for the app. It goes on, but nothing it tells counts until another film plays.
+    pub fn hush(&self) {
+        self.film.store(self.films.fetch_add(1, Ordering::Relaxed) + 1, Ordering::Release);
+    }
+
     /// Ends what plays, and waits for something else.
     pub fn stop(&self) {
+        self.row.lock().unwrap_or_else(PoisonError::into_inner).lined = None;
+        self.hush();
         self.order(json!(["stop"]));
     }
 
@@ -955,6 +1067,8 @@ struct ObserveCommand<'a> {
 #[derive(Serialize)]
 struct CommandLine<'a> {
     command: &'a Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    request_id: Option<u64>,
 }
 
 #[derive(Default)]
@@ -1092,32 +1206,61 @@ struct IpcMessage<'a> {
     file_error: Option<Cow<'a, str>>,
     #[serde(borrow)]
     error: Option<Cow<'a, str>>,
+    request_id: Option<u64>,
+    /// Which film an event is about, as mpv counts them.
+    playlist_entry_id: Option<i64>,
     #[serde(default)]
     data: IpcData,
+}
+
+/// Which film mpv speaks of. It has numbers of its own, and only says them once it took a film.
+#[derive(Default)]
+struct Spoken {
+    /// Its numbers and ours.
+    known: Vec<(i64, u64)>,
+    now: u64,
+}
+
+impl Spoken {
+    /// `asked` is the film that is wanted now, for a version of mpv that says no numbers.
+    fn hear(&mut self, message: &IpcMessage<'_>, asked: u64) {
+        match (message.event.as_deref(), message.request_id) {
+            (None, Some(film @ 1..)) => {
+                let entry = message.data.as_value().get("playlist_entry_id").and_then(Value::as_i64);
+                self.known.extend(entry.map(|entry| (entry, film)));
+            }
+            (Some("start-file"), _) => {
+                let known = self.known.iter().find(|(entry, _)| Some(*entry) == message.playlist_entry_id);
+                self.now = known.map_or(asked, |(_, film)| *film);
+                self.known.retain(|(_, film)| *film >= self.now);
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Passes orders on, and tells what mpv answers, until one side is gone.
 async fn serve(
     connection: line::Connection,
-    mut orders: UnboundedReceiver<Value>,
-    told: &UnboundedSender<News>,
+    mut orders: UnboundedReceiver<Order>,
+    told: &UnboundedSender<(u64, News)>,
     (bars, bars_on): (&Mutex<Bars>, &AtomicBool),
     (placing, numbers): (&Mutex<Placing>, &Mutex<Numbers>),
-    is_local: &AtomicBool,
-    answers: UnboundedSender<Value>,
+    (is_local, asked): (&AtomicBool, &AtomicU64),
+    answers: UnboundedSender<Order>,
 ) {
     let (reader, mut writer) = tokio::io::split(connection);
+    let watched = || (1..).zip(bars::WATCHED.iter().chain(WATCHED).chain(spots::WATCHED).chain(numbers::WATCHED));
     let write = async {
         let mut buf = Vec::with_capacity(1024);
-        let watched = bars::WATCHED.iter().chain(WATCHED).chain(spots::WATCHED).chain(numbers::WATCHED);
-        for (index, name) in watched.enumerate() {
-            serde_json::to_writer(&mut buf, &ObserveCommand { command: ("observe_property", index + 1, name) })?;
+        for (index, name) in watched() {
+            serde_json::to_writer(&mut buf, &ObserveCommand { command: ("observe_property", index, name) })?;
             buf.push(b'\n');
         }
         writer.write_all(&buf).await?;
-        while let Some(command) = orders.next().await {
+        while let Some(Order { command, film }) = orders.next().await {
             buf.clear();
-            serde_json::to_writer(&mut buf, &CommandLine { command: &command })?;
+            serde_json::to_writer(&mut buf, &CommandLine { command: &command, request_id: film })?;
             buf.push(b'\n');
             writer.write_all(&buf).await?;
         }
@@ -1125,11 +1268,20 @@ async fn serve(
     };
     let read = async {
         let mut lines = BufReader::new(reader);
-        let (mut line, mut listener) = (Vec::new(), Listener::default());
+        let (mut line, mut listener, mut spoken) = (Vec::new(), Listener::default(), Spoken::default());
+        let mut had_one = false;
         while lines.read_until(b'\n', &mut line).await? > 0 {
             if let Ok(message) = serde_json::from_slice::<IpcMessage<'_>>(&line) {
                 let event = message.event.as_deref();
                 let name = message.name.as_deref();
+                spoken.hear(&message, asked.load(Ordering::Acquire));
+                // mpv only tells what is different. Two episodes that follow at once can be alike in much of it.
+                if event == Some("start-file") && std::mem::replace(&mut had_one, true) {
+                    for (index, name) in watched() {
+                        answers.unbounded_send(json!(["unobserve_property", index]).into()).ok();
+                        answers.unbounded_send(json!(["observe_property", index, name]).into()).ok();
+                    }
+                }
                 if let Some(event) = event {
                     let needs_bars = match event {
                         "start-file" => true,
@@ -1148,13 +1300,13 @@ async fn serve(
                             &mut bars.lock().unwrap_or_else(PoisonError::into_inner),
                         )
                     {
-                        answers.unbounded_send(order).ok();
+                        answers.unbounded_send(order.into()).ok();
                     }
                 }
                 if let Some(event @ ("start-file" | "property-change")) = event {
                     let mut placing = placing.lock().unwrap_or_else(PoisonError::into_inner);
                     if placing.hear(event, name, &message.data) {
-                        placing.orders().into_iter().for_each(|order| drop(answers.unbounded_send(order)));
+                        placing.orders().into_iter().for_each(|order| drop(answers.unbounded_send(order.into())));
                     }
                 }
                 if let (Some("property-change"), Some(name)) = (event, name) {
@@ -1162,10 +1314,10 @@ async fn serve(
                 }
                 let news = listener.hear_ipc(&message);
                 if let Some(back_bytes) = listener.take_adaptive_back_buffer(is_local.load(Ordering::Acquire)) {
-                    answers.unbounded_send(json!(["set_property", "demuxer-max-back-bytes", back_bytes])).ok();
+                    answers.unbounded_send(json!(["set_property", "demuxer-max-back-bytes", back_bytes]).into()).ok();
                 }
                 if let Some(news) = news
-                    && told.unbounded_send(news).is_err()
+                    && told.unbounded_send((spoken.now, news)).is_err()
                 {
                     break;
                 }
@@ -1614,6 +1766,23 @@ mod tests {
         assert_eq!(color("red;--script=x", 100), "#FFFFFFFF");
     }
 
+    #[test]
+    fn news_is_of_the_film_mpv_speaks_of() {
+        let mut spoken = Spoken::default();
+        let mut hear = |text: &str, asked: u64| {
+            spoken.hear(&serde_json::from_str(text).unwrap(), asked);
+            spoken.now
+        };
+        assert_eq!(hear(r#"{"data":{"playlist_entry_id":1},"request_id":1,"error":"success"}"#, 1), 0, "not yet");
+        assert_eq!(hear(r#"{"event":"start-file","playlist_entry_id":1}"#, 1), 1);
+        // The next one is lined up, and the film goes on.
+        assert_eq!(hear(r#"{"data":{"playlist_entry_id":2},"request_id":2,"error":"success"}"#, 1), 1);
+        assert_eq!(hear(r#"{"event":"playback-restart"}"#, 3), 1, "nobody wants to hear of it any more");
+        assert_eq!(hear(r#"{"event":"start-file","playlist_entry_id":2}"#, 2), 2);
+        assert_eq!(hear(r#"{"event":"start-file","playlist_entry_id":2}"#, 2), 2, "once more from its beginning");
+        assert_eq!(hear(r#"{"event":"start-file"}"#, 7), 7, "an old mpv says no numbers");
+    }
+
     /// Needs mpv. Plays a picture mpv makes itself, without a window and without sound.
     #[test]
     fn mpv_plays_skips_and_ends() {
@@ -1648,7 +1817,7 @@ mod tests {
         };
         player.play(&ready, Some(20.0));
         player.hurry();
-        let mut until = |wanted: &dyn Fn(&News) -> bool| {
+        let mut until = |wanted: &mut dyn FnMut(&News) -> bool| {
             let begun = Instant::now();
             loop {
                 assert!(begun.elapsed() < Duration::from_secs(40), "mpv says nothing of the kind");
@@ -1659,11 +1828,27 @@ mod tests {
                 }
             }
         };
-        until(&|news| *news == News::Shown);
-        until(&|news| matches!(news, News::Position(at) if (20.0..22.0).contains(at)));
+        until(&mut |news| *news == News::Shown);
+        until(&mut |news| matches!(news, News::Position(at) if (20.0..22.0).contains(at)));
         player.seek(89.0, true);
-        until(&|news| matches!(news, News::Position(at) if *at >= 89.0));
-        until(&|news| *news == News::Ended);
+        until(&mut |news| matches!(news, News::Position(at) if *at >= 89.0));
+        // A film with as many pictures in a second, which mpv would not tell again by itself.
+        let next = Ready::from(Film::new("av://lavfi:testsrc2=duration=90:rate=10".into(), Vec::new(), false));
+        player.line_up(&next.film, None);
+        player.line_up(&next.film, Some(0.5));
+        until(&mut |news| *news == News::Ended);
+        assert!(player.row.lock().unwrap().lined.is_some(), "it waits until somebody wants it");
+        player.hush();
+        player.play(&next, None);
+        let mut heard = Vec::new();
+        until(&mut |news| matches!(news, News::Rate(rate) if *rate == 10.0));
+        until(&mut |news| {
+            heard.push(news.clone());
+            matches!(news, News::Position(at) if *at >= 1.0)
+        });
+        let is_early = |news: &News| !matches!(news, News::Position(at) if *at > 5.0) && *news != News::Ended;
+        assert!(heard.iter().all(is_early), "nothing is heard of the one before: {heard:?}");
+        assert!(player.row.lock().unwrap().lined.is_none());
         #[cfg(any(not(windows), feature = "inside"))]
         if let Some(picture) = picture {
             let is_seen = picture.take(|frame| frame.size == [320, 180] && frame.pixels.iter().any(|part| *part > 200));
