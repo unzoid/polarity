@@ -871,7 +871,7 @@ mod tests {
             ("Alt+Enter", Some("alt-enter")),
             ("Plus", Some("+")),
             ("Shift+Plus", Some("+")),
-            ("Ctrl+-", Some("ctrl--")),
+            ("Ctrl+-", Some(if cfg!(target_os = "macos") { "win--" } else { "ctrl--" })),
             ("F10", Some("f10")),
             ("", None),
         ] {

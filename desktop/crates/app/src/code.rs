@@ -408,7 +408,7 @@ mod tests {
         assert_eq!(*full.borrow(), ["123456"]);
         code.update(&mut cx, |code, cx| code.clear(cx));
         cx.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string(" 654-321 ".into())));
-        cx.simulate_keystrokes("ctrl-v");
+        cx.simulate_keystrokes("secondary-v");
         assert_eq!(*full.borrow(), ["123456", "654321"]);
     }
 

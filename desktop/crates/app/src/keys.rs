@@ -244,10 +244,10 @@ mod tests {
 
     #[test]
     fn strokes_are_written_and_read() {
-        assert_eq!(
-            [pressed("ctrl-shift-k"), pressed("shift-/"), pressed("shift-n"), pressed("ctrl--")],
-            ["ctrl-shift-k", "/", "shift-n", "ctrl--"]
-        );
+        let [main, minus] =
+            if cfg!(target_os = "macos") { ["cmd-shift-k", "cmd--"] } else { ["ctrl-shift-k", "ctrl--"] };
+        let [main, minus] = [main, minus].map(pressed);
+        assert_eq!([main, pressed("shift-/"), pressed("shift-n"), minus], ["ctrl-shift-k", "/", "shift-n", "ctrl--"]);
         let names = ["ctrl-shift-k", "ctrl--", "left", "space", "f5", "alt-pageup"].map(name);
         let written = if cfg!(target_os = "macos") {
             ["⇧⌘K", "⌘-", "←", "Space", "F5", "⌥Page Up"]

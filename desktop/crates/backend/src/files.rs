@@ -137,13 +137,15 @@ mod tests {
 
     #[test]
     fn a_file_is_found_again_by_the_id_of_its_title() {
-        let path = Path::new(r"D:\Films\Big.Buck.Bunny.2008.1080p.MKV");
+        let folder = if cfg!(windows) { r"D:\Films\" } else { "/films/" };
+        let file = format!("{folder}Big.Buck.Bunny.2008.1080p.MKV");
+        let path = Path::new(&file);
         assert!(is_film(path) && !is_subtitles(path));
         let title = Title::of_file(path);
         assert_eq!(title.name, "Big Buck Bunny 2008 1080p");
         assert_eq!(path_of(&title.id), Some(path));
         assert!(title.is_file() && title.art_key().is_none(), "nobody is asked for its pictures");
-        assert_eq!(title.wide, [r"film:D:\Films\Big.Buck.Bunny.2008.1080p.MKV"]);
+        assert_eq!(title.wide, [format!("film:{file}")]);
         assert_eq!(Title::of_file(Path::new("Our trip v1.2.mp4")).name, "Our trip v1.2");
         assert_eq!(path_of("tt0111161"), None);
         assert!(!is_film(Path::new("list.m3u")) && !is_film(Path::new("mkv")));
