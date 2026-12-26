@@ -11,7 +11,7 @@
 // and every member's party log.
 import { expect, test } from "bun:test";
 import { CALM, ChaosHub, rng, type Faults } from "./partyChaos";
-import { MEDIA, setup, statusOf, type Member } from "./partySim";
+import { MEDIA, setup, statusOf, measureParty, printMetrics, type WatchMetrics, type Member } from "./partySim";
 
 /** A connected member may look disconnected to another for at most this long. */
 const SHOWN_LOST_MAX = 8000;
@@ -19,6 +19,7 @@ const SHOWN_LOST_MAX = 8000;
 const SETTLE_MS = 40_000;
 
 interface Run {
+  metrics: WatchMetrics;
   ok: boolean;
   problems: string[];
   report: string;
@@ -86,6 +87,7 @@ function runSeed(seed: number, opts: { members?: number; chaosMs?: number; fault
   }
 
   // Shown disconnected while connected: watched every 250 ms for every pair.
+  const measure = measureParty(sim, members, (id) => hub.connected(id));
   const lostSince = new Map<string, number>();
   let worstLost = { ms: 0, who: "" };
   const watch = sim.every(() => {
@@ -213,6 +215,9 @@ function runSeed(seed: number, opts: { members?: number; chaosMs?: number; fault
   if (hub.closedByServer) problems.push(`the server closed a channel for too many presence updates ${hub.closedByServer} times`);
   if (worstLost.ms > SHOWN_LOST_MAX) problems.push(`${worstLost.who} as disconnected for ${(worstLost.ms / 1000).toFixed(1)} s while both were connected`);
 
+  const metrics = measure();
+  if (metrics.echoes || metrics.deadlocks || metrics.seeksPerMin > 8 || metrics.flipsPerMin > 12 ||
+      metrics.freezePct > 45 || metrics.driftP95 > 2 || metrics.connectedP95 > 4) problems.push(JSON.stringify(metrics));
   const report = [
     `seed ${seed} (ended at ${sim.now()} ms): ${count} members, faults ${JSON.stringify(faults)}${hostLeft ? ", host left" : ""}${retries ? `, ${retries} join retries` : ""}`,
     ...problems.map((p) => `  - ${p}`),
@@ -222,18 +227,21 @@ function runSeed(seed: number, opts: { members?: number; chaosMs?: number; fault
     `===== server =====`,
     ...hub.trace,
   ].join("\n");
-  return { ok: problems.length === 0, problems, report };
+  return { metrics, ok: problems.length === 0, problems, report };
 }
 
 const one = Number(process.env.PARTY_SEED);
-const seeds = Number.isFinite(one) && process.env.PARTY_SEED ? [one] : Array.from({ length: Number(process.env.PARTY_SEEDS) || 60 }, (_, i) => i + 1);
+const seeds = Number.isFinite(one) && process.env.PARTY_SEED ? [one] : Array.from({ length: Number(process.env.PARTY_SEEDS) || 200 }, (_, i) => i + 1);
 
 test(`the party agrees after chaos, ${seeds.length} seeded runs`, () => {
   const failed: Run[] = [];
+  const metrics: WatchMetrics[] = [];
   for (const seed of seeds) {
     const r = runSeed(seed);
+    metrics.push(r.metrics);
     if (!r.ok) failed.push(r);
   }
+  printMetrics("chaos", metrics);
   if (failed.length) {
     // The first failure in full; the rest by their problems.
     console.log(failed[0].report);
@@ -246,4 +254,97 @@ test(`the party agrees after chaos, ${seeds.length} seeded runs`, () => {
       );
   }
   expect(failed.map((f) => f.report.split("\n")[0])).toEqual([]);
+}, 120_000);
+
+/** Mixed bandwidth, simultaneous failures, and sustained playback. Keep media
+ * traffic running while signaling drops, as it does on a half-open connection. */
+function brutal(seed: number) {
+  const random = rng(seed);
+  const { sim, hub, member, watch } = setup((clock) => new ChaosHub(clock, random));
+  const count = 6 + seed % 3;
+  const peers = Array.from({ length: count }, (_, i) => member(20 + i * 10));
+  const [host, cold, slow] = peers;
+  for (const [i, m] of peers.entries()) {
+    m.wallOffset = i % 2 ? 10_000 : -10_000;
+    if (i === 1) hub.path("member-2", 900, 40);
+    if (i === 2) hub.path("member-3", 40, 900);
+    if (i === 3) hub.path("member-4", 500 + random() * 1500, 2000);
+    if (i === 4) hub.path("member-5", 2000, 500);
+  }
+  const main = watch(host, 100, { download: 2, seekMs: 300 });
+  sim.run(2000);
+  const code = host.room.startParty(MEDIA, main.currentTime, false, { name: "Host", avatar: "" });
+  host.room.setRules({ wait: false, stall: true });
+  sim.run(500);
+  for (const m of peers.slice(1)) void m.room.joinParty(code, { name: "Guest", avatar: "" }).catch(() => {});
+  sim.run(12_000);
+  for (const [i, m] of peers.entries()) {
+    if (!i) continue;
+    const pos = m.room.partyPosition(MEDIA.videoId);
+    expect(pos, `seed ${seed} joined ${i}`).toBeDefined();
+    watch(m, pos!, {
+      download: i === 1 ? 0.60 : i === 2 ? 0.85 : 2,
+      seekMs: i === 1 ? 10_000 : 300 + random() * 300,
+      cachedSeekMs: 300,
+      gop: i === 1 ? 4 : i === 2 ? 2 : undefined,
+      skew: 1 + (random() - 0.5) * 0.012, engineLag: 40 + random() * 260,
+    }, 300);
+  }
+  sim.run(2000);
+  const measure = measureParty(sim, peers, (id) => hub.connected(id));
+  hub.faults = { jitter: 300 + random() * 900, drop: 0.04, duplicate: 0.3, split: 0.3, miss: 0.02 };
+  sim.run(25_000);
+  hub.blackout("member-3", 3000 + random() * 3000);
+  hub.drop("member-6", Infinity, 7000);
+  for (const m of peers) m.wallOffset += random() < 0.5 ? -60_000 : 60_000;
+  sim.run(10_000);
+  expect(hub.connected("member-6")).toBe(true);
+  for (let i = 0; i < 25; i++) {
+    main.currentTime = i === 24 ? 420 : i % 2 ? 150 + i : 600 - i;
+    sim.run(60);
+  }
+  sim.run(1000);
+  expect(Math.abs(host.room.partyPosition(MEDIA.videoId)! - 420)).toBeLessThan(1.2);
+  sim.run(30_000);
+  for (let i = 0; i < 16; i++) {
+    main.report(i % 2 === 1);
+    sim.run(120);
+  }
+  sim.run(25_000);
+  hub.blackout("member-4", 6000);
+  sim.run(3000);
+  host.room.partyAct({ paused: false, position: 240 });
+  sim.run(45_000);
+  host.room.setRules({ stall: false });
+  hub.faults = CALM;
+  sim.run(15_000);
+  const metrics = measure();
+  expect(cold.media!.stats.stalls).toBeGreaterThan(0);
+  expect(slow.media!.stats.stalls).toBeGreaterThan(0);
+  expect(cold.media!.stats.cold).toBeGreaterThan(0);
+  expect(hub.closedByServer).toBe(0);
+  for (const m of peers) {
+    const p = m.room.getParty()!;
+    expect(p.status, `seed ${seed} ${p.me}`).toBe("live");
+    expect(p.knocking).toBe(false);
+    expect(p.members).toHaveLength(count);
+    expect(p.playback?.v, `seed ${seed}`).toBe(host.room.getParty()!.playback!.v);
+    expect(p.playback?.paused).toBe(false);
+  }
+  return metrics;
+}
+
+test("continuous playback under asymmetric delay, loss, reordering, duplication, scrubs and repeated stalls in 6–8 peer rooms", () => {
+  const runs: WatchMetrics[] = [];
+  for (const seed of seeds) runs.push(brutal(seed));
+  printMetrics("mixed bandwidth", runs);
+  for (const [i, m] of runs.entries()) {
+    expect(m.echoes + m.deadlocks, `seed ${seeds[i]}`).toBe(0);
+    expect(m.seeksPerMin).toBeLessThan(12);
+    expect(m.flipsPerMin).toBeLessThan(16);
+    expect(m.freezePct).toBeLessThan(20);
+    expect(m.driftP95).toBeLessThan(2);
+    expect(m.connectedP95).toBeLessThan(4);
+    expect(m.roomP95).toBeLessThan(5);
+  }
 }, 120_000);

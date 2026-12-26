@@ -182,6 +182,16 @@ fn is_join_reply(obj: &Map<String, Value>, expected_join_ref: Option<u64>) -> bo
 
 /// Decodes a single Phoenix v1 JSON text frame for `expected_topic`.
 pub fn decode_frame(raw: &str, expected_topic: &str, expected_join_ref: Option<u64>) -> Option<InboundFrame> {
+    decode_frame_with_heartbeat(raw, expected_topic, expected_join_ref, None)
+}
+
+/// Match the outstanding heartbeat on the socket as well as the room join.
+pub fn decode_frame_with_heartbeat(
+    raw: &str,
+    expected_topic: &str,
+    expected_join_ref: Option<u64>,
+    expected_heartbeat: Option<u64>,
+) -> Option<InboundFrame> {
     let Value::Object(mut obj) = serde_json::from_str(raw).ok()? else {
         return None;
     };
@@ -189,9 +199,18 @@ pub fn decode_frame(raw: &str, expected_topic: &str, expected_join_ref: Option<u
     let event = obj.get("event")?.as_str()?;
 
     if topic == "phoenix" && event == "phx_reply" {
+        if expected_heartbeat.is_some_and(|r| obj.get("ref").is_none_or(|v| !ref_matches_u64(v, r)))
+            || obj.get("payload")?.get("status")?.as_str()? != "ok"
+        {
+            return Some(InboundFrame::Ignored);
+        }
         return Some(InboundFrame::HeartbeatAck);
     }
-    if topic != expected_topic {
+    if topic != expected_topic
+        || obj
+            .get("join_ref")
+            .is_some_and(|jr| !jr.is_null() && expected_join_ref.is_none_or(|r| !ref_matches_u64(jr, r)))
+    {
         return Some(InboundFrame::Ignored);
     }
     let event = event.to_owned();
@@ -269,9 +288,13 @@ impl PresenceTracker {
     pub fn apply_state(&mut self, map: &Map<String, Value>) -> Vec<PartyPresence> {
         self.state.clear();
         for (k, v) in map {
+            if self.state.len() >= crate::room::MAX_PEERS {
+                break;
+            }
             let metas = extract_metas_ref(v);
             if !metas.is_empty() {
-                let parsed: Vec<TrackedMeta> = metas.iter().map(|m| parse_tracked_meta(m, k)).collect();
+                let parsed: Vec<TrackedMeta> =
+                    metas.iter().rev().take(16).rev().map(|m| parse_tracked_meta(m, k)).collect();
                 self.state.insert(k.clone(), parsed);
             }
         }
@@ -293,6 +316,9 @@ impl PresenceTracker {
             }
         }
         for (k, v) in joins {
+            if self.state.len() >= crate::room::MAX_PEERS && !self.state.contains_key(k) {
+                continue;
+            }
             let joined = extract_metas_ref(v);
             if !joined.is_empty() {
                 let entry = self.state.entry(k.clone()).or_default();
@@ -300,6 +326,9 @@ impl PresenceTracker {
                     let tracked = parse_tracked_meta(m, k);
                     if let Some(ref nr) = tracked.phx_ref {
                         entry.retain(|e| e.phx_ref.as_deref() != Some(nr.as_str()));
+                    }
+                    if entry.len() >= 16 {
+                        entry.remove(0);
                     }
                     entry.push(tracked);
                 }
@@ -314,7 +343,7 @@ impl PresenceTracker {
             let mut newest: Option<&PartyPresence> = None;
             for m in metas {
                 if let Some(p) = &m.presence {
-                    if newest.is_none_or(|cur| p.seq >= cur.seq) {
+                    if newest.is_none_or(|cur| p.revision_cmp(cur).is_ge()) {
                         newest = Some(p);
                     }
                 }
@@ -433,5 +462,17 @@ mod tests {
         })
         .to_string();
         assert_eq!(decode_frame(&matching, &topic, Some(5)), Some(InboundFrame::Joined));
+    }
+
+    #[test]
+    fn closures_and_heartbeat_acks_belong_to_current_socket() {
+        for event in ["phx_error", "phx_close"] {
+            let frame = json!({"topic":"topic","event":event,"join_ref":"4","payload":{}}).to_string();
+            assert_eq!(decode_frame(&frame, "topic", Some(6)), Some(InboundFrame::Ignored));
+            assert_ne!(decode_frame(&frame, "topic", Some(4)), Some(InboundFrame::Ignored));
+        }
+        let ack = json!({"topic":"phoenix","event":"phx_reply","payload":{"status":"ok"},"ref":8}).to_string();
+        assert_eq!(decode_frame_with_heartbeat(&ack, "topic", Some(6), Some(7)), Some(InboundFrame::Ignored));
+        assert_eq!(decode_frame_with_heartbeat(&ack, "topic", Some(6), Some(8)), Some(InboundFrame::HeartbeatAck));
     }
 }

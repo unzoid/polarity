@@ -749,6 +749,12 @@ impl Detail {
         self.title.clone()
     }
 
+    /// Whether this sheet is currently picking or waiting to pick a source to play.
+    pub(crate) fn is_picking_sources(&self) -> bool {
+        (self.sources.is_some() && self.slide.target > 0.0)
+            || (self.wish != Wish::Look && (self.loading.is_some() || self.is_ready()))
+    }
+
     /// Whether all is known that playing needs. A show has to have its episodes.
     fn is_ready(&self) -> bool {
         self.id.is_some() && (self.title.kind == Kind::Movie || self.meta.is_some())

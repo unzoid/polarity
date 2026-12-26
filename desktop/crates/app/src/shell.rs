@@ -114,6 +114,12 @@ pub struct Shell {
     people: Option<Entity<People>>,
     /// The sheet of the watch party, while it is open.
     room: Option<gpui::WeakEntity<Room>>,
+    /// In-flight catalog lookup for following what the watch party put on.
+    party_going: Option<Task<()>>,
+    /// Video opened from `go_together` into `Detail`/`Sources` before playback begins; if cancelled, mark away.
+    party_pending_video: Option<String>,
+    /// True while an async `if_allowed` check is launching playback for a pending watch-party video.
+    party_starting: bool,
     focus: FocusHandle,
     /// It is there while the window is hidden.
     #[cfg(windows)]
@@ -317,7 +323,11 @@ impl Shell {
             })
             .unwrap_or(true)
         });
-        cx.observe(&host, |_, _, cx| cx.notify()).detach();
+        cx.observe(&host, |shell, _, cx| {
+            shell.reconcile_party_pending(cx);
+            cx.notify();
+        })
+        .detach();
         let mut pages: [Option<Entity<Page>>; 4] = [None, None, None, None];
         let mut library = None;
         if tab == Tab::Library {
@@ -365,7 +375,10 @@ impl Shell {
         .detach();
         let together = cx.new(|cx| Together::new(store.clone(), cx));
         cx.observe_in(&together, window, |shell, together, window, cx| {
-            let is_open = shell.is_room_open();
+            if together.read(cx).party.is_none() {
+                (shell.party_going, shell.party_pending_video, shell.party_starting) = (None, None, false);
+            }
+            let is_open = shell.is_room_open(cx);
             if let Some(words) = together.update(cx, |together, _| if is_open { None } else { together.over.take() }) {
                 let dialog = Dialog {
                     title: t("The Watch Party Is Over").into(),
@@ -386,6 +399,9 @@ impl Shell {
             together,
             people: None,
             room: None,
+            party_going: None,
+            party_pending_video: None,
+            party_starting: false,
             focus,
             tabs,
             shown_tabs,
@@ -675,13 +691,27 @@ impl Shell {
         .detach();
     }
 
-    /// What holds the sheets and menus of what is on the screen. A film has its own.
+    /// What holds the sheets and menus of what is on the screen. A film has its own while open.
     fn layers(&self, cx: &gpui::App) -> Entity<PresentationHost> {
-        self.player.as_ref().map_or(&self.host, |player| &player.read(cx).host).clone()
+        self.player
+            .as_ref()
+            .filter(|player| !player.read(cx).is_closing())
+            .map_or(&self.host, |player| &player.read(cx).host)
+            .clone()
     }
 
-    fn is_room_open(&self) -> bool {
-        self.room.as_ref().is_some_and(|room| room.upgrade().is_some())
+    fn is_room_open_on(&self, host: &Entity<PresentationHost>, cx: &gpui::App) -> bool {
+        let Some(room) = self.room.as_ref().and_then(gpui::WeakEntity::upgrade) else {
+            return false;
+        };
+        let id = room.entity_id();
+        host.read(cx)
+            .open()
+            .any(|presentation| matches!(presentation, Presentation::Tray(tray) if tray.content.entity_id() == id))
+    }
+
+    fn is_room_open(&self, cx: &gpui::App) -> bool {
+        self.is_room_open_on(&self.layers(cx), cx)
     }
 
     /// Shows who is in the watch party, or its door. Somebody may have an address to watch with others.
@@ -837,21 +867,28 @@ impl Shell {
         }
         self.together.update(cx, |together, _| together.over = None);
         // It says there whether they have to wait at the door.
-        if !self.is_room_open() {
+        if !self.is_room_open(cx) {
             self.open_room(None, window, cx);
         }
     }
 
     /// Goes to what the others in the watch party see.
     fn go_together(&mut self, media: &Media, window: &mut Window, cx: &mut Context<Self>) {
+        self.party_going = None;
         if let Some(player) = self.player.clone() {
             if player.update(cx, |player, cx| player.follow(media, window, cx)) {
                 return;
+            }
+            // The room tray may have been presented on the closing player's host; detach it so
+            // `ask_about_link` does not skip the dialog for a tray that is disappearing with the player.
+            if !self.is_room_open_on(&self.host, cx) {
+                self.room = None;
             }
             player.update(cx, |player, cx| player.close(window, cx));
         }
         let backend = self.store.read(cx).backend.clone();
         if media.url.is_some() {
+            self.party_pending_video = None;
             return self.ask_about_link(media, window, cx);
         }
         let (kind, id, video) = (media.kind, media.id.clone(), media.video.clone());
@@ -863,33 +900,72 @@ impl Shell {
                 anyhow::Ok((title, may_see))
             }
         });
-        cx.spawn_in(window, async move |shell, cx| match asking.await {
+        self.party_going = Some(cx.spawn_in(window, async move |shell, cx| match asking.await {
             Ok(Ok((title, may_see))) => {
                 shell
                     .update_in(cx, |shell, window, cx| {
+                        shell.party_going = None;
+                        let still_wanted = shell
+                            .together
+                            .read(cx)
+                            .party
+                            .as_ref()
+                            .and_then(|party| party.media.as_ref())
+                            .is_some_and(|media| media.video == video);
+                        if !still_wanted {
+                            return;
+                        }
                         if !may_see {
+                            shell.party_pending_video = None;
+                            shell.party_starting = false;
                             shell.store.read(cx).backend.stay_out();
                             return shell.refuse_title(window, cx);
                         }
+                        shell.party_pending_video = None;
                         shell.show_title(&Rc::new(title), Wish::Look, Zoom::in_place(), window, cx);
+                        let mut picking = false;
                         if let Some(detail) = shell.details(cx).last() {
-                            detail.update(cx, |detail, cx| detail.play_episode(video, window, cx));
+                            detail.update(cx, |detail, cx| detail.play_episode(video.clone(), window, cx));
+                            picking = detail.read(cx).is_picking_sources();
+                        }
+                        let has_active_player =
+                            shell.player.as_ref().is_some_and(|player| !player.read(cx).is_closing());
+                        if picking && !has_active_player && !shell.party_starting {
+                            shell.party_pending_video = Some(video);
+                        } else if !has_active_player && !shell.party_starting {
+                            shell.store.read(cx).backend.stay_out();
                         }
                     })
                     .ok();
             }
-            Ok(Err(error)) => tracing::warn!("nobody knows what the others see: {error:#}"),
-            Err(_) => {}
-        })
-        .detach();
+            Ok(Err(error)) => {
+                tracing::warn!("nobody knows what the others see: {error:#}");
+                shell
+                    .update(cx, |shell, cx| {
+                        shell.party_going = None;
+                        shell.party_pending_video = None;
+                        shell.store.read(cx).backend.stay_out();
+                    })
+                    .ok();
+            }
+            Err(_) => {
+                shell
+                    .update(cx, |shell, cx| {
+                        shell.party_going = None;
+                        shell.party_pending_video = None;
+                        shell.store.read(cx).backend.stay_out();
+                    })
+                    .ok();
+            }
+        }));
     }
 
     /// Whoever has a server sees who opens something there, so an address of somebody else is not opened by itself.
     fn ask_about_link(&mut self, media: &Media, window: &mut Window, cx: &mut Context<Self>) {
         let store = self.store.read(cx);
         store.backend.stay_out();
-        // The sheet of the party has a button for it.
-        if self.is_room_open() {
+        // Only skip the dialog when the Watch Party tray is actually open on the shell host (not a closing player).
+        if self.is_room_open_on(&self.host, cx) {
             return;
         }
         let Some(giver) =
@@ -1612,7 +1688,26 @@ impl Shell {
         .detach();
     }
 
+    fn reconcile_party_pending(&mut self, cx: &mut Context<Self>) {
+        if self.party_pending_video.is_none() || self.party_starting {
+            return;
+        }
+        let has_active_player = self.player.as_ref().is_some_and(|player| !player.read(cx).is_closing());
+        if has_active_player {
+            self.party_pending_video = None;
+            return;
+        }
+        let is_picking_sources = self.details(cx).iter().any(|detail| detail.read(cx).is_picking_sources());
+        if should_stay_out_for_pending(true, false, is_picking_sources) {
+            self.party_pending_video = None;
+            self.store.read(cx).backend.stay_out();
+        }
+    }
+
     fn refuse_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.party_starting) || self.party_pending_video.take().is_some() {
+            self.store.read(cx).backend.stay_out();
+        }
         let dialog = Dialog {
             title: t("Not for This Profile").into(),
             message: t("It is above the age limit of this profile, or nobody knows its age.").into(),
@@ -1624,6 +1719,9 @@ impl Shell {
 
     /// Plays something. If there is a card with this key, the film comes out of that.
     fn play(&mut self, watch: Rc<Watch>, card: Option<SharedString>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.party_pending_video.as_deref() == Some(watch.video.as_str()) {
+            self.party_starting = true;
+        }
         let title = watch.title.clone();
         self.if_allowed(&title, |shell, window, cx| shell.start(watch, card, window, cx), window, cx);
     }
@@ -1631,6 +1729,9 @@ impl Shell {
     /// Everything else waits behind the film as it was.
     fn start(&mut self, watch: Rc<Watch>, card: Option<SharedString>, window: &mut Window, cx: &mut Context<Self>) {
         self.leaving = None;
+        self.party_going = None;
+        self.party_pending_video = None;
+        self.party_starting = false;
         let is_there = self.player.as_ref().is_some_and(|before| !before.read(cx).is_over_page());
         if let Some(before) = self.player.take() {
             before.update(cx, |player, cx| player.end(window, cx));
@@ -1648,6 +1749,9 @@ impl Shell {
                 shell.ask_after(title, id, video, window, cx);
             }
             shell.leaving = shell.player.take();
+            if !shell.is_room_open_on(&shell.host, cx) {
+                shell.room = None;
+            }
             window.focus(&shell.focus, cx);
             match shell.details(cx).last() {
                 Some(detail) => {
@@ -1765,6 +1869,7 @@ impl Shell {
         let (store, host) = (self.store.clone(), self.host.clone());
         let detail = cx.new(|cx| Detail::new(title.clone(), wish, zoom.clone(), store, host, window, cx));
         cx.subscribe(&detail, |shell, _, _: &Close, cx| shell.host.update(cx, |host, cx| host.dismiss(cx))).detach();
+        cx.observe(&detail, |shell, _, cx| shell.reconcile_party_pending(cx)).detach();
         let focus = detail.focus_handle(cx);
         let sheet = sheet(detail, title.name.clone(), focus, zoom, window);
         self.host.update(cx, |host, cx| host.present_sheet(sheet, window, cx));
@@ -2273,6 +2378,12 @@ impl Shell {
     }
 }
 
+/// Whether a pending watch-party `go_together` flow has been cancelled and should call `stay_out()`.
+/// True whenever `Sources` closes without starting playback, even if `Detail` remains open.
+fn should_stay_out_for_pending(has_pending: bool, has_active_player: bool, is_picking_sources: bool) -> bool {
+    has_pending && !has_active_player && !is_picking_sources
+}
+
 /// The page an act goes to.
 fn tab_of(act: Act) -> Option<Tab> {
     match act {
@@ -2491,7 +2602,7 @@ impl Render for Shell {
             ))
         });
         let over = |id: &'static str| flow(id).absolute().inset_0().keeps_size();
-        let notes = (!is_shut && !is_small).then(|| self.together.read(cx).notes(self.is_room_open()));
+        let notes = (!is_shut && !is_small).then(|| self.together.read(cx).notes(self.is_room_open(cx)));
         let invite =
             self.people.as_ref().filter(|_| !is_shut && !is_small).map(|people| People::invite(people, window, cx));
         let pen = self.pen.clone().map(|pen| (("pen", pen.entity_id()), div().size_full().child(pen)));
@@ -2542,5 +2653,22 @@ impl Render for Shell {
             .children(flown)
             .children(costs)
             .children(title_bar::edges(window))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn party_pending_video_clears_when_sources_cancelled_even_if_detail_stays_open() {
+        // Still actively picking a source inside Detail -> keep waiting.
+        assert!(!should_stay_out_for_pending(true, false, true));
+        // Sources dismissed back to Detail (`is_picking_sources == false`) without starting playback -> stay_out!
+        assert!(should_stay_out_for_pending(true, false, false));
+        // Playback already started -> never call stay_out.
+        assert!(!should_stay_out_for_pending(true, true, false));
+        // Nothing pending -> no-op.
+        assert!(!should_stay_out_for_pending(false, false, false));
     }
 }

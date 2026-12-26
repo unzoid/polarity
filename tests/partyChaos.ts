@@ -39,6 +39,8 @@ export interface Faults {
   jitter: number;
   /** Chance that a broadcast doesn't reach a given client. */
   drop: number;
+  /** Copies travel independently, so even identical broadcasts can arrive out of order. */
+  duplicate?: number;
   /** Chance that a client gets an update's leave and join as two syncs. */
   split: number;
   /** Chance that a client never gets a presence diff (lost between the server's nodes): its copy is wrong until the next. */
@@ -85,6 +87,8 @@ export class ChaosHub implements SimServer {
   private channels = new Map<string, Channel>();
   private sessions = new Map<number, Channel>();
   private lags = new Map<string, number>();
+  private paths = new Map<string, { up: number; down: number }>();
+  private offlineUntil = new Map<string, number>();
   private pid = 0;
   /** When the server took each client's presence updates, for PRESENCE_LIMIT (counted per client, across its channels). */
   private updates = new Map<string, number[]>();
@@ -107,8 +111,20 @@ export class ChaosHub implements SimServer {
     this.lags.set(id, ms);
   }
 
-  private lag(id: string) {
-    return this.lags.get(id) ?? 40;
+  path(id: string, up: number, down: number) {
+    this.paths.set(id, { up, down });
+  }
+
+  private lag(id: string, direction: "up" | "down" = "up") {
+    return this.paths.get(id)?.[direction] ?? this.lags.get(id) ?? 40;
+  }
+
+  blackout(id: string, ms: number) {
+    this.offlineUntil.set(id, this.sim.now() + ms);
+  }
+
+  private online(id: string) {
+    return this.sim.now() >= (this.offlineUntil.get(id) ?? 0);
   }
 
   private jitter() {
@@ -160,7 +176,7 @@ export class ChaosHub implements SimServer {
       if (ch.closed || ch.session !== s) return;
       s.live = true;
       this.note(`${ch.id} joined (session ${s.pid})`);
-      this.sim.after(() => s.down && ch.handlers.onStatus("joined"), lag);
+      this.sim.after(() => s.down && this.online(ch.id) && ch.handlers.onStatus("joined"), this.lag(ch.id, "down"));
       this.presenceTo(s, (copy) => {
         for (const k of Object.keys(copy)) delete copy[k];
         Object.assign(copy, this.snapshot());
@@ -171,10 +187,10 @@ export class ChaosHub implements SimServer {
   /** From a client to the server, in order, if the connection carries it. */
   private up(ch: Channel, arrive: (s: Session) => void) {
     const s = ch.session;
-    if (!s || !s.up) return;
+    if (!s || !s.up || !this.online(ch.id)) return;
     const at = Math.max(this.sim.now() + this.lag(ch.id) + this.jitter(), s.lastUp + 1);
     s.lastUp = at;
-    this.sim.after(() => s.up && s.live && arrive(s), at - this.sim.now());
+    this.sim.after(() => s.up && s.live && this.online(ch.id) && arrive(s), at - this.sim.now());
   }
 
   private live() {
@@ -192,12 +208,12 @@ export class ChaosHub implements SimServer {
       const from = String(message.from);
       if ([`${from}>${ch.id}`, `${from}>*`, `${from}>${ch.id}:${String(message.t)}`].some((k) => this.lost.has(k))) continue;
       if (this.random() < this.faults.drop) continue;
-      this.sim.after(
-        () => {
-          if (s.down && ch.session === s && !ch.closed) ch.handlers.onMessage(JSON.parse(JSON.stringify(message)));
-        },
-        this.lag(ch.id) + this.jitter(),
-      );
+      const deliver = () => {
+        if (s.down && ch.session === s && !ch.closed && this.online(ch.id)) ch.handlers.onMessage(JSON.parse(JSON.stringify(message)));
+      };
+      this.sim.after(deliver, this.lag(ch.id, "down") + this.jitter());
+      if (this.faults.duplicate && this.random() < this.faults.duplicate)
+        this.sim.after(deliver, this.lag(ch.id, "down") + this.jitter() * 2);
     }
   }
 
@@ -280,11 +296,11 @@ export class ChaosHub implements SimServer {
   private presenceTo(s: Session, apply: (copy: PresenceState) => void) {
     const ch = this.sessions.get(s.pid);
     if (!ch) return;
-    const at = Math.max(this.sim.now() + this.lag(ch.id) + this.jitter(), s.lastPresence + 1);
+    const at = Math.max(this.sim.now() + this.lag(ch.id, "down") + this.jitter(), s.lastPresence + 1);
     s.lastPresence = at;
     this.sim.after(() => {
       apply(s.copy);
-      if (s.down && ch.session === s && !ch.closed) ch.handlers.onPresence(parsePresence(JSON.parse(JSON.stringify(s.copy))));
+      if (s.down && ch.session === s && !ch.closed && this.online(ch.id)) ch.handlers.onPresence(parsePresence(JSON.parse(JSON.stringify(s.copy))));
     }, at - this.sim.now());
   }
 
@@ -300,7 +316,7 @@ export class ChaosHub implements SimServer {
       ch.session = null;
       ch.rest = true;
       ch.handlers.onStatus("closed", { setup: false, message: "ClientPresenceRateLimitReached" });
-    }, this.lag(ch.id));
+    }, this.lag(ch.id, "down"));
   }
 
   /** How many times the server closed a channel for too many presence updates. */
@@ -322,7 +338,7 @@ export class ChaosHub implements SimServer {
     ch.rest = false;
     ch.handlers.onStatus("error", { setup: false, message: "connection lost" });
     this.sim.after(() => this.leave(s), noticeMs);
-    this.sim.after(() => !ch.closed && !ch.session && this.join(ch), backMs);
+    if (Number.isFinite(backMs)) this.sim.after(() => !ch.closed && !ch.session && this.join(ch), backMs);
   }
 
   /**
@@ -366,6 +382,6 @@ export class ChaosHub implements SimServer {
   /** Whether the member's connection is up now (the app may not know otherwise). */
   connected(id: string) {
     const s = this.channels.get(id)?.session;
-    return !!s && s.up && s.down && s.live;
+    return !!s && s.up && s.down && s.live && this.online(id);
   }
 }

@@ -140,7 +140,9 @@ const WATCHED: &[&str] = &[
     "file-size",
     "pause",
     "paused-for-cache",
+    "seeking",
     "demuxer-cache-time",
+    "demuxer-cache-duration",
     "eof-reached",
     "track-list",
     "chapter-list",
@@ -329,9 +331,15 @@ pub enum News {
     Length(f64),
     /// Until when the film is there already.
     Loaded(f64),
+    /// Buffered seconds ahead of current position (`demuxer-cache-duration`), if reported.
+    CacheDuration(Option<f64>),
     Paused(bool),
     /// It stands still because the rest of the film is not there yet.
     Waiting(bool),
+    /// mpv is actively executing a seek (`seeking` property).
+    Seeking(bool),
+    /// mpv acknowledged the seek command with this monotonic seek id.
+    SeekAck(u64),
     Tracks(Vec<Track>),
     Chapters(Vec<Chapter>),
     /// How many pictures it has in a second.
@@ -657,15 +665,19 @@ pub(crate) async fn connect(
 /// In the place of a window: mpv is a part of the app.
 pub const INSIDE: isize = 0;
 
-/// Something mpv is to do. A film has a number, which mpv says again when it knows the film.
+/// Base offset for seek command IPC `request_id` values so they never collide with `loadfile` ids
+/// while staying well below 2^53 (exact in both JSON floats and 64-bit signed integers).
+const SEEK_REQUEST_BASE: u64 = 1 << 32;
+
+/// Something mpv is to do. A `loadfile` or `seek` carries a `request_id` that mpv echoes in its reply.
 struct Order {
     command: Value,
-    film: Option<u64>,
+    request_id: Option<u64>,
 }
 
 impl From<Value> for Order {
     fn from(command: Value) -> Self {
-        Self { command, film: None }
+        Self { command, request_id: None }
     }
 }
 
@@ -708,6 +720,7 @@ pub struct Player {
     /// The number of the film that is asked for, and the last one that was given.
     film: Arc<AtomicU64>,
     films: AtomicU64,
+    seeks: AtomicU64,
     row: Mutex<Row>,
     process: Process,
     stopping: Arc<AtomicBool>,
@@ -911,6 +924,7 @@ impl Player {
             orders,
             film,
             films: AtomicU64::new(0),
+            seeks: AtomicU64::new(0),
             row: Mutex::default(),
             process,
             stopping,
@@ -943,7 +957,7 @@ impl Player {
         let beside = if film.is_file { "exact" } else { "no" };
         let options = json!({ "start": start, "sub-auto": beside });
         let command = json!({ "name": "loadfile", "url": film.url, "flags": flags, "options": options });
-        self.orders.unbounded_send(Order { command, film: Some(number) }).ok();
+        self.orders.unbounded_send(Order { command, request_id: Some(number) }).ok();
         number
     }
 
@@ -953,6 +967,12 @@ impl Player {
 
     /// Plays something instead of what plays now. At once, if it is what was lined up.
     pub fn play(&self, ready: &Ready, from: Option<f64>) {
+        self.play_with_pause(ready, from, false);
+    }
+
+    /// Plays something instead of what plays now, optionally starting paused so joining a paused or
+    /// held watch party does not burst audio before sync pauses mpv.
+    pub fn play_with_pause(&self, ready: &Ready, from: Option<f64>, start_paused: bool) {
         let film = &ready.film;
         let start = start(from);
         let mut row = self.row.lock().unwrap_or_else(PoisonError::into_inner);
@@ -975,12 +995,12 @@ impl Player {
                 // By its place, as mpv may have gone there already if the film before broke off.
                 self.order(json!(["playlist-play-index", 1]));
                 // Not before, as mpv stops again at the end of a film.
-                self.set("pause", false);
+                self.set("pause", start_paused);
                 number
             }
             None => {
                 self.set("http-header-fields", film.headers.clone());
-                self.set("pause", false);
+                self.set("pause", start_paused);
                 self.load(film, &start, "replace")
             }
         };
@@ -1002,8 +1022,12 @@ impl Player {
     }
 
     /// Goes to a time. Exactly there, or to the nearest picture that is quick to show.
-    pub fn seek(&self, to: f64, is_exact: bool) {
-        self.order(json!(["seek", to, if is_exact { "absolute+exact" } else { "absolute+keyframes" }]));
+    /// Returns a monotonic seek id echoed back in [`News::SeekAck`] once mpv accepts the command.
+    pub fn seek(&self, to: f64, is_exact: bool) -> u64 {
+        let seek_id = self.seeks.fetch_add(1, Ordering::Relaxed) + 1;
+        let command = json!(["seek", to, if is_exact { "absolute+exact" } else { "absolute+keyframes" }]);
+        self.orders.unbounded_send(Order { command, request_id: Some(SEEK_REQUEST_BASE + seek_id) }).ok();
+        seek_id
     }
 
     /// Draws with less care, for computers that can't keep up.
@@ -1254,7 +1278,7 @@ impl Spoken {
     /// `asked` is the film that is wanted now, for a version of mpv that says no numbers.
     fn hear(&mut self, message: &IpcMessage<'_>, asked: u64) {
         match (message.event.as_deref(), message.request_id) {
-            (None, Some(film @ 1..)) => {
+            (None, Some(film)) if (1..SEEK_REQUEST_BASE).contains(&film) => {
                 let entry = message.data.as_value().get("playlist_entry_id").and_then(Value::as_i64);
                 self.known.extend(entry.map(|entry| (entry, film)));
             }
@@ -1287,9 +1311,9 @@ async fn serve(
             buf.push(b'\n');
         }
         writer.write_all(&buf).await?;
-        while let Some(Order { command, film }) = orders.next().await {
+        while let Some(Order { command, request_id }) = orders.next().await {
             buf.clear();
-            serde_json::to_writer(&mut buf, &CommandLine { command: &command, request_id: film })?;
+            serde_json::to_writer(&mut buf, &CommandLine { command: &command, request_id })?;
             buf.push(b'\n');
             writer.write_all(&buf).await?;
         }
@@ -1386,6 +1410,7 @@ struct Listener {
     back_buffer_tuned: bool,
     sent_position: Option<f64>,
     sent_loaded: Option<f64>,
+    sent_cache_duration: Option<Option<f64>>,
     last_tracks: Option<Vec<Track>>,
     /// How many pictures were left out at some moment of the film.
     dropped: Option<(f64, i64)>,
@@ -1401,6 +1426,9 @@ impl Listener {
             {
                 tracing::debug!("mpv refused an order: {error}");
             }
+            if let Some(req_id) = message.request_id.filter(|&id| id >= SEEK_REQUEST_BASE) {
+                return Some(News::SeekAck(req_id - SEEK_REQUEST_BASE));
+            }
             return None;
         };
         match event {
@@ -1409,7 +1437,8 @@ impl Listener {
                 None
             }
             "playback-restart" => {
-                (self.dropped, self.settled, self.sent_position) = (None, self.position + SETTLES, None);
+                (self.dropped, self.settled, self.sent_position, self.sent_loaded, self.sent_cache_duration) =
+                    (None, self.position + SETTLES, None, None, None);
                 Some(News::Shown)
             }
             "end-file" if message.reason.as_deref() == Some("error") => {
@@ -1446,8 +1475,12 @@ impl Listener {
                 None
             }
             "demuxer-cache-time" => {
-                let until = data.as_f64()?;
-                let send = self.sent_loaded.is_none_or(|prev| (until - prev).abs() >= 0.5);
+                let until = match data {
+                    IpcData::Null => 0.0,
+                    _ => data.as_f64()?,
+                };
+                let send =
+                    self.sent_loaded.is_none_or(|prev| (until == 0.0 && prev != 0.0) || (until - prev).abs() >= 0.5);
                 if send {
                     self.sent_loaded = Some(until);
                     Some(News::Loaded(until))
@@ -1455,8 +1488,32 @@ impl Listener {
                     None
                 }
             }
+            "demuxer-cache-duration" => {
+                let dur = match data {
+                    IpcData::Null => None,
+                    _ => data.as_f64().filter(|v| v.is_finite() && *v >= 0.0),
+                };
+                let send = match (self.sent_cache_duration, dur) {
+                    (None, _) => true,
+                    (Some(None), None) => false,
+                    (Some(None), Some(_)) | (Some(Some(_)), None) => true,
+                    (Some(Some(prev)), Some(next)) => {
+                        (next == 0.0 && prev != 0.0)
+                            || (prev < 3.0 && next >= 3.0)
+                            || (prev >= 3.0 && next < 3.0)
+                            || (next - prev).abs() >= 0.25
+                    }
+                };
+                if send {
+                    self.sent_cache_duration = Some(dur);
+                    Some(News::CacheDuration(dur))
+                } else {
+                    None
+                }
+            }
             "pause" => data.as_bool().map(News::Paused),
             "paused-for-cache" => data.as_bool().map(News::Waiting),
+            "seeking" => data.as_bool().map(News::Seeking),
             "eof-reached" if data.as_bool() == Some(true) => {
                 let rest = (self.length * 0.05).max(25.0);
                 let is_early = self.length > 60.0 && self.position < self.length - rest;
@@ -1852,6 +1909,76 @@ mod tests {
         assert_eq!(hear(r#"{"event":"start-file","playlist_entry_id":2}"#, 2), 2);
         assert_eq!(hear(r#"{"event":"start-file","playlist_entry_id":2}"#, 2), 2, "once more from its beginning");
         assert_eq!(hear(r#"{"event":"start-file"}"#, 7), 7, "an old mpv says no numbers");
+    }
+
+    #[test]
+    fn demuxer_cache_null_clears_loaded_and_restart_resets_throttle() {
+        let mut listener = Listener::default();
+        assert_eq!(listener.property("demuxer-cache-time", &json!(120.0)), Some(News::Loaded(120.0)));
+        assert_eq!(listener.property("demuxer-cache-time", &json!(120.2)), None, "throttled within 0.5s");
+        assert_eq!(listener.property("demuxer-cache-time", &json!(null)), Some(News::Loaded(0.0)));
+        assert_eq!(listener.property("demuxer-cache-time", &json!(null)), None, "already 0.0");
+        assert_eq!(listener.property("demuxer-cache-time", &json!(10.0)), Some(News::Loaded(10.0)));
+        assert_eq!(listener.hear(&json!({ "event": "playback-restart" })), Some(News::Shown));
+        assert_eq!(listener.property("demuxer-cache-time", &json!(10.1)), Some(News::Loaded(10.1)));
+
+        // demuxer-cache-duration forwards None/Some transitions, 3.0s threshold crossings, and resets on restart.
+        assert_eq!(listener.property("demuxer-cache-duration", &json!(2.9)), Some(News::CacheDuration(Some(2.9))));
+        assert_eq!(listener.property("demuxer-cache-duration", &json!(2.95)), None, "throttled within 0.25s");
+        assert_eq!(
+            listener.property("demuxer-cache-duration", &json!(3.05)),
+            Some(News::CacheDuration(Some(3.05))),
+            "crossing 3.0s resume boundary must fire immediately"
+        );
+        assert_eq!(listener.property("demuxer-cache-duration", &json!(null)), Some(News::CacheDuration(None)));
+        assert_eq!(listener.property("demuxer-cache-duration", &json!(null)), None, "already None");
+        assert_eq!(listener.hear(&json!({ "event": "playback-restart" })), Some(News::Shown));
+        assert_eq!(listener.property("demuxer-cache-duration", &json!(null)), Some(News::CacheDuration(None)));
+
+        // seeking property and seek request_id replies emit News::Seeking and News::SeekAck cleanly.
+        assert_eq!(listener.property("seeking", &json!(true)), Some(News::Seeking(true)));
+        assert_eq!(listener.property("seeking", &json!(false)), Some(News::Seeking(false)));
+        assert_eq!(
+            listener.hear(&json!({ "request_id": SEEK_REQUEST_BASE + 7, "error": "success" })),
+            Some(News::SeekAck(7))
+        );
+        // loadfile request_id (< SEEK_REQUEST_BASE) must NOT emit SeekAck.
+        assert_eq!(
+            listener.hear(&json!({ "data": { "playlist_entry_id": 1 }, "request_id": 1, "error": "success" })),
+            None
+        );
+    }
+
+    /// Needs mpv. Verifies `play_with_pause(..., true)` opens paused without audio/playback burst.
+    #[test]
+    fn mpv_play_with_pause_starts_paused() {
+        if program().is_none() {
+            return eprintln!("skipped, there is no mpv here");
+        }
+        let root = std::env::temp_dir().join(format!("polarity-player-paused-{}", std::process::id()));
+        let backend = Backend::open(Folders::under(root.clone()), polar_app::ArcSecretStore::unavailable()).unwrap();
+        let (player, mut news) = Player::start(&backend, None, None, false).unwrap();
+        player.set("mute", true);
+        let ready = Ready {
+            film: Film::new("av://lavfi:testsrc=duration=60:rate=10".into(), Vec::new(), false),
+            torrent: None,
+        };
+        player.play_with_pause(&ready, Some(20.0), true);
+        let begun = Instant::now();
+        let (mut saw_shown, mut saw_paused) = (false, false);
+        while !(saw_shown && saw_paused) {
+            assert!(begun.elapsed() < Duration::from_secs(30), "mpv did not report paused start");
+            let next = futures::executor::block_on(news.next()).expect("mpv goes on");
+            assert!(!matches!(next, News::Gone | News::Failed(_)), "{next:?}");
+            match next {
+                News::Shown => saw_shown = true,
+                News::Paused(true) => saw_paused = true,
+                _ => {}
+            }
+        }
+        drop(player);
+        drop(backend);
+        std::fs::remove_dir_all(root).ok();
     }
 
     /// Needs mpv. Plays a picture mpv makes itself, without a window and without sound.

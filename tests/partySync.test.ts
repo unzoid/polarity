@@ -74,3 +74,52 @@ test("dropped actions, Away presence recovery, Leave Party, and dropped Loading 
   expect(statusOf(track.a.room.getParty()!, "member-2")).toBe("Watching");
   expect(track.a.room.getParty()!.playback!.held).toBe(false);
 });
+
+test("remote pause acknowledges once, immediate local play/pause works even with unknown duration, and a hold stays temporary", () => {
+  const { sim, a, b, mb } = partyOfTwo();
+  sim.run(6000);
+  mb.duration = 0;
+  a.room.partyAct({ paused: true });
+  sim.run(500);
+  expect(mb.paused).toBe(true);
+  const before = b.room.getParty()!.playback!.v;
+  mb.report(true);
+  mb.report(false);
+  expect(b.room.getParty()!.playback).toMatchObject({ v: before + 2, paused: true });
+  sim.run(2000);
+  a.room.partyAct({ paused: false });
+  sim.run(2000);
+  b.room.setPartyWaiting(true);
+  sim.run(3000);
+  expect(b.room.getParty()!.playback).toMatchObject({ held: true, paused: false });
+  mb.report(true);
+  mb.report(false);
+  expect(b.room.getParty()!.playback).toMatchObject({ held: true, paused: false });
+  b.room.setPartyWaiting(false);
+  sim.run(4000);
+  expect(mb.paused).toBe(false);
+});
+
+test("a viewer seek waits for buffering, catch-up clamps to duration, and a host rewind can restart an ended player", () => {
+  const { sim, a, b, mb } = partyOfTwo({ seekMs: 3000 });
+  sim.run(8000);
+  const v = b.room.getParty()!.playback!.v;
+  mb.currentTime = 500;
+  sim.run(2500);
+  expect(b.room.getParty()!.playback!.v).toBe(v);
+  sim.run(1500);
+  expect(a.room.getParty()!.playback!.position).toBeCloseTo(500, 0);
+  mb.duration = 510;
+  a.room.partyAct({ position: 509.9, paused: true });
+  sim.run(500);
+  expect(mb.currentTime).toBe(509.5);
+  sim.run(6500);
+  mb.ended = true;
+  a.room.partyAct({ position: 42, paused: false });
+  sim.run(1000);
+  expect(mb.ended).toBe(false);
+  expect(mb.currentTime).toBeLessThan(44);
+  sim.run(5000);
+  expect(mb.paused).toBe(false);
+  expect(mb.stats.echoes).toBe(0);
+});

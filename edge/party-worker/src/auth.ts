@@ -101,6 +101,8 @@ export interface JwkEntry extends JsonWebKey {
 export interface VerifyJwtOptions {
   fetchFn?: typeof fetch;
   nowSec?: number;
+  issuer?: string;
+  audience?: string;
 }
 
 const JWKS_CACHE_TTL_MS = 10 * 60_000;
@@ -156,9 +158,12 @@ export async function verifySupabaseJwt(
     const header = JSON.parse(new TextDecoder().decode(b64urlDecode(parts[0]))) as { kid?: string; alg?: string };
     if (header.alg !== "ES256" && header.alg !== "RS256") return null;
     const claims = JSON.parse(new TextDecoder().decode(b64urlDecode(parts[1]))) as Record<string, unknown>;
-    if (typeof claims.sub !== "string" || !claims.sub.trim() || typeof claims.exp !== "number" || !Number.isFinite(claims.exp) || claims.exp < nowSec) {
+    if (typeof claims.sub !== "string" || !claims.sub.trim() || typeof claims.exp !== "number" || !Number.isFinite(claims.exp) || claims.exp <= nowSec) {
       return null;
     }
+    if (claims.nbf !== undefined && (typeof claims.nbf !== "number" || !Number.isFinite(claims.nbf) || claims.nbf > nowSec)) return null;
+    if (options.issuer && claims.iss !== options.issuer) return null;
+    if (options.audience && claims.aud !== options.audience && !(Array.isArray(claims.aud) && claims.aud.includes(options.audience))) return null;
     const findMatchingKey = (keys: JwkEntry[]) =>
       keys.find((k) => (!header.kid || k.kid === header.kid) && (!k.alg || k.alg === header.alg));
 

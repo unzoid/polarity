@@ -22,7 +22,7 @@ import {
   mediaIdHash,
   type TimelineAnchor,
 } from "../src/protocol";
-import { PartyRoomCore, PartyRoomDO, type PeerAttachment, type RoomContext, type RoomSocket } from "../src/room";
+import { EMPTY_GRACE_MS, PEER_TIMEOUT_MS, PROBE_GRACE_MS, PartyRoomCore, PartyRoomDO, type PeerAttachment, type RoomContext, type RoomSocket } from "../src/room";
 
 class MockSocket implements RoomSocket {
   sent: Array<string | Uint8Array> = [];
@@ -67,6 +67,7 @@ function mockRoomContext(): {
         putCalls.push({ key: k, value: v });
         kv.set(k, v);
       },
+      async setAlarm(at: number) { kv.set("alarm", at); },
       async delete(k: string) { return kv.delete(k); },
     },
     acceptWebSocket(ws: RoomSocket, tags: string[] = []) {
@@ -340,7 +341,7 @@ describe("Polarity Edge Watch-Party Worker (DO Hibernation + 48B Timeline-Anchor
     expect(sockets.size).toBe(3);
   });
 
-  test("onClose resets control mode on empty room, omits departed ghost from roster, and webSocketClose reciprocates close (S16 #10)", async () => {
+  test("onClose retains control through grace, omits departed ghost from roster, and webSocketClose reciprocates close (S16 #10)", async () => {
     const { ctx, kv, sockets } = mockRoomContext();
     const roomDo = new PartyRoomDO(ctx);
     const room = (roomDo as unknown as { core: PartyRoomCore }).core;
@@ -363,16 +364,19 @@ describe("Polarity Edge Watch-Party Worker (DO Hibernation + 48B Timeline-Anchor
     const lastRoster = JSON.parse(host.sent.at(-1) as string) as { control: string; members: Array<{ id: string }> };
     expect(lastRoster.members.map((m) => m.id)).toEqual(["u-host"]);
 
-    // Now remove guest and close host -> room becomes empty -> both anchor and control are deleted and reset to "host"
+    // Closing the final socket starts the grace period.
     sockets.delete(guest);
     await roomDo.webSocketClose(host, 1000, "host_left");
     sockets.delete(host);
+    expect(kv.get("control")).toBe("everyone");
+    const expired = new PartyRoomCore(ctx, () => Date.now() + EMPTY_GRACE_MS + 1);
+    await expired.alarm();
     expect(kv.has("control")).toBe(false);
     expect(kv.has("anchor")).toBe(false);
 
     // Next peer joining sees default control="host"
     const nextPeer = new MockSocket();
-    await room.attachPeer(nextPeer, { id: "u-next", name: "Next", isGuest: false });
+    await expired.attachPeer(nextPeer, { id: "u-next", name: "Next", isGuest: false });
     const nextRoster = JSON.parse(nextPeer.sent.at(-1) as string) as { control: string; members: Array<{ id: string }> };
     expect(nextRoster.control).toBe("host");
   });
@@ -755,6 +759,15 @@ describe("Polarity Edge Watch-Party Worker (DO Hibernation + 48B Timeline-Anchor
     const fetchFn = (async () => Response.json({ keys: [jwk] })) as typeof fetch;
     const url = "https://auth.example.test/meta-jwks";
 
+    const claims = { sub: "u1", nbf: 10, iss: "party", aud: ["members"] };
+    const signed = await signClaims(claims);
+    const opts = { nowSec: 10, fetchFn, issuer: "party", audience: "members" };
+    expect(await verifySupabaseJwt(signed, url, opts)).not.toBeNull();
+    expect(await verifySupabaseJwt(signed, url, { ...opts, nowSec: 9 })).toBeNull();
+    expect(await verifySupabaseJwt(signed, url, { ...opts, issuer: "other" })).toBeNull();
+    expect(await verifySupabaseJwt(signed, url, { ...opts, audience: "other" })).toBeNull();
+    expect(await verifySupabaseJwt(await signClaims({ ...claims, nbf: "10" }), url, opts)).toBeNull();
+
     expect(
       await verifySupabaseJwt(await signClaims({ sub: "u1", user_metadata: { full_name: "Ada Lovelace" } }), url, { fetchFn, nowSec: 1_900_000_000 }),
     ).toEqual({ id: "u1", name: "Ada Lovelace", isGuest: false });
@@ -770,5 +783,262 @@ describe("Polarity Edge Watch-Party Worker (DO Hibernation + 48B Timeline-Anchor
     expect(
       await verifySupabaseJwt(await signClaims({ sub: "u4", email: "private@example.com" }), url, { fetchFn, nowSec: 1_900_000_000 }),
     ).toEqual({ id: "u4", name: "Member", isGuest: false });
+  });
+});
+
+describe("Edge room under load", () => {
+  const base: TimelineAnchor = {
+    playing: false, bufferingHold: false, rate: 1, anchorPosS: 25, anchorWallMs: 100_000, epoch: 1n, mediaHash: 1n, seq: 1n,
+  };
+  const frame = (patch: Partial<TimelineAnchor> = {}) => encodeTimelineAnchor({ ...base, ...patch });
+  const anchors = (socket: MockSocket) => socket.sent.flatMap((m) =>
+    m instanceof Uint8Array && m.length === ANCHOR_WIRE_LEN ? [decodeTimelineAnchor(m)!] : []);
+  async function setup(ids = ["host", "guest"]) {
+    const { ctx, kv, putCalls } = mockRoomContext();
+    const clock = { now: 100_000 };
+    const wake = () => new PartyRoomCore(ctx, () => clock.now);
+    const room = wake();
+    const sockets = ids.map(() => new MockSocket());
+    for (const [i, id] of ids.entries()) await room.attachPeer(sockets[i], { id, name: id, isGuest: i > 0 });
+    return { room, clock, sockets, ctx, kv, putCalls, wake };
+  }
+
+  test("six peers receive the final scrub after hibernation despite chat, reactions and independent NTP traffic", async () => {
+    const { room, clock, sockets, kv, wake, putCalls } = await setup(["h", "a", "b", "c", "d", "e"]);
+    const host = sockets[0];
+    for (let i = 0; i < 50; i++) await room.onMessage(host, JSON.stringify(i % 2 ? { type: "chat", text: "hi" } : { type: "reaction", emoji: "!" }));
+    for (let i = 1; i <= 25; i++) {
+      const next = clock.now + 60;
+      if ((kv.get("alarm") as number) <= next) {
+        clock.now = kv.get("alarm") as number;
+        await room.alarm();
+      }
+      clock.now = next;
+      await room.onMessage(host, frame({ seq: BigInt(i), anchorPosS: i === 25 ? 19 : 100 + i }));
+    }
+    await room.onMessage(host, encodeNtpPacket(42, 0, 0));
+    expect(decodeNtpPacket(host.sent.at(-1) as Uint8Array)?.t1).toBe(42);
+    expect(host.deserializeAttachment()?.pending?.anchor.anchorPosS).toBe(19);
+    expect(putCalls.length).toBeLessThan(25);
+    clock.now = kv.get("alarm") as number;
+    await wake().alarm();
+    await wake().onMessage(host, frame({ seq: 24n, anchorPosS: 124 }));
+    for (const socket of sockets) expect(anchors(socket).at(-1)?.anchorPosS).toBe(19);
+    expect(decodeTimelineAnchor(kv.get("anchor") as Uint8Array)?.anchorPosS).toBe(19);
+  });
+
+  test("a normal close before refill preserves the last authorized scrub", async () => {
+    const { room, sockets: [host, guest] } = await setup();
+    for (let i = 1; i <= 25; i++) await room.onMessage(host, frame({ seq: BigInt(i), anchorPosS: i }));
+    expect(host.deserializeAttachment()?.pending).toBeDefined();
+    await room.onClose(host);
+    expect(anchors(guest).at(-1)?.anchorPosS).toBe(25);
+    expect(guest.deserializeAttachment()?.isHost).toBe(true);
+  });
+
+  test("65 seconds without heartbeats probes all six viewers and only reaps unanswered probes after grace", async () => {
+    const { room, clock, sockets, wake, kv } = await setup(["h", "a", "b", "c", "d", "e"]);
+    await room.onMessage(sockets[0], frame({ playing: true }));
+    clock.now += 65_000;
+    await wake().alarm();
+    expect(kv.get("alarm")).toBe(clock.now + PROBE_GRACE_MS);
+    for (const ws of sockets) {
+      expect(ws.closed).toBeNull();
+      expect(JSON.parse(ws.sent.at(-1) as string).type).toBe("ping");
+      expect(ws.deserializeAttachment()?.probeSentAtMs).toBe(clock.now);
+    }
+    clock.now += PROBE_GRACE_MS - 1;
+    await wake().alarm();
+    expect(sockets.every((ws) => !ws.closed)).toBe(true);
+    for (const ws of sockets.slice(0, -1)) await wake().onMessage(ws, '{"type":"pong"}');
+    clock.now++;
+    await wake().alarm();
+    expect(sockets.at(-1)?.closed).toEqual({ code: 4001, reason: "idle_timeout" });
+    for (const ws of sockets.slice(0, -1)) {
+      expect(ws.closed).toBeNull();
+      expect(ws.deserializeAttachment()?.probeSentAtMs).toBeUndefined();
+    }
+    const count = sockets[0].serializeCount;
+    for (let i = 0; i < 16; i++, clock.now += 1000) await room.onMessage(sockets[0], encodeNtpPacket(i, 0, 0));
+    expect(sockets[0].serializeCount).toBe(count + 1);
+  });
+
+  test("a reconnect mid-scrub preserves the trailing frame and both sockets can resume from the stamped revision", async () => {
+    for (const reconnect of [false, true]) {
+      const { room, clock, sockets: [old, guest], wake } = await setup();
+      for (let i = 1; i <= 25; i++) await room.onMessage(old, frame({ seq: BigInt(i), anchorPosS: i }));
+      expect(old.deserializeAttachment()?.pending?.anchor.seq).toBe(25n);
+      const host = reconnect ? new MockSocket() : old;
+      if (reconnect) await wake().attachPeer(host, { id: "host", name: "host", isGuest: false });
+      else { clock.now += 125; await room.alarm(); }
+      const last = anchors(host).at(-1)!;
+      expect(last).toMatchObject({ seq: 7n, anchorPosS: 25 });
+      expect(anchors(guest).at(-1)).toEqual(last);
+      const before = anchors(host).length;
+      await wake().onMessage(host, frame({ seq: last.seq }));
+      expect(anchors(host)).toHaveLength(before + 1);
+      expect(anchors(host).at(-1)).toEqual(last);
+      await wake().onMessage(host, frame({ seq: last.seq + 1n, anchorPosS: 222 }));
+      expect(anchors(guest).at(-1)).toMatchObject({ seq: 8n, anchorPosS: 222 });
+    }
+  });
+
+  test("an everyone edit cancels a different editor's pending burst across hibernation", async () => {
+    const { room, clock, sockets: [a, b], wake } = await setup();
+    await room.onMessage(a, '{"type":"rules","control":"everyone"}');
+    for (let i = 1; i <= 25; i++) await room.onMessage(a, frame({ seq: BigInt(i), anchorPosS: i }));
+    expect(a.deserializeAttachment()?.pending).toBeDefined();
+    await room.onMessage(b, frame({ seq: 7n, anchorPosS: 88 }));
+    expect(a.deserializeAttachment()?.pending).toBeUndefined();
+    clock.now += 500;
+    await wake().alarm();
+    expect(anchors(a).at(-1)).toMatchObject({ seq: 7n, anchorPosS: 88 });
+    await room.onMessage(a, frame({ seq: 8n, anchorPosS: 99 }));
+    expect(anchors(b).at(-1)).toMatchObject({ seq: 8n, anchorPosS: 99 });
+  });
+
+  test("uplink delay is projected at playback rate, frozen samples stay still and server time never regresses", async () => {
+    const { room, clock, sockets: [host, guest] } = await setup();
+    clock.now += 1500;
+    await room.onMessage(host, frame({ playing: true, rate: 1.5 }));
+    for (const socket of [host, guest]) expect(anchors(socket)[0]).toMatchObject({ anchorWallMs: clock.now, anchorPosS: 27.25 });
+    clock.now -= 500;
+    await room.onMessage(host, frame({ seq: 2n, playing: true, bufferingHold: true }));
+    expect(anchors(guest)[1]).toMatchObject({ anchorWallMs: 101_500, anchorPosS: 25 });
+    await room.onMessage(host, frame({ seq: 3n, playing: true, anchorWallMs: clock.now - 60_000 }));
+    expect(anchors(guest)[2].anchorPosS).toBe(25);
+    await room.onMessage(host, frame({ seq: 4n, playing: true, anchorWallMs: 102_000 }));
+    await room.onMessage(host, frame({ seq: 5n, playing: true, rate: 4, anchorWallMs: 96_500 }));
+    expect(anchors(guest).slice(3).map((a) => a.anchorPosS)).toEqual([25, 35]);
+  });
+
+  test("simultaneous editors get one winner and immediate unicast correction for duplicate and stale edits", async () => {
+    const { room, sockets: [host, guest] } = await setup();
+    await room.onMessage(host, JSON.stringify({ type: "rules", control: "everyone" }));
+    await Promise.all([room.onMessage(host, frame()), room.onMessage(guest, frame({ anchorPosS: 90 }))]);
+    await room.onMessage(guest, frame({ epoch: 0n }));
+    expect(anchors(host)).toEqual([base]);
+    expect(anchors(guest)).toEqual([base, base, base]);
+  });
+
+  test("a zombie host loses buffering and host privileges to the oldest live peer, ties resolved by id", async () => {
+    const { room, clock, sockets: [host, b, a], wake } = await setup(["host", "b", "a"]);
+    await room.onMessage(host, JSON.stringify({ type: "buffering", buffering: true }));
+    clock.now += PEER_TIMEOUT_MS - 1000;
+    const newer = new MockSocket();
+    await room.attachPeer(newer, { id: "0", name: "latest", isGuest: true });
+    for (const socket of [b, a]) await room.onMessage(socket, encodeNtpPacket(1, 0, 0));
+    clock.now += 1000;
+    await wake().alarm();
+    expect(host.closed).toBeNull();
+    clock.now += PROBE_GRACE_MS;
+    await wake().alarm();
+    expect(host.closed?.reason).toBe("idle_timeout");
+    expect(host.deserializeAttachment()).toMatchObject({ isHost: false, buffering: false, replaced: true });
+    expect(a.deserializeAttachment()?.isHost).toBe(true);
+    expect(b.deserializeAttachment()?.isHost).toBe(false);
+    expect(newer.deserializeAttachment()?.isHost).toBe(false);
+  });
+
+  test("failed unicast and broadcast sends remove sockets, including on initial anchor replay", async () => {
+    const { room, sockets: [host, guest] } = await setup();
+    const broken = () => { throw new Error("gone"); };
+    host.send = broken;
+    await room.onMessage(host, frame());
+    expect(host.closed?.reason).toBe("send_failed");
+    expect(guest.deserializeAttachment()?.isHost).toBe(true);
+    const next = new MockSocket();
+    next.send = broken;
+    expect(await room.attachPeer(next, { id: "x", name: "X", isGuest: true })).toBe(false);
+    expect(next.closed?.reason).toBe("send_failed");
+    expect(JSON.parse(guest.sent.at(-1) as string).members).toHaveLength(1);
+    guest.send = broken;
+    await room.onMessage(guest, encodeNtpPacket(1, 0, 0));
+    expect(guest.deserializeAttachment()?.replaced).toBe(true);
+  });
+
+  test("rejoining within grace cancels expiry across wakeups and the next empty room expires once", async () => {
+    const { room, clock, sockets: [host], kv, wake } = await setup(["host"]);
+    await room.onMessage(host, JSON.stringify({ type: "rules", control: "everyone" }));
+    await room.onMessage(host, frame());
+    await room.onClose(host);
+    clock.now += 1000;
+    const peer = new MockSocket();
+    await wake().attachPeer(peer, { id: "h", name: "h", isGuest: false });
+    expect(anchors(peer)).toEqual([base]);
+    expect(JSON.parse(peer.sent.at(-1) as string).control).toBe("everyone");
+    clock.now += EMPTY_GRACE_MS;
+    await wake().alarm();
+    expect(kv.has("anchor")).toBe(true);
+    await wake().onClose(peer);
+    clock.now += EMPTY_GRACE_MS;
+    await wake().alarm();
+    for (const k of ["anchor", "control", "emptyUntil"]) expect(kv.has(k)).toBe(false);
+  });
+
+  test("concurrent publishes and a rejoin racing an in-flight wipe persist in order", async () => {
+    const { room, clock, sockets: [host], kv, ctx } = await setup(["host"]);
+    const put = ctx.storage.put;
+    let writes = 0;
+    ctx.storage.put = async (k, v) => {
+      expect(++writes).toBe(1);
+      await Bun.sleep(1);
+      await put(k, v);
+      writes--;
+    };
+    await Promise.all([room.onMessage(host, frame()), room.onMessage(host, frame({ seq: 2n }))]);
+    expect(decodeTimelineAnchor(kv.get("anchor") as Uint8Array)?.seq).toBe(2n);
+    await room.onClose(host);
+    clock.now += EMPTY_GRACE_MS;
+    const del = ctx.storage.delete;
+    let unblock!: () => void;
+    const gate = new Promise<void>((resolve) => { unblock = resolve; });
+    let started!: () => void;
+    const deleting = new Promise<void>((resolve) => { started = resolve; });
+    ctx.storage.delete = async (k) => { started(); await gate; return del(k); };
+    const wipe = room.alarm();
+    await deleting;
+    const peer = new MockSocket();
+    const attach = room.attachPeer(peer, { id: "n", name: "N", isGuest: false });
+    const publish = room.onMessage(peer, frame({ anchorPosS: 100 }));
+    unblock();
+    await Promise.all([wipe, attach, publish]);
+    expect(decodeTimelineAnchor(kv.get("anchor") as Uint8Array)?.anchorPosS).toBe(100);
+  });
+
+  test("guest issuance has independent per-client windows", async () => {
+    const env: Env = {
+      GUEST_TOKEN_SECRET: crypto.randomUUID(),
+      PARTY_ROOMS: { idFromName: (n) => n, get: () => ({ fetch: async () => new Response() }) },
+    };
+    const request = (client: string) => partyWorker.fetch(new Request("https://party.example.test/guest-token", {
+      method: "POST", headers: { "CF-Connecting-IP": client },
+    }), env);
+    for (let i = 0; i < 20; i++) expect((await request("client-a")).status).toBe(200);
+    expect((await request("client-a")).status).toBe(429);
+    expect((await request("client-b")).status).toBe(200);
+    for (let i = 0; i < 22; i++) expect((await request("")).status).toBe(200);
+    for (let i = 0; i < 21; i++) {
+      const res = await partyWorker.fetch(new Request("https://party.example.test/guest-token", {
+        method: "POST", headers: { "X-Forwarded-For": `192.0.2.1, 192.0.2.${i + 2}` },
+      }), env);
+      expect(res.status).toBe(i < 20 ? 200 : 429);
+    }
+  });
+
+  test("a broken initial roster returns a service error without claiming the room is full", async () => {
+    const { ctx } = mockRoomContext();
+    const globals = globalThis as Record<string, unknown>, original = globals.WebSocketPair;
+    globals.WebSocketPair = class {
+      1 = Object.assign(new MockSocket(), { send() { throw new Error("gone"); } });
+    };
+    try {
+      const response = await new PartyRoomDO(ctx).fetch(new Request("https://party.example.test/room/ABC123/ws", {
+        headers: { Upgrade: "websocket", "X-Polar-Peer-Id": "a" },
+      }));
+      expect(response.status).toBe(503);
+    } finally {
+      globals.WebSocketPair = original;
+    }
   });
 });

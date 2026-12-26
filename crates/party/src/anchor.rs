@@ -11,6 +11,8 @@
 pub const ANCHOR_WIRE_LEN: usize = 48;
 pub const ANCHOR_VERSION: u8 = 1;
 
+pub(crate) const MAX_POSITION: f64 = 7.0 * 86_400.0;
+const SAMPLE_WINDOW_MS: f64 = 30_000.0;
 const FLAG_PLAYING: u32 = 1 << 0;
 const FLAG_BUFFERING_HOLD: u32 = 1 << 1;
 
@@ -83,11 +85,7 @@ impl TimelineAnchor {
         let rate = f32::from_le_bytes(bytes[4..8].try_into().ok()?);
         let anchor_pos_s = f64::from_le_bytes(bytes[8..16].try_into().ok()?);
         let anchor_wall_ms = f64::from_le_bytes(bytes[16..24].try_into().ok()?);
-        if !rate.is_finite()
-            || rate <= 0.0
-            || !anchor_pos_s.is_finite()
-            || anchor_pos_s < 0.0
-            || !anchor_wall_ms.is_finite()
+        if !(0.25..=4.0).contains(&rate) || !(0.0..=MAX_POSITION).contains(&anchor_pos_s) || !anchor_wall_ms.is_finite()
         {
             return None;
         }
@@ -119,6 +117,7 @@ pub fn media_id_hash(video_id: &str) -> u64 {
 
 #[derive(Debug, Clone, Copy)]
 struct NtpSample {
+    received_ms: f64,
     offset_ms: f64,
     rtt_ms: f64,
 }
@@ -130,6 +129,7 @@ pub struct NtpClock {
     max_samples: usize,
     offset_ms: f64,
     min_rtt_ms: f64,
+    step_streak: i8,
 }
 
 impl Default for NtpClock {
@@ -145,20 +145,48 @@ impl NtpClock {
             max_samples: max_samples.max(1),
             offset_ms: 0.0,
             min_rtt_ms: 0.0,
+            step_streak: 0,
         }
     }
 
     /// Records one 4-timestamp exchange (`t1`: client send, `t2`: server recv, `t3`: server send, `t4`: client recv).
     pub fn record(&mut self, t1_ms: f64, t2_ms: f64, t3_ms: f64, t4_ms: f64) {
-        let rtt = ((t4_ms - t1_ms) - (t3_ms - t2_ms)).max(0.0);
+        self.try_record(t1_ms, t2_ms, t3_ms, t4_ms);
+    }
+
+    pub fn is_synced(&self) -> bool {
+        !self.samples.is_empty()
+    }
+
+    pub(crate) fn try_record(&mut self, t1_ms: f64, t2_ms: f64, t3_ms: f64, t4_ms: f64) -> bool {
+        let rtt = (t4_ms - t1_ms) - (t3_ms - t2_ms);
         let offset = ((t2_ms - t1_ms) + (t3_ms - t4_ms)) * 0.5;
-        if !rtt.is_finite() || !offset.is_finite() {
-            return;
+        if t4_ms < t1_ms || t3_ms < t2_ms || !(0.0..=10_000.0).contains(&rtt) || !offset.is_finite() {
+            return false;
         }
+        // A wall clock step invalidates even the best low-RTT samples.
+        // Large steps (> max(0.6*rtt, 2s)) reset immediately; moderate steps (> max(0.6*rtt, 1s))
+        // reset after two consecutive same-sign shifts so asymmetric spikes don't flush good samples.
+        let delta = offset - self.offset_ms;
+        if !self.samples.is_empty() && delta.abs() > (rtt * 0.6).max(2_000.0) {
+            self.samples.clear();
+            self.step_streak = 0;
+        } else if !self.samples.is_empty() && delta.abs() > (rtt * 0.6).max(1_000.0) {
+            let dir = if delta > 0.0 { 1 } else { -1 };
+            if self.step_streak == dir {
+                self.samples.clear();
+                self.step_streak = 0;
+            } else {
+                self.step_streak = dir;
+            }
+        } else {
+            self.step_streak = 0;
+        }
+        self.samples.retain(|s| (0.0..SAMPLE_WINDOW_MS).contains(&(t4_ms - s.received_ms)));
         if self.samples.len() == self.max_samples {
             self.samples.remove(0);
         }
-        self.samples.push(NtpSample { offset_ms: offset, rtt_ms: rtt });
+        self.samples.push(NtpSample { received_ms: t4_ms, offset_ms: offset, rtt_ms: rtt });
 
         // Select the lowest-RTT half (minimum queuing delay -> minimum path asymmetry) and take their median offset.
         let mut sorted = self.samples.clone();
@@ -171,8 +199,9 @@ impl NtpClock {
         self.offset_ms = if best_offsets.len() % 2 == 1 {
             best_offsets[mid]
         } else {
-            (best_offsets[mid - 1] + best_offsets[mid]) * 0.5
+            best_offsets[mid - 1] * 0.5 + best_offsets[mid] * 0.5
         };
+        true
     }
 
     pub fn offset_ms(&self) -> f64 {
@@ -207,36 +236,63 @@ pub struct PllController {
     pub kp: f64,
     pub ki: f64,
     integral_s: f64,
+    nudging: bool,
 }
 
 impl Default for PllController {
     fn default() -> Self {
-        Self { deadband_s: 0.020, hard_seek_s: 1.500, max_rate_dev: 0.030, kp: 0.08, ki: 0.008, integral_s: 0.0 }
+        Self {
+            deadband_s: 0.020,
+            hard_seek_s: 1.500,
+            max_rate_dev: 0.030,
+            kp: 0.08,
+            ki: 0.008,
+            integral_s: 0.0,
+            nudging: false,
+        }
     }
 }
 
 impl PllController {
     pub fn reset(&mut self) {
         self.integral_s = 0.0;
+        self.nudging = false;
     }
 
     /// Computes the next playback control action given `target_pos_s - actual_pos_s` (`dt_s` since last tick).
     pub fn step(&mut self, target_pos_s: f64, actual_pos_s: f64, nominal_rate: f64, dt_s: f64) -> PllAction {
-        let nominal = nominal_rate.clamp(0.25, 4.0);
+        let nominal = if nominal_rate.is_finite() { nominal_rate.clamp(0.25, 4.0) } else { 1.0 };
         let err_s = target_pos_s - actual_pos_s;
+        if !err_s.is_finite()
+            || !dt_s.is_finite()
+            || !nominal_rate.is_finite()
+            || !self.kp.is_finite()
+            || !self.ki.is_finite()
+            || !(0.0..=1.0).contains(&self.max_rate_dev)
+        {
+            self.reset();
+            return PllAction::Hold(nominal);
+        }
         if err_s.abs() >= self.hard_seek_s {
-            self.integral_s = 0.0;
+            self.reset();
             return PllAction::Seek { target_pos_s: target_pos_s.max(0.0), nominal_rate: nominal };
         }
-        if err_s.abs() <= self.deadband_s {
+        if err_s.abs() <= self.deadband_s * if self.nudging { 1.0 } else { 1.5 } {
+            self.nudging = false;
             // Gently bleed integrator inside deadband to prevent windup oscillation.
             self.integral_s *= 0.85;
             return PllAction::Hold(nominal);
         }
+        self.nudging = true;
         let dt = dt_s.clamp(0.01, 2.0);
         self.integral_s = (self.integral_s + err_s * dt).clamp(-2.0, 2.0);
         let adjustment = (self.kp * err_s + self.ki * self.integral_s).clamp(-self.max_rate_dev, self.max_rate_dev);
-        PllAction::SetRate(nominal * (1.0 + adjustment))
+        if adjustment.is_finite() {
+            PllAction::SetRate(nominal * (1.0 + adjustment))
+        } else {
+            self.reset();
+            PllAction::Hold(nominal)
+        }
     }
 }
 
@@ -324,5 +380,61 @@ mod tests {
         assert!(
             matches!(pll.step(200.0, 100.0, 1.0, 0.25), PllAction::Seek { target_pos_s, .. } if (target_pos_s - 200.0).abs() < 1e-9)
         );
+    }
+
+    #[test]
+    fn rejects_bad_exchanges_and_expires_minimum_rtt() {
+        let mut clock = NtpClock::default();
+        for (t1, t2, t3, t4) in
+            [(1.0, 1.0, 1.0, 0.0), (0.0, 1.0, 5.0, 3.0), (0.0, 0.0, 0.0, 10_001.0), (0.0, 0.0, 0.0, f64::NAN)]
+        {
+            clock.record(t1, t2, t3, t4);
+            assert!(!clock.is_synced());
+        }
+        clock.record(0.0, 50.0, 50.0, 100.0);
+        assert!(clock.is_synced());
+        clock.record(60_000.0, 61_500.0, 61_500.0, 61_000.0);
+        assert_eq!((clock.min_rtt_ms(), clock.offset_ms()), (1000.0, 1000.0));
+        clock.record(1000.0, 61_500.0, 61_500.0, 2000.0);
+        assert_eq!(clock.offset_ms(), 60_000.0);
+    }
+
+    #[test]
+    fn ntp_clock_resets_immediately_on_3s_step_and_after_two_consecutive_1_5s_steps() {
+        let mut clk = NtpClock::default();
+        let mut t = 10_000.0;
+        for _ in 0..4 {
+            clk.record(t, t + 50.0, t + 51.0, t + 101.0);
+            t += 1_000.0;
+        }
+        assert!(clk.offset_ms().abs() < 2.0);
+
+        // 3s forward local clock step -> offset shifts by -3000ms -> resets immediately on 1 sample.
+        let t_step = t + 3_000.0;
+        clk.record(t_step, t + 50.0, t + 51.0, t_step + 101.0);
+        assert!((clk.offset_ms() - (-3_000.0)).abs() < 2.0, "3s step did not reset: {}", clk.offset_ms());
+
+        // 1.5s further forward step -> 1st sample arms streak, 2nd consecutive same-sign sample resets.
+        t += 1_000.0;
+        let t_mod1 = t + 4_500.0;
+        clk.record(t_mod1, t + 50.0, t + 51.0, t_mod1 + 101.0);
+        t += 1_000.0;
+        let t_mod2 = t + 4_500.0;
+        clk.record(t_mod2, t + 50.0, t + 51.0, t_mod2 + 101.0);
+        assert!((clk.offset_ms() - (-4_500.0)).abs() < 2.0, "1.5s 2-sample step did not reset: {}", clk.offset_ms());
+    }
+
+    #[test]
+    fn pll_rejects_nonfinite_inputs_and_holds_around_threshold() {
+        let mut pll = PllController::default();
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(pll.step(0.5, 0.0, 1.0, bad), PllAction::Hold(1.0));
+            assert_eq!(pll.step(bad, 0.0, bad, 0.25), PllAction::Hold(1.0));
+            assert_eq!(pll.integral_s, 0.0);
+        }
+        assert_eq!(pll.step(0.023, 0.0, 1.0, 0.25), PllAction::Hold(1.0));
+        assert!(matches!(pll.step(0.031, 0.0, 1.0, 0.25), PllAction::SetRate(_)));
+        assert!(matches!(pll.step(0.023, 0.0, 1.0, 0.25), PllAction::SetRate(_)));
+        assert_eq!(pll.step(0.019, 0.0, 1.0, 0.25), PllAction::Hold(1.0));
     }
 }

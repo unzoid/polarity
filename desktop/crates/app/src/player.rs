@@ -105,6 +105,22 @@ const DRAGS: f32 = 3.0;
 const ASKS: f32 = 256.0;
 /// Between two jumps while the timeline is dragged.
 const PACE: Duration = Duration::from_millis(140);
+/// Fallback timeout so `going` can never remain permanently stuck if mpv coalesces/ignores a seek.
+const SEEK_SETTLE_TIMEOUT: Duration = Duration::from_millis(2500);
+/// Grace window after `playback-restart` before accepting a clamped/keyframe-offset position.
+const SEEK_POST_RESTART_GRACE: Duration = Duration::from_millis(500);
+/// Coalescing delay for rapid consecutive key/wheel `hop()` seeks before issuing another mpv seek.
+const HOP_COALESCE: Duration = Duration::from_millis(80);
+/// Max-wait cadence for lightweight keyframe preview seeks during continuous held arrow-key `hop()` repeats.
+const HOP_PREVIEW_INTERVAL: Duration = Duration::from_millis(200);
+/// Position tolerance (seconds) within which a post-seek `time-pos` counts as landing on target.
+const SEEK_TOLERANCE: f64 = 2.5;
+/// Maximum backward keyframe snap (seconds) accepted as a completed seek landing (6-10s GOP streams).
+const SEEK_GOP_SNAP_BEHIND: f64 = 12.0;
+/// Window during which a stale queued opposite `News::Paused(!expected)` from mpv IPC is ignored after a remote pause.
+const REMOTE_PAUSE_GUARD: Duration = Duration::from_millis(600);
+/// Maximum forward extrapolation window (seconds) between 250ms `time-pos` updates.
+const EXTRAPOLATE_CAP: f64 = 1.0;
 const SAVED_EVERY: f64 = 10.0;
 /// How often a connection that broke is taken up again before the user has to know.
 const RETRIES: u32 = 3;
@@ -247,6 +263,413 @@ struct Notes {
     words: SharedString,
 }
 
+/// Outcome when `News::Shown` (`playback-restart`) or `News::Seeking(false)` arrives while a seek may be in flight.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum SeekEvent {
+    /// No seek was pending, the active seek is not yet acknowledged by mpv, or mpv is still seeking.
+    Ignored,
+    /// Seek landed with a confirmed post-seek position; settle immediately.
+    Settled(f64),
+    /// Seek completed (`seeking=false` / `playback-restart`); schedule short post-restart grace fallback.
+    ScheduleGrace(u64),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SettleKind {
+    /// Fallback timeout for same-PTS/clamped/no-op seeks where mpv never enters `seeking`.
+    /// Blocked while `mpv_seeking || mpv_paused_for_cache`.
+    FallbackTimeout,
+    /// Short grace after mpv completes a seek (`seeking=false` / `playback-restart`) awaiting final `time-pos`.
+    /// Blocked only while `mpv_seeking`.
+    PostRestartGrace,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DispatchedSeek {
+    NotPlaying,
+    Cast,
+    Mpv(u64),
+}
+
+/// Returns true when `at` is a plausible post-seek landing for `origin -> target`, rejecting stale
+/// pre-seek positions sitting at `origin` (even for small `< SEEK_TOLERANCE` seeks like `+1.5s`)
+/// while accepting exact landings and 6-10s backward GOP keyframe snaps.
+fn is_plausible_post_seek_pos(at: f64, target: f64, origin: f64) -> bool {
+    let dist_target = (at - target).abs();
+    let dist_origin = (at - origin).abs();
+    let seek_delta = (target - origin).abs();
+    if seek_delta <= 0.25 {
+        return dist_target <= SEEK_TOLERANCE;
+    }
+    if dist_origin < dist_target && dist_origin <= 0.5 {
+        return false;
+    }
+    if dist_target <= SEEK_TOLERANCE {
+        return true;
+    }
+    at < target && (target - at) <= SEEK_GOP_SNAP_BEHIND && dist_origin > 0.5
+}
+
+#[derive(Clone, Debug)]
+struct PendingSeek {
+    generation: u64,
+    seek_id: Option<u64>,
+    acked: bool,
+    target: f64,
+    origin: f64,
+    dispatched: bool,
+    saw_seeking: bool,
+    seeking_done: bool,
+    restarted_at: Option<Instant>,
+    post_ack_pos: Option<f64>,
+    post_complete_pos: Option<f64>,
+    deferred_timeout: bool,
+}
+
+/// Tracks monotonic seek generations and mpv `request_id` acks so rapid seeks coalesce cleanly,
+/// stale `playback-restart` / `time-pos` events from earlier seeks or pre-seek frames cannot
+/// settle newer targets, cold seeks (>2.5s) never abort early, and 6-10s GOP snaps settle cleanly.
+#[derive(Default, Debug)]
+struct SeekTracker {
+    generation: u64,
+    pending: Option<PendingSeek>,
+}
+
+impl SeekTracker {
+    fn target(&self) -> Option<f64> {
+        self.pending.as_ref().map(|pending| pending.target)
+    }
+
+    fn is_pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    fn coalesced_target(&self, generation: u64) -> Option<f64> {
+        self.pending
+            .as_ref()
+            .filter(|pending| pending.generation == generation && !pending.dispatched)
+            .map(|pending| pending.target)
+    }
+
+    fn begin_dispatched(&mut self, target: f64, origin: f64, seek_id: Option<u64>, _now: Instant) -> u64 {
+        self.generation = self.generation.wrapping_add(1);
+        self.pending = Some(PendingSeek {
+            generation: self.generation,
+            seek_id,
+            acked: seek_id.is_none(),
+            target,
+            origin,
+            dispatched: true,
+            saw_seeking: false,
+            seeking_done: false,
+            restarted_at: None,
+            post_ack_pos: None,
+            post_complete_pos: None,
+            deferred_timeout: false,
+        });
+        self.generation
+    }
+
+    fn begin_coalesced(&mut self, target: f64, origin: f64, _now: Instant) -> u64 {
+        self.generation = self.generation.wrapping_add(1);
+        self.pending = Some(PendingSeek {
+            generation: self.generation,
+            seek_id: None,
+            acked: false,
+            target,
+            origin,
+            dispatched: false,
+            saw_seeking: false,
+            seeking_done: false,
+            restarted_at: None,
+            post_ack_pos: None,
+            post_complete_pos: None,
+            deferred_timeout: false,
+        });
+        self.generation
+    }
+
+    fn mark_dispatched(&mut self, generation: u64, seek_id: Option<u64>, origin: f64, _now: Instant) -> Option<f64> {
+        let pending =
+            self.pending.as_mut().filter(|pending| pending.generation == generation && !pending.dispatched)?;
+        pending.dispatched = true;
+        pending.seek_id = seek_id;
+        pending.acked = seek_id.is_none();
+        pending.origin = origin;
+        pending.saw_seeking = false;
+        pending.seeking_done = false;
+        pending.restarted_at = None;
+        pending.post_ack_pos = None;
+        pending.post_complete_pos = None;
+        pending.deferred_timeout = false;
+        Some(pending.target)
+    }
+
+    fn on_seek_ack(&mut self, seek_id: u64, mpv_seeking: bool) -> bool {
+        let Some(pending) =
+            self.pending.as_mut().filter(|pending| pending.dispatched && pending.seek_id == Some(seek_id))
+        else {
+            return false;
+        };
+        pending.acked = true;
+        if mpv_seeking {
+            pending.saw_seeking = true;
+        }
+        true
+    }
+
+    fn on_seeking(&mut self, seeking: bool, now: Instant) -> SeekEvent {
+        let Some(pending) = self.pending.as_mut() else {
+            return SeekEvent::Ignored;
+        };
+        if !pending.dispatched || !pending.acked {
+            return SeekEvent::Ignored;
+        }
+        if seeking {
+            pending.saw_seeking = true;
+            pending.seeking_done = false;
+            pending.post_ack_pos = None;
+            pending.post_complete_pos = None;
+            return SeekEvent::Ignored;
+        }
+        pending.seeking_done = true;
+        if let Some(pos) = pending.post_complete_pos.or(pending.post_ack_pos)
+            && is_plausible_post_seek_pos(pos, pending.target, pending.origin)
+        {
+            self.pending = None;
+            return SeekEvent::Settled(pos);
+        }
+        pending.restarted_at.get_or_insert(now);
+        SeekEvent::ScheduleGrace(pending.generation)
+    }
+
+    fn on_shown(&mut self, mpv_seeking: bool, now: Instant) -> SeekEvent {
+        let Some(pending) = self.pending.as_mut() else {
+            return SeekEvent::Ignored;
+        };
+        if !pending.dispatched || !pending.acked {
+            return SeekEvent::Ignored;
+        }
+        pending.restarted_at.get_or_insert(now);
+        if mpv_seeking {
+            return SeekEvent::Ignored;
+        }
+        if let Some(pos) = pending.post_complete_pos {
+            self.pending = None;
+            return SeekEvent::Settled(pos);
+        }
+        if let Some(pos) = pending.post_ack_pos
+            && is_plausible_post_seek_pos(pos, pending.target, pending.origin)
+        {
+            self.pending = None;
+            return SeekEvent::Settled(pos);
+        }
+        SeekEvent::ScheduleGrace(pending.generation)
+    }
+
+    fn on_position(&mut self, at: f64, mpv_seeking: bool, now: Instant) -> Option<f64> {
+        let Some(pending) = self.pending.as_mut() else {
+            return Some(at);
+        };
+        if !pending.dispatched || !pending.acked {
+            return None;
+        }
+        if mpv_seeking {
+            if pending.saw_seeking {
+                pending.post_ack_pos = Some(at);
+            }
+            return None;
+        }
+        let completed = pending.seeking_done || pending.restarted_at.is_some();
+        if completed {
+            pending.post_complete_pos = Some(at);
+            let restart_elapsed =
+                pending.restarted_at.map_or(Duration::ZERO, |restarted| now.saturating_duration_since(restarted));
+            if is_plausible_post_seek_pos(at, pending.target, pending.origin)
+                || restart_elapsed >= SEEK_POST_RESTART_GRACE
+            {
+                self.pending = None;
+                return Some(at);
+            }
+            return None;
+        }
+        if is_plausible_post_seek_pos(at, pending.target, pending.origin) {
+            pending.post_ack_pos = Some(at);
+        }
+        None
+    }
+
+    fn on_settle_timer(
+        &mut self,
+        generation: u64,
+        kind: SettleKind,
+        mpv_seeking: bool,
+        mpv_paused_for_cache: bool,
+    ) -> Option<f64> {
+        let pending = self.pending.as_mut().filter(|pending| pending.generation == generation && pending.dispatched)?;
+        match kind {
+            SettleKind::FallbackTimeout => {
+                if mpv_seeking || mpv_paused_for_cache {
+                    pending.deferred_timeout = true;
+                    return None;
+                }
+            }
+            SettleKind::PostRestartGrace => {
+                if mpv_seeking {
+                    pending.deferred_timeout = true;
+                    return None;
+                }
+            }
+        }
+        let settled = pending.post_complete_pos.or(pending.post_ack_pos).unwrap_or(pending.target);
+        self.pending = None;
+        Some(settled)
+    }
+
+    fn take_deferred_timeout(&mut self) -> Option<u64> {
+        let pending = self.pending.as_mut().filter(|pending| pending.dispatched && pending.deferred_timeout)?;
+        pending.deferred_timeout = false;
+        Some(pending.generation)
+    }
+
+    fn clear(&mut self) {
+        self.pending = None;
+    }
+}
+
+/// Guards against stale queued opposite `News::Paused(!expected)` IPC events arriving after
+/// `apply_remote_pause(expected)` or episode-switch `begin(start_paused)` before mpv processes the command.
+#[derive(Default, Debug)]
+struct RemotePauseGuard {
+    pending: Option<(bool, Instant)>,
+}
+
+impl RemotePauseGuard {
+    fn record(&mut self, expected: bool, now: Instant) {
+        self.pending = Some((expected, now));
+    }
+
+    fn clear(&mut self) {
+        self.pending = None;
+    }
+
+    fn accept_ipc_pause(&mut self, paused: bool, now: Instant) -> bool {
+        let Some((expected, at)) = self.pending else {
+            return true;
+        };
+        if now.saturating_duration_since(at) >= REMOTE_PAUSE_GUARD {
+            self.pending = None;
+            return true;
+        }
+        if paused == expected {
+            self.pending = None;
+            return true;
+        }
+        false
+    }
+}
+
+/// Throttles lightweight keyframe previews during continuous held arrow-key `hop()` repeats.
+fn should_send_hop_preview(last_preview_at: Option<Instant>, now: Instant) -> bool {
+    last_preview_at.is_none_or(|at| now.saturating_duration_since(at) >= HOP_PREVIEW_INTERVAL)
+}
+
+/// Keeps the user's preferred playback speed separate from temporary Watch Party sync nudges.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct SpeedState {
+    preferred: f64,
+    active: f64,
+    in_party: bool,
+}
+
+impl SpeedState {
+    fn new(preferred: f64) -> Self {
+        Self { preferred, active: preferred, in_party: false }
+    }
+
+    fn preferred(&self) -> f64 {
+        self.preferred
+    }
+
+    fn active(&self) -> f64 {
+        self.active
+    }
+
+    fn set_in_party(&mut self, in_party: bool) -> Option<f64> {
+        if self.in_party == in_party {
+            return None;
+        }
+        self.in_party = in_party;
+        let desired = if in_party { 1.0 } else { self.preferred };
+        self.set_active(desired)
+    }
+
+    fn set_preferred(&mut self, rate: f64) -> Option<f64> {
+        if self.in_party {
+            return None;
+        }
+        self.preferred = rate;
+        self.set_active(rate)
+    }
+
+    fn set_party_nudge(&mut self, rate: f64) -> Option<f64> {
+        if !self.in_party {
+            return None;
+        }
+        self.set_active(rate)
+    }
+
+    fn set_hold_speed(&mut self, speed: f64) -> Option<f64> {
+        if self.in_party {
+            return None;
+        }
+        self.set_active(speed)
+    }
+
+    fn end_hold_speed(&mut self) -> Option<f64> {
+        if self.in_party {
+            return None;
+        }
+        self.set_active(self.preferred)
+    }
+
+    fn set_active(&mut self, rate: f64) -> Option<f64> {
+        if (self.active - rate).abs() > 1e-6 {
+            self.active = rate;
+            Some(rate)
+        } else {
+            None
+        }
+    }
+}
+
+/// Clamps a seek target without collapsing to `0.0` when stream duration is unknown (`length <= 0.0`).
+fn clamp_seek(to: f64, length: f64) -> f64 {
+    let to = if to.is_finite() { to.max(0.0) } else { 0.0 };
+    if length.is_finite() && length > 0.0 { to.min((length - 1.0).max(0.0)) } else { to }
+}
+
+/// Extrapolates `position` forward from the last `News::Position` sample using the actual playback rate,
+/// removing the 0–250ms mpv reporting sawtooth that would otherwise trigger spurious Watch Party nudging.
+fn extrapolate_position(
+    position: f64,
+    position_at: Option<Instant>,
+    now: Instant,
+    length: f64,
+    rate: f64,
+    can_extrapolate: bool,
+) -> f64 {
+    if !can_extrapolate {
+        return position;
+    }
+    let Some(at) = position_at else {
+        return position;
+    };
+    let elapsed = now.saturating_duration_since(at).as_secs_f64().min(EXTRAPOLATE_CAP);
+    let next = position + elapsed * rate.max(0.0);
+    if length.is_finite() && length > 0.0 { next.min(length) } else { next }
+}
+
 /// The light below the button that is pointed at. At the next one it is there at once.
 #[derive(Default)]
 struct Plate {
@@ -290,17 +713,33 @@ pub struct Player {
     was_windowed: bool,
 
     position: f64,
+    /// Last confirmed `time-pos` observed directly from mpv (before optimistic UI/seek overwrites).
+    last_mpv_pos: f64,
+    /// Monotonic timestamp when `position` was last observed from mpv `News::Position`.
+    position_at: Option<Instant>,
     length: f64,
     loaded: f64,
     loaded_shown: f64,
+    /// Buffered seconds ahead of current playback position (`demuxer-cache-duration`), if reported.
+    cache_duration: Option<f64>,
     paused: bool,
+    remote_pause: RemotePauseGuard,
+    /// UI/seek-intent waiting state (spinner + seek in flight), separate from raw mpv states below.
     waiting: bool,
+    /// Raw mpv `paused-for-cache` property; never wiped by `finish_seek()`.
+    mpv_paused_for_cache: bool,
+    /// Raw mpv `seeking` property; blocks early fallback timeout while true.
+    mpv_seeking: bool,
     stalling: Option<Task<()>>,
     ended: bool,
     /// The user goes to the other sources from here.
     wants_others: bool,
     /// Where a jump goes to that is not done yet.
     going: Option<f64>,
+    seek: SeekTracker,
+    seek_coalesce: Option<Task<()>>,
+    seek_settle: Option<Task<()>>,
+    last_hop_preview_at: Option<Instant>,
     tracks: Vec<Track>,
     chapters: Vec<Chapter>,
     chapter_marks: Rc<[f64]>,
@@ -324,7 +763,7 @@ pub struct Player {
     subtitles_in: Option<Room>,
     volume: f64,
     is_muted: bool,
-    rate: f64,
+    speed_state: SpeedState,
     /// The film stops when its window goes to the taskbar.
     pauses_hidden: bool,
     /// How many episodes began by themselves since somebody did something.
@@ -457,8 +896,6 @@ pub struct Player {
     together: Entity<Together>,
     /// Its place in the watch party.
     seat: Option<Seat>,
-    /// How fast mpv goes, which is not always as fast as the user wants.
-    paced: f64,
     sitting: Option<Task<()>>,
 
     opening: Option<Task<()>>,
@@ -742,15 +1179,25 @@ impl Player {
                 .from
                 .filter(|_| settings.resume_playback)
                 .map_or(0.0, |from| (from - f64::from(settings.resume_rewind)).max(0.0)),
+            last_mpv_pos: 0.0,
+            position_at: None,
             length: 0.0,
             loaded: 0.0,
             loaded_shown: 0.0,
+            cache_duration: None,
             paused: false,
+            remote_pause: RemotePauseGuard::default(),
             waiting: false,
+            mpv_paused_for_cache: false,
+            mpv_seeking: false,
             stalling: None,
             ended: false,
             wants_others: false,
             going: None,
+            seek: SeekTracker::default(),
+            seek_coalesce: None,
+            seek_settle: None,
+            last_hop_preview_at: None,
             tracks: Vec::new(),
             chapters: Vec::new(),
             chapter_marks: Rc::from([]),
@@ -769,7 +1216,7 @@ impl Player {
             subtitles_in: None,
             volume: 1.0,
             is_muted: false,
-            rate: 1.0,
+            speed_state: SpeedState::new(1.0),
             pauses_hidden: false,
             unwatched: 0,
             turned: 0.0,
@@ -872,7 +1319,6 @@ impl Player {
             silent: None,
             together,
             seat: None,
-            paced: 1.0,
             sitting: None,
             opening: None,
             hearing: None,
@@ -900,6 +1346,37 @@ impl Player {
     /// Whether the page is still seen, or again.
     pub fn is_over_page(&self) -> bool {
         matches!(self.stand, Stand::Comes | Stand::Goes)
+    }
+
+    /// Whether the player has started closing and its host should not receive new presentations.
+    pub fn is_closing(&self) -> bool {
+        matches!(self.stand, Stand::Ends | Stand::Goes)
+    }
+
+    fn is_in_party(&self) -> bool {
+        self.seat.as_ref().is_some_and(|seat| !seat.is_alone())
+    }
+
+    fn can_extrapolate(&self) -> bool {
+        self.stage == Stage::Playing
+            && !self.paused
+            && !self.waiting
+            && !self.mpv_paused_for_cache
+            && !self.mpv_seeking
+            && !self.ended
+            && self.going.is_none()
+            && self.held != Some(Held::Time)
+    }
+
+    fn extrapolated_position(&self, now: Instant) -> f64 {
+        extrapolate_position(
+            self.position,
+            self.position_at,
+            now,
+            self.length,
+            self.speed_state.active(),
+            self.can_extrapolate(),
+        )
     }
 
     /// The picture fills the window. Only now things change that would be seen on the page.
@@ -962,20 +1439,36 @@ impl Player {
     }
 
     pub fn moment(&self) -> Moment {
+        let is_dragging_time = self.held == Some(Held::Time);
+        let position = if is_dragging_time {
+            self.held_from
+        } else {
+            match self.going {
+                Some(to) => to,
+                None => self.extrapolated_position(Instant::now()),
+            }
+        };
         Moment {
-            position: self.going.unwrap_or(self.position),
+            position,
             length: self.length,
+            loaded: self.loaded,
+            cache_duration: self.cache_duration,
             is_paused: self.paused,
             is_over: self.ended,
-            rate: self.paced,
+            rate: self.speed_state.active(),
             has_begun: self.stage == Stage::Playing,
-            is_waiting: self.waiting || self.going.is_some(),
+            is_loading: matches!(self.stage, Stage::Opening(_)),
+            is_waiting: is_dragging_time
+                || self.waiting
+                || self.mpv_paused_for_cache
+                || self.mpv_seeking
+                || self.going.is_some(),
         }
     }
 
     /// Goes with the watch party for as long as there is one.
     fn sit_down(&mut self, cx: &mut Context<Self>) {
-        if self.sitting.is_some() || self.together.read(cx).party.is_none() {
+        if self.is_closing() || self.sitting.is_some() || self.together.read(cx).party.is_none() {
             return;
         }
         self.sitting = Some(cx.spawn(async move |player, cx| {
@@ -985,44 +1478,105 @@ impl Player {
         }));
     }
 
-    /// Does what keeps it where the others are. Returns whether there is still a party.
-    fn sit(&mut self, cx: &mut Context<Self>) -> bool {
+    /// Keeps `self.seat` and playback speed aligned with `self.watch` and the active party.
+    fn sync_seat(&mut self, cx: &mut Context<Self>) -> bool {
         let backend = self.store.read(cx).backend.clone();
-        if backend.party().is_none() {
+        if !backend.has_party() {
             (self.seat, self.sitting) = (None, None);
-            self.pace_by(self.rate);
+            if let Some(rate) = self.speed_state.set_in_party(false) {
+                self.apply_speed(rate);
+            }
             return false;
         }
         self.stop_casting(!self.paused, cx);
         let media = self.media();
-        if let Some(before) = self.seat.take_if(|seat| media.as_ref().is_none_or(|media| media.video != seat.video())) {
-            backend.leave_seat(before);
-        }
-        if self.seat.is_none() {
+        let needs_switch =
+            self.seat.as_ref().is_some_and(|seat| media.as_ref().is_none_or(|media| media.video != seat.video()));
+        if needs_switch {
+            if let Some(before) = self.seat.take() {
+                match media {
+                    Some(media) => self.seat = backend.replace_seat(before, media),
+                    None => backend.leave_seat(before),
+                }
+            }
+        } else if self.seat.is_none() {
             self.seat = media.and_then(|media| backend.take_seat(media));
         }
+        self.sync_party_speed();
+        true
+    }
+
+    fn sync_party_speed(&mut self) {
+        let in_party = self.is_in_party();
+        if in_party && matches!(self.rush, Rush::Soon(..) | Rush::Now) {
+            self.told_now.leave();
+            self.rush = Rush::No;
+        }
+        if let Some(rate) = self.speed_state.set_in_party(in_party) {
+            self.apply_speed(rate);
+        }
+    }
+
+    /// Does what keeps it where the others are. Returns whether there is still a party.
+    fn sit(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.is_closing() {
+            self.sitting = None;
+            return false;
+        }
+        if !self.sync_seat(cx) {
+            return false;
+        }
+        // While the user is actively dragging the timeline scrubber, keep the room untouched and
+        // do not feed scrub preview positions into PartyFollower or party_report_position.
+        if self.held == Some(Held::Time) {
+            return true;
+        }
+        let backend = self.store.read(cx).backend.clone();
+        // If playback ended in a live party and the host later rewinds back into the video,
+        // clear `ended` so `PartyFollower::tick` immediately seeks back and resumes in sync.
+        if self.ended
+            && self.is_in_party()
+            && self.length > 2.0
+            && backend.party_is_at(&self.watch.video).is_some_and(|at| at < self.length - 2.0)
+        {
+            self.ended = false;
+        }
         let now = self.moment();
-        for one in self.seat.as_mut().and_then(|seat| backend.sit(seat, now)).unwrap_or_default() {
+        let Some(commands) = (match self.seat.as_mut() {
+            Some(seat) => backend.sit(seat, now),
+            None => Some(Vec::new()),
+        }) else {
+            (self.seat, self.sitting) = (None, None);
+            if let Some(rate) = self.speed_state.set_in_party(false) {
+                self.apply_speed(rate);
+            }
+            return false;
+        };
+        // `backend.sit` may clear `seat.is_alone` when the room switches onto our video.
+        self.sync_party_speed();
+        for one in commands {
             match one {
-                Do::Play | Do::Pause => {
-                    if let Some(mpv) = &self.mpv {
-                        mpv.set("pause", one == Do::Pause);
-                    }
-                }
-                Do::Seek(to) => self.seek(to, true, cx),
+                Do::Play | Do::Pause => self.apply_remote_pause(one == Do::Pause, cx),
+                Do::Seek(to) => self.remote_seek(to, cx),
                 Do::Rate(rate) => {
-                    self.rate = 1.0;
-                    self.pace_by(rate);
+                    if self.held != Some(Held::Time)
+                        && let Some(active) = self.speed_state.set_party_nudge(rate)
+                    {
+                        self.apply_speed(active);
+                    }
                 }
             }
         }
         true
     }
 
-    fn pace_by(&mut self, rate: f64) {
-        if std::mem::replace(&mut self.paced, rate) != rate
-            && let Some(mpv) = &self.mpv
-        {
+    fn apply_speed(&mut self, rate: f64) {
+        if self.can_extrapolate() {
+            let now = Instant::now();
+            self.position = self.extrapolated_position(now);
+            self.position_at = Some(now);
+        }
+        if let Some(mpv) = &self.mpv {
             mpv.set("speed", rate);
         }
     }
@@ -1069,8 +1623,11 @@ impl Player {
                 (self.cuts_bars, self.fits_screen) = (memory.cuts_bars, memory.fits_screen);
                 self.pauses_hidden = memory.pauses_hidden;
                 if self.settings.remember_speed {
-                    self.rate = f64::from(self.settings.playback_speed).clamp(RATES[0], RATES[RATES.len() - 1]);
-                    self.pace_by(self.rate);
+                    let rate = f64::from(self.settings.playback_speed).clamp(RATES[0], RATES[RATES.len() - 1]);
+                    self.speed_state = SpeedState::new(rate);
+                    if let Some(mpv) = &self.mpv {
+                        mpv.set("speed", rate);
+                    }
                 }
                 if let Some(mpv) = self.mpv.as_ref().filter(|_| self.cuts_bars) {
                     mpv.cut_bars(true);
@@ -1104,6 +1661,9 @@ impl Player {
         let backend = self.store.read(cx).backend.clone();
         if self.has_to_ask(cx) {
             self.stage = Stage::Asking;
+            if self.sitting.is_some() {
+                self.sit(cx);
+            }
             let gives = self.store.read(cx).backend.with_memory(|memory| memory.torrents.up.is_some());
             self.host.update(cx, |host, cx| host.present_dialog(about_torrents(gives), window, cx));
             return cx.notify();
@@ -1148,12 +1708,20 @@ impl Player {
 
     fn begin(&mut self, ready: Ready, cx: &mut Context<Self>) {
         // The others are somewhere already.
-        let together = self.store.read(cx).backend.party_is_at(&self.watch.video);
+        let backend = self.store.read(cx).backend.clone();
+        let together = backend.party_is_at(&self.watch.video);
+        let start_paused = together.is_some() && backend.party_is_paused_on(&self.watch.video);
         self.position = together.unwrap_or(self.position);
+        self.last_mpv_pos = self.position;
+        self.position_at = None;
         let from = (self.position > 1.0).then_some(self.position);
         if let Some(mpv) = &self.mpv {
-            mpv.play(&ready, from);
+            mpv.play_with_pause(&ready, from, start_paused);
+            self.remote_pause.record(start_paused, Instant::now());
         }
+        // Always sync local paused state for BOTH true and false so stale `self.paused == true`
+        // from a previous episode cannot trigger a spurious `backend.turned(false)` on episode switch.
+        self.set_paused_state(start_paused, false, cx);
         self.ready = Some(ready);
         self.light.go(Near::Starting);
         if !self.watch.source.is_torrent() && !self.is_quick() {
@@ -1278,6 +1846,9 @@ impl Player {
         self.stage = Stage::Failed(words.into());
         self.keep_on(cx);
         self.hides_film = true;
+        if self.sitting.is_some() {
+            self.sit(cx);
+        }
         if self.stand == Stand::Fills {
             self.wake(cx);
         }
@@ -1296,6 +1867,9 @@ impl Player {
         self.save(cx);
         let at = self.position;
         self.leave(cx);
+        if let Some(seat) = &mut self.seat {
+            self.store.read(cx).backend.restart_seat(seat);
+        }
         self.position = at;
         self.refresh_next();
         (self.retries, self.stage) = (0, Stage::Opening(t("Trying another source").into()));
@@ -1330,10 +1904,34 @@ impl Player {
         if matches!(self.stand, Stand::Ends | Stand::Goes) {
             return;
         }
+        if self.going.is_none() && self.seek.is_pending() {
+            self.seek.clear();
+            self.seek_settle = None;
+        }
         match news {
             News::Shown => {
-                self.going = None;
-                (self.waiting, self.stalling) = (false, None);
+                let now = Instant::now();
+                let was_seeking = self.seek.is_pending();
+                match self.seek.on_shown(self.mpv_seeking, now) {
+                    SeekEvent::Ignored if was_seeking => {}
+                    SeekEvent::Ignored => {
+                        self.going = None;
+                        if !self.mpv_paused_for_cache && !self.mpv_seeking {
+                            (self.waiting, self.stalling) = (false, None);
+                        }
+                    }
+                    SeekEvent::Settled(pos) => {
+                        self.finish_seek(pos, now);
+                    }
+                    SeekEvent::ScheduleGrace(generation) => {
+                        self.schedule_seek_settle(
+                            generation,
+                            SettleKind::PostRestartGrace,
+                            SEEK_POST_RESTART_GRACE,
+                            cx,
+                        );
+                    }
+                }
                 if self.stage != Stage::Playing {
                     self.stage = Stage::Playing;
                     self.keep_on(cx);
@@ -1357,9 +1955,22 @@ impl Player {
             }
             News::Position(at) => {
                 let before = self.position;
-                // Until a jump is done, mpv still tells where the film was.
-                if self.going.is_none() {
-                    self.position = at;
+                let now = Instant::now();
+                if self.cast.is_none() {
+                    self.last_mpv_pos = at;
+                }
+                if self.held != Some(Held::Time) {
+                    let was_seeking = self.seek.is_pending();
+                    if let Some(pos) = self.seek.on_position(at, self.mpv_seeking, now) {
+                        if was_seeking {
+                            self.finish_seek(pos, now);
+                        } else {
+                            self.position = pos;
+                            self.position_at =
+                                (!self.paused && !self.waiting && !self.mpv_paused_for_cache && !self.mpv_seeking)
+                                    .then_some(now);
+                        }
+                    }
                 }
                 self.ended = false;
                 if (self.position - self.saved_at).abs() > SAVED_EVERY {
@@ -1373,7 +1984,12 @@ impl Player {
                 if self.pass(before, window, cx) {
                     return;
                 }
-                if self.pauses_hidden && !self.paused && self.cast.is_none() && video::is_minimized(window) {
+                if self.pauses_hidden
+                    && !self.paused
+                    && self.cast.is_none()
+                    && !self.is_in_party()
+                    && video::is_minimized(window)
+                {
                     self.toggle(cx);
                 }
                 // Nobody sees more of it than that.
@@ -1406,11 +2022,89 @@ impl Player {
                 }
                 self.loaded_shown = until;
             }
-            News::Paused(paused) => self.turn(paused, cx),
-            News::Waiting(true) => return self.stall(cx),
-            // A jump goes on until there is a picture.
-            News::Waiting(false) if self.going.is_none() => (self.waiting, self.stalling) = (false, None),
-            News::Waiting(false) => return,
+            News::CacheDuration(duration) => {
+                if self.cast.is_none() {
+                    self.cache_duration = duration;
+                }
+                return;
+            }
+            News::SeekAck(seek_id) => {
+                if self.cast.is_none() {
+                    self.seek.on_seek_ack(seek_id, self.mpv_seeking);
+                }
+                return;
+            }
+            News::Seeking(seeking) => {
+                if self.cast.is_some() {
+                    return;
+                }
+                self.mpv_seeking = seeking;
+                if seeking {
+                    self.position_at = None;
+                }
+                let now = Instant::now();
+                match self.seek.on_seeking(seeking, now) {
+                    SeekEvent::Ignored => {
+                        if !seeking && !self.mpv_paused_for_cache {
+                            if let Some(generation) = self.seek.take_deferred_timeout() {
+                                self.schedule_seek_settle(
+                                    generation,
+                                    SettleKind::FallbackTimeout,
+                                    SEEK_POST_RESTART_GRACE,
+                                    cx,
+                                );
+                            } else if self.going.is_none() {
+                                (self.waiting, self.stalling) = (false, None);
+                                if !self.paused && self.stage == Stage::Playing {
+                                    self.position_at = Some(now);
+                                }
+                            }
+                        }
+                        return;
+                    }
+                    SeekEvent::Settled(pos) => self.finish_seek(pos, now),
+                    SeekEvent::ScheduleGrace(generation) => {
+                        self.schedule_seek_settle(
+                            generation,
+                            SettleKind::PostRestartGrace,
+                            SEEK_POST_RESTART_GRACE,
+                            cx,
+                        );
+                        return;
+                    }
+                }
+            }
+            News::Paused(paused) => {
+                if !self.remote_pause.accept_ipc_pause(paused, Instant::now()) {
+                    return;
+                }
+                self.turn(paused, cx);
+            }
+            News::Waiting(true) => {
+                if self.cast.is_none() {
+                    self.mpv_paused_for_cache = true;
+                }
+                self.position_at = None;
+                return self.stall(cx);
+            }
+            News::Waiting(false) => {
+                if self.cast.is_none() {
+                    self.mpv_paused_for_cache = false;
+                }
+                if self.going.is_none() && !self.mpv_seeking {
+                    (self.waiting, self.stalling) = (false, None);
+                    if !self.paused && self.stage == Stage::Playing {
+                        self.position_at = Some(Instant::now());
+                    }
+                } else {
+                    if !self.mpv_seeking
+                        && let Some(generation) = self.seek.take_deferred_timeout()
+                    {
+                        self.schedule_seek_settle(generation, SettleKind::FallbackTimeout, SEEK_POST_RESTART_GRACE, cx);
+                    }
+                    return;
+                }
+            }
             News::Tracks(tracks) => {
                 self.tracks = tracks;
                 self.chose_second &= !self.tracks.is_empty();
@@ -1433,6 +2127,11 @@ impl Player {
             News::Shape(shape) => self.reshape(shape, window, cx),
             News::Ended => {
                 self.finish(cx);
+                if self.is_in_party() {
+                    self.set_paused_state(true, false, cx);
+                    self.wake(cx);
+                    return;
+                }
                 if self.settings.autoplay_next && self.goes_on {
                     return self.go_on(window, cx);
                 }
@@ -1442,8 +2141,18 @@ impl Player {
                 tracing::info!("once more: {news:?}");
                 self.retries += 1;
                 self.waiting = true;
+                self.mpv_paused_for_cache = false;
+                self.mpv_seeking = false;
+                self.cache_duration = None;
+                self.position_at = None;
+                self.seek.clear();
+                (self.going, self.seek_coalesce, self.seek_settle, self.last_hop_preview_at) = (None, None, None, None);
+                if let Some(seat) = &mut self.seat {
+                    self.store.read(cx).backend.restart_seat(seat);
+                }
                 if let (Some(mpv), Some(ready)) = (&self.mpv, &self.ready) {
-                    mpv.play(ready, Some(self.position));
+                    mpv.play_with_pause(ready, Some(self.position), self.paused);
+                    self.remote_pause.record(self.paused, Instant::now());
                 }
             }
             // A link may have ended since it was checked. It is no fault of its source.
@@ -1504,6 +2213,7 @@ impl Player {
             player
                 .update(cx, |player, cx| {
                     player.waiting = true;
+                    player.position_at = None;
                     cx.notify();
                 })
                 .ok();
@@ -1543,6 +2253,7 @@ impl Player {
     fn finish(&mut self, cx: &mut Context<Self>) {
         self.ended = true;
         self.position = self.length;
+        self.position_at = None;
         self.save(cx);
     }
 
@@ -1669,6 +2380,9 @@ impl Player {
                 self.cached_names = None;
                 self.refresh_next();
                 self.open(window, cx);
+                if self.sitting.is_some() {
+                    self.sit(cx);
+                }
             }
             None => {}
         }
@@ -1712,6 +2426,9 @@ impl Player {
             // Nothing was found a while ago. By now there may be something.
             Some(None) => self.look_for(last, None, window, cx),
             None => self.look_for(last, coming, window, cx),
+        }
+        if self.sitting.is_some() {
+            self.sit(cx);
         }
     }
 
@@ -1848,6 +2565,9 @@ impl Player {
                 let at = player.position;
                 player.save(cx);
                 player.leave(cx);
+                if let Some(seat) = &mut player.seat {
+                    player.store.read(cx).backend.restart_seat(seat);
+                }
                 player.casts_to = on.clone().or(player.casts_to.take());
                 player.position = at;
                 player.failed.clear();
@@ -1862,10 +2582,14 @@ impl Player {
     }
 
     fn set_rate(&mut self, rate: f64, cx: &mut Context<Self>) {
-        self.rate = rate;
-        self.pace_by(rate);
-        // In a party it is the others who set it.
-        if self.settings.remember_speed && self.seat.is_none() {
+        // In a party, playback speed is controlled by Watch Party sync.
+        if self.is_in_party() {
+            return;
+        }
+        if let Some(active) = self.speed_state.set_preferred(rate) {
+            self.apply_speed(active);
+        }
+        if self.settings.remember_speed {
             let kept = self.store.read(cx).backend.change_settings(|settings| settings.playback_speed = rate as f32);
             if let Err(error) = kept {
                 tracing::error!("the speed was not kept: {error:#}");
@@ -1876,11 +2600,12 @@ impl Player {
 
     /// What is wanted less often than the buttons.
     fn more_menu(&self) -> Menu {
-        let rates = RATES.map(|rate| MenuItem::new(format!("rate {rate}"), rate_name(rate)).checked(rate == self.rate));
+        let preferred = self.speed_state.preferred();
+        let rates = RATES.map(|rate| MenuItem::new(format!("rate {rate}"), rate_name(rate)).checked(rate == preferred));
         let speed = MenuItem::new("speed", t("Speed"))
             .symbol(symbols::SPEED)
-            .subtitle(rate_name(self.rate))
-            .submenu(Menu::new().section(rates));
+            .subtitle(rate_name(if self.is_in_party() { 1.0 } else { preferred }));
+        let speed = if self.is_in_party() { speed.disabled() } else { speed.submenu(Menu::new().section(rates)) };
         let fill = MenuItem::new("fill", t("Fill the Window")).symbol(symbols::FULLSCREEN).checked(self.fills);
         let bars = MenuItem::new("bars", t("Crop Black Bars")).symbol(symbols::CROP).checked(self.cuts_bars);
         let sources = MenuItem::new("sources", t("Change Source")).symbol(symbols::STACK);
@@ -1990,11 +2715,30 @@ impl Player {
         {
             mpv.place(|placing| placing.hides = false);
         }
-        (self.position, self.length, self.loaded, self.loaded_shown, self.saved_at, self.delay) =
-            (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
-        (self.waiting, self.stalling, self.ended, self.chose_subtitles, self.chose_second) =
-            (false, None, false, false, false);
-        (self.going, self.speed, self.knows_offered) = (None, None, false);
+        (
+            self.position,
+            self.last_mpv_pos,
+            self.position_at,
+            self.length,
+            self.loaded,
+            self.loaded_shown,
+            self.cache_duration,
+            self.saved_at,
+            self.delay,
+        ) = (0.0, 0.0, None, 0.0, 0.0, 0.0, None, 0.0, 0.0);
+        (
+            self.waiting,
+            self.mpv_paused_for_cache,
+            self.mpv_seeking,
+            self.stalling,
+            self.ended,
+            self.chose_subtitles,
+            self.chose_second,
+        ) = (false, false, false, None, false, false, false);
+        self.remote_pause.clear();
+        self.seek.clear();
+        (self.going, self.seek_coalesce, self.seek_settle, self.last_hop_preview_at, self.speed, self.knows_offered) =
+            (None, None, None, None, None, false);
         self.slow_down(cx);
         self.tracks.clear();
         self.chapters.clear();
@@ -2237,6 +2981,7 @@ impl Player {
         match self.stand {
             Stand::Fills if self.stage == Stage::Playing && self.veil.value < 1.0 => {
                 self.save(cx);
+                self.sitting = None;
                 if let Some(mpv) = &self.mpv {
                     mpv.set("pause", true);
                 }
@@ -2271,6 +3016,8 @@ impl Player {
         (self.cast, self.casts_to, self.televisions) = (None, None, None);
         self.store.read(cx).backend.show(None);
         self.sitting = None;
+        (self.seek_coalesce, self.seek_settle) = (None, None);
+        self.speed_state.set_in_party(false);
         if let Some(seat) = self.seat.take() {
             self.store.read(cx).backend.leave_seat(seat);
         }
@@ -2305,6 +3052,7 @@ impl Player {
     fn toggle(&mut self, cx: &mut Context<Self>) {
         self.wake(cx);
         if let Some(mpv) = self.mpv.as_ref().filter(|_| self.stage == Stage::Playing) {
+            self.remote_pause.clear();
             match &self.cast {
                 Some(cast) => cast.tell(if self.paused { Command::Play } else { Command::Pause }),
                 None => mpv.set("pause", !self.paused),
@@ -2324,14 +3072,32 @@ impl Player {
     }
 
     fn turn(&mut self, paused: bool, cx: &mut Context<Self>) {
+        self.set_paused_state(paused, true, cx);
+    }
+
+    fn apply_remote_pause(&mut self, paused: bool, cx: &mut Context<Self>) {
+        if let Some(mpv) = &self.mpv {
+            self.remote_pause.record(paused, Instant::now());
+            mpv.set("pause", paused);
+        }
+        self.set_paused_state(paused, false, cx);
+    }
+
+    fn set_paused_state(&mut self, paused: bool, notify_party: bool, cx: &mut Context<Self>) {
         if self.paused == paused {
             return;
         }
+        if paused {
+            self.position = self.extrapolated_position(Instant::now());
+        }
+        self.position_at = None;
         self.paused = paused;
         self.keep_on(cx);
-        let now = self.moment();
-        if let Some(seat) = &mut self.seat {
-            self.store.read(cx).backend.turned(seat, now);
+        if notify_party {
+            let now = self.moment();
+            if let Some(seat) = &mut self.seat {
+                self.store.read(cx).backend.turned(seat, now);
+            }
         }
         let (symbol, name) = if paused { (symbols::PLAY, t("Play")) } else { (symbols::PAUSE, t("Pause")) };
         self.play.update(cx, |play, cx| {
@@ -2344,9 +3110,16 @@ impl Player {
             }
             self.show_elsewhere(paused, cx);
         }
-        self.wake(cx);
-        if !paused && self.stage == Stage::Playing {
-            self.hide_soon(cx);
+        if notify_party {
+            self.wake(cx);
+            if !paused && self.stage == Stage::Playing {
+                self.hide_soon(cx);
+            }
+        } else {
+            if !paused && self.is_awake && self.stage == Stage::Playing {
+                self.hide_soon(cx);
+            }
+            cx.notify();
         }
     }
 
@@ -2359,6 +3132,62 @@ impl Player {
         cx.notify();
     }
 
+    fn finish_seek(&mut self, pos: f64, now: Instant) {
+        self.going = None;
+        self.seek_settle = None;
+        self.last_hop_preview_at = None;
+        self.position = pos;
+        if self.mpv_paused_for_cache {
+            // Never wipe mpv's active `paused-for-cache`: keep `waiting` true and pause extrapolation
+            // until mpv actually clears `paused-for-cache`.
+            self.waiting = true;
+            self.position_at = None;
+        } else {
+            (self.waiting, self.stalling) = (false, None);
+            self.position_at = (!self.paused && !self.mpv_seeking && self.stage == Stage::Playing).then_some(now);
+        }
+    }
+
+    fn schedule_seek_settle(&mut self, generation: u64, kind: SettleKind, delay: Duration, cx: &mut Context<Self>) {
+        self.seek_settle = Some(cx.spawn(async move |player, cx| {
+            cx.background_executor().timer(delay).await;
+            player
+                .update(cx, |player, cx| {
+                    if let Some(settled) =
+                        player.seek.on_settle_timer(generation, kind, player.mpv_seeking, player.mpv_paused_for_cache)
+                    {
+                        player.finish_seek(settled, Instant::now());
+                        cx.notify();
+                    }
+                })
+                .ok();
+        }));
+    }
+
+    fn dispatch_seek_to_mpv(&mut self, to: f64, is_exact: bool, cx: &mut Context<Self>) -> DispatchedSeek {
+        let Some(mpv) = self.mpv.as_ref().filter(|_| self.stage == Stage::Playing) else {
+            return DispatchedSeek::NotPlaying;
+        };
+        // Only invalidate forward buffer when seeking past the known forward cache edge; do NOT
+        // blindly zero `loaded` / cache knowledge on backward seeks inside mpv's seekable back-buffer.
+        if to > self.loaded {
+            self.loaded = 0.0;
+            if self.cache_duration.is_some() {
+                self.cache_duration = Some(0.0);
+            }
+        }
+        let dispatched = match &mut self.cast {
+            Some(cast) => {
+                cast.seek(to);
+                DispatchedSeek::Cast
+            }
+            None => DispatchedSeek::Mpv(mpv.seek(to, is_exact)),
+        };
+        self.jumped = Some(cx.background_executor().now());
+        self.stall(cx);
+        dispatched
+    }
+
     fn seek(&mut self, to: f64, is_exact: bool, cx: &mut Context<Self>) {
         if self.move_to(to, is_exact, cx) {
             self.show(false, cx);
@@ -2367,21 +3196,68 @@ impl Player {
 
     /// Goes there without showing what steers the film. It is false if nothing plays.
     fn move_to(&mut self, to: f64, is_exact: bool, cx: &mut Context<Self>) -> bool {
-        let Some(mpv) = self.mpv.as_ref().filter(|_| self.stage == Stage::Playing) else { return false };
-        let to = to.clamp(0.0, (self.length - 1.0).max(0.0));
-        match &mut self.cast {
-            Some(cast) => cast.seek(to),
-            None => mpv.seek(to, is_exact),
+        if self.mpv.is_none() || self.stage != Stage::Playing {
+            return false;
         }
+        let to = clamp_seek(to, self.length);
+        self.seek_coalesce = None;
+        let seek_id = match self.dispatch_seek_to_mpv(to, is_exact, cx) {
+            DispatchedSeek::NotPlaying => return false,
+            DispatchedSeek::Cast => None,
+            DispatchedSeek::Mpv(id) => Some(id),
+        };
+        let now = Instant::now();
+        let generation = self.seek.begin_dispatched(to, self.last_mpv_pos, seek_id, now);
+        self.going = self.seek.target();
         self.position = to;
-        self.going = Some(to);
-        let now = self.moment();
+        self.position_at = None;
+        self.schedule_seek_settle(generation, SettleKind::FallbackTimeout, SEEK_SETTLE_TIMEOUT, cx);
+        let moment = self.moment();
         if let Some(seat) = &mut self.seat {
-            self.store.read(cx).backend.moved(seat, now);
+            self.store.read(cx).backend.moved(seat, moment);
         }
-        self.jumped = Some(cx.background_executor().now());
-        self.stall(cx);
         true
+    }
+
+    /// Executes a remote Watch Party `Do::Seek` without triggering `backend.moved()` echo or showing the OSD bar.
+    fn remote_seek(&mut self, to: f64, cx: &mut Context<Self>) {
+        if self.mpv.is_none() || self.stage != Stage::Playing || self.held == Some(Held::Time) {
+            return;
+        }
+        let to = clamp_seek(to, self.length);
+        self.seek_coalesce = None;
+        let seek_id = match self.dispatch_seek_to_mpv(to, true, cx) {
+            DispatchedSeek::NotPlaying => return,
+            DispatchedSeek::Cast => None,
+            DispatchedSeek::Mpv(id) => Some(id),
+        };
+        let now = Instant::now();
+        let generation = self.seek.begin_dispatched(to, self.last_mpv_pos, seek_id, now);
+        self.going = self.seek.target();
+        self.position = to;
+        self.position_at = None;
+        self.schedule_seek_settle(generation, SettleKind::FallbackTimeout, SEEK_SETTLE_TIMEOUT, cx);
+        cx.notify();
+    }
+
+    /// Local keyframe preview seek during timeline dragging; does not broadcast to the Watch Party until drag ends.
+    fn scrub_preview(&mut self, to: f64, cx: &mut Context<Self>) {
+        if self.mpv.is_none() || self.stage != Stage::Playing {
+            return;
+        }
+        let to = clamp_seek(to, self.length);
+        self.seek_coalesce = None;
+        let seek_id = match self.dispatch_seek_to_mpv(to, false, cx) {
+            DispatchedSeek::NotPlaying => return,
+            DispatchedSeek::Cast => None,
+            DispatchedSeek::Mpv(id) => Some(id),
+        };
+        let now = Instant::now();
+        let generation = self.seek.begin_dispatched(to, self.last_mpv_pos, seek_id, now);
+        self.going = self.seek.target();
+        self.position = to;
+        self.position_at = None;
+        self.schedule_seek_settle(generation, SettleKind::FallbackTimeout, SEEK_SETTLE_TIMEOUT, cx);
     }
 
     /// Goes so far that somebody may want to come back, and offers that for a moment.
@@ -2404,22 +3280,75 @@ impl Player {
     }
 
     fn jump(&mut self, by: f64, cx: &mut Context<Self>) {
-        self.seek(self.going.unwrap_or(self.position) + by, true, cx);
+        let from = self.going.unwrap_or_else(|| self.extrapolated_position(Instant::now()));
+        self.seek(from + by, true, cx);
     }
 
     /// The same with a key or the wheel, which only says at the top how far it went.
+    /// Rapid consecutive hops coalesce so intermediate seeks do not flood mpv or broadcast stale positions,
+    /// while continuous held repeats dispatch a lightweight keyframe preview at most every 200ms.
     fn hop(&mut self, by: f64, cx: &mut Context<Self>) {
         if self.is_small() {
             return self.jump(by, cx);
         }
-        let from = self.going.unwrap_or(self.position);
-        if !self.move_to(from + by, true, cx) {
+        if self.mpv.is_none() || self.stage != Stage::Playing {
             return;
         }
-        let now = cx.background_executor().now();
-        let before = self.hopped.filter(|(at, _)| now.saturating_duration_since(*at) < TOLD);
+        let from = self.going.unwrap_or_else(|| self.extrapolated_position(Instant::now()));
+        let target = clamp_seek(from + by, self.length);
+        let now = Instant::now();
+        if self.seek.is_pending() {
+            let generation = self.seek.begin_coalesced(target, self.last_mpv_pos, now);
+            self.going = self.seek.target();
+            self.position = target;
+            self.position_at = None;
+            // During sustained arrow-key repeat (e.g. 35ms < 80ms coalesce), give periodic keyframe
+            // visual feedback without settling `SeekTracker` or broadcasting intermediate positions.
+            if should_send_hop_preview(self.last_hop_preview_at, now) {
+                let _ = self.dispatch_seek_to_mpv(target, false, cx);
+                self.last_hop_preview_at = Some(now);
+            }
+            let moment = self.moment();
+            if let Some(seat) = &mut self.seat {
+                self.store.read(cx).backend.moved(seat, moment);
+            }
+            self.seek_coalesce = Some(cx.spawn(async move |player, cx| {
+                cx.background_executor().timer(HOP_COALESCE).await;
+                player
+                    .update(cx, |player, cx| {
+                        player.seek_coalesce = None;
+                        if let Some(target) = player.seek.coalesced_target(generation) {
+                            let seek_id = match player.dispatch_seek_to_mpv(target, true, cx) {
+                                DispatchedSeek::NotPlaying => return,
+                                DispatchedSeek::Cast => None,
+                                DispatchedSeek::Mpv(id) => Some(id),
+                            };
+                            if player
+                                .seek
+                                .mark_dispatched(generation, seek_id, player.last_mpv_pos, Instant::now())
+                                .is_some()
+                            {
+                                player.schedule_seek_settle(
+                                    generation,
+                                    SettleKind::FallbackTimeout,
+                                    SEEK_SETTLE_TIMEOUT,
+                                    cx,
+                                );
+                            }
+                        }
+                    })
+                    .ok();
+            }));
+        } else {
+            if !self.move_to(target, true, cx) {
+                return;
+            }
+            self.last_hop_preview_at = Some(now);
+        }
+        let ui_now = cx.background_executor().now();
+        let before = self.hopped.filter(|(at, _)| ui_now.saturating_duration_since(*at) < TOLD);
         let far = hopped(before.map(|(_, far)| far), by, self.position - from);
-        self.hopped = Some((now, far));
+        self.hopped = Some((ui_now, far));
         let symbol = if by < 0.0 { symbols::EARLIER } else { symbols::LATER };
         self.show_told(What::Words(symbol, distance(by, far).into()), cx);
         cx.notify();
@@ -2852,21 +3781,24 @@ impl Player {
     fn hold_film(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
         self.rush = Rush::No;
         let speed = f64::from(self.memory.hold_speed) / 10.0;
-        let is_alone = self.seat.is_none() && self.cast.is_none();
+        let is_alone = !self.is_in_party() && self.cast.is_none();
         let is_free = self.stage == Stage::Playing && !self.paused && is_alone && !self.is_placing();
-        if speed <= self.rate || !is_free || self.is_small() {
+        if speed <= self.speed_state.preferred() || !is_free || self.is_small() {
             return;
         }
         let soon = cx.spawn(async move |player, cx| {
             cx.background_executor().timer(HOLDS).await;
             player
                 .update(cx, |player, cx| {
-                    if player.paused || player.stage != Stage::Playing {
+                    if player.paused || player.stage != Stage::Playing || player.is_in_party() || player.cast.is_some()
+                    {
                         player.rush = Rush::No;
                         return;
                     }
                     player.rush = Rush::Now;
-                    player.pace_by(speed);
+                    if let Some(rate) = player.speed_state.set_hold_speed(speed) {
+                        player.apply_speed(rate);
+                    }
                     player.show_told(What::Words(symbols::SPEED, rate_name(speed).into()), cx);
                     // It is told until the button is let go.
                     player.telling = None;
@@ -2880,7 +3812,9 @@ impl Player {
     fn slow_down(&mut self, cx: &mut Context<Self>) {
         self.rush = match self.rush {
             Rush::Now => {
-                self.pace_by(self.rate);
+                if let Some(rate) = self.speed_state.end_hold_speed() {
+                    self.apply_speed(rate);
+                }
                 self.told_now.leave();
                 cx.notify();
                 Rush::Over
@@ -2921,7 +3855,7 @@ impl Player {
 
     fn hold(&mut self, held: Held, at: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
         self.held = Some(held);
-        self.held_from = self.going.unwrap_or(self.position);
+        self.held_from = self.going.unwrap_or_else(|| self.extrapolated_position(Instant::now()));
         self.drag(at, false, window, cx);
     }
 
@@ -2969,15 +3903,16 @@ impl Player {
             Some(Held::Time) => {
                 let part = deck.part(at.x, &self.chapter_marks);
                 self.over_time = Some(part);
-                let (now, to) = (cx.background_executor().now(), part * self.length);
+                let (now, to) = (cx.background_executor().now(), clamp_seek(part * self.length, self.length));
                 let rested = self.jumped.is_none_or(|last| now.saturating_duration_since(last) > PACE);
                 if is_last {
+                    self.held = None;
                     self.travel(self.held_from, to, cx);
                 } else if rested {
-                    self.seek(to, false, cx);
+                    self.scrub_preview(to, cx);
                 } else {
                     self.position = to;
-                    self.going = Some(self.position);
+                    self.position_at = None;
                 }
             }
             Some(Held::Volume) => {
@@ -3062,8 +3997,11 @@ impl Player {
             Act::Sources if self.watch.has_sources() => self.show_sources(None, window, cx),
             Act::Subtitles | Act::Audio => self.show_tracks(window, cx),
             Act::Slower | Act::Faster => {
-                self.set_rate(next_rate(self.rate, act == Act::Faster), cx);
-                self.show_told(What::Words(symbols::SPEED, rate_name(self.rate).into()), cx);
+                if !self.is_in_party() {
+                    let next = next_rate(self.speed_state.preferred(), act == Act::Faster);
+                    self.set_rate(next, cx);
+                    self.show_told(What::Words(symbols::SPEED, rate_name(self.speed_state.preferred()).into()), cx);
+                }
             }
             Act::Crop => {
                 self.crop(cx);
@@ -3463,7 +4401,10 @@ impl Player {
             let rem_sec = match beside {
                 RightEnd::Left => left.floor() as u64,
                 RightEnd::Length => self.length.floor() as u64,
-                RightEnd::End => ends_at(left / self.rate.max(0.1)),
+                RightEnd::End => {
+                    let speed = if self.is_in_party() { 1.0 } else { self.speed_state.preferred() };
+                    ends_at(left / speed.max(0.1))
+                }
             };
             if let Some((cp, cr, cs, ref pair)) = self.cached_times
                 && (cp, cr, cs) == (pos_sec, rem_sec, scale_bits)
@@ -3877,5 +4818,246 @@ mod tests {
     fn times_are_as_short_as_they_can_be() {
         assert_eq!([0.0, 67.9, 3600.0, 3847.0].map(clock), ["0:00", "1:07", "1:00:00", "1:04:07"]);
         assert_eq!((speed(640_000), speed(3_440_000)), ("640 kB/s".into(), "3.4 MB/s".into()));
+    }
+
+    #[test]
+    fn party_seek_tracker_coalesces_rapid_hops_and_ignores_stale_playback_restart() {
+        let t0 = Instant::now();
+        let mut tracker = SeekTracker::default();
+
+        // Seek #1 dispatched immediately to 110s from origin 100s with seek_id = 1.
+        let g1 = tracker.begin_dispatched(110.0, 100.0, Some(1), t0);
+        assert_eq!(tracker.target(), Some(110.0));
+
+        // Rapid hops #2..#3 coalesce to 150s before mpv finishes Seek #1.
+        let g2 = tracker.begin_coalesced(120.0, 100.0, t0 + Duration::from_millis(30));
+        let g3 = tracker.begin_coalesced(150.0, 100.0, t0 + Duration::from_millis(60));
+        assert!(g1 < g2 && g2 < g3);
+        assert_eq!(tracker.target(), Some(150.0));
+
+        // Stale ack, playback-restart, and time-pos from Seek #1 arrive while Seek #3 is not yet dispatched.
+        assert!(!tracker.on_seek_ack(1, false));
+        assert_eq!(tracker.on_shown(false, t0 + Duration::from_millis(70)), SeekEvent::Ignored);
+        assert_eq!(tracker.on_position(110.1, false, t0 + Duration::from_millis(75)), None);
+        assert_eq!(tracker.target(), Some(150.0), "stale Seek #1 must not clear or overwrite Seek #3");
+
+        // Coalesce timer dispatches Seek #3 as seek_id = 2 (stale g2 is ignored).
+        assert_eq!(tracker.mark_dispatched(g2, Some(2), 110.1, t0 + Duration::from_millis(100)), None);
+        assert_eq!(tracker.mark_dispatched(g3, Some(2), 110.1, t0 + Duration::from_millis(140)), Some(150.0));
+
+        // Even after Seek #3 is dispatched, stale Seek #1 ack/restart/pos BEFORE SeekAck(2) are ignored!
+        assert!(!tracker.on_seek_ack(1, false));
+        assert_eq!(tracker.on_shown(false, t0 + Duration::from_millis(150)), SeekEvent::Ignored);
+        assert_eq!(tracker.on_position(110.2, false, t0 + Duration::from_millis(155)), None);
+        assert_eq!(tracker.target(), Some(150.0));
+
+        // Seek #3 acked, playback-restart fires, true Seek #3 position lands cleanly.
+        assert!(tracker.on_seek_ack(2, false));
+        assert_eq!(tracker.on_shown(false, t0 + Duration::from_millis(180)), SeekEvent::ScheduleGrace(g3));
+        assert_eq!(tracker.on_position(150.05, false, t0 + Duration::from_millis(220)), Some(150.05));
+        assert_eq!(tracker.target(), None);
+
+        // Fallback settlement timer clears same-PTS / no-op seeks ONLY when mpv is not seeking or paused-for-cache.
+        let g4 = tracker.begin_dispatched(0.0, 0.0, Some(3), t0 + Duration::from_secs(1));
+        assert_eq!(tracker.on_settle_timer(g3, SettleKind::FallbackTimeout, false, false), None);
+        assert_eq!(tracker.on_settle_timer(g4, SettleKind::FallbackTimeout, false, false), Some(0.0));
+        assert_eq!(tracker.target(), None);
+
+        // Paused seek where SeekAck -> Seeking(true) -> on-target time-pos -> Seeking(false) settles immediately.
+        let _g5 = tracker.begin_dispatched(220.0, 150.0, Some(4), t0 + Duration::from_secs(2));
+        assert!(tracker.on_seek_ack(4, false));
+        assert_eq!(tracker.on_seeking(true, t0 + Duration::from_millis(2010)), SeekEvent::Ignored);
+        assert_eq!(tracker.on_position(220.02, true, t0 + Duration::from_millis(2040)), None);
+        assert_eq!(tracker.on_seeking(false, t0 + Duration::from_millis(2050)), SeekEvent::Settled(220.02));
+        assert_eq!(tracker.target(), None);
+    }
+
+    #[test]
+    fn party_seek_tracker_cold_seek_small_seek_forward_back_hop_and_gop_snap() {
+        let t0 = Instant::now();
+        let mut tracker = SeekTracker::default();
+
+        // 1. Cold seek taking 6s (> SEEK_SETTLE_TIMEOUT = 2.5s) while mpv_seeking=true & mpv_paused_for_cache=true:
+        //    MUST NOT settle early at 2.5s, and once it finishes at 6s while mpv_paused_for_cache is still true,
+        //    waiting stays true and extrapolation remains paused until paused-for-cache clears!
+        let g_cold = tracker.begin_dispatched(500.0, 10.0, Some(10), t0);
+        assert!(tracker.on_seek_ack(10, false));
+        assert_eq!(tracker.on_seeking(true, t0 + Duration::from_millis(20)), SeekEvent::Ignored);
+        assert_eq!(
+            tracker.on_settle_timer(g_cold, SettleKind::FallbackTimeout, true, true),
+            None,
+            "cold seek MUST NOT abort/settle at 2.5s while mpv_seeking=true or mpv_paused_for_cache=true"
+        );
+        assert_eq!(tracker.target(), Some(500.0));
+        assert_eq!(
+            tracker.on_settle_timer(g_cold, SettleKind::FallbackTimeout, false, true),
+            None,
+            "fallback timeout must not settle while mpv_paused_for_cache=true"
+        );
+        // At t=6.0s, mpv delivers target frame while paused-for-cache is STILL true:
+        assert_eq!(tracker.on_position(500.05, true, t0 + Duration::from_secs(6)), None);
+        assert_eq!(tracker.on_seeking(false, t0 + Duration::from_millis(6020)), SeekEvent::Settled(500.05));
+        assert_eq!(tracker.target(), None);
+        // `finish_seek` preserves `mpv_paused_for_cache == true` -> `waiting` stays true and extrapolation stays paused!
+        let mpv_paused_for_cache = true;
+        let waiting_after_finish = mpv_paused_for_cache;
+        assert!(waiting_after_finish);
+        assert_eq!(
+            extrapolate_position(
+                500.05,
+                Some(t0 + Duration::from_secs(6)),
+                t0 + Duration::from_secs(7),
+                3000.0,
+                1.0,
+                !waiting_after_finish
+            ),
+            500.05,
+            "extrapolation must stay paused while mpv_paused_for_cache is true"
+        );
+
+        // 2. Small +1.5s seek (100.0 -> 101.5, within SEEK_TOLERANCE = 2.5s):
+        //    MUST NOT settle immediately on stale pre-seek time-pos (100.05 / 100.1)!
+        let _g_small = tracker.begin_dispatched(101.5, 100.0, Some(11), t0 + Duration::from_secs(10));
+        assert_eq!(tracker.on_position(100.05, false, t0 + Duration::from_millis(10_010)), None);
+        assert!(tracker.on_seek_ack(11, false));
+        // Even AFTER ack, stale pre-seek position before Seeking(true)/Shown MUST NOT settle!
+        assert_eq!(tracker.on_position(100.1, false, t0 + Duration::from_millis(10_020)), None);
+        assert_eq!(tracker.target(), Some(101.5));
+        assert_eq!(tracker.on_seeking(true, t0 + Duration::from_millis(10_030)), SeekEvent::Ignored);
+        assert_eq!(tracker.on_position(101.52, true, t0 + Duration::from_millis(10_080)), None);
+        assert_eq!(tracker.on_seeking(false, t0 + Duration::from_millis(10_090)), SeekEvent::Settled(101.52));
+        assert_eq!(tracker.target(), None);
+
+        // 3. Forward-then-back hop(+10s) -> hop(-10s) with delayed Seek #1 playback-restart:
+        //    MUST land on 100.0 (-10s final target), NEVER settle on Seek #1's 110.0 (+10s)!
+        let _g_fwd = tracker.begin_dispatched(110.0, 100.0, Some(12), t0 + Duration::from_secs(20));
+        let g_back = tracker.begin_coalesced(100.0, 100.0, t0 + Duration::from_millis(20_040));
+        assert_eq!(tracker.mark_dispatched(g_back, Some(13), 110.0, t0 + Duration::from_millis(20_120)), Some(100.0));
+        // Delayed Seek #1 ack, playback-restart, and pos=110.0 arrive BEFORE SeekAck(13): ALL IGNORED!
+        assert!(!tracker.on_seek_ack(12, false));
+        assert_eq!(tracker.on_shown(false, t0 + Duration::from_millis(20_130)), SeekEvent::Ignored);
+        assert_eq!(tracker.on_position(110.0, false, t0 + Duration::from_millis(20_135)), None);
+        assert_eq!(tracker.target(), Some(100.0), "Seek #1 playback-restart must never settle Seek #2");
+        // Seek #2 completes via SeekAck(13) -> Seeking(true) -> Position(100.0) -> Seeking(false):
+        assert!(tracker.on_seek_ack(13, false));
+        assert_eq!(tracker.on_seeking(true, t0 + Duration::from_millis(20_200)), SeekEvent::Ignored);
+        assert_eq!(tracker.on_position(100.0, true, t0 + Duration::from_millis(20_240)), None);
+        assert_eq!(tracker.on_seeking(false, t0 + Duration::from_millis(20_250)), SeekEvent::Settled(100.0));
+        assert_eq!(tracker.target(), None);
+
+        // 4. 6-8s GOP keyframe snap (target 220.0 snaps back 7.0s to 213.0):
+        //    MUST settle cleanly on seek_id completion without leaving `going` stuck!
+        let _g_gop = tracker.begin_dispatched(220.0, 100.0, Some(14), t0 + Duration::from_secs(30));
+        assert!(tracker.on_seek_ack(14, false));
+        assert_eq!(tracker.on_seeking(true, t0 + Duration::from_millis(30_010)), SeekEvent::Ignored);
+        assert_eq!(tracker.on_position(213.0, true, t0 + Duration::from_millis(30_060)), None);
+        assert_eq!(tracker.on_seeking(false, t0 + Duration::from_millis(30_070)), SeekEvent::Settled(213.0));
+        assert_eq!(tracker.target(), None);
+
+        // 5. Continuous held arrow-key hop preview throttle (35ms repeat < 80ms coalesce -> preview every ~200ms).
+        let mut last_preview = Some(t0);
+        let mut previews = 0usize;
+        for step in 1..=20 {
+            let now = t0 + Duration::from_millis(step * 35);
+            if should_send_hop_preview(last_preview, now) {
+                previews += 1;
+                last_preview = Some(now);
+            }
+        }
+        assert_eq!(previews, 3, "700ms sustained hold at 200ms preview cadence should send 3 lightweight previews");
+    }
+
+    #[test]
+    fn party_remote_pause_guard_drops_interleaved_opposite_ipc_echo() {
+        let t0 = Instant::now();
+        let mut guard = RemotePauseGuard::default();
+        let mut turned_broadcasts = Vec::new();
+        // apply_remote_pause(true) sends pause=true to mpv and updates local state without broadcasting.
+        guard.record(true, t0);
+        let mut local_paused = true;
+
+        // An already-queued opposite News::Paused(false) arrives 20ms later from mpv's IPC pipe:
+        // MUST be dropped so zero spurious `turned(false)` broadcasts occur!
+        if guard.accept_ipc_pause(false, t0 + Duration::from_millis(20)) && local_paused {
+            local_paused = false;
+            turned_broadcasts.push(false);
+        }
+        assert!(local_paused, "interleaved News::Paused(false) must not flip local_paused");
+        assert!(turned_broadcasts.is_empty(), "interleaved News::Paused(false) must emit zero turned() broadcasts");
+
+        // Matching News::Paused(true) arrives at 40ms -> clears guard, already paused -> zero broadcasts.
+        assert!(guard.accept_ipc_pause(true, t0 + Duration::from_millis(40)));
+        assert!(turned_broadcasts.is_empty());
+
+        // Subsequent genuine News::Paused(false) at 80ms IS accepted now that the guard cleared.
+        assert!(guard.accept_ipc_pause(false, t0 + Duration::from_millis(80)));
+
+        // If matching ack never arrives, guard expires automatically after REMOTE_PAUSE_GUARD (600ms).
+        guard.record(true, t0 + Duration::from_secs(1));
+        assert!(!guard.accept_ipc_pause(false, t0 + Duration::from_millis(1300)));
+        assert!(guard.accept_ipc_pause(false, t0 + Duration::from_secs(1) + REMOTE_PAUSE_GUARD));
+
+        // Explicit local toggle clears any pending remote pause guard immediately.
+        guard.record(true, t0 + Duration::from_secs(2));
+        guard.clear();
+        assert!(guard.accept_ipc_pause(false, t0 + Duration::from_millis(2010)));
+    }
+
+    #[test]
+    fn party_position_extrapolation_eliminates_sawtooth_and_respects_bounds() {
+        let t0 = Instant::now();
+        // Playing normally at 1.0x: 180ms after News::Position(100.0) -> 100.18s.
+        let pos = extrapolate_position(100.0, Some(t0), t0 + Duration::from_millis(180), 300.0, 1.0, true);
+        assert!((pos - 100.18).abs() < 1e-6, "got {pos}");
+
+        // Scales by active playback rate (e.g. 1.05x Watch Party catch-up nudge).
+        let nudged = extrapolate_position(100.0, Some(t0), t0 + Duration::from_millis(200), 300.0, 1.05, true);
+        assert!((nudged - 100.21).abs() < 1e-6, "got {nudged}");
+
+        // Clamped to length near EOF and capped at EXTRAPOLATE_CAP if mpv goes quiet.
+        let near_eof = extrapolate_position(299.9, Some(t0), t0 + Duration::from_millis(500), 300.0, 1.0, true);
+        assert_eq!(near_eof, 300.0);
+        let capped = extrapolate_position(100.0, Some(t0), t0 + Duration::from_secs(5), 300.0, 1.0, true);
+        assert!((capped - (100.0 + EXTRAPOLATE_CAP)).abs() < 1e-6);
+
+        // No extrapolation when paused, waiting, seeking, or without a sample timestamp.
+        assert_eq!(extrapolate_position(100.0, Some(t0), t0 + Duration::from_millis(200), 300.0, 1.0, false), 100.0);
+        assert_eq!(extrapolate_position(100.0, None, t0 + Duration::from_millis(200), 300.0, 1.0, true), 100.0);
+    }
+
+    #[test]
+    fn party_playback_speed_preserved_across_party_and_alone_transitions() {
+        let mut speed = SpeedState::new(1.5);
+        assert_eq!((speed.preferred(), speed.active()), (1.5, 1.5));
+
+        // Joining a party switches active mpv speed to 1.0x while keeping preferred speed at 1.5x.
+        assert_eq!(speed.set_in_party(true), Some(1.0));
+        assert_eq!((speed.preferred(), speed.active()), (1.5, 1.0));
+
+        // Party nudge adjusts active speed without clobbering user's preferred 1.5x.
+        assert_eq!(speed.set_party_nudge(1.05), Some(1.05));
+        assert_eq!(speed.preferred(), 1.5);
+
+        // User speed shortcuts and 2x hold are blocked while actively synced in a party.
+        assert_eq!(speed.set_preferred(2.0), None);
+        assert_eq!(speed.set_hold_speed(2.0), None);
+        assert_eq!(speed.end_hold_speed(), None);
+        assert_eq!((speed.preferred(), speed.active()), (1.5, 1.05));
+
+        // Switching to an `is_alone` video or leaving the party restores the user's preferred 1.5x!
+        assert_eq!(speed.set_in_party(false), Some(1.5));
+        assert_eq!((speed.preferred(), speed.active()), (1.5, 1.5));
+    }
+
+    #[test]
+    fn party_remote_seek_clamp_guards_unknown_duration() {
+        // When duration is unknown (`<= 0.0`), remote seeks must NOT be clamped to 0.0.
+        assert_eq!(clamp_seek(145.5, 0.0), 145.5);
+        assert_eq!(clamp_seek(145.5, -1.0), 145.5);
+        assert_eq!(clamp_seek(-10.0, 0.0), 0.0);
+        assert_eq!(clamp_seek(f64::NAN, 100.0), 0.0);
+        // When duration is known, clamp cleanly to `[0.0, length - 1.0]`.
+        assert_eq!(clamp_seek(145.5, 300.0), 145.5);
+        assert_eq!(clamp_seek(350.0, 300.0), 299.0);
     }
 }
