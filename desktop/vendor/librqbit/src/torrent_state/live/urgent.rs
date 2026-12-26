@@ -16,6 +16,33 @@ const LOST: f64 = 1.5;
 /// Nobody took a chunk of a piece for this many seconds: the forecast is wrong, whoever is free may.
 const IDLE: f64 = 0.7;
 
+/// A second request is worthwhile only if it can beat every copy already on the wire.
+/// A missed estimate grows less reliable with time, but a fresh estimate still counts.
+fn rescue_delay(asked: &[(PeerHandle, Instant)], me: PeerHandle, now: Instant, eta: f64) -> Option<f64> {
+    // Keep the jitter margin even for fast connections. A slow backup must halve the wait.
+    let threshold = (2.0 * eta).max(1.3 * eta + 0.1);
+    let mut active = 0;
+    let mut earliest = f64::MAX;
+    for &(peer, due) in asked {
+        if peer == me {
+            return None;
+        }
+        let overdue = now.saturating_duration_since(due).as_secs_f64();
+        if overdue < LOST {
+            active += 1;
+            if active >= 3 {
+                return None;
+            }
+        }
+        let wait = if due > now { (due - now).as_secs_f64() } else { 3.0 * overdue };
+        if wait <= threshold {
+            return None;
+        }
+        earliest = earliest.min(wait);
+    }
+    (!asked.is_empty()).then_some(earliest)
+}
+
 /// One piece being fetched by many peers.
 struct Shared {
     have: Vec<bool>,
@@ -93,26 +120,28 @@ impl Urgent {
             return None;
         }
         let now = Instant::now();
-        self.has.insert(me, self.order.iter().copied().filter(|p| has(*p)).collect());
-        // When all peers that have the piece, each starting once its queue is empty, would have fetched `bytes`.
+        let mine = self.has.entry(me).or_default();
+        mine.clear();
+        mine.extend(self.order.iter().copied().filter(|p| has(*p)));
+        // Only the capacity before our deadline matters. No need to allocate and sort
+        // the peers by when their queues drain for every 16 KiB block.
         let (pace, owners) = (&self.pace, &self.has);
-        let done_at = |piece: ValidPieceIndex, bytes: f64| {
-            let mut peers: Vec<(f64, f64)> = pace
-                .iter()
-                .filter(|(a, p)| (now - p.seen).as_secs_f64() < LOST && owners.get(*a).is_some_and(|h| h.contains(&piece)))
-                .map(|(_, p)| (p.free.saturating_duration_since(now).as_secs_f64(), p.rate))
-                .collect();
-            peers.sort_by(|a, b| a.0.total_cmp(&b.0));
-            let (mut rate, mut credit) = (0.0, 0.0);
-            for (i, (free, r)) in peers.iter().enumerate() {
-                rate += r;
-                credit += r * free;
-                let t = (bytes + credit) / rate;
-                if peers.get(i + 1).is_none_or(|n| t <= n.0) {
-                    return t;
+        let covered = |piece: ValidPieceIndex, mut bytes: f64, deadline: f64| {
+            if deadline <= 0.0 {
+                return false;
+            }
+            for (peer, p) in pace {
+                let time = deadline - p.free.saturating_duration_since(now).as_secs_f64();
+                if time > 0.0 && (now - p.seen).as_secs_f64() < LOST
+                    && owners.get(peer).is_some_and(|h| h.contains(&piece))
+                {
+                    bytes -= time * p.rate;
+                    if bytes < 0.0 {
+                        return true;
+                    }
                 }
             }
-            f64::MAX
+            false
         };
         let due = now + Duration::from_secs_f64(eta.unwrap_or(1.0));
         let mut before = 0f64;
@@ -124,7 +153,7 @@ impl Urgent {
             }
             if s.open > 0 {
                 // A peer that would deliver after the others are done only holds the piece up.
-                if (now - s.touched).as_secs_f64() < IDLE && eta.is_some_and(|e| e > done_at(*p, before) + 0.05) {
+                if (now - s.touched).as_secs_f64() < IDLE && eta.is_some_and(|e| covered(*p, before, e - 0.05)) {
                     continue;
                 }
                 while s.have[s.cursor] || !s.asked[s.cursor].is_empty() {
@@ -138,16 +167,9 @@ impl Urgent {
             }
             // All asked for: take over what this peer delivers clearly sooner.
             let Some(eta) = eta else { continue };
-            let late = (0..s.have.len())
-                .filter(|c| !s.have[*c] && s.asked[*c].iter().all(|a| a.0 != me))
-                .filter(|c| s.asked[*c].iter().filter(|a| now.saturating_duration_since(a.1).as_secs_f64() < LOST).count() < 3)
-                .filter_map(|c| s.asked[c].iter().map(|a| a.1).min().map(|t| (c, t)))
-                .map(|(c, t)| {
-                    // Overdue: nobody knows when it comes, so it gets later the longer it is late.
-                    let wait = t.saturating_duration_since(now).as_secs_f64();
-                    (c, if wait > 0.0 { wait } else { 3.0 * (now - t).as_secs_f64() })
-                })
-                .filter(|(_, wait)| *wait > eta * 1.3 + 0.1)
+            let late = s.asked.iter().enumerate()
+                .filter(|(c, _)| !s.have[*c])
+                .filter_map(|(c, asked)| rescue_delay(asked, me, now, eta).map(|wait| (c, wait)))
                 .max_by(|a, b| a.1.total_cmp(&b.1));
             if let Some((c, _)) = late {
                 s.asked[c].push((me, due));
@@ -195,6 +217,7 @@ impl Urgent {
 pub(crate) struct Meter {
     asked: HashMap<(u32, u32), Instant>,
     arrivals: VecDeque<(Instant, u32)>,
+    bytes: u64,
     rate: Option<f64>,
     answer: f64,
 }
@@ -217,14 +240,19 @@ impl Meter {
         }
         if self.arrivals.back().is_some_and(|b| (now - b.0).as_secs_f64() > 1.5) {
             self.arrivals.clear();
+            self.bytes = 0;
         }
         self.arrivals.push_back((now, len));
+        self.bytes += u64::from(len);
         while self.arrivals.front().is_some_and(|f| (now - f.0).as_secs_f64() > 2.0) {
-            self.arrivals.pop_front();
+            if let Some((_, expired)) = self.arrivals.pop_front() {
+                self.bytes -= u64::from(expired);
+            }
         }
         let span = (now - self.arrivals[0].0).as_secs_f64();
         if self.arrivals.len() >= 4 && span > 0.02 {
-            let bytes: u64 = self.arrivals.iter().skip(1).map(|a| a.1 as u64).sum();
+            // The interval begins when the first block has already arrived.
+            let bytes = self.bytes - u64::from(self.arrivals[0].1);
             self.rate = Some(bytes as f64 / span);
         }
     }
@@ -237,5 +265,71 @@ impl Meter {
     }
     pub fn eta(&self, outstanding: usize) -> Option<f64> {
         Some(self.answer.min(1.0) + (outstanding + 1) as f64 * CHUNK / self.rate?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use librqbit_core::lengths::Lengths;
+
+    fn peer(port: u16) -> PeerHandle {
+        ([127, 0, 0, 1], port).into()
+    }
+
+    #[test]
+    fn an_overdue_copy_does_not_hide_a_timely_backup() {
+        let now = Instant::now() + Duration::from_secs(2);
+        let late = (peer(1), now - Duration::from_millis(400));
+        let soon = (peer(2), now + Duration::from_millis(90));
+        assert!(rescue_delay(&[late], peer(3), now, 0.05).is_some());
+        assert!(rescue_delay(&[late, soon], peer(3), now, 0.05).is_none());
+        assert!(rescue_delay(&[soon, late], peer(3), now, 0.05).is_none());
+        assert!(rescue_delay(&[late, soon], peer(3), now + Duration::from_millis(300), 0.05).is_some());
+    }
+
+    #[test]
+    fn backups_need_a_clear_lead_and_a_free_slot() {
+        let now = Instant::now();
+        let due = now + Duration::from_millis(450);
+        let pending = [(peer(1), due), (peer(2), due), (peer(3), due)];
+        assert!(rescue_delay(&pending[..1], peer(1), now, 0.01).is_none());
+        assert!(rescue_delay(&pending[..1], peer(2), now, 0.25).is_none());
+        assert!(rescue_delay(&pending[..2], peer(3), now, 0.1).is_some());
+        assert!(rescue_delay(&pending, peer(4), now, 0.1).is_none());
+    }
+
+    #[test]
+    fn only_peers_with_the_piece_can_cover_its_deadline() {
+        let p = Lengths::new(16384, 16384).unwrap().validate_piece_index(0).unwrap();
+        let mut u = Urgent::default();
+        u.insert(p, vec![false]);
+        u.set_order(vec![p]);
+        u.set_pace(peer(1), CHUNK * 10.0, 0.05);
+        u.set_has(peer(1), vec![p]);
+        assert_eq!(u.pick(peer(2), Some(0.5), |_| true), None);
+        u.set_has(peer(1), vec![]);
+        assert_eq!(u.pick(peer(2), Some(0.5), |_| true), Some((p, 0)));
+        assert_eq!(u.got(p, 0), vec![peer(2)]);
+    }
+
+    #[test]
+    fn rolling_bytes_expire_and_reset_after_idle() {
+        let mut m = Meter::default();
+        let now = Instant::now();
+        for (ms, size) in [(2400, 500), (1100, 200), (800, 300), (400, 400)] {
+            m.arrivals.push_back((now - Duration::from_millis(ms), size));
+            m.bytes += u64::from(size);
+        }
+        m.got(1, 0, 100);
+        assert_eq!(m.bytes, 1000);
+        let span = (m.arrivals.back().unwrap().0 - m.arrivals[0].0).as_secs_f64();
+        assert_eq!(m.rate(), Some(800.0 / span));
+        for (at, _) in &mut m.arrivals {
+            *at -= Duration::from_secs(3);
+        }
+        m.got(1, 1, 1024);
+        assert_eq!(m.bytes, 1024);
+        assert_eq!(m.arrivals.len(), 1);
     }
 }
