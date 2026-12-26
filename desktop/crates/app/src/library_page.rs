@@ -29,7 +29,7 @@ use polarity_backend::words::t;
 use polarity_backend::year::Year;
 use std::collections::HashSet;
 use std::ops::Range;
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
 use uiui::colors::DynamicColor;
 use uiui::flow::flow;
 use uiui::letters::morph;
@@ -262,9 +262,6 @@ impl Shown {
     }
 
     fn entries(self, store: &Store) -> Vec<Entry> {
-        if self == Self::Kept {
-            return store.mine().to_vec();
-        }
         store
             .stands()
             .iter()
@@ -303,9 +300,8 @@ struct LibraryCache {
     only: Only,
     order: Order,
     day: Option<Day>,
-    playlists: Option<Weak<Vec<Playlist>>>,
-    stands: Option<Weak<Vec<(Option<Status>, Entry)>>>,
-    downloads: Vec<Weak<polarity_backend::downloads::Download>>,
+    own_version: u64,
+    downloads_version: u64,
     entries: Vec<Entry>,
     /// How the downloads are ordered, while they are what is seen.
     saved: Saved,
@@ -957,18 +953,6 @@ impl Render for Library {
         let playlists = store.playlists().clone();
         let open = self.open.as_ref().and_then(|open| playlists.iter().find(|list| list.id == *open));
         let is_calendar = self.part == Part::Calendar;
-        let same_own =
-            self.cache.playlists.as_ref().and_then(Weak::upgrade).is_some_and(|p| Rc::ptr_eq(&p, store.playlists()))
-                && self.cache.stands.as_ref().and_then(Weak::upgrade).is_some_and(|s| Rc::ptr_eq(&s, store.stands()));
-        let same_downloads = self.part != Part::Downloads
-            || (self.cache.downloads.len() == store.downloads().len()
-                && self.cache.downloads.iter().zip(store.downloads()).all(|(weak, entry)| {
-                    match (weak.upgrade(), &entry.download) {
-                        (Some(a), Some(b)) => Rc::ptr_eq(&a, b),
-                        (None, None) => true,
-                        _ => false,
-                    }
-                }));
         let queued = if self.part == Part::Downloads { store.backend.queued() } else { 0 };
         let cache_hit = self.cache.valid
             && self.cache.part == self.part
@@ -977,17 +961,21 @@ impl Render for Library {
             && self.cache.day == day_key
             && self.cache.only == self.only
             && self.cache.order == self.order
-            && same_own
-            && same_downloads
+            && self.cache.own_version == store.own_version
+            && (self.part != Part::Downloads || self.cache.downloads_version == store.downloads_version)
             && self.cache.queued == queued;
         // The playlists themselves.
         let lists = if self.part == Part::Playlists && open.is_none() { &playlists[..] } else { &[] };
         if !cache_hit {
-            let mine = if self.part == Part::Mine { self.shown.entries(store) } else { Vec::new() };
+            let mine;
             let all = match self.part {
-                Part::Mine => &mine[..],
+                Part::Mine if self.shown == Shown::Kept => store.mine(),
+                Part::Mine => {
+                    mine = self.shown.entries(store);
+                    &mine[..]
+                }
                 Part::Going => store.going(),
-                Part::Seen => self.day.as_ref().map_or(store.seen(), |shown| &shown.entries),
+                Part::Seen => self.day.as_ref().map_or_else(|| store.seen(), |shown| &shown.entries),
                 Part::Downloads => store.downloads(),
                 Part::Playlists => open.map_or(&[][..], |list| &list.entries),
                 Part::Calendar => &[],
@@ -1005,8 +993,11 @@ impl Render for Library {
             let keys: Vec<SharedString> = keys.chain(entries.iter().map(|entry| entry.key.clone())).collect();
             self.cache.turn = self.turns.of(keys.iter().cloned());
             // What is not there any more can't be chosen either.
-            if let Some(picked) = &mut self.picked {
-                picked.keys.retain(|key| keys.contains(key));
+            if let Some(picked) = &mut self.picked
+                && !picked.keys.is_empty()
+            {
+                let visible: HashSet<_> = keys.iter().collect();
+                picked.keys.retain(|key| visible.contains(key));
             }
             self.cache.keys = keys;
             self.cache.entries = entries;
@@ -1016,13 +1007,8 @@ impl Render for Library {
             self.cache.open = self.open.clone();
             self.cache.day = day_key;
             (self.cache.only, self.cache.order) = (self.only, self.order);
-            self.cache.playlists = Some(Rc::downgrade(store.playlists()));
-            self.cache.stands = Some(Rc::downgrade(store.stands()));
-            self.cache.downloads = if self.part == Part::Downloads {
-                store.downloads().iter().filter_map(|entry| entry.download.as_ref().map(Rc::downgrade)).collect()
-            } else {
-                Vec::new()
-            };
+            self.cache.own_version = store.own_version;
+            self.cache.downloads_version = store.downloads_version;
             self.cache.valid = true;
         }
         let has_any = self.cache.has_any;

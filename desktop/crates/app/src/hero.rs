@@ -409,11 +409,11 @@ impl Render for Hero {
                           moves: &mut bool,
                           cx: &mut Context<Self>| {
             let (art_shown, wash_shown, logo_shown, looking) = store.update(cx, |store, cx| {
-                store.look_up(title, cx);
+                let looking = store.look_up(title, cx);
                 let art = store.first_picture(&title.wide, fit, cx);
                 let wash = store.first_picture(&title.wide, wash_fit, cx);
                 let logo = title.logo.as_ref().map_or(Shown::Missing, |logo| store.picture(logo, logo_fit, cx));
-                (art, wash, logo, store.is_looking(title))
+                (art, wash, logo, looking)
             });
             let art = faded(&art_shown, 0.35, moves);
             let wash = faded(&wash_shown, 0.8, moves);

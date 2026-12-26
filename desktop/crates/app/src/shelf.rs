@@ -76,7 +76,8 @@ impl Entry {
     }
 
     pub fn going(progress: library::Progress) -> Self {
-        Self { going: Some(Rc::new(progress.clone())), ..Self::of(Rc::new(Title::from_progress(&progress))) }
+        let title = Rc::new(Title::from_progress(&progress));
+        Self { going: Some(Rc::new(progress)), ..Self::of(title) }
     }
 
     pub fn downloaded(download: Download) -> Self {
@@ -267,6 +268,7 @@ pub struct Shelf {
     /// What was last seen on it, and whether that stays until something else was found.
     last: Vec<Entry>,
     last_list: Option<Rc<Vec<Rc<Title>>>>,
+    last_own: Option<u64>,
     /// What the page shows of the list here, and whether that is still to come.
     given: Option<(Rc<Vec<Rc<Title>>>, bool)>,
     last_keys: Vec<SharedString>,
@@ -358,6 +360,7 @@ impl Shelf {
             page,
             last: Vec::new(),
             last_list: None,
+            last_own: None,
             given: None,
             last_keys: Vec::new(),
             last_turn: 0,
@@ -416,6 +419,7 @@ impl Shelf {
             self.content = content;
             self.page = Self::page_for(self.has_page, &self.title, &self.content);
             self.last_list = None;
+            self.last_own = None;
             match self.keeps {
                 true => self.strip.scroll.go(0.0, cx.background_executor().now()),
                 false => self.strip.scroll = Default::default(),
@@ -461,20 +465,10 @@ impl Render for Shelf {
                 let len = titles.len();
                 (Some(titles), len, progress, changed)
             }
-            Content::Going => {
-                self.last_list = None;
+            Content::Going | Content::Mine => {
                 let store = self.store.read(cx);
-                let items = store.going();
-                let changed = items.len() != self.last_keys.len()
-                    || items.iter().zip(&self.last_keys).any(|(entry, key)| entry.key != *key);
-                (None, items.len(), Progress::Ready, changed)
-            }
-            Content::Mine => {
-                self.last_list = None;
-                let store = self.store.read(cx);
-                let items = store.mine();
-                let changed = items.len() != self.last_keys.len()
-                    || items.iter().zip(&self.last_keys).any(|(entry, key)| entry.key != *key);
+                let items = if self.content == Content::Going { store.going() } else { store.mine() };
+                let changed = self.last_own.replace(store.own_version) != Some(store.own_version);
                 (None, items.len(), Progress::Ready, changed)
             }
         };

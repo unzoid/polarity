@@ -379,13 +379,26 @@ struct Backend {
     places: Vec<Option<usize>>,
 }
 
-/// The data of a frame.
+/// One upload per group of layers, with a separate binding range for each layer.
 struct Tables {
-    slots: wgpu::Buffer,
-    clips: wgpu::Buffer,
-    elements: wgpu::Buffer,
-    shapes: wgpu::Buffer,
+    data: wgpu::Buffer,
+    frames: Vec<Offsets>,
     idle: u32,
+}
+
+#[derive(Clone, Copy)]
+struct Offsets {
+    slots: usize,
+    clips: usize,
+    elements: usize,
+    shapes: usize,
+    end: usize,
+}
+
+#[derive(Clone, Copy)]
+struct Table<'a> {
+    data: &'a wgpu::Buffer,
+    offsets: Offsets,
 }
 
 struct Pooled {
@@ -406,6 +419,8 @@ struct Pooled {
 struct Open {
     target: (usize, SurfaceId),
     format: wgpu::TextureFormat,
+    look: Option<Look>,
+    clip: Area,
     pass: wgpu::RenderPass<'static>,
 }
 
@@ -423,34 +438,72 @@ fn buffer(device: &wgpu::Device, needed: usize, usage: wgpu::BufferUsages) -> wg
     })
 }
 
+impl Offsets {
+    fn new(frame: &Frame, slots: usize) -> Self {
+        // Slots already obey the device's storage alignment. Empty arrays still need a binding.
+        let reserve = |bytes: usize| bytes.max(1).next_multiple_of(SLOT as usize);
+        let clips = slots + reserve(std::mem::size_of_val(frame.slots.as_slice()));
+        let elements = clips + reserve(std::mem::size_of_val(frame.clips.as_slice()));
+        let shapes = elements + reserve(std::mem::size_of_val(frame.elements.as_slice()));
+        let end = shapes + reserve(std::mem::size_of_val(frame.shapes.as_slice()));
+        Self { slots, clips, elements, shapes, end }
+    }
+}
+
 impl Tables {
     fn new(device: &wgpu::Device) -> Self {
-        let table = || buffer(device, 0, wgpu::BufferUsages::STORAGE);
-        let shapes = buffer(device, 0, wgpu::BufferUsages::VERTEX);
-        Self { slots: table(), clips: table(), elements: table(), shapes, idle: 0 }
+        let data = buffer(device, 0, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::VERTEX);
+        Self { data, frames: Vec::new(), idle: 0 }
     }
 
-    fn fill(&mut self, window: &Window, frame: &Frame) {
-        let put = |own: &mut wgpu::Buffer, data: &[u8]| {
-            if own.size() < data.len() as u64 {
-                *own = buffer(&window.device, data.len(), own.usage());
-            }
-            if !data.is_empty() {
-                window.queue.write_buffer(own, 0, data);
-            }
-        };
-        put(&mut self.slots, bytes(&frame.slots));
-        put(&mut self.clips, bytes(&frame.clips));
-        put(&mut self.elements, bytes(&frame.elements));
-        put(&mut self.shapes, bytes(&frame.shapes));
+    fn fill(&mut self, window: &Window, frames: &[(&Frame, Area)]) -> Result<()> {
+        self.frames.clear();
+        let mut size = 0;
+        for (frame, _) in frames {
+            let offsets = Offsets::new(frame, size);
+            size = offsets.end;
+            self.frames.push(offsets);
+        }
+        if self.data.size() < size as u64 {
+            self.data = buffer(&window.device, size, self.data.usage());
+        }
+        let size = wgpu::BufferSize::new(size as u64).context("no layer data")?;
+        let mut write =
+            window.queue.write_buffer_with(&self.data, 0, size).context("could not upload the layer data")?;
         let target = [0.0, 0.0, window.size.width.0 as f32, window.size.height.0 as f32];
-        window.queue.write_buffer(&self.slots, u64::from(frame.surfaces[WINDOW].target) * SLOT, bytes(&target));
+        for ((frame, _), offsets) in frames.iter().zip(&self.frames) {
+            let mut put = |at: usize, data: &[u8]| {
+                if !data.is_empty() {
+                    write.slice(at..at + data.len()).copy_from_slice(data);
+                }
+            };
+            put(offsets.slots, bytes(&frame.slots));
+            put(offsets.clips, bytes(&frame.clips));
+            put(offsets.elements, bytes(&frame.elements));
+            put(offsets.shapes, bytes(&frame.shapes));
+            put(offsets.slots + frame.surfaces[WINDOW].target as usize * SLOT as usize, bytes(&target));
+        }
         self.idle = 0;
+        Ok(())
     }
 
-    fn slot(&self, slot: u32) -> wgpu::BindingResource<'_> {
-        let size = std::num::NonZeroU64::new(SLOT);
-        wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &self.slots, offset: u64::from(slot) * SLOT, size })
+    fn table(&self, frame: usize) -> Table<'_> {
+        Table { data: &self.data, offsets: self.frames[frame] }
+    }
+}
+
+impl<'a> Table<'a> {
+    fn binding(&self, start: usize, end: usize) -> wgpu::BindingResource<'a> {
+        wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+            buffer: self.data,
+            offset: start as u64,
+            size: wgpu::BufferSize::new((end - start) as u64),
+        })
+    }
+
+    fn slot(&self, slot: u32) -> wgpu::BindingResource<'a> {
+        let start = self.offsets.slots + slot as usize * SLOT as usize;
+        self.binding(start, start + SLOT as usize)
     }
 }
 
@@ -503,12 +556,35 @@ impl Drop for Backend {
     }
 }
 
+#[cfg(target_os = "macos")]
+thread_local! {
+    static PREPARED: std::cell::RefCell<Option<std::sync::mpsc::Receiver<Arc<Shared>>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Compile the common first-window effects in parallel with application launch.
+#[cfg(target_os = "macos")]
+pub fn prepare_first_window() {
+    let (send, receive) = std::sync::mpsc::channel();
+    PREPARED.set(Some(receive));
+    gpui_renderer_wgpu::WgpuContext::prepare_first_window(move |context, format| {
+        let shared = Arc::new(Shared::new(context.device.clone(), context.queue.clone()));
+        if send.send(shared.clone()).is_ok() {
+            shared.warm_first_frame(format);
+        }
+    });
+}
+
 impl Backend {
     fn new(window: &Window) -> Self {
         let device = window.device.clone();
         let queue = window.queue.clone();
         let is_gl = window.backend == wgpu::Backend::Gl;
-        let shared = Arc::new(Shared::new(device.clone(), queue.clone()));
+        #[cfg(target_os = "macos")]
+        let prepared = PREPARED.take().and_then(|job| job.try_recv().ok()).filter(|s| Arc::ptr_eq(&s.device, &device));
+        #[cfg(not(target_os = "macos"))]
+        let prepared: Option<Arc<Shared>> = None;
+        let shared = prepared.unwrap_or_else(|| Arc::new(Shared::new(device.clone(), queue.clone())));
         shared.spawn_warmup(window.format, is_gl);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("uiui"),
@@ -572,14 +648,12 @@ impl Backend {
             cache.tidy(&self.images);
         }
         // What is written to a buffer is there before the whole frame, so each one is used once.
-        let first = self.next_tables;
-        self.next_tables += frames.len();
+        let batch = self.next_tables;
+        self.next_tables += 1;
         while cache.tables.len() < self.next_tables {
             cache.tables.push(Tables::new(&self.device));
         }
-        for ((frame, _), tables) in frames.iter().zip(&mut cache.tables[first..]) {
-            tables.fill(window, frame);
-        }
+        cache.tables[batch].fill(window, frames)?;
 
         self.surface_offsets.clear();
         let mut count = 0;
@@ -601,7 +675,7 @@ impl Backend {
                 of(step).each_surface(|surface| self.last_turn[base + surface] = index);
             }
         }
-        let mut pass = Pass { window, frames, first, open: None };
+        let mut pass = Pass { window, frames, batch, open: None };
         let result = (|| -> Result<()> {
             for (index, (kind, range)) in turns.ranges.iter().enumerate() {
                 let steps = &turns.steps[range.clone()];
@@ -727,13 +801,14 @@ impl Backend {
                 self.open(cache, pass, frame, *target, false)?;
                 self.look(pass, &shaders::SHAPE_VS, program, *blend)?;
                 let bound = pass.frames[frame].0.surfaces[*target].target;
-                let tables = &cache.tables[pass.first + frame];
+                let tables = cache.tables[pass.batch].table(frame);
                 let vertex = self.group(&shaders::SHAPE_VS, tables, bound, |_| None, |_| None)?;
                 let pixel = self.group(program, tables, bound, |_| Some(&shown), |_| None)?;
                 let open = pass.open.as_mut().context("nothing is drawn into")?;
                 open.pass.set_bind_group(0, &pixel, &[]);
                 open.pass.set_bind_group(1, &vertex, &[]);
-                open.pass.set_vertex_buffer(0, tables.shapes.slice(..));
+                open.pass
+                    .set_vertex_buffer(0, tables.data.slice(tables.offsets.shapes as u64..tables.offsets.end as u64));
                 open.pass.draw(0..4, *first..first + count);
             }
             Command::Quad(quad) => self.quad(cache, pass, frame, quad)?,
@@ -742,7 +817,7 @@ impl Backend {
                 self.open(cache, pass, frame, *target, false)?;
                 self.look(pass, &shaders::DUST_VS, &shaders::DUST_PS, *blend)?;
                 let bound = pass.frames[frame].0.surfaces[*target].target;
-                let tables = &cache.tables[pass.first + frame];
+                let tables = cache.tables[pass.batch].table(frame);
                 let vertex = self.group(&shaders::DUST_VS, tables, bound, |_| None, |_| Some(*place))?;
                 let pixel = self.group(&shaders::DUST_PS, tables, bound, |_| Some(&shown), |_| Some(*place))?;
                 let open = pass.open.as_mut().context("nothing is drawn into")?;
@@ -759,7 +834,7 @@ impl Backend {
         self.open(cache, pass, frame, quad.target, false)?;
         self.look(pass, &shaders::SURFACE_VS, quad.program, quad.blend)?;
         let bound = pass.frames[frame].0.surfaces[quad.target].target;
-        let tables = &cache.tables[pass.first + frame];
+        let tables = cache.tables[pass.batch].table(frame);
         let views =
             quad.textures.iter().map(|(number, surface)| Ok((*number, &self.pooled(cache, frame, *surface)?.all)));
         let views: Vec<_> = views.collect::<Result<_>>()?;
@@ -838,7 +913,7 @@ impl Backend {
                         },
                     };
                     any = true;
-                    let tables = &cache.tables[pass.first + step.frame];
+                    let tables = cache.tables[pass.batch].table(step.frame);
                     let view = |number| Some(if number == 1 { written } else { read });
                     let group = self.group(program, tables, 0, view, |_| Some(slot))?;
                     compute.set_bind_group(0, &group, &[]);
@@ -880,8 +955,22 @@ impl Backend {
 
     /// Begins to draw into the window or a surface of a frame.
     fn open(&self, cache: &GpuCache, pass: &mut Pass, frame: usize, target: SurfaceId, clears: bool) -> Result<()> {
-        if !clears && pass.open.as_ref().is_some_and(|open| open.target == (frame, target)) {
-            return Ok(());
+        if !clears && let Some(open) = &mut pass.open {
+            if open.target == (frame, target) {
+                return Ok(());
+            }
+            // Successive layer trees share the same window attachment. Only their clips differ.
+            if target == WINDOW && open.target.1 == WINDOW {
+                let seen = pass.frames[frame].1.intersection(whole(pass.window));
+                if !seen.is_empty() {
+                    if open.clip != seen {
+                        open.pass.set_scissor_rect(seen.left as u32, seen.top as u32, seen.width(), seen.height());
+                        open.clip = seen;
+                    }
+                    open.target = (frame, target);
+                    return Ok(());
+                }
+            }
         }
         // The one before has to end first.
         pass.open = None;
@@ -904,7 +993,7 @@ impl Backend {
         own.set_viewport(0.0, 0.0, size[0] as f32, size[1] as f32, 0.0, 1.0);
         let seen = if seen.is_empty() { Area { left: 0, top: 0, right: 0, bottom: 0 } } else { seen };
         own.set_scissor_rect(seen.left as u32, seen.top as u32, seen.width(), seen.height());
-        pass.open = Some(Open { target: (frame, target), format, pass: own });
+        pass.open = Some(Open { target: (frame, target), format, look: None, clip: seen, pass: own });
         Ok(())
     }
 
@@ -918,7 +1007,7 @@ impl Backend {
     fn group<'a>(
         &'a self,
         program: &'static Program,
-        tables: &'a Tables,
+        tables: Table<'a>,
         bound: u32,
         view: impl Fn(u32) -> Option<&'a wgpu::TextureView>,
         slot: impl Fn(u32) -> Option<u32>,
@@ -932,8 +1021,8 @@ impl Backend {
                 (Binding::Written, _) => wgpu::BindingResource::TextureView(view(*binding).with_context(missing)?),
                 (Binding::Sampler, _) => wgpu::BindingResource::Sampler(&self.sampler),
                 (Binding::Buffer, 20) => tables.slot(bound),
-                (Binding::Buffer, 21) => tables.clips.as_entire_binding(),
-                (Binding::Buffer, 22) => tables.elements.as_entire_binding(),
+                (Binding::Buffer, 21) => tables.binding(tables.offsets.clips, tables.offsets.elements),
+                (Binding::Buffer, 22) => tables.binding(tables.offsets.elements, tables.offsets.shapes),
                 (Binding::Buffer, _) => tables.slot(slot(*binding).with_context(missing)?),
             };
             Ok(wgpu::BindGroupEntry { binding: *binding, resource })
@@ -951,6 +1040,10 @@ impl Backend {
     fn look(&mut self, pass: &mut Pass, vs: &'static Program, ps: &'static Program, blend: Blend) -> Result<()> {
         let open = pass.open.as_mut().context("nothing is drawn into")?;
         let key = (vs.name, ps.name, blend, open.format);
+        if open.look == Some(key) {
+            return Ok(());
+        }
+        open.look = Some(key);
         if !self.looks.contains_key(&key) {
             self.ensure_layout(ps);
             self.ensure_layout(vs);
@@ -1066,8 +1159,8 @@ fn begin(
 struct Pass<'a> {
     window: &'a mut Window,
     frames: &'a [(&'a Frame, Area)],
-    /// The tables of the first frame.
-    first: usize,
+    /// The upload shared by these frames.
+    batch: usize,
     open: Option<Open>,
 }
 
@@ -1255,6 +1348,35 @@ impl Shared {
             cache: None,
         });
         self.eraser.lock().unwrap().entry(format).or_insert(made).clone()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn warm_first_frame(&self, color: wgpu::TextureFormat) {
+        let over = Blend::Mode(CompositingMode::SourceOver);
+        let rep = Blend::Replace;
+        let sv = &shaders::SURFACE_VS;
+        let shv = &shaders::SHAPE_VS;
+        for (vs, ps, blend, format) in [
+            (shv, &shaders::SHAPE_PS, over, color),
+            (shv, &shaders::SHAPE_INSIDE_PS, over, color),
+            (sv, &shaders::SURFACE_PS, over, color),
+            (sv, &shaders::DOWNSAMPLE_PS, rep, color),
+            (sv, &shaders::GAUSSIAN_BLUR_PS, rep, color),
+            (sv, &shaders::ENLARGED_INSIDE_PS, over, color),
+            (sv, &shaders::GLASS_BACKGROUND_ELEMENT_PS[6], over, color),
+            (sv, &shaders::GLASS_FOREGROUND_ELEMENT_PS, over, color),
+            (sv, &shaders::HIGHLIGHT_PS, over, color),
+            (sv, &shaders::BACKDROP_MATRIX_PS, over, color),
+            (sv, &shaders::DISPLACEMENT_PS, rep, wgpu::TextureFormat::Rgba16Float),
+            (sv, &shaders::DISPLACEMENT_MAP_PS, rep, color),
+        ] {
+            if self.cancel.load(Ordering::Relaxed) {
+                return;
+            }
+            self.look(vs, ps, blend, format);
+        }
+        self.kernel(&shaders::CHAIN_MIRROR_CS);
+        self.kernel(&shaders::CHAIN_DOWNSAMPLE_CS);
     }
 
     /// Precompiles pipelines in the background so opening menus, search, or popovers for the first
@@ -1493,6 +1615,23 @@ impl GlWarmup {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn layers_have_independent_aligned_ranges_even_for_empty_tables() {
+        let slot = SLOT as usize;
+        let mut frame = Frame::default();
+        frame.slots.resize(3, [0; crate::frame::SLOT_WORDS]);
+        frame.elements.resize(12, crate::field::ElementRow::default());
+        let a = Offsets::new(&frame, 0);
+        let b = Offsets::new(&Frame::default(), a.end);
+        assert_eq!(a.clips, 3 * slot);
+        assert!(a.elements > a.clips);
+        assert!(a.shapes - a.elements >= bytes(&frame.elements).len());
+        assert!(a.shapes < b.slots && b.slots < b.clips && b.clips < b.elements && b.elements < b.shapes);
+        for offset in [a.slots, a.clips, a.elements, a.shapes, b.slots, b.clips, b.elements, b.shapes, b.end] {
+            assert_eq!(offset % slot, 0);
+        }
+    }
 
     #[test]
     fn surface_bytes_accounts_for_format_and_mips() {

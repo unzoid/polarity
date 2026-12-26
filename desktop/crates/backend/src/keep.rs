@@ -12,10 +12,11 @@ pub fn now() -> u64 {
 
 /// A file name for `key`: FNV-1a, which stays the same from one build to the next.
 pub fn file_name(key: &str) -> String {
-    let hash = key
-        .bytes()
-        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3));
-    format!("{hash:016x}")
+    format!("{:016x}", file_id(key))
+}
+
+pub(crate) fn file_id(key: &str) -> u64 {
+    key.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3))
 }
 
 fn with_dir(path: &Path, mut act: impl FnMut(&Path, &Path) -> std::io::Result<()>) -> std::io::Result<()> {

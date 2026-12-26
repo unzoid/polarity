@@ -117,6 +117,8 @@ pub fn font_turn() -> u32 {
     TURN.get()
 }
 
+#[cfg(target_os = "macos")]
+pub use uiui_render::prepare_first_window;
 pub use uiui_render::{Below, Light, color, filter, geometry, layer, paint, set_below, set_idle_reclaim_hook};
 
 #[cfg(test)]

@@ -196,9 +196,15 @@ pub struct Shell {
 }
 
 impl Shell {
-    pub fn new(backend: Arc<Backend>, tab: Option<Tab>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        backend: Arc<Backend>,
+        pictures: Option<polarity_backend::pictures::Opening>,
+        tab: Option<Tab>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let tab = tab.unwrap_or_else(|| Tab::first(&backend.core.settings().start_page));
-        let store = cx.new(|cx| Store::new(backend, cx));
+        let store = cx.new(|cx| Store::new(backend, pictures, cx));
         let host = cx.new(PresentationHost::new);
         host.update(cx, |host, cx| host.set_safe_area(gpui::Edges { top: px(SHEET_EDGE), ..Default::default() }, cx));
         // Only the page one is on lies on glass.
@@ -2387,7 +2393,7 @@ impl Shell {
         let is_below = covered || self.host.read(cx).is_animating();
         let was_below = std::mem::replace(&mut self.covered, is_below);
         self.store.update(cx, |store, cx| {
-            store.set_viewport(window.viewport_size(), cx);
+            store.set_viewport(window.viewport_size(), window.scale_factor(), cx);
             store.grid = Some(grid);
             store.is_watched = watched;
             // Such a page does not ask for its pictures, but still needs them.

@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 /// - `full:<name>,<milliseconds>` does the same and draws everything anew for each frame
 pub fn draw(options: &Options) -> anyhow::Result<()> {
     let backend = open_backend(crate::folders(options)?)?;
+    crate::set_text_direction();
     let mut cx = gpui::TestAppContext::builder()
         .with_text_system(gpui_platform::current_text_system())
         .with_renderer_factory(gpui_platform::current_headless_renderer)
@@ -38,7 +39,7 @@ pub fn draw(options: &Options) -> anyhow::Result<()> {
     let (own, tab, link) = (backend.clone(), options.tab, options.link.clone());
     let window = cx.open_headless_window(extent, |window, cx| {
         cx.new(|cx| {
-            let mut shell = Shell::new(own, tab, window, cx);
+            let mut shell = Shell::new(own, None, tab, window, cx);
             shell.open_link(link, window, cx);
             shell
         })

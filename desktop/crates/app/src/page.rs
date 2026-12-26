@@ -471,11 +471,13 @@ impl Page {
                 && count < FEW
                 && titles.len() < FARTHEST
                 && self.store.update(cx, |store, cx| {
-                    let has_more = store.list(list, cx).has_more();
-                    if has_more {
+                    let listing = store.list(list, cx);
+                    if listing.has_more() {
                         store.more(list, cx);
+                        true
+                    } else {
+                        listing.is_asking()
                     }
-                    has_more || store.list(list, cx).is_asking()
                 });
             let is_worth_it = count > LEFTOVERS || count == titles.len();
             if waits || count > 0 && (is_worth_it || is_asking) {

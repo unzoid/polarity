@@ -16,6 +16,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::{Semaphore, broadcast};
 
+mod opening;
+pub use opening::{Opening, Prepared};
+
 /// Premultiplied BGRA pixels, top row first.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Picture {
@@ -25,7 +28,7 @@ pub struct Picture {
 }
 
 /// How a picture gets to its size, in pixels. It is never made bigger than it came.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Fit {
     /// Fills the size and loses what sticks out. Portraits keep more of their upper part, where faces are.
     Cover { width: u32, height: u32 },

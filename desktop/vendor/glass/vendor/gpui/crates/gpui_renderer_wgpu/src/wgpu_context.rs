@@ -128,7 +128,38 @@ pub struct CompositorGpuHint {
     pub device_id: u32,
 }
 
+#[cfg(target_os = "macos")]
+thread_local! {
+    static FIRST_DEVICE: std::cell::RefCell<Option<std::sync::mpsc::Receiver<WgpuContext>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 impl WgpuContext {
+    /// Start Metal and let a renderer prepare its pipelines while AppKit launches.
+    /// The window still configures and validates its own surface on the main thread.
+    #[cfg(target_os = "macos")]
+    pub fn prepare_first_window(ready: impl FnOnce(&Self, wgpu::TextureFormat) + Send + 'static) {
+        let (send, receive) = std::sync::mpsc::channel();
+        if std::thread::Builder::new()
+            .name("prepare graphics".into())
+            .spawn(move || {
+                if let Ok((context, format)) = Self::create_offscreen()
+                    && send.send(context.clone()).is_ok()
+                {
+                    ready(&context, format);
+                }
+            })
+            .is_ok()
+        {
+            FIRST_DEVICE.set(Some(receive));
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn prepared() -> Option<Self> {
+        FIRST_DEVICE.take()?.try_recv().ok().filter(|context| !context.device_lost())
+    }
+
     #[cfg(not(target_family = "wasm"))]
     pub fn new(
         instance: wgpu::Instance,
@@ -195,13 +226,13 @@ impl WgpuContext {
         {
             return Ok((context.clone(), *format));
         }
-        let created = Self::create_headless()?;
+        let created = Self::create_offscreen()?;
         *headless = Some(created.clone());
         Ok(created)
     }
 
-    #[cfg(all(not(target_family = "wasm"), any(test, feature = "headless-renderer")))]
-    fn create_headless() -> anyhow::Result<(Self, wgpu::TextureFormat)> {
+    #[cfg(all(not(target_family = "wasm"), any(target_os = "macos", test, feature = "headless-renderer")))]
+    fn create_offscreen() -> anyhow::Result<(Self, wgpu::TextureFormat)> {
         let instance = Self::instance(None);
         let device_id_filter = Self::device_id_filter();
         let (adapter, device, queue, dual_source_blending, color_texture_format, target_format) =
@@ -263,7 +294,7 @@ impl WgpuContext {
         ))
     }
 
-    #[cfg(all(not(target_family = "wasm"), any(test, feature = "headless-renderer")))]
+    #[cfg(all(not(target_family = "wasm"), any(target_os = "macos", test, feature = "headless-renderer")))]
     /// Both candidates are 8-bit RGBA-ordered or BGRA-ordered formats: headless readback
     /// copies rows as 4 bytes per pixel and only swizzles, so no other formats may be added
     /// here without updating it.
@@ -782,14 +813,25 @@ impl WgpuContext {
 
         let (device, queue, dual_source_blending, color_atlas_texture_format) =
             Self::create_device(adapter).await?;
+        Self::configure_surface(adapter, &device, surface, config).await?;
+        Ok((device, queue, dual_source_blending, color_atlas_texture_format))
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) async fn configure_surface(
+        adapter: &wgpu::Adapter,
+        device: &wgpu::Device,
+        surface: &wgpu::Surface<'_>,
+        config: &WgpuSurfaceConfig,
+    ) -> anyhow::Result<()> {
         // Test with the configuration the renderer will use, so that it doesn't need to
         // configure the surface a second time.
         let (surface_config, _, _) =
-            WgpuRenderer::surface_configuration(surface, adapter, &device, config)?;
+            WgpuRenderer::surface_configuration(surface, adapter, device, config)?;
         let error_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let out_of_memory_scope = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
 
-        surface.configure(&device, &surface_config);
+        surface.configure(device, &surface_config);
 
         let out_of_memory_error = out_of_memory_scope.pop().await;
         let error = error_scope.pop().await.or(out_of_memory_error);
@@ -797,12 +839,7 @@ impl WgpuContext {
             anyhow::bail!("surface configuration failed: {e}");
         }
 
-        Ok((
-            device,
-            queue,
-            dual_source_blending,
-            color_atlas_texture_format,
-        ))
+        Ok(())
     }
 
     fn select_color_texture_format(adapter: &wgpu::Adapter) -> anyhow::Result<wgpu::TextureFormat> {

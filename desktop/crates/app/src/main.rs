@@ -106,6 +106,7 @@ use polarity_backend::notices;
 use shell::Shell;
 use std::cell::RefCell;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use uiui::glass::Appearance;
@@ -230,10 +231,13 @@ fn open_backend(folders: Folders) -> anyhow::Result<Arc<Backend>> {
     let secrets = polarity_backend::secrets::store(&folders);
     let backend = Backend::open(folders, secrets)?;
     backend.remember(|memory| keys::settle(&mut memory.keys));
-    polarity_backend::words::choose(&backend.memory().language);
+    backend.with_memory(|memory| polarity_backend::words::choose(&memory.language));
+    Ok(backend)
+}
+
+fn set_text_direction() {
     gpui::set_right_to_left(polarity_backend::words::is_right_to_left());
     uiui::set_fallbacks(polarity_backend::words::fonts());
-    Ok(backend)
 }
 
 /// Where the window opens: where it was, as long as that screen is still there, or in the middle of one.
@@ -305,9 +309,18 @@ fn main() -> anyhow::Result<()> {
         #[cfg(not(feature = "picture"))]
         anyhow::bail!("build with `--features picture` for pictures");
     }
-    let backend = open_backend(folders)?;
+    // Read the library while the platform starts its event loop. Set up text on the UI thread.
+    #[cfg(target_os = "macos")]
+    uiui::prepare_first_window();
+    let normal_start = options.link == Link::Window && options.tab.is_none();
+    let opening = std::thread::Builder::new().name("open library".into()).spawn(move || {
+        let backend = open_backend(folders)?;
+        let pictures = normal_start.then(|| polarity_backend::pictures::Opening::prepare(&backend));
+        anyhow::Ok((backend, pictures))
+    })?;
     let seconds = options.seconds;
-    let last = backend.clone();
+    let last = Rc::new(RefCell::new(None));
+    let opened_backend = last.clone();
     let app = gpui_platform::application();
     // macOS hands over files and links this way.
     let (asked, links) = tokio::sync::mpsc::unbounded_channel();
@@ -316,6 +329,17 @@ fn main() -> anyhow::Result<()> {
         urls.iter().filter_map(|url| Link::read(url)).for_each(|link| ask.send(link).unwrap_or_default())
     });
     app.run(move |cx: &mut App| {
+        let result = opening.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        let (backend, pictures) = match result {
+            Ok(opened) => opened,
+            Err(error) => {
+                tracing::error!("could not open the library: {error:#}");
+                opened_backend.replace(Some(Err(error)));
+                return cx.quit();
+            }
+        };
+        opened_backend.replace(Some(Ok(backend.clone())));
+        set_text_direction();
         // Windows puts a window with the shortcuts that have the same name.
         cx.set_app_identity(OWN.id, OWN.name);
         // What an AppImage runs from is gone once it ends.
@@ -351,7 +375,7 @@ fn main() -> anyhow::Result<()> {
         let opened = cx.open_window(window, move |window, cx| {
             window.set_window_title(OWN.name);
             cx.new(|cx| {
-                let mut shell = Shell::new(backend, options.tab, window, cx);
+                let mut shell = Shell::new(backend, pictures, options.tab, window, cx);
                 shell.open_link(options.link, window, cx);
                 if seconds.is_none() {
                     shell.hear_links(links, window, cx);
@@ -394,6 +418,8 @@ fn main() -> anyhow::Result<()> {
             cx.activate(true);
         }
     });
-    last.finish();
+    if let Some(backend) = last.take() {
+        backend?.finish();
+    }
     Ok(())
 }

@@ -787,7 +787,10 @@ impl WgpuRenderer {
             .as_ref()
             .map(|context| context.instance.clone());
         let is_first = existing.is_none();
-        let instance = existing.unwrap_or_else(|| WgpuContext::instance(None));
+        let prepared = if is_first { WgpuContext::prepared() } else { None };
+        let instance = existing
+            .or_else(|| prepared.as_ref().map(|context| context.instance.clone()))
+            .unwrap_or_else(|| WgpuContext::instance(None));
         let target = wgpu::SurfaceTargetUnsafe::CoreAnimationLayer(layer);
         // SAFETY: The caller guarantees the layer.
         let surface = unsafe { instance.create_surface_unsafe(target) }?;
@@ -797,7 +800,16 @@ impl WgpuRenderer {
                 context.check_compatible_with_surface(&surface)?;
                 context
             }
-            None => shared.insert(WgpuContext::new(instance, &surface, &config, None)?),
+            None => {
+                let ready = prepared.filter(|context| {
+                    gpui::block_on(WgpuContext::configure_surface(&context.adapter, &context.device, &surface, &config))
+                        .is_ok()
+                });
+                shared.insert(match ready {
+                    Some(context) => context,
+                    None => WgpuContext::new(instance, &surface, &config, None)?,
+                })
+            }
         };
         let atlas = Rc::new(WgpuAtlas::from_context(context));
         Self::new_internal(

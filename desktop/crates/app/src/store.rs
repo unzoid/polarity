@@ -19,7 +19,7 @@ use polarity_backend::library;
 use polarity_backend::link::Link;
 use polarity_backend::many;
 use polarity_backend::marks::{Marked, Status};
-use polarity_backend::pictures::{Fit, sizes};
+use polarity_backend::pictures::{Fit, Opening, Picture, Prepared, sizes};
 use polarity_backend::title::Title;
 use polarity_backend::updates::{self, Fetched, Release, Update};
 use polarity_backend::words::t;
@@ -144,6 +144,13 @@ enum Slot {
     Failed,
 }
 
+impl Slot {
+    fn ready(picture: Picture, since: Instant) -> Self {
+        let data = ImageData::new(picture.width, picture.height, picture.pixels);
+        Self::Ready { data: Rc::new(data), since }
+    }
+}
+
 struct Held {
     slot: Slot,
     used: Instant,
@@ -215,12 +222,12 @@ pub struct Store {
     /// The last one that the user took out of what is gone on with.
     dissolved: Option<SharedString>,
     mine: Rc<Vec<Entry>>,
-    seen: Rc<Vec<Entry>>,
+    seen: OnceCell<Vec<Entry>>,
     /// The year of watching, once somebody looked at it.
     year: OnceCell<Rc<Year>>,
     playlists: Rc<Vec<Playlist>>,
     pub covers: Covers,
-    stands: Rc<Vec<(Option<Status>, Entry)>>,
+    stands: OnceCell<Vec<(Option<Status>, Entry)>>,
     /// By what the titles are kept by.
     marked: HashMap<String, Rc<Marked>>,
     downloads: Rc<Vec<Entry>>,
@@ -234,12 +241,13 @@ pub struct Store {
     list_seq: u64,
     pictures: HashMap<Rc<str>, Vec<(Fit, Held)>>,
     addresses: Addresses,
+    opening: Option<Opening>,
     cached_bytes: usize,
     failed_count: usize,
     loading_count: usize,
     last_tidy: Option<Instant>,
     picture_notify_pending: bool,
-    viewport: Option<gpui::Size<gpui::Pixels>>,
+    viewport: Option<(gpui::Size<gpui::Pixels>, f32)>,
     resizing: Option<Task<()>>,
     /// The newest size there is of each picture, to be shown until the right one arrives.
     latest: HashMap<Rc<str>, Fit>,
@@ -248,8 +256,9 @@ pub struct Store {
     choices: HashMap<String, Choice>,
     /// How often somebody else began to watch. What a page kept from before is not for them.
     pub turns: usize,
-    /// Bumped whenever own library/history/marks/playlists/downloads change.
-    pub data_version: u64,
+    /// The snapshots used by the library and personal shelves.
+    pub own_version: u64,
+    pub downloads_version: u64,
     /// Which state of the episodes to be fetched is shown.
     queue_version: u64,
     /// Bumped whenever the household account changes.
@@ -279,7 +288,7 @@ impl<T> Drop for Fetch<T> {
 }
 
 impl Store {
-    pub fn new(backend: Arc<Backend>, cx: &mut Context<Self>) -> Self {
+    pub fn new(backend: Arc<Backend>, opening: Option<Opening>, cx: &mut Context<Self>) -> Self {
         let mut store = Self {
             backend,
             grid: None,
@@ -287,11 +296,11 @@ impl Store {
             going: Rc::default(),
             dissolved: None,
             mine: Rc::default(),
-            seen: Rc::default(),
+            seen: OnceCell::new(),
             year: OnceCell::new(),
             playlists: Rc::default(),
             covers: Covers::default(),
-            stands: Rc::default(),
+            stands: OnceCell::new(),
             marked: HashMap::new(),
             downloads: Rc::default(),
             paces: HashMap::new(),
@@ -302,6 +311,7 @@ impl Store {
             list_seq: 0,
             pictures: HashMap::new(),
             addresses: Addresses::default(),
+            opening,
             cached_bytes: 0,
             failed_count: 0,
             loading_count: 0,
@@ -313,7 +323,8 @@ impl Store {
             looking: HashSet::new(),
             choices: HashMap::new(),
             turns: 0,
-            data_version: 0,
+            own_version: 0,
+            downloads_version: 0,
             queue_version: 0,
             household_version: 0,
             newer: None,
@@ -324,6 +335,19 @@ impl Store {
             #[cfg(target_os = "macos")]
             heap_purge_task: None,
         };
+        if store.opening.is_some() {
+            cx.spawn(async move |store, cx| {
+                cx.background_executor().timer(Duration::from_millis(500)).await;
+                store
+                    .update(cx, |store, _| {
+                        if let Some(opening) = store.opening.take() {
+                            opening.finish(&store.backend);
+                        }
+                    })
+                    .ok();
+            })
+            .detach();
+        }
         store.backend.run_queue();
         store.household = store.backend.household();
         store.downloads = Rc::new(store.backend.downloads().into_iter().map(Entry::downloaded).collect());
@@ -493,7 +517,7 @@ impl Store {
             }
         }
         self.downloads = Rc::new(downloads.into_iter().map(Entry::downloaded).collect());
-        self.data_version = self.data_version.wrapping_add(1);
+        self.downloads_version = self.downloads_version.wrapping_add(1);
         cx.notify();
     }
 
@@ -700,9 +724,9 @@ impl Store {
         self.going = Rc::new(core.continue_watching().into_iter().map(Entry::going).collect());
         self.dissolved.take_if(|key| self.going.iter().any(|entry| entry.key == *key));
         self.year.take();
-        let watched = core.settings().watched_fraction();
+        self.stands.take();
+        self.seen.take();
         let in_numbers = self.backend.with_memory(|memory| memory.rates_in_numbers);
-        let history = core.watch_history();
         let marked: HashMap<_, _> =
             self.backend.marked().into_iter().map(|(id, marked)| (id, Rc::new(marked))).collect();
         let of = |title: Title| {
@@ -711,8 +735,6 @@ impl Store {
             Entry::of(Rc::new(Title { anime, ..title })).marked(marked, in_numbers)
         };
         self.mine = Rc::new(core.library().iter().map(|item| of(Title::from_library(item))).collect());
-        self.stands = Rc::new(stands(&marked, &history, &self.mine, watched, in_numbers));
-        self.seen = Rc::new(history.into_iter().map(|progress| Entry::seen(progress, watched)).collect());
         let playlists = core.playlists().into_iter().map(|list| Playlist {
             id: list.id,
             name: list.name.into(),
@@ -721,7 +743,7 @@ impl Store {
         self.playlists = Rc::new(playlists.collect());
         self.marked = marked;
         self.refresh_covers(cx);
-        self.data_version = self.data_version.wrapping_add(1);
+        self.own_version = self.own_version.wrapping_add(1);
         cx.notify();
     }
 
@@ -752,7 +774,11 @@ impl Store {
 
     /// All that was watched, the last one first.
     pub fn seen(&self) -> &[Entry] {
-        &self.seen
+        self.seen.get_or_init(|| {
+            let core = &self.backend.core;
+            let watched = core.settings().watched_fraction();
+            core.watch_history().into_iter().map(|progress| Entry::seen(progress, watched)).collect()
+        })
     }
 
     pub fn year(&self) -> &Rc<Year> {
@@ -783,8 +809,12 @@ impl Store {
     }
 
     /// How it stands with every title the user had to do with, the last one first.
-    pub fn stands(&self) -> &Rc<Vec<(Option<Status>, Entry)>> {
-        &self.stands
+    pub fn stands(&self) -> &[(Option<Status>, Entry)] {
+        self.stands.get_or_init(|| {
+            let core = &self.backend.core;
+            let in_numbers = self.backend.with_memory(|memory| memory.rates_in_numbers);
+            stands(&self.marked, &core.watch_history(), &self.mine, core.settings().watched_fraction(), in_numbers)
+        })
     }
 
     /// The one that was changed last comes first.
@@ -928,10 +958,13 @@ impl Store {
     }
 
     /// Learns what the list of a title left out, such as its logo. Asked for by whoever shows it.
-    pub fn look_up(&mut self, title: &Rc<Title>, cx: &mut Context<Self>) {
-        let Some(key) = title.art_key() else { return };
-        if self.looking.contains(&key) || !self.backend.catalog.is_worth_a_look(title) {
-            return;
+    pub fn look_up(&mut self, title: &Rc<Title>, cx: &mut Context<Self>) -> bool {
+        if !self.backend.catalog.is_worth_a_look(title) {
+            return false;
+        }
+        let Some(key) = title.art_key() else { return false };
+        if self.looking.contains(&key) {
+            return true;
         }
         if self.looking.len() >= MOST_LOOKING {
             self.looking.clear();
@@ -952,6 +985,7 @@ impl Store {
             changed
         })
         .detach();
+        true
     }
 
     /// Whether somebody still finds out about the logo of a title.
@@ -959,8 +993,9 @@ impl Store {
         title.art_key().is_some_and(|key| self.looking.contains(&key)) && self.backend.catalog.is_worth_a_look(title)
     }
 
-    pub fn set_viewport(&mut self, size: gpui::Size<gpui::Pixels>, cx: &mut Context<Self>) {
-        if self.viewport.replace(size).is_some_and(|before| before != size) {
+    pub fn set_viewport(&mut self, size: gpui::Size<gpui::Pixels>, scale: f32, cx: &mut Context<Self>) {
+        let viewport = (size, scale);
+        if self.viewport.replace(viewport).is_some_and(|before| before != viewport) {
             // Replacing the task cancels the previous timer. A final draw asks for exact sizes,
             // even if the user stopped moving the window with no animations running.
             self.resizing = Some(cx.spawn(async move |store, cx| {
@@ -1057,20 +1092,33 @@ impl Store {
         }
     }
 
-    fn start_picture(&mut self, url: &str, fit: Fit, visible: bool, cx: &mut Context<Self>) {
+    fn start_picture(&mut self, url: &str, fit: Fit, visible: bool, cx: &mut Context<Self>) -> Option<Shown> {
         let now = cx.background_executor().now();
         let url_rc: Rc<str> = match self.pictures.get_key_value(url) {
             Some((existing, _)) => existing.clone(),
             None => Rc::from(url),
         };
+        let prepared = if visible { self.opening.as_mut().and_then(|opening| opening.request(url, fit)) } else { None };
+        if let Some(Prepared::Ready(picture)) = prepared {
+            // Already here before the first paint. Only art that arrives later needs to fade in.
+            let since = now.checked_sub(Duration::from_secs(1)).unwrap_or(now);
+            self.store_picture_slot(url_rc, fit, Slot::ready(picture, since), now);
+            return self.held(url, fit).map(|held| held.show(now));
+        }
+
         let (pictures, owned_url, own_rc) = (self.backend.pictures.clone(), url.to_owned(), url_rc.clone());
-        let task = self.fetch_if(async move { pictures.load(&owned_url, fit).await }, cx, move |store, picture, cx| {
+        let load = async move {
+            if let Some(Prepared::Pending(job)) = prepared
+                && let Ok(picture) = job.await
+            {
+                return Ok(picture);
+            }
+            pictures.load(&owned_url, fit).await
+        };
+        let task = self.fetch_if(load, cx, move |store, picture, cx| {
             let now = cx.background_executor().now();
             let slot = match picture {
-                Ok(picture) => {
-                    let data = ImageData::new(picture.width, picture.height, picture.pixels);
-                    Slot::Ready { data: Rc::new(data), since: now }
-                }
+                Ok(picture) => Slot::ready(picture, now),
                 Err(error) => {
                     tracing::debug!("no picture: {error:#}");
                     Slot::Failed
@@ -1087,6 +1135,7 @@ impl Store {
             false
         });
         self.store_picture_slot(url_rc, fit, Slot::Loading { _task: task, visible }, now);
+        None
     }
 
     fn held(&mut self, url: &str, fit: Fit) -> Option<&mut Held> {
@@ -1141,8 +1190,8 @@ impl Store {
                 Shown::Waiting => {}
                 shown => return shown,
             }
-        } else {
-            self.start_picture(url, fit, true, cx);
+        } else if let Some(shown) = self.start_picture(url, fit, true, cx) {
+            return shown;
         }
         let other = self.latest.get(url).filter(|other| same_shape(**other, fit)).copied();
         if let Some(other) = other
@@ -1194,7 +1243,7 @@ impl Store {
     /// Called when the window draws or becomes covered. O(1) fast-path when nothing is due.
     pub fn tidy(&mut self, now: Instant) {
         let due = self.last_tidy.is_none_or(|last| now.saturating_duration_since(last) >= TIDY_INTERVAL);
-        if !due && self.cached_bytes <= MOST_BYTES && self.failed_count <= MOST_FAILED {
+        if !due {
             return;
         }
         self.last_tidy = Some(now);
@@ -1339,7 +1388,7 @@ fn stands(
     });
     let mut all: Vec<_> = said.chain(done.filter(|(.., entry)| !entry.title.is_file())).collect();
     all.sort_by_key(|(at, ..)| std::cmp::Reverse(*at));
-    let known: HashSet<_> = all.iter().map(|(.., entry)| entry.title.id.clone()).collect();
+    let known: HashSet<_> = all.iter().map(|(.., entry)| &entry.title.id).collect();
     let plans = mine
         .iter()
         .filter(|entry| !known.contains(&entry.title.id))

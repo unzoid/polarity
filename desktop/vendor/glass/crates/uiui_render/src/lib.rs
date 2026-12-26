@@ -15,6 +15,8 @@ mod frame;
 mod order;
 #[cfg(any(not(target_os = "windows"), feature = "wgpu"))]
 mod wgpu;
+#[cfg(target_os = "macos")]
+pub use wgpu::prepare_first_window;
 
 use crate::color::Color;
 use crate::frame::{Area, Frame};

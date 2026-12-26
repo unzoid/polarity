@@ -100,10 +100,7 @@ pub struct Face {
 
 impl Face {
     pub fn of(title: &Rc<Title>, store: &Entity<Store>, cx: &mut App) -> Self {
-        let logo_may_come = store.update(cx, |store, cx| {
-            store.look_up(title, cx);
-            store.is_looking(title)
-        });
+        let logo_may_come = store.update(cx, |store, cx| store.look_up(title, cx));
         // Only what airs these days has a note of its own.
         let airs = title.airs.filter(|_| store.read(cx).backend.with_memory(|memory| memory.shows_countdowns));
         let line = match (&title.note, airs.and_then(until_second)) {
