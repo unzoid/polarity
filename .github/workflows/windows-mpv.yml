@@ -1,17 +1,21 @@
 name: Windows mpv
 
-# The Windows app's mpv.exe (job windows-mpv below). It runs on every push to master, which keeps
-# the build in master's cache, where every branch and pull request restores it from (ci.yml's and
-# e2e-app.yml's Windows jobs), and its artifact current for scripts/fetch-mpv.ts and releases.
-# Elsewhere it builds only when a branch or pull request changes what the build is made from:
-# scripts/windows-mpv.sh, its lock, the image's Dockerfile or this workflow.
+# The Windows app's mpv.exe (job windows-mpv below). It runs on pushes and pull requests that change
+# its inputs (scripts/windows-mpv.sh, its lock, the image's Dockerfile or this workflow), plus every
+# 5 days on schedule to keep master's cache (7d TTL) and artifacts (90d TTL) warm for scripts/fetch-mpv.ts
+# and Windows builds.
 on:
   push:
-    branches: ['**', '!ui/mobile-polish']
+    branches: [master, dev, native]
+    paths:
+      - 'scripts/windows-mpv*'
+      - '.github/workflows/windows-mpv.yml'
   pull_request:
     paths:
       - 'scripts/windows-mpv*'
       - '.github/workflows/windows-mpv.yml'
+  schedule:
+    - cron: '23 4 */5 * *'
   workflow_dispatch:
 
 permissions:
@@ -24,34 +28,6 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
 
 jobs:
-  # Whether to build: on master, by hand, for a pull request (only those that change the inputs
-  # start this workflow), and for a branch whose commits since master change them.
-  changes:
-    name: Windows mpv inputs
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    # A pull request from a branch of this repository is built by that branch's push.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
-    outputs:
-      build: ${{ steps.check.outputs.build }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: Changed since master
-        id: check
-        shell: bash
-        run: |
-          if [ "$GITHUB_REF" = refs/heads/master ] || [ "$GITHUB_EVENT_NAME" != push ]; then
-            build=true
-          elif git diff --quiet "$(git merge-base origin/master HEAD)" HEAD -- 'scripts/windows-mpv*' .github/workflows/windows-mpv.yml; then
-            build=false
-          else
-            build=true
-          fi
-          echo "build=$build" | tee -a "$GITHUB_OUTPUT"
-
   # mpv.exe for the Windows app, built from pinned sources in the image
   # scripts/windows-mpv.Dockerfile describes (mpv-winbuild-cmake's packages from
   # the Arch Linux Archive on a fixed day; scripts/windows-mpv.sh,
@@ -62,8 +38,6 @@ jobs:
   # is what scripts/fetch-mpv.ts takes for Windows builds and releases.
   windows-mpv:
     name: Windows mpv (pinned build)
-    needs: changes
-    if: needs.changes.outputs.build == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 360
     defaults:

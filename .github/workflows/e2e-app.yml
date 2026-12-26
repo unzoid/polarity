@@ -15,8 +15,78 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  changes:
+    name: Detect changed paths
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      smoke: ${{ steps.filter.outputs.smoke }}
+      android: ${{ steps.filter.outputs.android }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'push'
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Classify changed files
+        id: filter
+        shell: bash
+        env:
+          BEFORE: ${{ github.event.before }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" != "push" ]; then
+            echo "smoke=true" >> "$GITHUB_OUTPUT"
+            echo "android=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          files=""
+          fallback=false
+          if [ -z "$BEFORE" ] || [ "$BEFORE" = "0000000000000000000000000000000000000000" ]; then
+            fallback=true
+          elif git cat-file -e "${BEFORE}^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$BEFORE" 2>/dev/null; then
+            files=$(git diff --name-only "$BEFORE" HEAD) || fallback=true
+          else
+            compare_json=$(gh api "repos/$GITHUB_REPOSITORY/compare/${BEFORE}...${GITHUB_SHA}" 2>/dev/null) || compare_json=""
+            if [ -n "$compare_json" ] && [ "$(printf '%s' "$compare_json" | jq '.files | length')" -lt 300 ]; then
+              files=$(printf '%s' "$compare_json" | jq -r '.files[].filename')
+            else
+              fallback=true
+            fi
+          fi
+
+          if [ "$fallback" = true ]; then
+            echo "smoke=true" >> "$GITHUB_OUTPUT"
+            echo "android=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          smoke=false
+          android=false
+          while IFS= read -r f; do
+            [ -n "$f" ] || continue
+            case "$f" in
+              desktop/docs/*) ;;
+              desktop/*|e2e/app/*|.github/actions/setup-desktop/*)
+                smoke=true ;;
+              crates/ffi/*|crates/uniffi-bindgen/*) ;;
+              crates/*|src-tauri/fonts/*|Cargo.toml|Cargo.lock|.github/workflows/e2e-app.yml|scripts/ci-apt.sh)
+                smoke=true
+                android=true ;;
+              src/*|src-tauri/*|e2e/android/*|package.json|bun.lock|index.html|vite.config.ts|tsconfig.json|.github/actions/setup-android/*|scripts/android-mpv.sh)
+                android=true ;;
+            esac
+          done <<< "$files"
+
+          echo "smoke=$smoke" | tee -a "$GITHUB_OUTPUT"
+          echo "android=$android" | tee -a "$GITHUB_OUTPUT"
+
   smoke:
     name: App smoke test (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.smoke == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -31,15 +101,19 @@ jobs:
       - uses: ./.github/actions/setup-desktop
         with:
           workspace: desktop
-          shared-key: desktop-app
+          shared-key: desktop-app-ci
+          cache-all-crates: 'true'
           save-cache: 'false'
           dev-debug: '0'
           bun: 'true'
+          bun-install: 'false'
           linux-deps: 'true'
           linux-extra: mesa-vulkan-drivers xvfb xauth libmpv2
-      - run: cargo build -p polarity --features picture --locked
+      - run: cargo build -p polarity --profile ci --features picture --locked
         working-directory: desktop
       - name: Smoke test
+        env:
+          POLARITY_APP: ${{ runner.os == 'Windows' && 'desktop/target/ci/polarity.exe' || 'desktop/target/ci/polarity' }}
         run: |
           if [ "$RUNNER_OS" = Linux ]; then
             xvfb-run -a bun run e2e:app
@@ -53,6 +127,8 @@ jobs:
 
   android:
     name: Android emulator smoke test
+    needs: changes
+    if: needs.changes.outputs.android == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:

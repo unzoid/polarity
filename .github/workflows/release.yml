@@ -40,7 +40,7 @@ jobs:
         with:
           workspace: desktop
           shared-key: desktop-app-release
-          save-cache: 'true'
+          save-cache: ${{ github.ref_type != 'tag' }}
           dev-debug: ''
           bun: 'true'
           linux-deps: 'true'

@@ -39,7 +39,11 @@ runs:
     - name: Configure Cargo debug info
       if: inputs.rust == 'true'
       shell: bash
-      run: echo "CARGO_PROFILE_DEV_DEBUG=line-tables-only" >> "$GITHUB_ENV"
+      run: |
+        {
+          echo "CARGO_PROFILE_DEV_DEBUG=0"
+          echo "CARGO_INCREMENTAL=0"
+        } >> "$GITHUB_ENV"
     - if: inputs.rust == 'true'
       uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable branch
       with: { toolchain: stable, targets: '${{ inputs.targets }}' }

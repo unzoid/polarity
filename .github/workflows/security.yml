@@ -13,7 +13,7 @@ name: Security
 
 on:
   push:
-    branches: ['**', '!ui/mobile-polish']
+    branches: [master, dev, native]
   pull_request:
   schedule:
     - cron: '17 3 * * *' # fuzz, nightly
@@ -32,9 +32,132 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/master' && github.ref != 'refs/heads/dev' }}
 
 jobs:
+  changes:
+    name: Detect changed paths
+    if: ${{ github.event_name != 'schedule' || github.event.schedule == '41 4 * * 1' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      deps: ${{ steps.filter.outputs.deps }}
+      codeql: ${{ steps.filter.outputs.codeql }}
+      codeql_languages: ${{ steps.filter.outputs.codeql_languages }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'push' || github.event_name == 'pull_request'
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Classify changed files
+        id: filter
+        shell: bash
+        env:
+          BEFORE: ${{ github.event.before }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            echo "deps=true" >> "$GITHUB_OUTPUT"
+            echo "codeql=true" >> "$GITHUB_OUTPUT"
+            echo 'codeql_languages=["javascript-typescript","rust"]' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then
+            echo "deps=false" >> "$GITHUB_OUTPUT"
+            echo "codeql=true" >> "$GITHUB_OUTPUT"
+            echo 'codeql_languages=["javascript-typescript","rust"]' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          files=""
+          fallback=false
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            if git rev-parse --verify HEAD^1 >/dev/null 2>&1 && git rev-parse --verify HEAD^2 >/dev/null 2>&1; then
+              files=$(git diff --name-only HEAD^1 HEAD) || fallback=true
+            elif [ -n "$BASE_SHA" ] && (git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$BASE_SHA" 2>/dev/null); then
+              files=$(git diff --name-only "$BASE_SHA" HEAD) || fallback=true
+            else
+              fallback=true
+            fi
+          else
+            if [ -z "$BEFORE" ] || [ "$BEFORE" = "0000000000000000000000000000000000000000" ]; then
+              fallback=true
+            elif git cat-file -e "${BEFORE}^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$BEFORE" 2>/dev/null; then
+              files=$(git diff --name-only "$BEFORE" HEAD) || fallback=true
+            else
+              compare_json=$(gh api "repos/$GITHUB_REPOSITORY/compare/${BEFORE}...${GITHUB_SHA}" 2>/dev/null) || compare_json=""
+              if [ -n "$compare_json" ] && [ "$(printf '%s' "$compare_json" | jq '.files | length')" -lt 300 ]; then
+                files=$(printf '%s' "$compare_json" | jq -r '.files[].filename')
+              else
+                fallback=true
+              fi
+            fi
+          fi
+
+          is_master_push=false
+          if [ "$GITHUB_EVENT_NAME" = "push" ] && [ "$GITHUB_REF" = "refs/heads/master" ]; then
+            is_master_push=true
+          fi
+
+          if [ "$fallback" = true ]; then
+            echo "deps=true" >> "$GITHUB_OUTPUT"
+            if [ "$is_master_push" = true ]; then
+              echo "codeql=true" >> "$GITHUB_OUTPUT"
+              echo 'codeql_languages=["javascript-typescript","rust"]' >> "$GITHUB_OUTPUT"
+            else
+              echo "codeql=false" >> "$GITHUB_OUTPUT"
+              echo 'codeql_languages=[]' >> "$GITHUB_OUTPUT"
+            fi
+            exit 0
+          fi
+
+          deps=false
+          codeql_js=false
+          codeql_rust=false
+          while IFS= read -r f; do
+            [ -n "$f" ] || continue
+            case "$f" in
+              Cargo.toml|*/Cargo.toml|Cargo.lock|*/Cargo.lock|package.json|*/package.json|bun.lock|*/bun.lock|deny.toml|osv-scanner.toml|scripts/advisoryGate.ts|.github/workflows/security.yml)
+                deps=true ;;
+            esac
+            if [ "$is_master_push" = true ]; then
+              case "$f" in
+                desktop/vendor/*) ;;
+                .github/workflows/security.yml)
+                  codeql_js=true
+                  codeql_rust=true ;;
+                src/*|extension/*|edge/*|web/*|scripts/*|tests/*|e2e/*|*.ts|*.tsx|*.js|*.jsx|*.mts|*.mjs)
+                  codeql_js=true ;;
+              esac
+              case "$f" in
+                desktop/vendor/*|desktop/docs/*) ;;
+                crates/*|desktop/*|src-tauri/*|Cargo.toml|Cargo.lock|.github/workflows/security.yml)
+                  codeql_rust=true ;;
+              esac
+            fi
+          done <<< "$files"
+
+          codeql=false
+          langs="[]"
+          if [ "$codeql_js" = true ] && [ "$codeql_rust" = true ]; then
+            codeql=true
+            langs='["javascript-typescript","rust"]'
+          elif [ "$codeql_js" = true ]; then
+            codeql=true
+            langs='["javascript-typescript"]'
+          elif [ "$codeql_rust" = true ]; then
+            codeql=true
+            langs='["rust"]'
+          fi
+
+          echo "deps=$deps" | tee -a "$GITHUB_OUTPUT"
+          echo "codeql=$codeql" | tee -a "$GITHUB_OUTPUT"
+          echo "codeql_languages=$langs" | tee -a "$GITHUB_OUTPUT"
+
   deps:
     name: Dependencies (licences, sources, advisories)
-    if: ${{ github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' }}
+    needs: changes
+    if: needs.changes.outputs.deps == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -62,9 +185,21 @@ jobs:
           chmod +x "$HOME/.local/bin/cargo-deny"
       - name: Licences, sources and bans (cargo-deny)
         run: |
-          for workspace in . desktop; do
-            "$HOME/.local/bin/cargo-deny" --log-level warn --manifest-path "./$workspace/Cargo.toml" --config ./deny.toml --all-features check licenses sources bans
-          done
+          set -euo pipefail
+          "$HOME/.local/bin/cargo-deny" --log-level warn --manifest-path ./Cargo.toml --config ./deny.toml --all-features check licenses sources bans >"$RUNNER_TEMP/deny-root.log" 2>&1 &
+          p_root=$!
+          "$HOME/.local/bin/cargo-deny" --log-level warn --manifest-path ./desktop/Cargo.toml --config ./deny.toml --all-features check licenses sources bans >"$RUNNER_TEMP/deny-desktop.log" 2>&1 &
+          p_desktop=$!
+          rc=0
+          wait "$p_root" || { echo "::error::cargo-deny (root) failed"; rc=1; }
+          wait "$p_desktop" || { echo "::error::cargo-deny (desktop) failed"; rc=1; }
+          echo "::group::cargo-deny (root)"
+          cat "$RUNNER_TEMP/deny-root.log"
+          echo "::endgroup::"
+          echo "::group::cargo-deny (desktop)"
+          cat "$RUNNER_TEMP/deny-desktop.log"
+          echo "::endgroup::"
+          exit "$rc"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.4
@@ -89,12 +224,26 @@ jobs:
           bun scripts/advisoryGate.ts osv.json >> "$GITHUB_STEP_SUMMARY"
       - name: Advisories (bun audit, high and critical)
         run: |
-          bun audit --audit-level=high
-          (cd web && bun audit --audit-level=high)
+          set -euo pipefail
+          bun audit --audit-level=high >"$RUNNER_TEMP/audit-root.log" 2>&1 &
+          p_root=$!
+          (cd web && bun audit --audit-level=high) >"$RUNNER_TEMP/audit-web.log" 2>&1 &
+          p_web=$!
+          rc=0
+          wait "$p_root" || { echo "::error::bun audit (root) failed"; rc=1; }
+          wait "$p_web" || { echo "::error::bun audit (web) failed"; rc=1; }
+          echo "::group::bun audit (root)"
+          cat "$RUNNER_TEMP/audit-root.log"
+          echo "::endgroup::"
+          echo "::group::bun audit (web)"
+          cat "$RUNNER_TEMP/audit-web.log"
+          echo "::endgroup::"
+          exit "$rc"
 
   codeql:
     name: CodeQL (${{ matrix.language }})
-    if: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/master') || github.event_name == 'workflow_dispatch' || github.event.schedule == '41 4 * * 1' }}
+    needs: changes
+    if: needs.changes.outputs.codeql == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -103,7 +252,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        language: [javascript-typescript, rust]
+        language: ${{ fromJSON(needs.changes.outputs.codeql_languages) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -116,20 +265,20 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-          key: codeql-cargo-reg-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          key: codeql-cargo-reg-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'desktop/Cargo.lock') }}
           restore-keys: codeql-cargo-reg-${{ runner.os }}-
-      - uses: github/codeql-action/init@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           languages: ${{ matrix.language }}
           build-mode: none
           config: |
             paths-ignore: [desktop/vendor]
-      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           category: /language:${{ matrix.language }}
 
   fuzz-prepare:
-    name: Fuzz (prepare shared cache)
+    name: Fuzz (build targets)
     if: ${{ github.event.schedule == '17 3 * * *' || github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -140,11 +289,15 @@ jobs:
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # nightly branch
         with:
           toolchain: nightly
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Cache Cargo registry for fuzz
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          workspaces: fuzz
-          shared-key: fuzz-nightly
-          save-if: 'true'
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: fuzz-cargo-reg-${{ runner.os }}-${{ hashFiles('fuzz/Cargo.lock') }}
+          restore-keys: fuzz-cargo-reg-${{ runner.os }}-
       - name: Cache cargo-fuzz binary
         id: cargo-fuzz-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -154,8 +307,21 @@ jobs:
       - name: Install cargo-fuzz
         if: steps.cargo-fuzz-cache.outputs.cache-hit != 'true'
         run: cargo install cargo-fuzz --locked --version 0.13.2
-      - name: Build fuzz targets once to populate shared cache
-        run: cargo +nightly fuzz build
+      - name: Build fuzz targets
+        run: |
+          set -euo pipefail
+          cargo +nightly fuzz build
+          mkdir -p "$RUNNER_TEMP/fuzz-bin"
+          for t in addon_response subtitles magnet player_input library_file; do
+            cp "fuzz/target/x86_64-unknown-linux-gnu/release/$t" "$RUNNER_TEMP/fuzz-bin/$t"
+          done
+      - name: Share built fuzz binaries
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-targets
+          path: ${{ runner.temp }}/fuzz-bin/
+          if-no-files-found: error
+          retention-days: 1
 
   fuzz:
     name: Fuzz (${{ matrix.target }})
@@ -168,33 +334,26 @@ jobs:
       matrix:
         target: [addon_response, subtitles, magnet, player_input, library_file]
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Download built fuzz binaries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # nightly branch
-        with:
-          toolchain: nightly
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: fuzz
-          shared-key: fuzz-nightly
-          save-if: 'false'
-      - name: Restore cargo-fuzz binary
-        id: cargo-fuzz-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/cargo-fuzz
-          key: cargo-fuzz-0.13.2-linux-x86_64
-      - name: Install cargo-fuzz
-        if: steps.cargo-fuzz-cache.outputs.cache-hit != 'true'
-        run: cargo install cargo-fuzz --locked --version 0.13.2
+          name: fuzz-targets
+          path: fuzz-bin
       - name: Fuzz
         env:
           TARGET: ${{ matrix.target }}
           SECONDS_PER_TARGET: ${{ inputs.fuzz_seconds || '300' }}
         run: |
+          set -euo pipefail
           case "$SECONDS_PER_TARGET" in ''|*[!0-9]*) echo "::error::fuzz_seconds must be a number"; exit 1 ;; esac
-          cargo +nightly fuzz run "$TARGET" -- -max_total_time="$SECONDS_PER_TARGET" -rss_limit_mb=2048
+          chmod +x "fuzz-bin/$TARGET"
+          mkdir -p "fuzz/artifacts/$TARGET" "fuzz/corpus/$TARGET"
+          ASAN_OPTIONS="detect_odr_violation=0" RUST_BACKTRACE=1 \
+            "./fuzz-bin/$TARGET" \
+            "-artifact_prefix=$PWD/fuzz/artifacts/$TARGET/" \
+            "-max_total_time=$SECONDS_PER_TARGET" \
+            -rss_limit_mb=2048 \
+            "$PWD/fuzz/corpus/$TARGET"
       - name: Keep the crash
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

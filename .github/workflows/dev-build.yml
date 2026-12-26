@@ -22,9 +22,10 @@ jobs:
     outputs:
       version: ${{ steps.v.outputs.version }}
       commit: ${{ steps.v.outputs.commit }}
+      android: ${{ steps.changes.outputs.android }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { persist-credentials: false, fetch-depth: 0 }
+        with: { persist-credentials: false, fetch-depth: 2, fetch-tags: true }
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with: { bun-version: 1.4.4 }
       - name: Check dev key and compute version
@@ -34,6 +35,49 @@ jobs:
           [[ -n "$KEY" && -n "$PUBKEY" ]] || { echo "::error::Add DEV_UPDATER_PRIVATE_KEY secret and DEV_UPDATER_PUBLIC_KEY variable."; exit 1; }
           echo "version=$(bun scripts/devChannel.ts version "$GITHUB_RUN_NUMBER")" >> "$GITHUB_OUTPUT"
           echo "commit=$(git rev-parse --short=7 HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Check whether Android inputs changed
+        id: changes
+        shell: bash
+        env:
+          BEFORE: ${{ github.event.before }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            echo "android=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          files=""
+          fallback=false
+          if [ -z "$BEFORE" ] || [ "$BEFORE" = "0000000000000000000000000000000000000000" ]; then
+            fallback=true
+          elif git cat-file -e "${BEFORE}^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$BEFORE" 2>/dev/null; then
+            files=$(git diff --name-only "$BEFORE" HEAD) || fallback=true
+          else
+            compare_json=$(gh api "repos/$GITHUB_REPOSITORY/compare/${BEFORE}...${GITHUB_SHA}" 2>/dev/null) || compare_json=""
+            if [ -n "$compare_json" ] && [ "$(printf '%s' "$compare_json" | jq '.files | length')" -lt 300 ]; then
+              files=$(printf '%s' "$compare_json" | jq -r '.files[].filename')
+            else
+              fallback=true
+            fi
+          fi
+
+          if [ "$fallback" = true ]; then
+            echo "android=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          android=false
+          while IFS= read -r f; do
+            [ -n "$f" ] || continue
+            case "$f" in
+              crates/ffi/*|crates/uniffi-bindgen/*) ;;
+              src/*|src-tauri/*|crates/*|locales/*|Cargo.toml|Cargo.lock|package.json|bun.lock|index.html|vite.config.ts|tsconfig.json|.github/actions/setup-android/*|.github/workflows/dev-build.yml|scripts/android-mpv.sh|scripts/ci-apt.sh)
+                android=true ;;
+            esac
+          done <<< "$files"
+          echo "android=$android" | tee -a "$GITHUB_OUTPUT"
 
   build:
     name: Build (${{ matrix.name }})
@@ -56,6 +100,8 @@ jobs:
       VERSION: ${{ needs.meta.outputs.version }}
       DEV_UPDATER_PUBLIC_KEY: ${{ vars.DEV_UPDATER_PUBLIC_KEY }}
       DEV_DISCORD_CLIENT_ID: ${{ vars.DEV_DISCORD_CLIENT_ID }}
+      CARGO_PROFILE_RELEASE_LTO: 'off'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
@@ -63,7 +109,7 @@ jobs:
         with:
           workspace: desktop
           shared-key: desktop-app-release
-          save-cache: 'true'
+          save-cache: ${{ github.ref == 'refs/heads/dev' }}
           dev-debug: ''
           bun: 'true'
           linux-deps: 'true'
@@ -78,6 +124,7 @@ jobs:
   android:
     name: Android APK
     needs: meta
+    if: needs.meta.outputs.android == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 150
     env:

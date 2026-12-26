@@ -22,9 +22,6 @@ inputs:
   libmpv:
     description: Which libmpv variant to restore/build (none, device, simulator, tv-simulator).
     default: none
-  init-tauri:
-    description: Whether to initialize the Tauri iOS Xcode project and icons.
-    default: 'false'
 outputs:
   xcode-version:
     description: Selected Xcode version identifier for cache keys.
@@ -46,9 +43,30 @@ runs:
           echo "HOMEBREW_NO_AUTO_UPDATE=1"
           echo "HOMEBREW_NO_INSTALL_CLEANUP=1"
           echo "CARGO_PROFILE_DEV_DEBUG=0"
+          echo "CARGO_INCREMENTAL=0"
         } >> "$GITHUB_ENV"
     - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable branch
       with: { toolchain: stable, targets: '${{ inputs.targets }}' }
+    - name: Record rustc version
+      id: rustc
+      shell: bash
+      run: echo "version=$(rustc -V | tr -cs 'A-Za-z0-9._-' '-' | sed 's/-$//')" >> "$GITHUB_OUTPUT"
+    - name: Restore uniffi-bindgen build
+      id: uniffi-bindgen
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: target/debug
+        key: ${{ runner.os }}-uniffi-bindgen-${{ steps.rustc.outputs.version }}-${{ hashFiles('crates/uniffi-bindgen/Cargo.lock', 'crates/uniffi-bindgen/Cargo.toml', 'crates/uniffi-bindgen/src/**') }}
+    - name: Build uniffi-bindgen for cache
+      if: steps.uniffi-bindgen.outputs.cache-hit != 'true' && inputs.save-cache == 'true'
+      shell: bash
+      run: cargo build --manifest-path crates/uniffi-bindgen/Cargo.toml --target-dir target --locked
+    - name: Save uniffi-bindgen build
+      if: steps.uniffi-bindgen.outputs.cache-hit != 'true' && inputs.save-cache == 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: target/debug
+        key: ${{ runner.os }}-uniffi-bindgen-${{ steps.rustc.outputs.version }}-${{ hashFiles('crates/uniffi-bindgen/Cargo.lock', 'crates/uniffi-bindgen/Cargo.toml', 'crates/uniffi-bindgen/src/**') }}
     - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       with: { shared-key: '${{ inputs.cache-key }}', save-if: '${{ inputs.save-cache }}' }
     - if: inputs.bun == 'true'
@@ -111,10 +129,3 @@ runs:
           mkdir -p src-tauri/vendor/ios
           cp -R "$RUNNER_TEMP/ios-libmpv/out/frameworks" "$RUNNER_TEMP/ios-libmpv/out/licenses" src-tauri/vendor/ios/
         fi
-    - name: Generate the Xcode project
-      if: inputs.init-tauri == 'true'
-      shell: bash
-      run: |
-        bun run tauri ios init --ci
-        bun run tauri icon src-tauri/icons/icon.png --output "$RUNNER_TEMP/icons"
-        cp "$RUNNER_TEMP"/icons/ios/*.png src-tauri/gen/apple/Assets.xcassets/AppIcon.appiconset/
