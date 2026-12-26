@@ -5,7 +5,7 @@
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { makeSetup } from "../scripts/desktopBundle";
@@ -29,7 +29,8 @@ fn main() {
 }
 `;
 
-const root = mkdtempSync(join(tmpdir(), "polarity-setup-"));
+// In full, as a shortcut writes it: the folder for temporary files can have a short name, such as RUNNER~1.
+const root = realpathSync.native(mkdtempSync(join(tmpdir(), "polarity-setup-")));
 const [place, menu, desk, pins, log] = ["place", "menu", "desk", "pins", "log.txt"].map((name) => join(root, name));
 const setup = join(root, "setup.exe");
 const write = (file: string, text: string) => (mkdirSync(dirname(file), { recursive: true }), writeFileSync(file, text));

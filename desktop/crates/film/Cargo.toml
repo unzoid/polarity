@@ -15,6 +15,9 @@ doctest = false
 # mpv inside the app on Windows too, to try it out: `cargo run -p polarity-film --features inside --example inside`.
 inside = ["dep:libloading", "windows/Win32_Graphics_OpenGL", "windows/Win32_UI_WindowsAndMessaging"]
 
+# What the glass sees of a film, on Windows only: `cargo run -p polarity-film --features watch --example watch`.
+watch = []
+
 [dependencies]
 anyhow.workspace = true
 
@@ -44,3 +47,4 @@ required-features = ["inside"]
 
 [[example]]
 name = "watch"
+required-features = ["watch"]
