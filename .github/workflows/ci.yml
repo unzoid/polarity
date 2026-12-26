@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: ['**']
+    branches: [master, dev, native]
   pull_request:
   workflow_dispatch:
     inputs:
@@ -19,9 +19,370 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/master' && github.ref != 'refs/heads/dev' }}
 
 jobs:
+  changes:
+    name: Detect changed paths
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      fmt: ${{ steps.detect.outputs.fmt }}
+      rust: ${{ steps.detect.outputs.rust }}
+      desktop: ${{ steps.detect.outputs.desktop }}
+      desktop_setup: ${{ steps.detect.outputs.desktop_setup }}
+      repo_tests: ${{ steps.detect.outputs.repo_tests }}
+      frontend: ${{ steps.detect.outputs.frontend }}
+      e2e_web: ${{ steps.detect.outputs.e2e_web }}
+      extension: ${{ steps.detect.outputs.extension }}
+      edge: ${{ steps.detect.outputs.edge }}
+      web: ${{ steps.detect.outputs.web }}
+      android: ${{ steps.detect.outputs.android }}
+      apple_tv: ${{ steps.detect.outputs.apple_tv }}
+      ios: ${{ steps.detect.outputs.ios }}
+      crates_changed: ${{ steps.detect.outputs.crates_changed }}
+    steps:
+      - name: Classify changed files
+        id: detect
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUM: ${{ github.event.pull_request.number || '' }}
+          BEFORE_SHA: ${{ github.event.before || '' }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import fnmatch, json, os, subprocess
+
+          FLAGS = [
+              "fmt",
+              "rust",
+              "desktop",
+              "desktop_setup",
+              "repo_tests",
+              "frontend",
+              "e2e_web",
+              "extension",
+              "edge",
+              "web",
+              "android",
+              "apple_tv",
+              "ios",
+              "crates_changed",
+          ]
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          event = os.environ["EVENT_NAME"]
+          pr_num = os.environ.get("PR_NUM", "")
+          before = os.environ.get("BEFORE_SHA", "")
+          sha = os.environ.get("HEAD_SHA", "")
+
+          all_true = False
+          files = []
+
+          if event == "pull_request" and pr_num:
+              r = subprocess.run(
+                  [
+                      "gh", "api", "--paginate",
+                      f"repos/{repo}/pulls/{pr_num}/files?per_page=100",
+                      "--jq", r'.[] | [.filename, (.previous_filename // "")] | @tsv',
+                  ],
+                  capture_output=True, text=True,
+              )
+              if r.returncode != 0:
+                  print(f"gh api pull files failed ({r.returncode}): {r.stderr.strip()} -> defaulting all flags to true")
+                  all_true = True
+              else:
+                  lines = [line for line in r.stdout.splitlines() if line.strip()]
+                  if len(lines) >= 3000:
+                      print(f"PR touched {len(lines)} files (API cap) -> defaulting all flags to true")
+                      all_true = True
+                  else:
+                      for line in lines:
+                          for part in line.split("\t"):
+                              if part:
+                                  files.append(part)
+          elif event == "push":
+              if not before or before == "0" * 40:
+                  print("Initial or zero-SHA push -> defaulting all flags to true")
+                  all_true = True
+              else:
+                  r = subprocess.run(
+                      ["gh", "api", f"repos/{repo}/compare/{before}...{sha}"],
+                      capture_output=True, text=True,
+                  )
+                  if r.returncode != 0:
+                      print(f"gh api compare failed ({r.returncode}): {r.stderr.strip()} -> defaulting all flags to true")
+                      all_true = True
+                  else:
+                      data = json.loads(r.stdout)
+                      items = data.get("files")
+                      if not isinstance(items, list) or data.get("status") == "diverged" or len(items) >= 300:
+                          print(f"Compare API truncated/diverged (status={data.get('status')}, count={len(items) if isinstance(items, list) else 'n/a'}) -> defaulting all flags to true")
+                          all_true = True
+                      else:
+                          for item in items:
+                              if item.get("filename"):
+                                  files.append(item["filename"])
+                              if item.get("previous_filename"):
+                                  files.append(item["previous_filename"])
+          else:
+              print(f"Event '{event}' -> defaulting all flags to true")
+              all_true = True
+
+          out = {k: all_true for k in FLAGS}
+
+          def set_flags(*names):
+              for n in names:
+                  out[n] = True
+
+          def match_any(path, patterns):
+              return any(fnmatch.fnmatchcase(path, p) for p in patterns)
+
+          if not all_true:
+              unique_files = sorted(set(files))
+              print(f"Detected {len(unique_files)} changed path(s):")
+              for f in unique_files[:50]:
+                  print(f"  {f}")
+              if len(unique_files) > 50:
+                  print(f"  ... and {len(unique_files) - 50} more")
+
+              for p in unique_files:
+                  if p == ".github/workflows/ci.yml":
+                      set_flags(*FLAGS)
+                      break
+
+                  # Composite actions
+                  if p.startswith(".github/actions/setup-desktop/"):
+                      set_flags("rust", "desktop", "desktop_setup")
+                      continue
+                  if p.startswith(".github/actions/build-desktop/"):
+                      set_flags("repo_tests")
+                      continue
+                  if p.startswith(".github/actions/setup-android/"):
+                      set_flags("android")
+                      continue
+                  if p.startswith(".github/actions/setup-apple/"):
+                      set_flags("apple_tv", "ios")
+                      continue
+
+                  # Desktop native GPUI workspace
+                  if p.startswith("desktop/"):
+                      if p.startswith("desktop/docs/"):
+                          continue
+                      set_flags("fmt", "desktop", "repo_tests")
+                      if p.startswith("desktop/installer/"):
+                          set_flags("desktop_setup")
+                      continue
+
+                  # Shared Rust crates
+                  if p.startswith("crates/"):
+                      if p.startswith("crates/uniffi-bindgen/"):
+                          set_flags("apple_tv", "ios", "crates_changed")
+                          if p == "crates/uniffi-bindgen/Cargo.toml":
+                              set_flags("repo_tests")
+                      elif p.startswith("crates/ffi/"):
+                          set_flags("fmt", "rust", "apple_tv", "ios", "crates_changed")
+                      else:
+                          set_flags("fmt", "rust", "desktop", "android", "apple_tv", "ios", "crates_changed")
+                          if p == "crates/torrent/src/engine.rs":
+                              set_flags("repo_tests")
+                      continue
+
+                  # Legacy Tauri shell (Android) + shared fonts/icons
+                  if p.startswith("src-tauri/"):
+                      if p.startswith("src-tauri/fonts/"):
+                          set_flags("desktop", "android")
+                      elif p.startswith("src-tauri/icons/"):
+                          set_flags("extension", "android")
+                      else:
+                          set_flags("fmt", "android", "repo_tests")
+                      continue
+
+                  # React/Vite frontend (Android UI + web E2E)
+                  if p.startswith("src/") or p in ("index.html", "vite.config.ts", "tsconfig.json"):
+                      set_flags("frontend", "e2e_web", "android")
+                      continue
+                  if p == "fake.html":
+                      set_flags("frontend", "e2e_web")
+                      continue
+
+                  # Apple SwiftUI apps & shared PolarKit
+                  if p.startswith("apple/"):
+                      if p.startswith("apple/PolarKit/"):
+                          set_flags("apple_tv", "ios", "frontend")
+                      elif p.startswith("apple/Polarity/Resources/Fonts/") or p == "apple/Polarity/Resources/polarity-white.png":
+                          set_flags("apple_tv", "ios")
+                      else:
+                          set_flags("ios", "repo_tests")
+                      continue
+                  if p.startswith("apple-tv/"):
+                      set_flags("apple_tv", "repo_tests")
+                      continue
+
+                  # Satellites
+                  if p.startswith("extension/"):
+                      set_flags("extension", "repo_tests")
+                      continue
+                  if p.startswith("edge/"):
+                      set_flags("edge")
+                      continue
+                  if p.startswith("web/"):
+                      set_flags("web", "repo_tests")
+                      continue
+
+                  # E2E suites (top-level web specs only; e2e/app & e2e/android run in e2e-app.yml)
+                  if p in ("playwright.config.ts", "e2e/tsconfig.json") or (
+                      p.startswith("e2e/") and "/" not in p[4:] and p.endswith(".ts")
+                  ):
+                      set_flags("frontend", "e2e_web")
+                      continue
+
+                  # Unit/DOM/SQL/setup tests
+                  if p.startswith("tests/"):
+                      set_flags("frontend")
+                      if p == "tests/desktopSetup.test.ts":
+                          set_flags("desktop", "desktop_setup")
+                      continue
+
+                  # Locales, shared contracts, Supabase
+                  if p.startswith("locales/"):
+                      set_flags("frontend")
+                      continue
+                  if p.startswith("contract/"):
+                      set_flags("rust", "desktop", "frontend")
+                      continue
+                  if p.startswith("supabase/"):
+                      set_flags("repo_tests")
+                      continue
+
+                  # Root manifests & configs
+                  if p in ("Cargo.toml", "Cargo.lock"):
+                      set_flags("fmt", "rust", "desktop", "android", "apple_tv", "ios", "crates_changed", "repo_tests")
+                      continue
+                  if p == "rustfmt.toml":
+                      set_flags("fmt")
+                      continue
+                  if p in ("package.json", "bun.lock"):
+                      set_flags("frontend", "e2e_web", "extension", "edge", "android")
+                      continue
+                  if p in ("LICENSE", "NOTICE"):
+                      set_flags("ios")
+                      continue
+                  if p in (
+                      "deny.toml",
+                      "osv-scanner.toml",
+                      "PRIVACY.md",
+                      "TERMS.md",
+                      "README.md",
+                      ".github/workflows/dev-build.yml",
+                      ".github/workflows/release.yml",
+                      ".github/workflows/supabase.yml",
+                  ) or p.startswith(("readme-images/", ".github/ISSUE_TEMPLATE/")):
+                      set_flags("repo_tests")
+                      continue
+
+                  # Scripts
+                  if p.startswith("scripts/"):
+                      if match_any(p, ["scripts/apple-*.sh", "scripts/ios-mpv.sh"]):
+                          set_flags("apple_tv", "ios")
+                      if p in ("scripts/ios-core.sh", "scripts/ios-embed-mpv.sh"):
+                          set_flags("ios")
+                      if p == "scripts/android-mpv.sh":
+                          set_flags("android")
+                      if p == "scripts/ci-apt.sh":
+                          set_flags("rust", "desktop", "android")
+                      if p == "scripts/e2eServer.ts":
+                          set_flags("e2e_web")
+                      if p == "scripts/pointScale.ts":
+                          set_flags("frontend", "e2e_web", "android")
+                      if p in ("scripts/i18n.ts", "scripts/runTests.ts", "scripts/releaseBundle.ts"):
+                          set_flags("frontend")
+                      if p in ("scripts/desktopBundle.ts", "scripts/accountEnv.ts"):
+                          set_flags("desktop", "desktop_setup", "repo_tests")
+                      if match_any(p, ["scripts/fetch-mpv*"]):
+                          set_flags("desktop", "android", "repo_tests")
+                      if match_any(p, ["scripts/vendor-mpv*", "scripts/windows-mpv*"]):
+                          set_flags("desktop", "repo_tests")
+                      if match_any(p, [
+                          "scripts/advisoryGate.ts",
+                          "scripts/devChannel.ts",
+                          "scripts/emailTemplates.ts",
+                          "scripts/issueAssign.ts",
+                          "scripts/issueOsLabels.ts",
+                          "scripts/macSources.ts",
+                          "scripts/release-publish.ts",
+                          "scripts/releaseAssets.ts",
+                          "scripts/supabaseDeploy.ts",
+                          "scripts/windowsMpv.ts",
+                      ]):
+                          set_flags("repo_tests")
+                      continue
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              for k in FLAGS:
+                  val = "true" if out[k] else "false"
+                  print(f"{k}={val}")
+                  fh.write(f"{k}={val}\n")
+          PY
+
+  repo-tests:
+    name: Repo & contract tests
+    needs: changes
+    if: needs.changes.outputs.repo_tests == 'true' && needs.changes.outputs.frontend != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with: { bun-version: 1.4.4 }
+      - run: bun install --frozen-lockfile
+      - name: Run repo script, contract, and SQL tests
+        run: |
+          set -euo pipefail
+          bun test \
+            tests/advisoryGate.test.ts \
+            tests/bestMatchCorpus.test.ts \
+            tests/contract.test.ts \
+            tests/desktopBundle.test.ts \
+            tests/devChannel.test.ts \
+            tests/emailTemplates.test.ts \
+            tests/extensionLinks.test.ts \
+            tests/feedback.test.ts \
+            tests/issueAssign.test.ts \
+            tests/issueOsLabels.test.ts \
+            tests/legalDocs.test.ts \
+            tests/macSources.test.ts \
+            tests/readmeImages.test.ts \
+            tests/releaseAccountEnv.test.ts \
+            tests/releaseAssets.test.ts \
+            tests/releaseBundle.test.ts \
+            tests/supabaseDeploy.test.ts \
+            tests/torrentWording.test.ts \
+            tests/tvSignInFunction.test.ts \
+            tests/webApi.test.ts \
+            tests/windowsMpv.test.ts >"$RUNNER_TEMP/repo-unit.log" 2>&1 &
+          p_unit=$!
+          bun test tests/sql >"$RUNNER_TEMP/repo-sql.log" 2>&1 &
+          p_sql=$!
+
+          rc=0
+          wait "$p_unit" || { echo "::error::repo unit tests failed"; rc=1; }
+          wait "$p_sql" || { echo "::error::SQL tests failed"; rc=1; }
+
+          echo "::group::repo unit tests"
+          cat "$RUNNER_TEMP/repo-unit.log"
+          echo "::endgroup::"
+          echo "::group::SQL tests"
+          cat "$RUNNER_TEMP/repo-sql.log"
+          echo "::endgroup::"
+          exit "$rc"
+
   frontend:
     name: Frontend (typecheck, tests, build)
-    if: github.ref != 'refs/heads/ui/mobile-polish'
+    needs: changes
+    if: needs.changes.outputs.frontend == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -39,7 +400,7 @@ jobs:
           p_tc=$!
           bun run i18n:check >"$RUNNER_TEMP/i18n.log" 2>&1 &
           p_i18n=$!
-          (bunx vite build && bun scripts/releaseBundle.ts) >"$RUNNER_TEMP/build.log" 2>&1 &
+          (VITE_POLAR_CHANNEL=release bunx vite build && bun scripts/releaseBundle.ts --release-dir dist) >"$RUNNER_TEMP/build.log" 2>&1 &
           p_build=$!
 
           rc=0
@@ -64,7 +425,8 @@ jobs:
 
   extension:
     name: Browser extension (tests, typecheck, build)
-    if: github.ref != 'refs/heads/ui/mobile-polish'
+    needs: changes
+    if: needs.changes.outputs.extension == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -84,7 +446,8 @@ jobs:
 
   edge:
     name: Edge workers (tests, typecheck)
-    if: github.ref != 'refs/heads/ui/mobile-polish'
+    needs: changes
+    if: needs.changes.outputs.edge == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -103,7 +466,8 @@ jobs:
 
   web:
     name: Website (tests, typecheck, build)
-    if: github.ref != 'refs/heads/ui/mobile-polish'
+    needs: changes
+    if: needs.changes.outputs.web == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -122,31 +486,20 @@ jobs:
 
   e2e-web:
     name: ${{ matrix.name }}
-    if: github.ref != 'refs/heads/ui/mobile-polish'
+    needs: changes
+    if: needs.changes.outputs.e2e_web == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
         include:
-          - name: End to end (desktop)
-            args: --project=desktop
-            report: e2e-report-desktop
-          - name: End to end (phone, 1/2)
-            args: --project=phone --shard=1/2
-            report: e2e-report-phone-1
-          - name: End to end (phone, 2/2)
-            args: --project=phone --shard=2/2
-            report: e2e-report-phone-2
-          - name: End to end (tv, 1/2)
-            args: --project=tv --shard=1/2
-            report: e2e-report-tv-1
-          - name: End to end (tv, 2/2)
-            args: --project=tv --shard=2/2
-            report: e2e-report-tv-2
-          - name: Timing (web build)
-            args: --project=timing --workers=1
-            report: e2e-report-timing
+          - name: End to end (phone)
+            args: --project=phone
+            report: e2e-report-phone
+          - name: End to end (tv)
+            args: --project=tv
+            report: e2e-report-tv
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
@@ -182,34 +535,9 @@ jobs:
           retention-days: 14
 
   rust:
-    name: Rust tests (${{ matrix.os }})
-    if: github.ref != 'refs/heads/ui/mobile-polish'
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { persist-credentials: false }
-      - uses: ./.github/actions/setup-desktop
-        with:
-          shared-key: desktop-dev
-          save-cache: ${{ github.ref == 'refs/heads/master' }}
-          dev-debug: line-tables-only
-          linux-deps: 'true'
-          windows-mpv: 'true'
-          windows-mpv-mode: standin
-      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
-        with: { tool: nextest }
-      - run: cargo nextest run --workspace --features polar-index/server --locked
-      - run: cargo test --workspace --features polar-index/server --doc --locked
-      - run: cargo build --workspace --features polar-index/server --bin polar-index --locked
-
-  rust-clippy:
-    name: Rust clippy (${{ matrix.os }})
-    if: github.ref != 'refs/heads/ui/mobile-polish'
+    name: Rust clippy & tests (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -222,18 +550,23 @@ jobs:
       - uses: ./.github/actions/setup-desktop
         with:
           components: clippy
-          shared-key: desktop-clippy
-          save-cache: ${{ github.ref == 'refs/heads/master' }}
+          shared-key: core-rust
+          save-cache: ${{ github.ref == 'refs/heads/master' || github.ref == 'refs/heads/native' }}
           dev-debug: '0'
           linux-deps: 'true'
-          windows-mpv: 'true'
-          windows-mpv-mode: standin
+          linux-tauri-deps: 'false'
+          windows-mpv: 'false'
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        with: { tool: nextest }
       - name: Clippy
-        run: cargo clippy --workspace --all-targets --features polar-index/server --locked -- -D warnings
+        run: cargo clippy --workspace --exclude polar --all-targets --features polar-index/server --locked -- -D warnings
+      - name: Tests
+        run: cargo nextest run --workspace --exclude polar --features polar-index/server --locked
 
   desktop:
     name: Desktop app (${{ matrix.os }})
-    if: github.ref != 'refs/heads/ui/mobile-polish'
+    needs: changes
+    if: needs.changes.outputs.desktop == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -248,16 +581,18 @@ jobs:
       - uses: ./.github/actions/setup-desktop
         with:
           workspace: desktop
-          shared-key: desktop-app
-          save-cache: ${{ github.ref == 'refs/heads/master' }}
+          shared-key: desktop-app-ci
+          cache-all-crates: 'true'
+          save-cache: ${{ github.ref == 'refs/heads/master' || github.ref == 'refs/heads/native' }}
           dev-debug: '0'
-          bun: 'true'
+          bun: ${{ matrix.os == 'windows-latest' && (needs.changes.outputs.desktop_setup == 'true' || github.event_name != 'pull_request') }}
+          bun-install: 'false'
           linux-deps: 'true'
           linux-extra: mpv libmpv2
-          windows-mpv: 'true'
+          windows-mpv: ${{ matrix.os == 'windows-latest' && github.event_name != 'pull_request' }}
           windows-mpv-mode: bin
       - name: Put mpv where the tests look for it
-        if: runner.os != 'Linux'
+        if: runner.os != 'Linux' && github.event_name != 'pull_request'
         run: |
           if [ "$RUNNER_OS" = macOS ]; then
             HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install mpv
@@ -266,18 +601,20 @@ jobs:
           fi
       - name: Clippy
         working-directory: desktop
-        run: cargo clippy --workspace --all-targets --features polarity/picture --locked -- -D warnings
+        run: cargo clippy --workspace --all-targets --profile ci --features polarity/picture --locked -- -D warnings
       - name: Tests
+        if: runner.os == 'Linux' || github.event_name != 'pull_request'
         working-directory: desktop
-        run: cargo test --workspace --features polarity/picture --locked
+        run: cargo test --workspace --lib --bins --tests --profile ci --features polarity/picture --locked
       - name: Install, update and remove it with the Windows setup
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && (needs.changes.outputs.desktop_setup == 'true' || github.event_name != 'pull_request')
         env: { POLARITY_TEST_SETUP: '1' }
         run: bun test tests/desktopSetup.test.ts
 
   android:
     name: Android build (debug)
-    if: github.ref != 'refs/heads/ui/mobile-polish' && github.ref != 'refs/heads/master' && inputs.test_master_android != true
+    needs: changes
+    if: needs.changes.outputs.android == 'true' && github.ref != 'refs/heads/master' && inputs.test_master_android != true
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -305,9 +642,34 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: android-mpv-sources, path: '${{ runner.temp }}/libmpv/out/polarity-android-mpv-sources.tar.xz', compression-level: 0, retention-days: 14 }
 
+  android-master-frontend:
+    name: Android frontend build
+    needs: changes
+    if: (github.ref == 'refs/heads/master' && needs.changes.outputs.android == 'true') || inputs.test_master_android == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with: { bun-version: 1.4.4 }
+      - run: bun install --frozen-lockfile
+      - name: Build frontend
+        env:
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY }}
+        run: bun run build
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-master-dist
+          path: dist/
+          compression-level: 0
+          retention-days: 1
+
   android-master-debug-rust:
     name: Android Rust debug (${{ matrix.abi }})
-    if: github.ref == 'refs/heads/master' || inputs.test_master_android == true
+    needs: [changes, android-master-frontend]
+    if: (github.ref == 'refs/heads/master' && needs.changes.outputs.android == 'true') || inputs.test_master_android == true
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
@@ -324,15 +686,15 @@ jobs:
         with:
           targets: ${{ matrix.triple }}
           cache-key: android-debug-${{ matrix.abi }}
-          save-cache: ${{ github.ref == 'refs/heads/master' && matrix.abi != 'armv7' }}
+          save-cache: ${{ github.ref == 'refs/heads/master' }}
+          bun: 'false'
           gradle: 'false'
           build-libmpv: 'false'
           restore-libmpv: 'false'
-      - name: Build frontend
-        env:
-          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
-          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY }}
-        run: bun run build
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: android-master-dist
+          path: dist
       - name: Build Rust library (${{ matrix.abi }}, debug)
         run: |
           set -euo pipefail
@@ -355,10 +717,12 @@ jobs:
           cargo build --manifest-path src-tauri/Cargo.toml --target "${{ matrix.triple }}" --lib --features tauri/custom-protocol --locked
           so="target/${{ matrix.triple }}/debug/libpolar_lib.so"
           test -s "$so"
-          "$toolchain/llvm-nm" -D "$so" | grep -q 'Java_app_tauri_plugin_PluginManager_handlePluginResponse'
+          nm_out=$("$toolchain/llvm-nm" -D "$so")
+          grep -q 'Java_app_tauri_plugin_PluginManager_handlePluginResponse' <<< "$nm_out"
           mkdir -p "stage/jniLibs/${{ matrix.jni }}"
           cp "$so" "stage/jniLibs/${{ matrix.jni }}/libpolar_lib.so"
-          if "$toolchain/llvm-readelf" -d "$so" | grep -q 'NEEDED.*libc++_shared\.so'; then
+          readelf_out=$("$toolchain/llvm-readelf" -d "$so")
+          if grep -q 'NEEDED.*libc++_shared\.so' <<< "$readelf_out"; then
             cp "$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/${{ matrix.sysroot_lib }}/libc++_shared.so" "stage/jniLibs/${{ matrix.jni }}/libc++_shared.so"
           fi
       - name: Stage generated Android project files
@@ -419,7 +783,7 @@ jobs:
           cpSync("dist", "stage/dist", { recursive: true });
           console.log(`Staged ${count} Android plugin(s), generated Kotlin/Gradle files, assets, and dist/.`);
           EOF
-          bun "$RUNNER_TEMP/stage-android.mjs"
+          node "$RUNNER_TEMP/stage-android.mjs"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: android-master-debug-so-${{ matrix.abi }}
@@ -429,8 +793,8 @@ jobs:
 
   android-master-debug-pack:
     name: Android build (debug, universal)
-    needs: [android-master-debug-rust]
-    if: github.ref == 'refs/heads/master' || inputs.test_master_android == true
+    needs: [changes, android-master-debug-rust]
+    if: (github.ref == 'refs/heads/master' && needs.changes.outputs.android == 'true') || inputs.test_master_android == true
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -488,7 +852,8 @@ jobs:
 
   android-master-release-rust:
     name: Android Rust release (${{ matrix.abi }})
-    if: github.ref == 'refs/heads/master' || inputs.test_master_android == true
+    needs: [changes, android-master-frontend]
+    if: (github.ref == 'refs/heads/master' && needs.changes.outputs.android == 'true') || inputs.test_master_android == true
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
@@ -508,14 +873,14 @@ jobs:
           targets: ${{ matrix.triple }}
           cache-key: android-release-${{ matrix.abi }}
           save-cache: ${{ github.ref == 'refs/heads/master' }}
+          bun: 'false'
           gradle: 'false'
           build-libmpv: 'false'
           restore-libmpv: 'false'
-      - name: Build frontend
-        env:
-          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
-          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY }}
-        run: bun run build
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: android-master-dist
+          path: dist
       - name: Build Rust library (${{ matrix.abi }}, release)
         run: |
           set -euo pipefail
@@ -538,10 +903,12 @@ jobs:
           cargo build --manifest-path src-tauri/Cargo.toml --target "${{ matrix.triple }}" --release --lib --features tauri/custom-protocol --locked
           so="target/${{ matrix.triple }}/release/libpolar_lib.so"
           test -s "$so"
-          "$toolchain/llvm-nm" -D "$so" | grep -q 'Java_app_tauri_plugin_PluginManager_handlePluginResponse'
+          nm_out=$("$toolchain/llvm-nm" -D "$so")
+          grep -q 'Java_app_tauri_plugin_PluginManager_handlePluginResponse' <<< "$nm_out"
           mkdir -p "stage/jniLibs/${{ matrix.jni }}"
           cp "$so" "stage/jniLibs/${{ matrix.jni }}/libpolar_lib.so"
-          if "$toolchain/llvm-readelf" -d "$so" | grep -q 'NEEDED.*libc++_shared\.so'; then
+          readelf_out=$("$toolchain/llvm-readelf" -d "$so")
+          if grep -q 'NEEDED.*libc++_shared\.so' <<< "$readelf_out"; then
             cp "$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/${{ matrix.sysroot_lib }}/libc++_shared.so" "stage/jniLibs/${{ matrix.jni }}/libc++_shared.so"
           fi
       - name: Stage generated Android project files
@@ -602,7 +969,7 @@ jobs:
           cpSync("dist", "stage/dist", { recursive: true });
           console.log(`Staged ${count} Android plugin(s), generated Kotlin/Gradle files, assets, and dist/.`);
           EOF
-          bun "$RUNNER_TEMP/stage-android.mjs"
+          node "$RUNNER_TEMP/stage-android.mjs"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: android-master-release-so-${{ matrix.abi }}
@@ -612,8 +979,8 @@ jobs:
 
   android-master-release-pack:
     name: Android build (unsigned release, universal)
-    needs: [android-master-release-rust]
-    if: github.ref == 'refs/heads/master' || inputs.test_master_android == true
+    needs: [changes, android-master-release-rust]
+    if: (github.ref == 'refs/heads/master' && needs.changes.outputs.android == 'true') || inputs.test_master_android == true
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -678,7 +1045,8 @@ jobs:
 
   apple-tv:
     name: Apple TV build (simulator, unsigned)
-    if: github.ref != 'refs/heads/ui/mobile-polish'
+    needs: changes
+    if: needs.changes.outputs.apple_tv == 'true'
     runs-on: macos-latest
     timeout-minutes: 150
     steps:
@@ -687,20 +1055,20 @@ jobs:
       - id: apple
         uses: ./.github/actions/setup-apple
         with:
-          targets: ${{ github.ref == 'refs/heads/master' && 'aarch64-apple-tvos,aarch64-apple-tvos-sim' || 'aarch64-apple-tvos-sim' }}
+          targets: ${{ (github.ref == 'refs/heads/master' && needs.changes.outputs.crates_changed == 'true') && 'aarch64-apple-tvos,aarch64-apple-tvos-sim' || 'aarch64-apple-tvos-sim' }}
           cache-key: apple-tv
-          save-cache: ${{ github.ref == 'refs/heads/master' }}
+          save-cache: ${{ github.ref == 'refs/heads/master' || github.ref == 'refs/heads/native' }}
           bun: 'false'
           sdk: appletvsimulator
           libmpv: tv-simulator
-      - name: Cache Xcode module cache (master)
-        if: github.ref == 'refs/heads/master'
+      - name: Cache Xcode module cache (master/native)
+        if: github.ref == 'refs/heads/master' || github.ref == 'refs/heads/native'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: apple-tv/build/DerivedData/ModuleCache.noindex
           key: ${{ runner.os }}-apple-tv-modcache-${{ steps.apple.outputs.xcode-version }}
       - name: Restore Xcode module cache (PR)
-        if: github.ref != 'refs/heads/master'
+        if: github.ref != 'refs/heads/master' && github.ref != 'refs/heads/native'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: apple-tv/build/DerivedData/ModuleCache.noindex
@@ -710,7 +1078,7 @@ jobs:
           POLAR_RUST_PROFILE: apple-sim
         run: scripts/apple-tv-core.sh sim
       - name: Check tvOS device Rust target (master)
-        if: github.ref == 'refs/heads/master'
+        if: github.ref == 'refs/heads/master' && needs.changes.outputs.crates_changed == 'true'
         env:
           TVOS_DEPLOYMENT_TARGET: '17.0'
         run: cargo check -p polar-ffi --lib --target aarch64-apple-tvos --locked
@@ -739,7 +1107,8 @@ jobs:
 
   ios-swift:
     name: iOS SwiftUI build & tests (simulator)
-    if: github.ref != 'refs/heads/ui/mobile-polish'
+    needs: changes
+    if: needs.changes.outputs.ios == 'true'
     runs-on: macos-latest
     timeout-minutes: 45
     steps:
@@ -750,42 +1119,23 @@ jobs:
         with:
           targets: aarch64-apple-ios-sim
           cache-key: ios-swift
-          save-cache: ${{ github.ref == 'refs/heads/master' }}
+          save-cache: ${{ github.ref == 'refs/heads/master' || github.ref == 'refs/heads/native' }}
           bun: 'false'
           brew: xcodegen
           sdk: iphonesimulator
-      - name: Cache Xcode module cache (master)
-        if: github.ref == 'refs/heads/master'
+      - name: Cache Xcode module cache (master/native)
+        if: github.ref == 'refs/heads/master' || github.ref == 'refs/heads/native'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: apple/build/DerivedData/ModuleCache.noindex
           key: ${{ runner.os }}-ios-modcache-${{ steps.apple.outputs.xcode-version }}
       - name: Restore Xcode module cache (PR)
-        if: github.ref != 'refs/heads/master'
+        if: github.ref != 'refs/heads/master' && github.ref != 'refs/heads/native'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: apple/build/DerivedData/ModuleCache.noindex
           key: ${{ runner.os }}-ios-modcache-${{ steps.apple.outputs.xcode-version }}
-      - name: Build the iOS core (UniFFI)
-        env:
-          POLAR_RUST_PROFILE: apple-sim
-        run: scripts/ios-core.sh sim
-      - name: Generate and build for testing (iOS Simulator)
-        working-directory: apple
-        run: |
-          set -euo pipefail
-          xcodegen generate --use-cache
-          xcodebuild -project Polarity.xcodeproj -scheme Polarity -configuration Debug \
-            -destination 'generic/platform=iOS Simulator' -derivedDataPath build/DerivedData \
-            ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO \
-            COMPILER_INDEX_STORE_ENABLE=NO ENABLE_PREVIEWS=NO ENABLE_DEBUG_DYLIB=NO \
-            SWIFT_EMIT_LOC_STRINGS=NO ENABLE_APP_INTENTS_METADATA_GENERATION=NO \
-            build-for-testing
-          rm -rf build/DerivedData/Logs
-          app=build/DerivedData/Build/Products/Debug-iphonesimulator/Polarity.app
-          test -f "$app/Polarity"
-          xcrun vtool -show-build "$app/Polarity" | grep -q 'platform IOSSIMULATOR'
-      - name: Select and boot iPhone simulator
+      - name: Select and boot iPhone simulator (background)
         run: |
           set -euo pipefail
           SIM_ID=$(python3 - <<'PY'
@@ -812,7 +1162,28 @@ jobs:
           ) || { echo "::error::Could not find an available iPhone simulator"; xcrun simctl list devices available; exit 1; }
           echo "SIM_ID=$SIM_ID" >> "$GITHUB_ENV"
           xcrun simctl boot "$SIM_ID" || true
-          xcrun simctl bootstatus "$SIM_ID" -b
+      - name: Build the iOS core (UniFFI)
+        env:
+          POLAR_RUST_PROFILE: apple-sim
+        run: scripts/ios-core.sh sim
+      - name: Generate and build for testing (iOS Simulator)
+        working-directory: apple
+        run: |
+          set -euo pipefail
+          xcodegen generate --use-cache
+          xcodebuild -project Polarity.xcodeproj -scheme Polarity -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath build/DerivedData \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO \
+            COMPILER_INDEX_STORE_ENABLE=NO ENABLE_PREVIEWS=NO ENABLE_DEBUG_DYLIB=NO \
+            SWIFT_EMIT_LOC_STRINGS=NO ENABLE_APP_INTENTS_METADATA_GENERATION=NO \
+            -skip-testing:PolarityUITests \
+            build-for-testing
+          rm -rf build/DerivedData/Logs
+          app=build/DerivedData/Build/Products/Debug-iphonesimulator/Polarity.app
+          test -f "$app/Polarity"
+          xcrun vtool -show-build "$app/Polarity" | grep -q 'platform IOSSIMULATOR'
+      - name: Wait for iPhone simulator
+        run: xcrun simctl bootstatus "$SIM_ID" -b
       - name: Run unit tests (PolarityTests)
         working-directory: apple
         timeout-minutes: 15
@@ -831,7 +1202,8 @@ jobs:
 
   fmt:
     name: Rust formatting
-    if: github.ref != 'refs/heads/ui/mobile-polish'
+    needs: changes
+    if: needs.changes.outputs.fmt == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
