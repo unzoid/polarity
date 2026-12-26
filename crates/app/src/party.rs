@@ -7,9 +7,10 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use polar_party::{
-    decode_frame, encode_broadcast, encode_heartbeat, encode_join, encode_leave, encode_track, party_topic,
-    realtime_ws_url, ActPatch, ConnectionEvent, EngineSnapshot, FollowerCommand, InboundFrame, PartyExit,
-    PartyFollower, PartyMedia, PartyRoom, PartyState, PresenceTracker, RoomEffect, RulesPatch,
+    encode_access_token, encode_broadcast, encode_heartbeat, encode_join, encode_leave, encode_track, party_topic,
+    phoenix::decode_frame_with_heartbeat, realtime_ws_url, ActPatch, ConnectionEvent, EngineSnapshot, FollowerCommand,
+    InboundFrame, PartyExit, PartyFollower, PartyMedia, PartyRoom, PartyState, PartyStatus, PresenceTracker,
+    RoomEffect, RulesPatch,
 };
 use uuid::Uuid;
 
@@ -19,6 +20,7 @@ use crate::platform::AppEvent;
 use crate::store::now;
 
 const PHOENIX_HEARTBEAT_MS: f64 = 25_000.0;
+const PHOENIX_ACK_TIMEOUT_MS: f64 = 12_000.0;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PartySocketPlan {
@@ -46,7 +48,10 @@ struct PartyInner {
     topic: Option<String>,
     ref_seq: u64,
     join_ref: u64,
+    join_sent_ms: Option<f64>,
     last_ws_heartbeat_ms: f64,
+    heartbeat_ref: Option<u64>,
+    reset_rate: bool,
     last_system_error: String,
 }
 
@@ -67,7 +72,10 @@ impl PartyService {
                 topic: None,
                 ref_seq: 0,
                 join_ref: 0,
+                join_sent_ms: None,
                 last_ws_heartbeat_ms: 0.0,
+                heartbeat_ref: None,
+                reset_rate: false,
                 last_system_error: String::new(),
             }),
         }
@@ -82,6 +90,18 @@ impl PartyService {
         inner.ref_seq
     }
 
+    fn clear_session(inner: &mut PartyInner) {
+        inner.topic = None;
+        inner.join_ref = 0;
+        inner.join_sent_ms = None;
+        inner.heartbeat_ref = None;
+        inner.last_system_error.clear();
+        inner.presence.clear();
+        // Socket callbacks return network frames only. Hand the reset to the
+        // next player callback, even when the room has already disappeared.
+        inner.reset_rate |= inner.follower.take().is_some();
+    }
+
     fn translate_effects(inner: &mut PartyInner, effects: Vec<RoomEffect>) -> PartyOutbound {
         let mut out = PartyOutbound::default();
         let push = |inner: &mut PartyInner, out: &mut PartyOutbound, encode: &dyn Fn(&str, u64, u64) -> String| {
@@ -94,12 +114,25 @@ impl PartyService {
             match fx {
                 RoomEffect::Send(msg) => push(inner, &mut out, &|t, r, jr| encode_broadcast(t, &msg, r, jr)),
                 RoomEffect::Track(p) => push(inner, &mut out, &|t, r, jr| encode_track(t, &p, r, jr)),
-                RoomEffect::Reconnect => out.reconnect = true,
+                RoomEffect::Reconnect => {
+                    inner.heartbeat_ref = None;
+                    inner.join_sent_ms = None;
+                    inner.join_ref = 0;
+                    out.reconnect = true;
+                }
                 RoomEffect::Close => {
                     push(inner, &mut out, &encode_leave);
+                    Self::clear_session(inner);
                     out.close = true;
                 }
-                RoomEffect::Joined | RoomEffect::JoinFailed(_) => {}
+                RoomEffect::JoinFailed(msg) => {
+                    // PartyRoom stores the failure in PartyExit before closing.
+                    // Leaving a pending join during a switch is not an error.
+                    if inner.room.state().is_none() && inner.room.exit().is_some() {
+                        inner.last_system_error = msg;
+                    }
+                }
+                RoomEffect::Joined => {}
             }
         }
         out
@@ -192,11 +225,7 @@ impl AppCore {
             let mut inner = self.party.inner.locked();
             let now = PartyService::now_ms(&inner);
             let fx = f(&mut inner.room, now);
-            let out = PartyService::translate_effects(&mut inner, fx);
-            inner.topic = None;
-            inner.follower = None;
-            inner.presence.clear();
-            out
+            PartyService::translate_effects(&mut inner, fx)
         };
         self.events.emit(AppEvent::PartyChanged);
         out
@@ -213,8 +242,7 @@ impl AppCore {
             let (code, fx) = inner.room.start_party(None, member_id, name, avatar, media, position, paused, now);
             // Translate leave_party effects (bye + phx_leave) while inner.topic still addresses the previous room.
             let out = PartyService::translate_effects(&mut inner, fx);
-            inner.presence.clear();
-            inner.last_system_error.clear();
+            PartyService::clear_session(&mut inner);
             inner.topic = Some(party_topic(&code));
             let changed = inner.room.state_rev() != rev_before;
             (code, out, changed)
@@ -240,8 +268,7 @@ impl AppCore {
                     // Translate leave_party effects (bye + phx_leave) against the previous room's topic.
                     let out = PartyService::translate_effects(&mut inner, fx);
                     if transitioned {
-                        inner.presence.clear();
-                        inner.last_system_error.clear();
+                        PartyService::clear_session(&mut inner);
                         inner.topic = Some(party_topic(&code));
                     }
                     let changed = inner.room.state_rev() != rev_before;
@@ -274,25 +301,50 @@ impl AppCore {
         let topic = party_topic(&st.code);
         let r = PartyService::next_ref(&mut inner);
         inner.join_ref = r;
+        inner.heartbeat_ref = None;
+        inner.last_system_error.clear();
+        inner.presence.clear();
         inner.topic = Some(topic.clone());
         inner.last_ws_heartbeat_ms = PartyService::now_ms(&inner);
+        inner.join_sent_ms = Some(inner.last_ws_heartbeat_ms);
         let join_frame = encode_join(&topic, &token, &st.me, r);
         Ok(PartySocketPlan { ws_url, topic, join_frame })
+    }
+
+    /// Refresh the active channel with the current signed-in session.
+    pub async fn party_access_token_frame(&self) -> Result<String, AppError> {
+        let (_, token) = self.account.authed().await?;
+        let mut inner = self.party.inner.locked();
+        let topic = inner
+            .topic
+            .clone()
+            .filter(|_| inner.join_ref != 0 && inner.room.state().is_some_and(|s| s.status == PartyStatus::Live))
+            .ok_or_else(|| AppError::Invalid("No active watch party channel.".into()))?;
+        Ok(encode_access_token(&topic, &token, PartyService::next_ref(&mut inner)))
     }
 
     /// Processes an inbound Phoenix JSON text frame from the WebSocket and returns outbound frames.
     pub fn party_receive_frame(&self, raw_json: &str) -> PartyOutbound {
         self.party_run(true, |inner, now, wall| {
             let join_ref = (inner.join_ref != 0).then_some(inner.join_ref);
-            let Some(frame) = inner.topic.as_deref().and_then(|t| decode_frame(raw_json, t, join_ref)) else {
+            let Some(frame) = inner
+                .topic
+                .as_deref()
+                .and_then(|t| decode_frame_with_heartbeat(raw_json, t, join_ref, inner.heartbeat_ref))
+            else {
                 return ((), Vec::new());
             };
             let fx = match frame {
-                InboundFrame::Joined => inner.room.handle_connection(ConnectionEvent::Joined, None, now),
+                InboundFrame::Joined => {
+                    inner.join_sent_ms = None;
+                    inner.room.handle_connection(ConnectionEvent::Joined, None, now)
+                }
                 InboundFrame::JoinError { setup, message } => {
+                    inner.join_sent_ms = None;
                     inner.room.handle_connection(ConnectionEvent::Error { setup }, Some(&message), now)
                 }
                 InboundFrame::Closed { message } => {
+                    inner.join_sent_ms = None;
                     let detail = if message.is_empty() { inner.last_system_error.clone() } else { message };
                     inner.room.handle_connection(ConnectionEvent::Closed, Some(&detail), now)
                 }
@@ -309,7 +361,11 @@ impl AppCore {
                     let members = inner.presence.apply_diff(&joins, &leaves);
                     inner.room.handle_presence(members, now, wall)
                 }
-                InboundFrame::HeartbeatAck | InboundFrame::Ignored => Vec::new(),
+                InboundFrame::HeartbeatAck => {
+                    inner.heartbeat_ref = None;
+                    Vec::new()
+                }
+                InboundFrame::Ignored => Vec::new(),
             };
             ((), fx)
         })
@@ -332,11 +388,24 @@ impl AppCore {
             }
             let (now, wall) = (PartyService::now_ms(&inner), now() as f64);
             let rev_before = inner.room.state_rev();
-            let fx = inner.room.tick(now, wall);
+            let elapsed = now - inner.last_ws_heartbeat_ms;
+            let fx = if inner.join_sent_ms.is_some_and(|sent| now - sent >= PHOENIX_ACK_TIMEOUT_MS) {
+                inner.join_sent_ms = None;
+                inner.room.handle_connection(ConnectionEvent::Closed, Some("channel join timed out"), now)
+            } else if inner.heartbeat_ref.is_some() && elapsed >= PHOENIX_ACK_TIMEOUT_MS {
+                inner.heartbeat_ref = None;
+                inner.room.handle_connection(ConnectionEvent::Closed, Some("heartbeat timed out"), now)
+            } else {
+                inner.room.tick(now, wall)
+            };
             let mut out = PartyService::translate_effects(&mut inner, fx);
-            if now - inner.last_ws_heartbeat_ms >= PHOENIX_HEARTBEAT_MS {
+            if inner.join_ref != 0
+                && inner.room.state().is_some_and(|s| s.status == PartyStatus::Live)
+                && elapsed >= PHOENIX_HEARTBEAT_MS
+            {
                 inner.last_ws_heartbeat_ms = now;
                 let r = PartyService::next_ref(&mut inner);
+                inner.heartbeat_ref = Some(r);
                 out.frames.push(encode_heartbeat(r));
             }
             let changed = inner.room.state_rev() != rev_before;
@@ -369,7 +438,7 @@ impl AppCore {
             let mut inner = self.party.inner.locked();
             let (now, wall) = (PartyService::now_ms(&inner), now() as f64);
             let rev_before = inner.room.state_rev();
-            let pb = inner.room.state().and_then(|s| s.playback.clone());
+            let pb = inner.room.state().filter(|s| !s.knocking).and_then(|s| s.playback.clone());
             let res = f(&mut inner, now, wall, pb);
             let changed = inner.room.state_rev() != rev_before;
             (res, changed)
@@ -385,13 +454,22 @@ impl AppCore {
     }
 
     pub fn party_follower_detach(&self) -> Vec<FollowerCommand> {
-        self.party.inner.locked().follower.take().map(|mut f| f.stop()).unwrap_or_default()
+        let mut inner = self.party.inner.locked();
+        let reset = std::mem::take(&mut inner.reset_rate);
+        match inner.follower.take() {
+            Some(mut f) => f.stop(),
+            None if reset => vec![FollowerCommand::SetRate(1.0)],
+            None => Vec::new(),
+        }
     }
 
     pub fn party_follower_tick(&self, snapshot: EngineSnapshot) -> (Vec<FollowerCommand>, PartyOutbound) {
         self.party_follower_with(|inner, now, wall, pb| {
             let cmds = inner.follower.as_mut().map(|f| f.tick(pb.as_ref(), &snapshot, now)).unwrap_or_default();
             let (mut out, mut local_cmds) = (PartyOutbound::default(), Vec::new());
+            if std::mem::take(&mut inner.reset_rate) {
+                local_cmds.push(FollowerCommand::SetRate(1.0));
+            }
             for cmd in cmds {
                 if let FollowerCommand::Act { paused, position } = cmd {
                     let (_, fx) = inner.room.party_act(ActPatch { paused, position, ..Default::default() }, now, wall);
@@ -425,6 +503,20 @@ impl AppCore {
                 f.on_seeking(pb.as_ref(), &snapshot, now);
             }
         });
+    }
+
+    pub fn party_follower_on_step(&self) {
+        self.party_follower_with(|inner, now, _, pb| {
+            if let Some(f) = &mut inner.follower {
+                f.on_step(pb.as_ref(), now);
+            }
+        });
+    }
+
+    pub fn party_follower_restart(&self) {
+        if let Some(f) = &mut self.party.inner.locked().follower {
+            f.restart();
+        }
     }
 
     pub fn party_follower_jump(&self, snapshot: EngineSnapshot) -> Vec<FollowerCommand> {
@@ -624,6 +716,8 @@ mod tests {
             assert_eq!(v["topic"].as_str(), Some(topic_a.as_str()));
         }
         assert!(core.party.inner.locked().presence.members().is_empty());
+        assert_eq!(core.party_follower_tick(playing_snap).0, vec![FollowerCommand::SetRate(1.0)]);
+        assert!(core.party_follower_tick(playing_snap).0.is_empty());
 
         // Switching via party_start must likewise address leave frames to the previous topic (`code_b`).
         let topic_b = party_topic(&code_b);
@@ -633,5 +727,95 @@ mod tests {
             let v: serde_json::Value = serde_json::from_str(raw).unwrap();
             assert_eq!(v["topic"].as_str(), Some(topic_b.as_str()));
         }
+    }
+
+    #[test]
+    fn party_reconnects_on_missing_heartbeat_and_releases_player_on_failed_join() {
+        let dir = tempfile::tempdir().unwrap();
+        let sink = Arc::new(CountPartyEvents(AtomicUsize::new(0)));
+        let core =
+            AppCore::open(PlatformPaths::under(dir.path().to_path_buf()), ArcSecretStore::unavailable(), sink).unwrap();
+        let (code, _) = core.party_join("TEST42").unwrap();
+        let topic = party_topic(&code);
+        core.party_follower_attach("one");
+        {
+            let mut inner = core.party.inner.locked();
+            inner.join_ref = 7;
+            inner.ref_seq = 7;
+            inner.last_ws_heartbeat_ms = -PHOENIX_HEARTBEAT_MS;
+        }
+        let joined = serde_json::json!({"topic":topic,"event":"phx_reply","payload":{"status":"ok"},"ref":"7"});
+        core.party_receive_frame(&joined.to_string());
+        assert!(core.party_tick().frames.iter().any(|f| f.contains("heartbeat")));
+        let ack = serde_json::json!({"topic":"phoenix","event":"phx_reply","ref":7,"payload":{"status":"ok"}});
+        core.party_receive_frame(&ack.to_string());
+        {
+            let mut inner = core.party.inner.locked();
+            assert!(inner.heartbeat_ref.is_some());
+            inner.last_ws_heartbeat_ms -= PHOENIX_ACK_TIMEOUT_MS;
+        }
+        assert!(core.party_tick().reconnect);
+        assert!(core.party_tick().frames.is_empty());
+        core.party.inner.locked().join_ref = 20;
+        let denied =
+            serde_json::json!({"topic":topic,"event":"phx_error","join_ref":"20","payload":{"reason":"permission"}});
+        let out = core.party_receive_frame(&denied.to_string());
+        assert!(out.close);
+        assert!(core.party_state().is_none());
+        assert!(core.party_exit().unwrap().text.contains("set up"));
+        assert!(core.party.inner.locked().topic.is_none());
+        assert_eq!(core.party_follower_detach(), vec![FollowerCommand::SetRate(1.0)]);
+        assert!(core.party_follower_detach().is_empty());
+    }
+
+    #[test]
+    fn party_transient_join_error_clears_join_sent_ms_and_follower_step_restart_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let sink = Arc::new(CountPartyEvents(AtomicUsize::new(0)));
+        let core =
+            AppCore::open(PlatformPaths::under(dir.path().to_path_buf()), ArcSecretStore::unavailable(), sink).unwrap();
+        let media = PartyMedia {
+            kind: "movie".into(),
+            meta_id: "tt0000001".into(),
+            video_id: "tt0000001".into(),
+            label: None,
+            hint: None,
+            url: None,
+        };
+        let (code, _) = core.party_start(media, 10.0, true);
+        let topic = party_topic(&code);
+        {
+            let mut inner = core.party.inner.locked();
+            inner.join_ref = 3;
+            inner.join_sent_ms = Some(0.0);
+        }
+        // Transient JoinError { setup: false } must clear join_sent_ms and trigger reconnect.
+        let transient = serde_json::json!({
+            "topic": topic,
+            "event": "phx_reply",
+            "ref": "3",
+            "payload": { "status": "error", "response": { "reason": "timeout" } }
+        });
+        let out = core.party_receive_frame(&transient.to_string());
+        assert!(out.reconnect);
+        assert!(core.party.inner.locked().join_sent_ms.is_none());
+
+        // party_follower_on_step & party_follower_restart work without panic and reset follower state.
+        core.party_follower_attach("tt0000001");
+        let snap = EngineSnapshot {
+            current_time: 10.0,
+            duration: 600.0,
+            paused: true,
+            ended: false,
+            playback_rate: 1.0,
+            started: true,
+            buffering: false,
+        };
+        let _ = core.party_follower_tick(snap);
+        core.party_follower_on_step();
+        core.party_follower_restart();
+        // After restart, follower is unsynced so on_play_pause won't immediately broadcast.
+        let out_after_restart = core.party_follower_on_play_pause(EngineSnapshot { paused: false, ..snap });
+        assert!(out_after_restart.frames.is_empty());
     }
 }

@@ -20,7 +20,7 @@ const MEDIA_ID_MAX: usize = 200;
 const LABEL_MAX: usize = 120;
 const RELEASE_MAX: usize = 300;
 const CHAT_MAX_LEN: usize = 240;
-const POSITION_MAX: f64 = 7.0 * 24.0 * 3600.0;
+pub(crate) const POSITION_MAX: f64 = crate::anchor::MAX_POSITION;
 const MAX_SAFE_INT: u64 = 9_007_199_254_740_991; // 2^53 - 1
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -426,22 +426,20 @@ pub fn parse_member(val: &Value, key: Option<&str>) -> Option<PartyPresence> {
     })
 }
 
+impl PartyPresence {
+    // Sequence numbers restart on a fresh join with the same member id.
+    pub(crate) fn revision_cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.joined_at.total_cmp(&other.joined_at).then_with(|| self.seq.cmp(&other.seq))
+    }
+}
+
 pub fn parse_presence_map(state: &Map<String, Value>) -> Vec<PartyPresence> {
     state
         .iter()
         .filter_map(|(key, metas_val)| {
             // Accept both raw Phoenix `{ "metas": [...] }` and supabase-js unwrapped `[...]`.
             let metas = metas_val.as_array().or_else(|| metas_val.get("metas")?.as_array())?;
-            metas.iter().filter_map(|meta| parse_member(meta, Some(key))).fold(
-                None,
-                |best: Option<PartyPresence>, m| {
-                    if best.as_ref().is_none_or(|cur| m.seq >= cur.seq) {
-                        Some(m)
-                    } else {
-                        best
-                    }
-                },
-            )
+            metas.iter().filter_map(|meta| parse_member(meta, Some(key))).max_by(PartyPresence::revision_cmp)
         })
         .collect()
 }
@@ -460,7 +458,7 @@ pub fn takes_over(
         return false;
     }
     let Some(cur) = cur else { return true };
-    if tl.v < cur.v || (tl.v == cur.v && tl.by < cur.by) {
+    if tl.v < cur.v || (tl.v == cur.v && tl.by <= cur.by) {
         return false;
     }
     tl.v - cur.v <= V_JUMP_MAX || host_id.is_some_and(|h| h == tl.by)

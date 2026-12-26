@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, RwLock};
 
 use self::parser::parse_query;
+pub use self::text::fold_latin_to_ascii;
 use self::text::{norm_title_v2, strip_leading_article};
 use self::v2::IndexV2;
 

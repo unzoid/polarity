@@ -150,7 +150,8 @@ export function createJoinDesk(deps: JoinDeps, room: () => DeskRoom, mode: () =>
   async function hear(l: Live, raw: Record<string, unknown>) {
     const msg = parseJoinMessage(raw);
     if (stopped || l.retired || l.closed || msg?.t !== "ask" || heard.has(msg.id)) return;
-    if (heard.size >= HEARD_MAX) heard.clear();
+    if (pending.some((p) => p.id === msg.id)) return;
+    if (heard.size >= HEARD_MAX) heard.delete(heard.values().next().value!);
     heard.add(msg.id);
     l.sending++;
     try {
@@ -242,6 +243,7 @@ export function askToJoin(deps: JoinDeps, token: string, name: string, progress?
           stopSeen = deps.after(() => fail(REFUSALS.expired), SEEN_MS);
           stops.push(() => stopSeen());
         },
+        () => { void inTurn.then(() => fail(REFUSALS.closed)); },
       );
       stops.push(deps.after(() => !asked && fail(REFUSALS.expired), 2 * SEEN_MS));
     })().catch(() => fail(REFUSALS.expired));

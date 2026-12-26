@@ -63,6 +63,59 @@ const MOST: usize = 5;
 /// How long the list takes to make room for new words.
 const GROWS: Duration = Duration::from_millis(600);
 
+/// Returns all unseen incoming chat messages from other peers since `last_heard` and the updated
+/// last-seen message id, so bursts of messages arriving between wakeups are never dropped.
+fn new_chat_messages<'a>(chat: &'a [Said], last_heard: Option<&str>, is_new: bool) -> (Vec<&'a Said>, Option<String>) {
+    if chat.is_empty() {
+        return (Vec::new(), last_heard.map(str::to_owned));
+    }
+    let latest = chat.last().map(|said| said.id.clone());
+    if is_new {
+        return (Vec::new(), latest);
+    }
+    let unseen = match last_heard {
+        Some(last) => match chat.iter().rposition(|said| said.id == last) {
+            Some(index) => &chat[index + 1..],
+            None => &chat[chat.len().saturating_sub(MOST)..],
+        },
+        None => &chat[chat.len().saturating_sub(MOST)..],
+    };
+    let incoming = unseen.iter().filter(|said| !said.is_me).collect();
+    (incoming, latest)
+}
+
+/// Message shown in [`Room::door`] when not yet seated in a live room with media.
+fn door_message(
+    is_in: bool,
+    party: Option<&Party>,
+    told: Option<&SharedString>,
+    over: Option<&SharedString>,
+    has_film: bool,
+) -> SharedString {
+    if !is_in {
+        return t("Everyone sees the same at the same time, each from a source of their own. You need an account for it, so that the others know who you are.").into();
+    }
+    if let Some(party) = party {
+        return match &party.stands {
+            Stands::Lost(Some(words)) => words.clone().into(),
+            Stands::Lost(None) => t("Connecting again…").into(),
+            Stands::Knocking => t("The host has to let you in.").into(),
+            Stands::Connecting | Stands::Live => t("Looking for the party…").into(),
+        };
+    }
+    if let Some(told) = told {
+        return told.clone();
+    }
+    if let Some(over) = over {
+        return over.clone();
+    }
+    if has_film {
+        t("Start one with what plays now or with a link to a video, or join another with its code.").into()
+    } else {
+        t("Join with the code somebody gave you. To start one, paste a link to a video, or play something and choose Watch Party there.").into()
+    }
+}
+
 /// The party the user is in, if any.
 pub struct Together {
     store: Entity<Store>,
@@ -105,21 +158,25 @@ impl Together {
             (self.fresh, self.heard, self.followed) = (Vec::new(), None, None);
             return cx.notify();
         };
-        if let Some(last) = party.chat.last().filter(|last| self.heard.as_ref() != Some(&last.id)) {
-            self.heard = Some(last.id.clone());
-            if !last.is_me && !is_new {
-                let id = last.id.clone();
-                self.fresh.push(last.clone());
-                cx.spawn(async move |own, cx| {
-                    cx.background_executor().timer(STAY).await;
-                    own.update(cx, |own, cx| {
-                        own.fresh.retain(|said| said.id != id);
-                        cx.notify();
-                    })
-                    .ok();
+        let (incoming, next_heard) = new_chat_messages(&party.chat, self.heard.as_deref(), is_new);
+        self.heard = next_heard;
+        let incoming: Vec<Said> = incoming
+            .into_iter()
+            .filter(|said| !self.fresh.iter().any(|existing| existing.id == said.id))
+            .cloned()
+            .collect();
+        if !incoming.is_empty() {
+            let ids: Vec<String> = incoming.iter().map(|said| said.id.clone()).collect();
+            self.fresh.extend(incoming);
+            cx.spawn(async move |own, cx| {
+                cx.background_executor().timer(STAY).await;
+                own.update(cx, |own, cx| {
+                    own.fresh.retain(|said| !ids.iter().any(|id| id == &said.id));
+                    cx.notify();
                 })
-                .detach();
-            }
+                .ok();
+            })
+            .detach();
         }
         let media = party.media.clone().filter(|_| party.stands != Stands::Knocking);
         if let Some(media) = media.filter(|media| self.followed.as_ref() != Some(&media.video)) {
@@ -605,8 +662,10 @@ impl Room {
     /// To what the others watch, or to where they are in it.
     fn go(&mut self, cx: &mut Context<Self>) {
         let Some(party) = self.together.read(cx).party.clone() else { return };
-        if self.is_there(&party, cx) {
-            self.store.read(cx).backend.come_together();
+        if let Some(shown) =
+            self.shown(cx).filter(|shown| party.media.as_ref().is_some_and(|media| shown.media.video == media.video))
+        {
+            self.store.read(cx).backend.come_together(Some(shown.position));
         } else if let Some(media) = party.media {
             cx.emit(Leave::Close);
             self.store.update(cx, |_, cx| cx.emit(Go::Together(media)));
@@ -1130,15 +1189,7 @@ impl Room {
                 }
             });
         }
-        let about: SharedString = match (party.as_deref(), &self.told, over) {
-            _ if !is_in => t("Everyone sees the same at the same time, each from a source of their own. You need an account for it, so that the others know who you are.").into(),
-            (Some(party), ..) if party.stands == Stands::Knocking => t("The host has to let you in.").into(),
-            (Some(_), ..) => t("Looking for the party…").into(),
-            (_, Some(told), _) => told.clone(),
-            (.., Some(over)) => over,
-            _ if has_film => t("Start one with what plays now or with a link to a video, or join another with its code.").into(),
-            _ => t("Join with the code somebody gave you. To start one, paste a link to a video, or play something and choose Watch Party there.").into(),
-        };
+        let about = door_message(is_in, party.as_deref(), self.told.as_ref(), over.as_ref(), has_film);
         let last = match (is_in, is_waiting) {
             (false, _) => Some(("sign in", &self.sign_in)),
             (true, true) => Some(("leave", &self.leave)),
@@ -1225,4 +1276,97 @@ impl Render for Room {
 /// In the menu of who watches, and in that of a film.
 pub fn item() -> MenuItem {
     MenuItem::new("party", t("Watch Party…")).symbol(symbols::PEOPLE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn said(id: &str, words: &str, is_me: bool) -> Said {
+        Said { id: id.into(), name: "Peer".into(), avatar: "amber".into(), words: words.into(), is_me }
+    }
+
+    fn party_with(stands: Stands, media: Option<Media>) -> Party {
+        Party {
+            code: "ABC234".into(),
+            stands,
+            is_host: false,
+            guests: Vec::new(),
+            knockers: Vec::new(),
+            media,
+            giver: None,
+            is_paused: true,
+            rules: Vec::new(),
+            chat: Vec::new(),
+            notes: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn party_chat_multi_message_delivery_does_not_drop_bursts() {
+        // Joining a room with pre-existing history records the tail id without replaying old toasts.
+        let initial = vec![said("m1", "old 1", false), said("m2", "old 2", false)];
+        let (incoming, heard) = new_chat_messages(&initial, None, true);
+        assert!(incoming.is_empty());
+        assert_eq!(heard.as_deref(), Some("m2"));
+
+        // Three messages arrive between wakeups (including one of our own): all other peers' messages delivered in order.
+        let burst = vec![
+            said("m1", "old 1", false),
+            said("m2", "old 2", false),
+            said("m3", "hi", false),
+            said("m4", "mine", true),
+            said("m5", "burst", false),
+        ];
+        let (incoming, heard) = new_chat_messages(&burst, heard.as_deref(), false);
+        let ids: Vec<&str> = incoming.iter().map(|msg| msg.id.as_str()).collect();
+        assert_eq!(ids, vec!["m3", "m5"]);
+        assert_eq!(heard.as_deref(), Some("m5"));
+
+        // No new messages -> empty.
+        let (incoming, heard) = new_chat_messages(&burst, heard.as_deref(), false);
+        assert!(incoming.is_empty());
+        assert_eq!(heard.as_deref(), Some("m5"));
+
+        // First burst into a previously empty chat delivers all messages.
+        let first_burst = vec![said("a1", "first", false), said("a2", "second", false)];
+        let (incoming, heard) = new_chat_messages(&first_burst, None, false);
+        let ids: Vec<&str> = incoming.iter().map(|msg| msg.id.as_str()).collect();
+        assert_eq!(ids, vec!["a1", "a2"]);
+        assert_eq!(heard.as_deref(), Some("a2"));
+
+        // If chat history wraps past `CHAT_MAX` and evicts `last_heard`, recent messages still surface (capped to MOST).
+        let wrapped: Vec<Said> = (1..=8).map(|i| said(&format!("w{i}"), "hi", false)).collect();
+        let (incoming, heard) = new_chat_messages(&wrapped, Some("evicted"), false);
+        let ids: Vec<&str> = incoming.iter().map(|msg| msg.id.as_str()).collect();
+        assert_eq!(ids, vec!["w4", "w5", "w6", "w7", "w8"]);
+        assert_eq!(heard.as_deref(), Some("w8"));
+    }
+
+    #[test]
+    fn party_door_displays_lost_error_even_without_media() {
+        let lost_err = party_with(Stands::Lost(Some("Your sign-in expired. Sign in again.".into())), None);
+        assert_eq!(
+            door_message(true, Some(&lost_err), None, None, false),
+            SharedString::from("Your sign-in expired. Sign in again.")
+        );
+
+        let reconnecting = party_with(Stands::Lost(None), None);
+        assert_eq!(
+            door_message(true, Some(&reconnecting), None, None, false),
+            SharedString::from(t("Connecting again…"))
+        );
+
+        let knocking = party_with(Stands::Knocking, None);
+        assert_eq!(
+            door_message(true, Some(&knocking), None, None, false),
+            SharedString::from(t("The host has to let you in."))
+        );
+
+        let connecting = party_with(Stands::Connecting, None);
+        assert_eq!(
+            door_message(true, Some(&connecting), None, None, false),
+            SharedString::from(t("Looking for the party…"))
+        );
+    }
 }

@@ -18,12 +18,39 @@ runs:
       shell: bash
       env: { GH_TOKEN: '${{ inputs.gh-token }}' }
       run: bun scripts/desktopBundle.ts "${{ inputs.channel }}" --version "${{ inputs.version }}"
+    - name: Compute Homebrew mpv bottle key (macOS)
+      if: runner.os == 'macOS'
+      id: brew-mpv
+      shell: bash
+      env:
+        HOMEBREW_NO_AUTO_UPDATE: '1'
+        HOMEBREW_NO_ENV_HINTS: '1'
+      run: |
+        set -euo pipefail
+        deps=$(brew deps --formula mpv)
+        key=$(brew info --json=v2 --formula mpv $deps | shasum -a 256 | cut -c1-16)
+        echo "key=$key" >> "$GITHUB_OUTPUT"
+        echo "cache=$(brew --cache)/downloads" >> "$GITHUB_OUTPUT"
+    - name: Cache Homebrew mpv bottles (macOS, write)
+      if: runner.os == 'macOS' && github.ref_type != 'tag'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.brew-mpv.outputs.cache }}
+        key: macos-brew-mpv-${{ steps.brew-mpv.outputs.key }}
+    - name: Restore Homebrew mpv bottles (macOS, tag read-only)
+      if: runner.os == 'macOS' && github.ref_type == 'tag'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.brew-mpv.outputs.cache }}
+        key: macos-brew-mpv-${{ steps.brew-mpv.outputs.key }}
     - name: Build (macOS)
       if: runner.os == 'macOS'
       shell: bash
       env:
         HOMEBREW_NO_AUTO_UPDATE: '1'
         HOMEBREW_NO_INSTALL_CLEANUP: '1'
+        HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1'
+        HOMEBREW_NO_ENV_HINTS: '1'
       run: |
         brew install mpv
         bun scripts/bundle-libmpv.ts

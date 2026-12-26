@@ -19,6 +19,7 @@ pub mod playlists;
 pub mod ratings;
 pub mod seekr;
 pub mod store;
+pub mod title_match;
 pub mod trackers;
 pub mod trailers;
 

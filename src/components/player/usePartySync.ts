@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  expectedPosition, getParty, partyAct, reportPosition, setPartyAway, setPartyBuffering, setPartyWaiting,
+  expectedPosition, getParty, partyAct, reportPosition, setPartyAway, setPartyBuffering,
   useParty, type PartyMedia, type StreamHint,
 } from "../../lib/party";
 import type { MediaLike } from "./mpvMedia";
@@ -29,24 +29,28 @@ export function usePartySync({
 
   const [onOwn, setOnOwn] = useState(false);
   useEffect(() => {
+    if (!inParty || leaving) { setOnOwn(false); return; }
     const p = getParty()?.playback;
-    if (p && p.media.videoId !== videoId && !partyAct({ media: current, position: 0, paused: false })) setOnOwn(true);
+    setOnOwn(!!p && p.media.videoId !== videoId && !partyAct({ media: current, position: 0, paused: false }));
+    // Only a local episode change publishes. An incoming room change must not republish the old video.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [videoId, inParty, leaving]);
 
   const pb = party?.playback;
   const roomMedia = pb?.media.videoId === videoId ? pb.media : undefined;
+  const isHost = !!party && party.hostId === party.me;
   useEffect(() => {
-    if (!roomMedia || leaving) return;
+    if (!roomMedia || !isHost || leaving || getParty()?.playback?.media !== roomMedia) return;
     if ((hint && !roomMedia.hint) || (label && !roomMedia.label))
       partyAct({ media: { ...roomMedia, hint: roomMedia.hint ?? hint, label: roomMedia.label ?? label } });
-  }, [roomMedia, hint, label, leaving]);
+  }, [roomMedia, hint, label, isHost, leaving]);
 
   const onRoomVideo = !!roomMedia;
   const own = onOwn && !onRoomVideo;
+  const away = leaving || own || asleep;
   useEffect(() => {
-    if (inParty && !leaving && !own) setPartyWaiting(!onRoomVideo || !started);
-  }, [inParty, onRoomVideo, started, leaving, own]);
+    if (inParty) setPartyAway(away, !onRoomVideo || !started);
+  }, [inParty, onRoomVideo, started, away]);
 
   const stalled = useRef(false);
   const startedAt = useRef(-Infinity);
@@ -59,7 +63,11 @@ export function usePartySync({
   }, [media]);
 
   useEffect(() => {
-    if (!inParty || leaving) return;
+    if (!inParty || away || !onRoomVideo) {
+      if (inParty && !away) setPartyBuffering(false);
+      stalled.current = false;
+      return;
+    }
     const tell = (on: boolean) => {
       if (stalled.current !== on && media && onRoomVideo) reportPosition(videoId, media.currentTime, media.paused || on, on);
       stalled.current = on;
@@ -68,14 +76,9 @@ export function usePartySync({
     if (!buffering || !started) return tell(false);
     const t = window.setTimeout(() => tell(!media?.paused), stallShownAfter(performance.now() - startedAt.current));
     return () => window.clearTimeout(t);
-  }, [inParty, buffering, started, leaving, media, onRoomVideo, videoId]);
+  }, [inParty, buffering, started, away, media, onRoomVideo, videoId]);
 
-  const away = leaving || own || asleep;
-  useEffect(() => {
-    if (!inParty) return;
-    setPartyAway(away);
-    return () => { setPartyAway(true); };
-  }, [inParty, away]);
+  useEffect(() => () => { setPartyAway(true); }, []);
 
   const follower = useRef<ReturnType<typeof createPartyFollower> | null>(null);
   useEffect(() => {

@@ -19,6 +19,7 @@ use crate::queue::Queue;
 use crate::takeover;
 use crate::title::Title;
 use crate::torrents::Torrents;
+use crate::trials::Trials;
 use futures::FutureExt as _;
 pub use polar_app::store::Settings;
 use polar_app::trackers::TrackerService;
@@ -40,6 +41,8 @@ pub struct Backend {
     pub catalog: Arc<Catalog>,
     pub pictures: Arc<Pictures>,
     pub torrents: Torrents,
+    /// How it went with the sources of before.
+    pub trials: Trials,
     pub(crate) folders: Folders,
     pub(crate) kept: Arc<Kept>,
     /// Told whenever something about the downloads is different.
@@ -158,6 +161,7 @@ impl Backend {
         });
         let torrents = Torrents::new(folders.cache.join("torrents"));
         let queue = Queue::open(&folders.data);
+        let trials = Trials::open(&folders.data);
         let signing = Mutex::default();
         // Discord hears nothing of a look or a test.
         let profile = option_env!("POLARITY_DISCORD").filter(|_| folders.is_real).unwrap_or_default().to_owned();
@@ -169,6 +173,7 @@ impl Backend {
             catalog,
             pictures,
             torrents,
+            trials,
             folders,
             kept,
             changes,

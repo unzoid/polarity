@@ -9,12 +9,23 @@
  * nobody has at hand.
  */
 import { spawn } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 const { platform } = process;
-const app = resolve(process.env.POLARITY_APP ?? join("desktop", "target", "debug", platform === "win32" ? "polarity.exe" : "polarity"));
+const bin = platform === "win32" ? "polarity.exe" : "polarity";
+const candidates = [join("desktop", "target", "debug", bin), join("desktop", "target", "ci", bin)];
+
+function resolveApp(): string {
+  const envApp = process.env.POLARITY_APP?.trim();
+  if (envApp) return resolve(envApp);
+  const existing = candidates.filter((p) => existsSync(p));
+  if (existing.length > 1) existing.sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs);
+  return resolve(existing[0] ?? candidates[0]!);
+}
+
+const app = resolveApp();
 const out = join("e2e", "app", "out");
 const data = mkdtempSync(join(tmpdir(), "polarity-smoke-"));
 const log = join(data, "logs", "polarity.log");

@@ -59,6 +59,7 @@ pub mod timing;
 pub mod title;
 pub mod tmdb;
 pub mod torrents;
+pub mod trials;
 pub mod updates;
 pub mod whole;
 pub mod words;

@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { bundleProblems, DEV_ONLY_MARKERS, findMarkers } from "../scripts/releaseBundle";
+import { bundleProblems, DEV_ONLY_MARKERS, findMarkers, parseCli } from "../scripts/releaseBundle";
 
 function bundle(files: Record<string, string>) {
   const dir = mkdtempSync(join(tmpdir(), "polar-bundle-test-"));
@@ -48,4 +48,13 @@ test("a marker the dev bundle lacks is reported, so markers can't go stale", () 
     rmSync(release, { recursive: true });
     rmSync(dev, { recursive: true });
   }
+});
+
+test("parseCli supports optional --release-dir and --dev-dir alongside default positional folder", () => {
+  expect(parseCli([])).toEqual({ givenRoot: undefined, givenReleaseDir: undefined, givenDevDir: undefined });
+  expect(parseCli(["out"])).toEqual({ givenRoot: "out", givenReleaseDir: undefined, givenDevDir: undefined });
+  expect(parseCli(["--release-dir", "dist"])).toEqual({ givenRoot: undefined, givenReleaseDir: "dist", givenDevDir: undefined });
+  expect(parseCli(["--release-dir=dist", "--dev-dir=dev-dist"])).toEqual({ givenRoot: undefined, givenReleaseDir: "dist", givenDevDir: "dev-dist" });
+  expect(() => parseCli(["--release-dir"])).toThrow("--release-dir requires a path");
+  expect(() => parseCli(["--unknown"])).toThrow("Unknown option: --unknown");
 });

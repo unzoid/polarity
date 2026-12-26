@@ -133,3 +133,16 @@ export function mediaIdHash(videoId: string): bigint {
   }
   return h;
 }
+
+/** Project an NTP-synchronized sample to the server's clock without losing time in transit. */
+export function stampAnchor(
+  cur: TimelineAnchor | null, cand: TimelineAnchor, revision: Pick<TimelineAnchor, "epoch" | "seq">, now: number,
+): TimelineAnchor {
+  const anchorWallMs = Math.max(now, cur?.anchorWallMs ?? now);
+  const elapsed = anchorWallMs - cand.anchorWallMs;
+  // Zero and grossly skewed clocks carry no usable transit-time information.
+  const advance = cand.playing && !cand.bufferingHold && cand.anchorWallMs > 0 && Math.abs(elapsed) <= 5000
+    ? Math.max(0, Math.min(2500, elapsed)) * cand.rate / 1000 : 0;
+  const anchorPosS = Math.min(MAX_ANCHOR_POS_S, Math.max(0, cand.anchorPosS + advance));
+  return { ...cand, ...revision, anchorWallMs, anchorPosS };
+}

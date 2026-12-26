@@ -14,6 +14,8 @@ export interface Env {
     get(id: unknown): { fetch(request: Request): Promise<Response> };
   };
   SUPABASE_JWKS_URL?: string;
+  SUPABASE_JWT_ISSUER?: string;
+  SUPABASE_JWT_AUDIENCE?: string;
   GUEST_TOKEN_SECRET?: string;
 }
 
@@ -24,6 +26,20 @@ const CORS = {
 };
 
 const MAX_GUEST_TOKEN_BODY_BYTES = 4096;
+// Best-effort per-isolate sliding window. Prefer the edge-supplied client address.
+const guestRequests = new Map<string, number[]>();
+function allowGuest(request: Request) {
+  const ip = request.headers.get("CF-Connecting-IP")?.trim() || request.headers.get("X-Forwarded-For")?.split(",", 1)[0].trim();
+  if (!ip) return true;
+  const now = Date.now();
+  const recent = (guestRequests.get(ip) ?? []).filter((t) => now - t < 60_000);
+  if (recent.length >= 20) return false;
+  guestRequests.delete(ip);
+  if (guestRequests.size >= 4096) guestRequests.delete(guestRequests.keys().next().value!);
+  guestRequests.set(ip, [...recent, now]);
+  return true;
+}
+
 const textDec = new TextDecoder();
 
 async function readBoundedText(request: Request, maxBytes: number): Promise<string | null> {
@@ -73,6 +89,7 @@ export default {
     // Account-optional Guest token issuance (zero Supabase account required to join a Watch Party).
     if (url.pathname === "/guest-token" && request.method === "POST") {
       if (!env.GUEST_TOKEN_SECRET) return Response.json({ error: "guest_disabled" }, { status: 503, headers: CORS });
+      if (!allowGuest(request)) return Response.json({ error: "rate_limited" }, { status: 429, headers: { ...CORS, "retry-after": "60" } });
       const rawBody = await readBoundedText(request, MAX_GUEST_TOKEN_BODY_BYTES);
       if (rawBody === null) {
         return Response.json({ error: "payload_too_large" }, { status: 413, headers: CORS });
@@ -110,7 +127,9 @@ export default {
         bearer.startsWith("g1.") && env.GUEST_TOKEN_SECRET
           ? await verifyGuestToken(bearer, env.GUEST_TOKEN_SECRET)
           : env.SUPABASE_JWKS_URL
-            ? await verifySupabaseJwt(bearer, env.SUPABASE_JWKS_URL)
+            ? await verifySupabaseJwt(bearer, env.SUPABASE_JWKS_URL, {
+                issuer: env.SUPABASE_JWT_ISSUER, audience: env.SUPABASE_JWT_AUDIENCE,
+              })
             : null;
       if (!identity) return new Response("Invalid token", { status: 401 });
 

@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use polar_anime::{AniSkipSegments, SkipInterval};
 use serde::{Deserialize, Serialize};
 
 use crate::locks::Locked;
@@ -14,7 +15,7 @@ const API: &str = "https://api.introdb.app/segments";
 /// Community data changes slowly; an hour keeps replays and rewatches free.
 const TTL: Duration = Duration::from_secs(60 * 60);
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Span {
     /// Seconds.
@@ -31,6 +32,20 @@ pub struct Segments {
     pub outro: Option<Span>,
     /// A scene after the credits — don't skip past it.
     pub post_credits: Option<Span>,
+}
+
+impl Segments {
+    /// Adds what AniSkip knows about an episode of anime. It keeps openings apart from recaps, which end up as
+    /// intros here now and then, so its opening is the intro. Everything else only fills what is missing.
+    pub fn with_anime(self, ani: AniSkipSegments) -> Self {
+        let span = |s: SkipInterval| Span { start: s.start, end: s.end };
+        Self {
+            intro: ani.intro.map(span).or(self.intro),
+            recap: self.recap.or(ani.recap.map(span)),
+            outro: self.outro.or(ani.outro.map(span)),
+            post_credits: self.post_credits,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -122,5 +137,29 @@ impl IntroDb {
             cache.insert(video_id.to_owned(), (Instant::now(), segments.clone()));
         }
         Ok(segments)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_opening_of_anime_is_the_one_that_is_told_apart_from_a_recap() {
+        let known = Segments {
+            intro: Some(Span { start: 0.0, end: 118.0 }),
+            outro: Some(Span { start: 1310.0, end: 1400.0 }),
+            ..Segments::default()
+        };
+        let ani = AniSkipSegments {
+            intro: Some(SkipInterval { start: 121.75, end: 211.75 }),
+            recap: Some(SkipInterval { start: 0.0, end: 118.0 }),
+            outro: Some(SkipInterval { start: 1300.0, end: 1390.0 }),
+        };
+        let both = known.clone().with_anime(ani);
+        assert_eq!(both.intro, Some(Span { start: 121.75, end: 211.75 }));
+        assert_eq!(both.recap, Some(Span { start: 0.0, end: 118.0 }));
+        assert_eq!(both.outro, known.outro);
+        assert_eq!(known.clone().with_anime(AniSkipSegments::default()).intro, known.intro, "nothing gets lost");
     }
 }

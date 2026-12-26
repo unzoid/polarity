@@ -288,7 +288,22 @@ fn listen(folders: &Folders) {
     tracing::info!("{} {VERSION}", OWN.name);
 }
 
+/// Has the player trust what macOS trusts. Its OpenSSL comes from Homebrew and looks for certificates in Homebrew's
+/// folder, which most Macs don't have. An option of mpv would not do, as FFmpeg forgets it for the parts of a stream.
+/// Has to run before there is another thread.
+#[cfg(target_os = "macos")]
+fn trust_as_the_system() {
+    const SYSTEM: &str = "/etc/ssl/cert.pem";
+    let is_chosen = ["SSL_CERT_FILE", "SSL_CERT_DIR"].into_iter().any(|name| std::env::var_os(name).is_some());
+    if !is_chosen && std::path::Path::new(SYSTEM).is_file() {
+        // SAFETY: Nothing else runs yet that could read the environment.
+        unsafe { std::env::set_var("SSL_CERT_FILE", SYSTEM) };
+    }
+}
+
 fn main() -> anyhow::Result<()> {
+    #[cfg(target_os = "macos")]
+    trust_as_the_system();
     #[cfg(target_os = "macos")]
     uiui::set_idle_reclaim_hook(polarity_backend::release_unused_memory);
     let options = options()?;

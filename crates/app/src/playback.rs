@@ -5,8 +5,10 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 
-use polar_addon::{Meta, RankedStream, StreamQuality, Video};
+use polar_addon::{Meta, RankedStream, Stream, StreamQuality, Video};
 use polar_library::Progress;
+
+use crate::title_match::{wrong_titles, WantedTitle};
 
 fn map_iso3_ci(trimmed: &str) -> Option<&'static str> {
     let b = trimmed.as_bytes();
@@ -140,6 +142,8 @@ pub struct SourceRecord {
     pub start_ms: f64,
     pub last_fail: Option<u64>,
     pub recent_fails: Option<u32>,
+    /// How many of those that started had chapters.
+    pub chaptered: f64,
 }
 
 /// Scoring context matching `MatchContext` in `src/lib/playback/bestMatch.ts`.
@@ -149,7 +153,11 @@ pub struct MatchContext {
     pub connection_mbps: Option<f64>,
     pub runtime_sec: Option<f64>,
     pub audio_language: String,
+    /// The ones that do as well if there is nothing in the first.
+    pub second_audio_language: String,
     pub subtitle_language: String,
+    pub second_subtitle_language: String,
+    /// What the title was made in. It is what a file is spoken in that says nothing about it.
     pub own_language: Option<String>,
     pub preferred_tags: Vec<String>,
     pub preferred_groups: Vec<String>,
@@ -157,6 +165,8 @@ pub struct MatchContext {
     pub group_history: HashMap<String, SourceRecord>,
     pub now_ms: u64,
     pub aired_ms: Option<u64>,
+    /// What the sources are for. Files with another title in their name come last.
+    pub wanted: Option<WantedTitle>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -171,6 +181,8 @@ pub struct ScoredSource {
     pub score: f64,
     pub reasons: Vec<ScoreReason>,
     pub rank_position: u32,
+    /// The title the file names, if it is another one than the wanted one.
+    pub wrong_title: Option<String>,
 }
 
 const MIN_TRIES: f64 = 2.0;
@@ -178,6 +190,13 @@ const RECENT_FAIL_HOURS: f64 = 24.0;
 const SLOW_START_MS: f64 = 10_000.0;
 const NEW_EPISODE_DAYS: f64 = 28.0;
 const PREFERRED_GROUP_WEIGHTS: [f64; 4] = [12.0, 9.0, 6.0, 3.0];
+const BLURAY: f64 = 6.0;
+const WEB: f64 = 4.0;
+const CHAPTERS: f64 = 3.0;
+const USUAL_RUNTIME: f64 = 45.0 * 60.0;
+const NOT_READY: f64 = -40.0;
+const ENOUGH_SEEDERS: u32 = 63;
+const SECOND_LANGUAGE: f64 = -10.0;
 
 fn round1(v: f64) -> f64 {
     (v * 10.0).round() / 10.0
@@ -245,13 +264,91 @@ fn single_file_bitrate_mbps(r: &RankedStream, runtime_sec: Option<f64>) -> Optio
     Some(rate)
 }
 
+fn is_remux(r: &RankedStream) -> bool {
+    r.quality.tags.iter().any(|t| t.eq_ignore_ascii_case("remux"))
+}
+
+/// Whether the add-on marks a link as one it still has to fetch the file for, such as `[Files⬇️] 1080p` or
+/// `[Files download] 1080p`. It can take minutes until that plays, or for ever.
+pub fn is_not_ready(stream: &Stream) -> bool {
+    let line = stream.name.as_deref().and_then(|name| name.lines().next()).unwrap_or_default();
+    let tag = line.trim_start().strip_prefix('[').and_then(|rest| rest.split(']').next()).unwrap_or_default();
+    line.contains(['⬇', '⏳']) || tag.trim_end().to_ascii_lowercase().ends_with("download")
+}
+
+/// The number at the start of `text`, such as `1,204` or `1.2k`.
+fn count_at(text: &str) -> Option<u32> {
+    let text = text.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, ':' | '=' | '\u{fe0f}'));
+    let end = text.find(|c: char| !c.is_ascii_digit() && !matches!(c, '.' | ',')).unwrap_or(text.len());
+    let (number, rest) = (text[..end].trim_end_matches(['.', ',']), &text[end..]);
+    if number.starts_with(|c: char| c.is_ascii_digit()) && rest.starts_with(['k', 'K']) {
+        return Some((number.replace(',', ".").parse::<f64>().ok()? * 1e3).round() as u32);
+    }
+    // A comma or a point stands before three figures, or the number ends there.
+    let mut parts = number.split(['.', ',']);
+    let mut whole = parts.next()?.to_owned();
+    parts.take_while(|part| part.len() == 3).for_each(|part| whole.push_str(part));
+    whole.parse().ok()
+}
+
+/// Whether its name tells that it was made larger from a smaller picture.
+fn says_upscaled(stream: &Stream) -> bool {
+    let file = stream.behavior_hints.as_ref().and_then(|hints| hints.get("filename")?.as_str());
+    let texts = [file, stream.title.as_deref(), stream.description.as_deref()];
+    texts.into_iter().flatten().any(|text| text.to_ascii_lowercase().contains("upscale"))
+}
+
+/// How many share a file, from `👤 184`, `Seeders: 184` or `184 seeders`.
+pub fn seeders_of(stream: &Stream) -> Option<u32> {
+    let read = |line: &str| {
+        if let Some((_, after)) = ["👤", "👥", "🌱"].iter().find_map(|mark| line.split_once(mark)) {
+            return count_at(after);
+        }
+        let line = line.to_ascii_lowercase();
+        ["seeders", "seeds"].iter().find_map(|word| {
+            let (before, after) = line.split_once(word)?;
+            let before = before.trim_end();
+            let start = before
+                .rfind(|c: char| !c.is_ascii_digit() && !matches!(c, '.' | ','))
+                .map_or(0, |at| at + before[at..].chars().next().map_or(1, char::len_utf8));
+            count_at(after).or_else(|| count_at(&before[start..]))
+        })
+    };
+    [&stream.title, &stream.description, &stream.name]
+        .into_iter()
+        .flatten()
+        .flat_map(|text| text.lines())
+        .find_map(read)
+}
+
+/// Which of two sources with as many points more people share, in steps of twice as many. Beyond `ENOUGH_SEEDERS` more
+/// of them make no difference.
+fn seeders_step(stream: &Stream) -> u32 {
+    (seeders_of(stream).unwrap_or(0).min(ENOUGH_SEEDERS) + 1).ilog2()
+}
+
+/// What a copy of a disc needs, for those that don't tell their size.
+fn usual_remux_mbps(r: &RankedStream) -> Option<f64> {
+    is_remux(r).then_some(if bucket(r) >= 2160 { 60.0 } else { 28.0 })
+}
+
+/// Which of two sources with as many points comes first: the one with the better picture for its codec, up to where
+/// more is hardly seen, then the one that needs less. One that doesn't tell its size comes after those that do.
+fn better_picture(r: &RankedStream, runtime_sec: Option<f64>) -> (i64, i64) {
+    // All of them are as long, so which is the better one can be told without knowing it.
+    let Some(rate) = single_file_bitrate_mbps(r, runtime_sec.or(Some(USUAL_RUNTIME))) else { return (-1, 0) };
+    let enough = 6.0 * bitrate_floor(bucket(r));
+    let tenths = |rate: f64| (rate * 10.0).round() as i64;
+    (tenths((rate * codec_efficiency(r.quality.codec)).min(enough)), -tenths(rate))
+}
+
 fn has_hdr10_plus(r: &RankedStream) -> bool {
     r.quality.hdr10_plus
         || r.quality.tags.iter().any(|t| t.eq_ignore_ascii_case("hdr10+") || t.eq_ignore_ascii_case("hdr10plus"))
 }
 
 fn burst_multiplier(r: &RankedStream) -> f64 {
-    if r.quality.tags.iter().any(|t| t.eq_ignore_ascii_case("remux")) {
+    if is_remux(r) {
         return 1.5;
     }
     if r.quality.resolution.unwrap_or(0) >= 2160 && (r.quality.hdr || has_hdr10_plus(r) || r.quality.dolby_vision) {
@@ -317,8 +414,35 @@ struct PreparedContext<'a> {
     preferred_group_idx: HashMap<String, usize>,
     addon_hist: HashMap<String, &'a SourceRecord>,
     group_hist: HashMap<String, &'a SourceRecord>,
-    pref_raw: Option<&'a str>,
-    pref_norm: Option<(String, String)>,
+    wanted: Option<Language>,
+    second: Option<Language>,
+    own: Option<Language>,
+    read: Option<Language>,
+    second_read: Option<Language>,
+}
+
+/// One that somebody wants, or a title was made in.
+#[derive(Clone)]
+struct Language {
+    code: String,
+    norm: String,
+    base: String,
+}
+
+impl Language {
+    fn new(code: &str) -> Option<Self> {
+        let norm = normalize_language_cow(code).into_owned();
+        let base = norm.split('-').next()?.to_owned();
+        (!code.is_empty()).then(|| Self { code: code.to_owned(), norm, base })
+    }
+
+    fn is(&self, code: &str) -> bool {
+        lang_matches_normalized(code, &self.norm, &self.base)
+    }
+
+    fn is_among(&self, codes: &[&str]) -> bool {
+        codes.iter().any(|code| self.is(code))
+    }
 }
 
 /// Scores and sorts a list of ranked streams using Polarity's 3-tier Best Match rules.
@@ -347,25 +471,33 @@ pub fn score_sources(streams: Vec<RankedStream>, ctx: &MatchContext) -> Vec<Scor
     for (k, v) in &ctx.group_history {
         group_hist.entry(group_key(k)).or_insert(v);
     }
-    let pref_raw =
-        if !ctx.audio_language.is_empty() { Some(ctx.audio_language.as_str()) } else { ctx.own_language.as_deref() };
-    let pref_norm = pref_raw.map(|p| {
-        let norm = normalize_language_cow(p).into_owned();
-        let base = norm.split('-').next().unwrap_or(norm.as_str()).to_owned();
-        (norm, base)
-    });
-    let prep = PreparedContext { preferred_group_idx, addon_hist, group_hist, pref_raw, pref_norm };
+    let own = ctx.own_language.as_deref().and_then(Language::new);
+    let prep = PreparedContext {
+        preferred_group_idx,
+        addon_hist,
+        group_hist,
+        wanted: Language::new(&ctx.audio_language).or_else(|| own.clone()),
+        second: Language::new(&ctx.second_audio_language),
+        own,
+        read: Language::new(&ctx.subtitle_language),
+        second_read: Language::new(&ctx.second_subtitle_language),
+    };
 
+    let wrong = ctx.wanted.as_ref().map(|wanted| wrong_titles(&streams, wanted)).unwrap_or_default();
     let mut scored: Vec<ScoredSource> = streams
         .into_iter()
-        .map(|r| {
+        .zip(wrong.into_iter().chain(std::iter::repeat(None)))
+        .map(|(r, wrong_title)| {
             let mid = middle.get(&bucket(&r)).copied();
-            let (score, reasons) = score_one(&r, ctx, mid, &prep);
-            ScoredSource { stream: r, score, reasons, rank_position: 1 }
+            let (score, reasons) = score_one(&r, ctx, mid, &prep, wrong_title.as_deref());
+            ScoredSource { stream: r, score, reasons, rank_position: 1, wrong_title }
         })
         .collect();
 
-    scored.sort_by(|a, b| b.score.total_cmp(&a.score));
+    scored.sort_by_cached_key(|s| {
+        let picture = better_picture(&s.stream, ctx.runtime_sec);
+        std::cmp::Reverse(((s.score * 10.0).round() as i64, seeders_step(&s.stream.stream), picture))
+    });
 
     let mut pos: u32 = 1;
     for i in 0..scored.len() {
@@ -377,11 +509,62 @@ pub fn score_sources(streams: Vec<RankedStream>, ctx: &MatchContext) -> Vec<Scor
     scored
 }
 
+/// What it is worth in which language a file is spoken, for somebody who wants to hear one.
+fn spoken_in(q: &StreamQuality, prep: &PreparedContext<'_>) -> Option<(String, f64)> {
+    let wanted = prep.wanted.as_ref()?;
+    let is_own = prep.own.as_ref().map(|own| own.is(&wanted.code));
+    let has_many = q.languages.contains(&"multi");
+    let says_none = q.languages.iter().all(|code| *code == "multi");
+    if wanted.is_among(&q.languages) {
+        // A flag stands for either. Beside subtitles in a foreign language it is mostly theirs.
+        let is_read = is_own == Some(false) && !has_many && wanted.is_among(&q.subtitle_languages);
+        let points = if is_read { 1.0 } else { 8.0 };
+        return Some((format!("Audio in {}", wanted.code), points));
+    }
+    // Two languages are nearly always the own one and English, and many of them with French.
+    if has_many && (is_own != Some(false) || says_none && (wanted.is("en") || wanted.is("fr"))) {
+        return Some(("Multi-audio".into(), 5.0));
+    }
+    // The first is worth more than a better picture in the second.
+    if let Some(second) = prep.second.as_ref().filter(|second| second.is_among(&q.languages)) {
+        return Some((format!("Audio only in {}", second.code), SECOND_LANGUAGE));
+    }
+    if !says_none {
+        return Some((format!("Audio not in {}", wanted.code), -15.0));
+    }
+    if has_many {
+        return Some((format!("Multi-audio, perhaps without {}", wanted.code), SECOND_LANGUAGE));
+    }
+    let own = prep.own.as_ref()?;
+    if own.is(&wanted.code) {
+        Some((format!("Audio probably in {}", wanted.code), 6.0))
+    } else if prep.second.as_ref().is_some_and(|second| own.is(&second.code)) {
+        Some((format!("Audio probably only in {}", own.code), SECOND_LANGUAGE))
+    } else {
+        Some((format!("Audio probably not in {}", wanted.code), -12.0))
+    }
+}
+
+/// The same for what is written. It is worth more to somebody who reads another language than they hear.
+fn written_in(q: &StreamQuality, prep: &PreparedContext<'_>) -> Option<(String, f64)> {
+    let read = prep.read.as_ref()?;
+    let points = if prep.wanted.as_ref().is_some_and(|wanted| wanted.is(&read.code)) { 2.0 } else { 4.0 };
+    if read.is_among(&q.subtitle_languages) {
+        return Some((format!("Subtitles in {}", read.code), points));
+    }
+    if q.subtitle_languages.contains(&"multi") {
+        return Some(("Many subtitles".into(), points / 2.0));
+    }
+    let second = prep.second_read.as_ref().filter(|second| second.is_among(&q.subtitle_languages))?;
+    Some((format!("Subtitles in {}", second.code), points / 2.0))
+}
+
 fn score_one(
     r: &RankedStream,
     ctx: &MatchContext,
     middle: Option<f64>,
     prep: &PreparedContext<'_>,
+    wrong_title: Option<&str>,
 ) -> (f64, Vec<ScoreReason>) {
     let q = &r.quality;
     let d = &ctx.device;
@@ -399,6 +582,12 @@ fn score_one(
     if r.other_episode {
         let ep = r.file_episode.as_deref().unwrap_or("another episode");
         add(format!("The file says {ep}"), -200.0);
+    }
+    if is_not_ready(&r.stream) {
+        add("Not ready at the add-on".into(), NOT_READY);
+    }
+    if let Some(title) = wrong_title {
+        add(format!("The file says \"{title}\""), -200.0);
     }
     if ctx.now_ms > 0 {
         if let Some(aired_ms) = ctx.aired_ms {
@@ -439,12 +628,14 @@ fn score_one(
                     add("Bitrate above similar sources".into(), 3.0);
                 }
             }
-            if let Some(conn) = ctx.connection_mbps {
-                if peak >= conn * 0.9 {
-                    add("Peak bitrate exceeds connection".into(), -15.0);
-                } else if peak >= conn * 0.6 {
-                    add("Peak bitrate close to connection limit".into(), -5.0);
-                }
+        }
+        let rate = single_file_bitrate_mbps(r, ctx.runtime_sec).or_else(|| usual_remux_mbps(r));
+        if let (Some(rate), Some(conn)) = (rate, ctx.connection_mbps) {
+            let peak = rate * burst_multiplier(r);
+            if peak >= conn * 0.9 {
+                add("Peak bitrate exceeds connection".into(), -15.0);
+            } else if peak >= conn * 0.6 {
+                add("Peak bitrate close to connection limit".into(), -5.0);
             }
         }
     }
@@ -469,18 +660,8 @@ fn score_one(
         add(format!("{name} {kind} decoded"), pts);
     }
 
-    if !ctx.subtitle_language.is_empty() && q.subtitle_languages.iter().any(|l| lang_matches(l, &ctx.subtitle_language))
-    {
-        add(format!("Subtitles in {}", ctx.subtitle_language), 6.0);
-    }
-    if let (Some(pref), Some((want, want_base))) = (prep.pref_raw, prep.pref_norm.as_ref()) {
-        if q.languages.iter().any(|l| lang_matches_normalized(l, want, want_base)) {
-            add(format!("Audio in {pref}"), 8.0);
-        } else if q.languages.contains(&"multi") {
-            add("Multi-audio".into(), 5.0);
-        } else if !q.languages.is_empty() {
-            add(format!("Audio not in {pref}"), -15.0);
-        }
+    for (reason, points) in [written_in(q, prep), spoken_in(q, prep)].into_iter().flatten() {
+        add(reason, points);
     }
 
     let addon_rec = (!prep.addon_hist.is_empty()).then(|| prep.addon_hist.get(&addon_key(&r.addon)).copied()).flatten();
@@ -500,6 +681,11 @@ fn score_one(
         }
         if rec.starts >= MIN_TRIES && (rec.start_ms / rec.starts) > SLOW_START_MS {
             add(format!("{who} slow to start"), -3.0);
+        }
+        if who == "Release group" && rec.starts >= MIN_TRIES {
+            let part = (rec.chaptered / rec.starts).clamp(0.0, 1.0);
+            let words = if part >= 0.5 { "Release group has chapters" } else { "Release group has no chapters" };
+            add(words.into(), CHAPTERS * (2.0 * part - 1.0));
         }
         if ctx.now_ms > 0 {
             if let Some(lf) = rec.last_fail.filter(|&t| t > 0 && ctx.now_ms >= t) {
@@ -521,7 +707,9 @@ fn score_one(
     }
 
     // Tier 3: Quality tie-breakers & preferences
-    let res_pts = resolution_points(h, d.form);
+    // Anime in 4K was nearly always made larger from 1080p, so it is worth no more than that.
+    let is_enlarged = ctx.wanted.as_ref().is_some_and(|wanted| wanted.is_anime) || says_upscaled(&r.stream);
+    let res_pts = resolution_points(if is_enlarged { h.map(|h| h.min(1080)) } else { h }, d.form);
     let res_label = match h {
         None => "Unknown resolution".to_owned(),
         Some(v) if v >= 2160 => "4K".to_owned(),
@@ -530,6 +718,12 @@ fn score_one(
     add(res_label, res_pts);
     if q.direct {
         add("Direct link".into(), 10.0);
+    }
+
+    if q.tags.contains(&"BluRay") || is_remux(r) {
+        add("From a disc".into(), BLURAY);
+    } else if q.tags.contains(&"WEB-DL") {
+        add("From a streaming service".into(), WEB);
     }
 
     if q.dolby_vision && d.hdr == Some(true) && d.dolby_vision == Some(true) {
@@ -707,7 +901,7 @@ fn format_time(secs: f64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use polar_addon::{Stream, StreamQuality};
+    use polar_addon::StreamQuality;
 
     use super::*;
 
@@ -769,6 +963,212 @@ mod tests {
         };
         let scored = score_sources(vec![huge, fit], &ctx);
         assert_eq!(scored[0].stream.quality.resolution, Some(1080));
+    }
+
+    fn tagged(tag: &'static str, size_gb: f64) -> RankedStream {
+        let mut own = stream(Some(1080), Some(size_gb), false);
+        own.quality.tags = vec![tag];
+        own
+    }
+
+    #[test]
+    fn best_match_puts_a_disc_before_a_streaming_service_before_a_file_that_says_nothing() {
+        let ctx = MatchContext { runtime_sec: Some(1440.0), connection_mbps: Some(50.0), ..MatchContext::default() };
+        let scored = score_sources(
+            vec![stream(Some(1080), Some(1.4), false), tagged("WEB-DL", 1.4), tagged("BluRay", 1.4)],
+            &ctx,
+        );
+        let order: Vec<_> = scored.iter().map(|s| s.stream.quality.tags.first().copied()).collect();
+        assert_eq!(order, [Some("BluRay"), Some("WEB-DL"), None]);
+    }
+
+    #[test]
+    fn best_match_settles_a_tie_by_the_picture() {
+        let ctx = MatchContext { runtime_sec: Some(1440.0), ..MatchContext::default() };
+        let mut efficient = tagged("BluRay", 1.2);
+        efficient.quality.codec = Some("HEVC");
+        let scored = score_sources(vec![tagged("BluRay", 1.2), stream_without_size("BluRay"), efficient], &ctx);
+        assert_eq!(scored[0].stream.quality.codec, Some("HEVC"), "as large, but it looks better");
+        assert_eq!(scored[2].stream.quality.size_bytes, None, "nobody knows how good that is");
+        assert_eq!(scored[0].score, scored[2].score);
+
+        let scored = score_sources(vec![tagged("BluRay", 0.9), tagged("BluRay", 1.2)], &MatchContext::default());
+        assert_eq!(scored[0].stream.quality.size_bytes, Some(1_200_000_000), "also if nobody knows how long it is");
+    }
+
+    fn stream_without_size(tag: &'static str) -> RankedStream {
+        let mut own = tagged(tag, 1.0);
+        own.quality.size_bytes = None;
+        own
+    }
+
+    #[test]
+    fn best_match_leaves_a_remux_of_unknown_size_to_fast_connections() {
+        let sources = || vec![stream_without_size("Remux"), tagged("WEB-DL", 3.0)];
+        let best = |mbps| {
+            let ctx =
+                MatchContext { connection_mbps: Some(mbps), runtime_sec: Some(5400.0), ..MatchContext::default() };
+            score_sources(sources(), &ctx).remove(0).stream.quality.tags
+        };
+        assert_eq!(best(30.0), ["WEB-DL"]);
+        assert_eq!(best(300.0), ["Remux"]);
+    }
+
+    #[test]
+    fn best_match_leaves_another_title_and_enlarged_anime_behind() {
+        let named = |name: &str, lines| {
+            let mut own = stream(Some(lines), None, false);
+            own.stream.title = Some(name.into());
+            own
+        };
+        let wanted = WantedTitle {
+            names: vec!["Silver Harbor".into()],
+            is_series: true,
+            is_anime: true,
+            ..WantedTitle::default()
+        };
+        let ctx = MatchContext { wanted: Some(wanted), ..MatchContext::default() };
+        let scored = score_sources(
+            vec![
+                named("Silver.Harbor.Junior.High.S01E03.1080p.mkv", 1080),
+                named("Silver.Harbor.S01E03.1080p.mkv", 1080),
+                named("Silver.Harbor.S01E03.2160p.mkv", 2160),
+            ],
+            &ctx,
+        );
+        assert_eq!(scored[0].score, scored[1].score, "4K is worth no more here");
+        assert_eq!(scored[2].wrong_title.as_deref(), Some("Silver Harbor Junior High"));
+        assert!(scored[2].score < 0.0);
+    }
+
+    #[test]
+    fn best_match_puts_what_is_ready_before_what_has_to_be_fetched() {
+        let named = |name: &str, lines| {
+            let mut own = stream(Some(lines), Some(1.4), true);
+            own.stream.name = Some(name.into());
+            own
+        };
+        for name in ["[Files⬇️] Open Addon 1080p", "[Files download] Open Addon\n1080p", "Open Addon | Files ⏳"] {
+            let scored = score_sources(
+                vec![named(name, 1080), named("[Files+] Open Addon\n720p", 720)],
+                &MatchContext::default(),
+            );
+            assert_eq!(scored[0].stream.quality.resolution, Some(720), "{name}");
+        }
+        for name in ["[Files⚡] Open Addon 1080p", "[Files+] Open Addon\n1080p", "Download Hub 1080p", ""] {
+            assert!(!is_not_ready(&named(name, 1080).stream), "{name}");
+        }
+    }
+
+    #[test]
+    fn seeders_are_read_from_what_the_add_on_writes() {
+        let told = |text: &str| seeders_of(&Stream { title: Some(text.into()), ..Stream::default() });
+        assert_eq!(told("Open.Film.1080p.mkv\n👤 184 💾 2.1 GB ⚙️ Files"), Some(184));
+        assert_eq!(told("👥 1,204 · 💾 12.5 GB"), Some(1204));
+        assert_eq!(told("🌱 1.2k"), Some(1200));
+        assert_eq!(told("Seeders: 7 | Size: 3 GB"), Some(7));
+        assert_eq!(told("3 GB, 42 seeders"), Some(42));
+        assert_eq!(told("👤 0"), Some(0));
+        for text in ["Open.Film.2160p.mkv", "12.5 GB", "👤 many", "The.Seeds.2024.mkv\n2 GB"] {
+            assert_eq!(told(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn best_match_settles_a_tie_by_how_many_share_it_and_nothing_else() {
+        let shared = |by: &str, size_gb: f64| {
+            let mut own = tagged("BluRay", size_gb);
+            own.stream.title = Some(format!("Film.2024.1080p.BluRay.mkv\n{by}"));
+            own
+        };
+        let ctx = MatchContext { runtime_sec: Some(1440.0), ..MatchContext::default() };
+        let first = |streams| score_sources(streams, &ctx).remove(0).stream.stream.title.unwrap();
+        assert!(first(vec![shared("👤 9", 1.4), shared("👤 52", 1.2)]).ends_with("52"));
+        assert!(first(vec![shared("👤 170", 1.4), shared("👤 900", 1.2)]).ends_with("170"), "both have enough");
+        assert!(first(vec![shared("👤 20", 1.2), shared("👤 24", 1.4)]).ends_with("24"), "about as many");
+        let mut web = shared("👤 5000", 1.4);
+        web.quality.tags = vec!["WEB-DL"];
+        assert!(first(vec![web, shared("👤 1", 1.2)]).ends_with(" 1"), "it is not worth more than what the file is");
+    }
+
+    #[test]
+    fn best_match_gives_nothing_for_lines_that_were_made_up() {
+        let named = |name: &str, lines| {
+            let mut own = stream(Some(lines), None, false);
+            own.stream.title = Some(name.into());
+            own
+        };
+        let files = vec![named("Show.S01E01.2160p.UpScaled.mkv", 2160), named("Show.S01E01.1080p.mkv", 1080)];
+        let scored = score_sources(files, &MatchContext::default());
+        assert_eq!(scored[0].score, scored[1].score);
+        let files = vec![named("Show.S01E01.1080p.mkv", 1080), named("Show.S01E01.2160p.mkv", 2160)];
+        assert_eq!(score_sources(files, &MatchContext::default())[0].stream.quality.resolution, Some(2160));
+    }
+
+    #[test]
+    fn best_match_knows_what_a_file_is_spoken_in() {
+        let sound = |ctx: &MatchContext, spoken: &[&'static str], read: &[&'static str]| {
+            let mut own = stream(Some(1080), None, false);
+            (own.quality.languages, own.quality.subtitle_languages) = (spoken.to_vec(), read.to_vec());
+            let reasons = score_sources(vec![own], ctx).remove(0).reasons;
+            reasons.iter().filter(|why| why.reason.contains("udio")).map(|why| why.points).sum::<f64>()
+        };
+        let wants = |first: &str, second: &str, own: &str| MatchContext {
+            audio_language: first.into(),
+            second_audio_language: second.into(),
+            own_language: Some(own.into()).filter(|own: &String| !own.is_empty()),
+            ..MatchContext::default()
+        };
+        let german = wants("de", "en", "en");
+        assert_eq!(sound(&german, &["de"], &[]), 8.0);
+        assert_eq!(sound(&german, &["en", "de"], &["en", "de"]), 1.0, "it may only be the subtitles");
+        assert_eq!(sound(&german, &["de"], &["de"]), 1.0);
+        assert_eq!(sound(&german, &["en"], &[]), -10.0, "the second one");
+        assert_eq!(sound(&german, &[], &[]), -10.0, "it is in the second one, as nothing else is said");
+        assert_eq!(sound(&german, &["fr", "multi"], &[]), -15.0);
+        assert_eq!(sound(&wants("de", "", "en"), &[], &[]), -12.0);
+        assert_eq!(["de", "fr"].map(|first| sound(&wants(first, "", "en"), &["multi"], &[])), [-10.0, 5.0]);
+        let original = wants("", "", "ja");
+        assert_eq!([&["ja"][..], &[], &["en"]].map(|spoken| sound(&original, spoken, &[])), [8.0, 6.0, -15.0]);
+        let english = wants("en", "", "ja");
+        assert_eq!([&["multi"][..], &[], &["ja"]].map(|spoken| sound(&english, spoken, &[])), [5.0, -12.0, -15.0]);
+        assert_eq!(sound(&wants("en", "", ""), &[], &[]), 0.0, "nobody knows");
+    }
+
+    #[test]
+    fn best_match_values_subtitles_more_for_who_does_not_hear_that_language() {
+        let points = |first: &str, read: &str, subtitles: &[&'static str]| {
+            let mut own = stream(Some(1080), None, false);
+            own.quality.subtitle_languages = subtitles.to_vec();
+            let ctx = MatchContext {
+                audio_language: first.into(),
+                subtitle_language: read.into(),
+                second_subtitle_language: "en".into(),
+                ..MatchContext::default()
+            };
+            let reasons = score_sources(vec![own], &ctx).remove(0).reasons;
+            reasons.iter().filter(|why| why.reason.contains("ubtitles")).map(|why| why.points).sum::<f64>()
+        };
+        assert_eq!((points("en", "en", &["en"]), points("en", "nl", &["nl"])), (2.0, 4.0));
+        assert_eq!((points("en", "nl", &["multi"]), points("en", "nl", &["en"])), (2.0, 2.0));
+        assert_eq!((points("en", "nl", &["fr"]), points("en", "", &["en"])), (0.0, 0.0));
+    }
+
+    #[test]
+    fn best_match_learns_which_groups_have_chapters() {
+        let of_group = |name: &str| {
+            let mut own = tagged("BluRay", 1.4);
+            own.quality.source = Some(name.into());
+            own
+        };
+        let record = |chaptered| SourceRecord { tries: 3.0, starts: 3.0, chaptered, ..SourceRecord::default() };
+        let ctx = MatchContext {
+            group_history: [("With".to_owned(), record(3.0)), ("Without".to_owned(), record(0.0))].into(),
+            ..MatchContext::default()
+        };
+        let scored = score_sources(vec![of_group("Without"), of_group("New"), of_group("With")], &ctx);
+        let order: Vec<_> = scored.iter().map(|s| s.stream.quality.source.as_deref().unwrap_or_default()).collect();
+        assert_eq!(order, ["With", "New", "Without"]);
     }
 
     #[test]
@@ -1010,7 +1410,7 @@ mod tests {
             if sc.name == "remux-burst-yields-to-fit-encode-on-50mbps" {
                 let mut mutated: Vec<RankedStream> = sc.candidates.iter().map(to_stream).collect();
                 for st in &mut mutated {
-                    st.quality.tags.retain(|t| !t.eq_ignore_ascii_case("remux"));
+                    st.quality.tags = vec!["WEB-DL"];
                 }
                 let flipped = score_sources(mutated, &ctx);
                 assert_eq!(

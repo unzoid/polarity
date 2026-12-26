@@ -79,7 +79,7 @@ async function build(channel: "release" | "dev", outDir: string) {
   if (exitCode !== 0) throw new Error(`The ${channel} build failed`);
 }
 
-function parseCli(argv: string[]): { givenRoot?: string; givenReleaseDir?: string; givenDevDir?: string } {
+export function parseCli(argv: string[]): { givenRoot?: string; givenReleaseDir?: string; givenDevDir?: string } {
   let givenRoot: string | undefined;
   let givenReleaseDir: string | undefined;
   let givenDevDir: string | undefined;
@@ -97,6 +97,8 @@ function parseCli(argv: string[]): { givenRoot?: string; givenReleaseDir?: strin
     } else if (arg.startsWith("--dev-dir=")) {
       givenDevDir = arg.slice("--dev-dir=".length);
       if (!givenDevDir) throw new Error("--dev-dir requires a path");
+    } else if (arg.startsWith("-")) {
+      throw new Error(`Unknown option: ${arg}`);
     } else if (!givenRoot) {
       givenRoot = arg;
     }

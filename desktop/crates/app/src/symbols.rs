@@ -201,6 +201,9 @@ pub const WHOLE: Symbol = Symbol::new(
     "M20.8 9.6V7.7a2.6 2.6 0 0 0-2.6-2.6H5.8a2.6 2.6 0 0 0-2.6 2.6v8a2.6 2.6 0 0 0 2.6 2.6h3.6M20.2 19.4l-8.8-8.2M11.2 16.4V11h5.4",
     "",
 );
+/// The ways through a film.
+pub const EARLIER: Symbol = Symbol::new("M11.6 6.4L6 12l5.6 5.6M18.2 6.4L12.6 12l5.6 5.6", "");
+pub const LATER: Symbol = Symbol::new("M12.4 6.4L18 12l-5.6 5.6M5.8 6.4l5.6 5.6-5.6 5.6", "");
 /// An arrow around a number of seconds, first the way back and then the way forward.
 pub fn skip(seconds: u32) -> [Symbol; 2] {
     macro_rules! both {

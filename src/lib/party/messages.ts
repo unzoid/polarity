@@ -18,13 +18,13 @@ export const OUT_MAX = 50, LAG_MAX = 5, V_JUMP_MAX = 50;
 
 type MsgOf<T extends string, P = object> = T extends unknown ? { t: T; from: string } & P : never;
 export type PartyMessage =
-  | { t: "ping"; from: string; sent: number; seq?: number }
+  | { t: "ping"; from: string; sent: number; seq?: number; v?: number; by?: string }
   | MsgOf<"hello" | "bye" | "end">
   | { t: "state"; from: string; tl: Timeline; no?: Pick<Timeline, "v" | "by"> }
   | { t: "rules"; from: string; rules: RoomRules }
   | MsgOf<"admit" | "kick" | "presence", { to: string }>
   | { t: "refuse"; from: string; to: string; why: Refusal }
-  | { t: "at"; from: string; videoId: string; position: number; paused: boolean; lag: number; stalled?: boolean }
+  | { t: "at"; from: string; videoId: string; position: number; paused: boolean; lag: number; stalled?: boolean; seq?: number }
   | { t: "react"; from: string; emoji: PartyReactionEmoji }
   | { t: "chat"; from: string; id: string; text: string };
 
@@ -83,8 +83,8 @@ const PARSERS: Record<string, MsgParser> = {
   admit: targeted("admit"), kick: targeted("kick"), presence: targeted("presence"),
   ping: (from, x) => {
     if (!finite(x.sent)) return null;
-    const seq = posInt(x.seq);
-    return seq ? { t: "ping", from, sent: x.sent, seq } : { t: "ping", from, sent: x.sent };
+    const seq = posInt(x.seq), v = posInt(x.v), by = id(x.by);
+    return { t: "ping", from, sent: x.sent, ...(seq && { seq }), ...(v && by && { v, by }) };
   },
   state: (from, x) => {
     const tl = parseTimeline(x.tl);
@@ -97,7 +97,8 @@ const PARSERS: Record<string, MsgParser> = {
   at: (from, x) => {
     const videoId = mediaId(x.videoId);
     if (!videoId || !finite(x.position) || typeof x.paused !== "boolean") return null;
-    return { t: "at", from, videoId, position: clamp(x.position, 0, POSITION_MAX), paused: x.paused, lag: clampLag(x.lag), ...(typeof x.stalled === "boolean" ? { stalled: x.stalled } : {}) };
+    const seq = posInt(x.seq);
+    return { t: "at", from, videoId, ...(seq && { seq }), position: clamp(x.position, 0, POSITION_MAX), paused: x.paused, lag: clampLag(x.lag), ...(typeof x.stalled === "boolean" ? { stalled: x.stalled } : {}) };
   },
   react: (from, x) => (typeof x.emoji === "string" && (PARTY_REACTIONS as readonly string[]).includes(x.emoji) ? { t: "react", from, emoji: x.emoji as PartyReactionEmoji } : null),
   chat: (from, x) => { const [msgId, body] = [id(x.id), text(x.text, 240)]; return msgId && body ? { t: "chat", from, id: msgId, text: body } : null; },
@@ -142,7 +143,7 @@ export function takesOver(
 ) {
   if ((members && !members.some((m) => m.id === tl.by)) || (hostOnly && hostId && tl.by !== hostId)) return false;
   if (!cur) return true;
-  if (tl.v < cur.v || (tl.v === cur.v && tl.by < cur.by)) return false;
+  if (tl.v < cur.v || (tl.v === cur.v && tl.by <= cur.by)) return false;
   return tl.v - cur.v <= V_JUMP_MAX || tl.by === hostId;
 }
 

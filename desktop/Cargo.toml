@@ -87,9 +87,68 @@ opt-level = 2
 debug = false
 debug-assertions = false
 
+[profile.ci]
+inherits = "dev"
+debug = 0
+incremental = false
+
+[profile.ci.package."*"]
+opt-level = 0
+debug = false
+
+[profile.ci.package.objc2]
+opt-level = 0
+debug = false
+debug-assertions = false
+
+[profile.ci.package.wgpu]
+opt-level = 1
+debug = false
+debug-assertions = false
+
+[profile.ci.package.wgpu-core]
+opt-level = 1
+debug = false
+debug-assertions = false
+
+[profile.ci.package.wgpu-hal]
+opt-level = 1
+debug = false
+debug-assertions = false
+
+[profile.ci.package.wgpu-types]
+opt-level = 1
+debug = false
+debug-assertions = false
+
+[profile.ci.package.naga]
+opt-level = 1
+debug = false
+debug-assertions = false
+
+[profile.ci.package.ring]
+opt-level = 1
+debug = false
+
+[profile.ci.package.sha2]
+opt-level = 1
+debug = false
+
+[profile.ci.package.resvg]
+opt-level = 1
+debug = false
+
+[profile.ci.package.tiny-skia]
+opt-level = 1
+debug = false
+
+[profile.ci.package.image]
+opt-level = 1
+debug = false
+
 [profile.release]
 debug = false
-lto = "fat"
-codegen-units = 1
+lto = "thin"
+codegen-units = 4
 panic = "abort"
 strip = "symbols"

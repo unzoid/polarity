@@ -269,6 +269,9 @@ pub struct MetaDetails {
     /// The title in its original language, when the source says (e.g. TMDB `original_title` / `original_name`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub original_title: Option<String>,
+    /// What it is called in other countries and languages, when the source says.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub other_titles: Vec<String>,
     /// Networks for a show, studios for a movie.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub studios: Vec<String>,

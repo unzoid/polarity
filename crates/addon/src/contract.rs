@@ -67,6 +67,7 @@ fn field_names_match_contract() {
         languages: vec!["en".into()],
         original_language: s("en"),
         original_title: s("Made Up Title"),
+        other_titles: vec!["Another Title".into()],
         studios: vec!["S".into()],
         writers: vec!["W".into()],
         awards: s("a"),

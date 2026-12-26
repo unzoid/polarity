@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { missingAccountEnv } from "../scripts/accountEnv";
+import { loadEnv, missingAccountEnv } from "../scripts/accountEnv";
 
 const dirs: string[] = [];
 function project(files: Record<string, string>) {
@@ -42,4 +42,19 @@ test("settings from .env files or the environment are enough, as Vite reads them
   expect(missingAccountEnv(files, env)).toEqual([]);
   const both = { ...env, VITE_SUPABASE_URL: "https://db.example.com", VITE_SUPABASE_PUBLISHABLE_KEY: "xxx" };
   expect(missingAccountEnv(project({}), both)).toEqual([]);
+});
+
+test("loadEnv matches Vite precedence, prefix filtering, quotes, and comments", () => {
+  const dir = project({
+    ".env": '# comment\nVITE_A="from env # keep" # trailing\nVITE_B=base\nOTHER_KEY=ignored\n',
+    ".env.local": "export VITE_B='from local'\nVITE_C=local\n",
+    ".env.production": "VITE_C=`from prod` # trailing\n",
+    ".env.production.local": 'VITE_D="line1\\nline2"\n',
+  });
+  expect(loadEnv("production", dir, "VITE_", { VITE_B: "from-env", OTHER_KEY: "no" })).toEqual({
+    VITE_A: "from env # keep",
+    VITE_B: "from-env",
+    VITE_C: "from prod",
+    VITE_D: "line1\nline2",
+  });
 });

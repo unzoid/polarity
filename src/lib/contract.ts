@@ -107,6 +107,7 @@ export const contract = {
     languages: true,
     originalLanguage: true,
     originalTitle: true,
+    otherTitles: true,
     released: true,
     revenue: true,
     seasons: true,

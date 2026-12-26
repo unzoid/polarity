@@ -1,20 +1,24 @@
 //! Where a title can be played from, as the user's add-ons tell it.
 
-use crate::backend::Backend;
+use crate::backend::{Backend, Settings};
+use crate::calendar;
 use crate::languages;
 use crate::say;
 use crate::timing::Film;
-use crate::title::Kind;
+use crate::title::{Kind, minutes};
 use crate::torrents::free_room;
 use crate::words::t;
 use futures::StreamExt as _;
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use futures::channel::oneshot;
-use polar_addon::RankedStream;
 pub use polar_addon::Stream;
 use polar_addon::episode::WantedEpisode;
+use polar_addon::{Meta, RankedStream};
 use polar_app::core::{StreamsResult, collect_streams, fallback_absolute_episode};
-use polar_app::playback::{DeviceProfile, MatchContext, ScoreReason, ScoredSource, score_sources};
+use polar_app::playback::{
+    DeviceProfile, MatchContext, ScoreReason, ScoredSource, is_not_ready, score_sources, seeders_of,
+};
+use polar_app::title_match::WantedTitle;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -51,7 +55,7 @@ pub struct Source {
     /// Those of [`FEATURES`] it has.
     pub features: Vec<&'static str>,
     pub bytes: Option<u64>,
-    /// How many share it, if the add-on writes that. It is only shown, nothing is sorted by it.
+    /// How many share it, if the add-on writes that. It only settles which of equal ones comes first.
     pub seeders: Option<u32>,
     /// Who made the file.
     pub group: Option<String>,
@@ -71,6 +75,10 @@ pub struct Source {
     pub name: String,
     /// It says to be another episode than the one asked for.
     pub is_other_episode: bool,
+    /// Its name is the one of another title.
+    pub is_other_title: bool,
+    /// Its add-on has to fetch it before it plays.
+    pub is_not_ready: bool,
     /// Filmed in a cinema.
     pub is_filmed: bool,
     /// A torrent that is larger than what is free on the disk. All of it stays there while it plays.
@@ -122,7 +130,8 @@ impl Source {
 
     /// Whether it may be played without being chosen.
     pub fn is_safe(&self) -> bool {
-        self.is_playable() && !self.is_other_episode && !self.is_filmed && !self.is_too_large
+        let is_other = self.is_other_episode || self.is_other_title;
+        self.is_playable() && !is_other && !self.is_filmed && !self.is_too_large
     }
 
     pub fn size(&self) -> Option<String> {
@@ -169,11 +178,14 @@ pub fn following<'a>(last: &Source, all: &'a [Source], is_done: bool, keeps: boo
     let marked = |source: &&Source| source.addon == last.addon && source.likeness(&last.stream) > 0;
     let same_group = |source: &&Source| source.is_of_group(last) && source.is_torrent() == last.is_torrent();
     let same = |source: &&Source| source.addon == last.addon && source.lines == last.lines;
-    let found = safe.clone().find(marked);
+    // To be the same is not worth a long wait.
+    let mut ready = safe.clone().filter(|source| !source.is_not_ready);
+    let found = ready.clone().find(marked);
     if found.is_some() || !is_done {
         return found;
     }
-    safe.clone().find(same_group).or_else(|| safe.clone().find(same)).or_else(|| safe.next())
+    let ready = ready.clone().find(same_group).or_else(|| ready.clone().find(same)).or_else(|| ready.next());
+    ready.or_else(|| safe.clone().find(marked)).or_else(|| safe.next())
 }
 
 /// The first of `answers` with something that follows `last`, and all that is known by then.
@@ -249,7 +261,7 @@ async fn choose_following<Checked: Future<Output = Result<Film, String>>>(
         if failed.len() == others {
             return None;
         }
-        failed.push(source.stream.clone());
+        failed.push(source.clone());
         while !found.is_done {
             found = answers.next().await?;
         }
@@ -259,12 +271,12 @@ async fn choose_following<Checked: Future<Output = Result<Film, String>>>(
 
 /// What is played instead of `last`, which failed as others of the `failed` ones did. A link never becomes a torrent,
 /// as others see who gets that.
-pub fn instead<'a>(last: &Source, failed: &[Stream], all: &'a [Source]) -> Option<&'a Source> {
-    let failed_before = |source: &Source| failed.iter().any(|stream| source.likeness(stream) >= 2);
+pub fn instead<'a>(last: &Source, failed: &[Source], all: &'a [Source]) -> Option<&'a Source> {
+    let failed_before = |source: &Source| failed.iter().any(|failed| source.likeness(&failed.stream) >= 2);
     let left = all
         .iter()
         .filter(|source| source.is_safe() && !failed_before(source) && (last.is_torrent() || !source.is_torrent()));
-    left.min_by_key(|source| (!source.is_of_group(last), source.lines != last.lines))
+    left.min_by_key(|source| (source.is_not_ready, !source.is_of_group(last), source.lines != last.lines))
 }
 
 /// The first line that is not only what the badges say already.
@@ -273,44 +285,6 @@ fn name_of(stream: &Stream) -> String {
     let written = [&stream.title, &stream.description, &stream.name];
     let lines = written.into_iter().flatten().flat_map(|text| text.lines()).map(str::trim);
     hinted.map(str::trim).into_iter().chain(lines).find(|line| !line.is_empty()).unwrap_or_default().to_owned()
-}
-
-/// The number at the start of `text`, such as `1,204` or `1.2k`.
-fn count_at(text: &str) -> Option<u32> {
-    let text = text.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, ':' | '=' | '\u{fe0f}'));
-    let end = text.find(|c: char| !c.is_ascii_digit() && !matches!(c, '.' | ',')).unwrap_or(text.len());
-    let (number, rest) = (text[..end].trim_end_matches(['.', ',']), &text[end..]);
-    if number.starts_with(|c: char| c.is_ascii_digit()) && rest.starts_with(['k', 'K']) {
-        return Some((number.replace(',', ".").parse::<f64>().ok()? * 1e3).round() as u32);
-    }
-    // A comma or a point stands before three figures, or the number ends there.
-    let mut parts = number.split(['.', ',']);
-    let mut whole = parts.next()?.to_owned();
-    parts.take_while(|part| part.len() == 3).for_each(|part| whole.push_str(part));
-    whole.parse().ok()
-}
-
-/// How many share a file, from `👤 184`, `Seeders: 184` or `184 seeders`.
-fn seeders_of(stream: &Stream) -> Option<u32> {
-    let read = |line: &str| {
-        if let Some((_, after)) = ["👤", "👥", "🌱"].iter().find_map(|mark| line.split_once(mark)) {
-            return count_at(after);
-        }
-        let line = line.to_ascii_lowercase();
-        ["seeders", "seeds"].iter().find_map(|word| {
-            let (before, after) = line.split_once(word)?;
-            let before = before.trim_end();
-            let start = before
-                .rfind(|c: char| !c.is_ascii_digit() && !matches!(c, '.' | ','))
-                .map_or(0, |at| at + before[at..].chars().next().map_or(1, char::len_utf8));
-            count_at(after).or_else(|| count_at(&before[start..]))
-        })
-    };
-    [&stream.title, &stream.description, &stream.name]
-        .into_iter()
-        .flatten()
-        .flat_map(|text| text.lines())
-        .find_map(read)
 }
 
 fn is_playable_stream(stream: &Stream) -> bool {
@@ -337,6 +311,7 @@ impl From<RankedStream> for Source {
         }
         let seeders = seeders_of(&ranked.stream);
         Self {
+            is_not_ready: is_not_ready(&ranked.stream),
             name: name_of(&ranked.stream),
             stream: ranked.stream,
             addon: ranked.addon,
@@ -352,6 +327,7 @@ impl From<RankedStream> for Source {
             asked_by: ranked.request_id,
             says: ranked.file_episode,
             is_other_episode: ranked.other_episode,
+            is_other_title: false,
             is_filmed: quality.low_quality_source,
             is_too_large: false,
             file: None,
@@ -420,6 +396,49 @@ fn reasons(scored: &[ScoreReason], lines: Option<u16>, screen: Screen) -> Vec<St
     out
 }
 
+/// The id of what a `video` belongs to. The one of an episode ends with its number.
+fn title_of(kind: Kind, video: &str) -> &str {
+    let show = match kind {
+        Kind::Movie => None,
+        Kind::Series if video.starts_with("tt") => video.split(':').next(),
+        Kind::Series => video.rsplit_once(':').map(|(show, _)| show),
+    };
+    show.unwrap_or(video)
+}
+
+/// Adds the languages somebody wants. A second one is only for those that chose a first.
+fn prefer(context: &mut MatchContext, settings: &Settings, seconds: [String; 2]) {
+    let [audio, subtitles] = seconds;
+    context.second_audio_language = if settings.audio_language.is_empty() { String::new() } else { audio };
+    context.second_subtitle_language = if settings.subtitle_language.is_empty() { String::new() } else { subtitles };
+    context.audio_language.clone_from(&settings.audio_language);
+    context.subtitle_language.clone_from(&settings.subtitle_language);
+}
+
+/// Adds what the page of a title tells about `video` to what its sources are judged by.
+fn read_page(context: &mut MatchContext, kind: Kind, video: &str, meta: &Meta, is_anime: bool) {
+    let episode = meta.videos.iter().find(|episode| episode.id == video);
+    let released = episode.and_then(|episode| calendar::moment(episode.released.as_deref()?));
+    context.aired_ms = released.and_then(|(day, at)| {
+        let at = at.unwrap_or_else(|| day.and_time(chrono::NaiveTime::MIN).and_utc());
+        u64::try_from(at.timestamp_millis()).ok()
+    });
+    let is_japanese = meta.details.original_language.as_deref() == Some("ja")
+        || meta.details.countries.iter().any(|country| country == "Japan");
+    let is_anime = is_anime || is_japanese && meta.preview.genres.iter().any(|genre| genre == "Animation");
+    context.own_language = meta.details.original_language.clone().or_else(|| is_anime.then(|| "ja".to_owned()));
+    let length = meta.runtime.as_deref().and_then(minutes).or((is_anime && kind == Kind::Series).then_some(24.0));
+    context.runtime_sec = context.runtime_sec.or(length.map(|minutes| 60.0 * minutes));
+    context.wanted = Some(WantedTitle {
+        names: std::iter::once(&meta.preview.name).chain(&meta.details.original_title).cloned().collect(),
+        other_names: meta.details.other_titles.clone(),
+        episode_title: episode.map(|episode| episode.title.clone()),
+        original_language: meta.details.original_language.clone(),
+        is_series: kind == Kind::Series,
+        is_anime,
+    });
+}
+
 /// What the screen of the window can show.
 #[derive(Clone, Copy, Debug)]
 pub struct Screen {
@@ -454,8 +473,14 @@ impl Backend {
             told.unbounded_send(Found { sources: own.iter().cloned().collect(), ..Found::default() }).ok();
         }
         let (core, video, cache) = (self.core.clone(), video.to_owned(), self.folders.cache.clone());
-        let (most, leaves_out_large) =
-            self.with_memory(|memory| (memory.torrents.most_bytes(), memory.leaves_out_large_anime));
+        let catalog = self.catalog.clone();
+        let (most, leaves_out_large, spares_graphics) = self.with_memory(|memory| {
+            (memory.torrents.most_bytes(), memory.leaves_out_large_anime, memory.spares_graphics)
+        });
+        let seconds = self.with_memory(|memory| [memory.fallback_audio.clone(), memory.fallback_subtitles.clone()]);
+        let mut context =
+            MatchContext { runtime_sec: runtime, now_ms: crate::keep::now() * 1000, ..MatchContext::default() };
+        self.trials.inform(&mut context, spares_graphics);
         self.spawn(async move {
             let work = async {
                 let ids = [video];
@@ -470,22 +495,20 @@ impl Backend {
                 };
                 let settings = languages::suited(core.settings(), is_anime);
                 let filter = settings.stream_filter(kind.name());
-                let context = MatchContext {
-                    device: DeviceProfile {
-                        screen: screen.lines,
-                        prefer_screen: settings.prefer_screen_resolution,
-                        ..DeviceProfile::default()
-                    },
-                    runtime_sec: runtime,
-                    audio_language: settings.audio_language.clone(),
-                    subtitle_language: settings.subtitle_language.clone(),
-                    now_ms: crate::keep::now() * 1000,
-                    ..MatchContext::default()
+                context.device = DeviceProfile {
+                    screen: screen.lines,
+                    prefer_screen: settings.prefer_screen_resolution,
+                    ..context.device
                 };
+                prefer(&mut context, &settings, seconds);
+                let id = title_of(kind, &ids[0]);
+                let kept = catalog.kept_title(kind, id).map(|(meta, _)| Arc::new(meta));
+                let meta = kept.or_else(|| core.indexer().cached_meta(kind.name(), id));
+                if let Some(meta) = &meta {
+                    read_page(&mut context, kind, &ids[0], meta, is_anime);
+                }
                 let mut counted = Vec::new();
-                if let (Kind::Series, Some(imdb), true) = (kind, show, is_anime)
-                    && let Some(meta) = core.indexer().cached_meta("series", imdb)
-                {
+                if let (Kind::Series, Some(_), true, Some(meta)) = (kind, show, is_anime, &meta) {
                     // Files of anime are often numbered through all seasons.
                     counted = fallback_absolute_episode(&meta.videos, &ids[0]);
                 }
@@ -499,7 +522,7 @@ impl Backend {
                     if let Some(own) = &own {
                         sources.push(own.clone());
                     }
-                    for ScoredSource { stream, reasons: scored, .. } in scored {
+                    for ScoredSource { stream, reasons: scored, wrong_title, .. } in scored {
                         if !is_playable_stream(&stream.stream) {
                             continue;
                         }
@@ -507,6 +530,7 @@ impl Backend {
                         if is_anime && leaves_out_large && source.lines.is_some_and(|lines| lines > 1440) {
                             continue;
                         }
+                        source.is_other_title = wrong_title.is_some();
                         source.reasons = reasons(&scored, source.lines, screen);
                         source.points = scored.into_iter().map(|why| (why.reason, why.points)).collect();
                         if source.is_torrent()
@@ -628,20 +652,6 @@ mod tests {
     }
 
     #[test]
-    fn seeders_are_read_from_what_the_add_on_writes() {
-        let told = |text: &str| seeders_of(&Stream { title: Some(text.into()), ..Stream::default() });
-        assert_eq!(told("Open.Film.1080p.mkv\n👤 184 💾 2.1 GB ⚙️ Files"), Some(184));
-        assert_eq!(told("👥 1,204 · 💾 12.5 GB"), Some(1204));
-        assert_eq!(told("🌱 1.2k"), Some(1200));
-        assert_eq!(told("Seeders: 7 | Size: 3 GB"), Some(7));
-        assert_eq!(told("3 GB, 42 seeders"), Some(42));
-        assert_eq!(told("👤 0"), Some(0));
-        for text in ["Open.Film.2160p.mkv", "12.5 GB", "👤 many", "The.Seeds.2024.mkv\n2 GB"] {
-            assert_eq!(told(text), None, "{text}");
-        }
-    }
-
-    #[test]
     fn what_was_played_from_before_is_found_again() {
         let stream = |url: &str, file: &str, group: &str| Stream {
             url: Some(url.into()),
@@ -688,6 +698,77 @@ mod tests {
         assert_eq!(name(following(&last, &all[..2], true, true)).as_deref(), Some("size"));
         assert_eq!(name(following(&last, &all[..1], true, true)).as_deref(), Some("best"));
         assert_eq!(name(following(&last, &all, true, false)).as_deref(), Some("best"));
+
+        let mut late = all.clone();
+        late.last_mut().expect("that of the group").is_not_ready = true;
+        assert_eq!(
+            name(following(&last, &late, true, true)).as_deref(),
+            Some("size"),
+            "that of the group is not ready"
+        );
+        let only_late = &late[late.len() - 1..];
+        assert_eq!(name(following(&last, only_late, true, true)), name(only_late.first()));
+    }
+
+    #[test]
+    fn a_page_tells_what_its_sources_are_judged_by() {
+        assert_eq!(title_of(Kind::Series, "tt1:2:3"), "tt1");
+        assert_eq!(title_of(Kind::Series, "kitsu:7:3"), "kitsu:7");
+        assert_eq!(title_of(Kind::Movie, "tt1"), "tt1");
+
+        let meta: Meta = serde_json::from_value(serde_json::json!({
+            "id": "tt1", "type": "series", "name": "Silver Harbor", "runtime": "24 min",
+            "details": {
+                "originalTitle": "Gin no Minato", "originalLanguage": "ja", "otherTitles": ["Port d'Argent"],
+            },
+            "videos": [
+                { "id": "tt1:1:2", "title": "Glass Bridge", "season": 1, "episode": 2, "released": "2024-05-01T10:00:00.000Z" },
+            ],
+        }))
+        .expect("a page");
+        let mut context = MatchContext::default();
+        read_page(&mut context, Kind::Series, "tt1:1:2", &meta, true);
+        assert_eq!((context.runtime_sec, context.aired_ms), (Some(1440.0), Some(1_714_557_600_000)));
+        assert_eq!(context.own_language.as_deref(), Some("ja"));
+        let wanted = context.wanted.expect("a title");
+        assert_eq!(wanted.other_names, ["Port d'Argent"]);
+        assert_eq!(wanted.names, ["Silver Harbor", "Gin no Minato"]);
+        assert_eq!(wanted.episode_title.as_deref(), Some("Glass Bridge"));
+        assert!(wanted.is_series && wanted.is_anime);
+
+        let mut context = MatchContext { runtime_sec: Some(1500.0), ..MatchContext::default() };
+        read_page(&mut context, Kind::Series, "tt1:1:9", &meta, false);
+        assert_eq!((context.runtime_sec, context.aired_ms), (Some(1500.0), None), "the player knows it better");
+
+        let mut meta = Meta { runtime: None, ..meta };
+        meta.preview.genres = vec!["Animation".into()];
+        let mut context = MatchContext::default();
+        read_page(&mut context, Kind::Series, "tt1:1:2", &meta, false);
+        assert_eq!(context.runtime_sec, Some(1440.0), "episodes of anime are about as long");
+        assert!(context.wanted.is_some_and(|wanted| wanted.is_anime));
+    }
+
+    #[test]
+    fn a_second_language_is_only_wanted_after_a_first() {
+        let wanted = |audio: &str, subtitles: &str| {
+            let settings =
+                Settings { audio_language: audio.into(), subtitle_language: subtitles.into(), ..Settings::default() };
+            let mut context = MatchContext::default();
+            prefer(&mut context, &settings, ["en".into(), "fr".into()]);
+            [context.second_audio_language, context.second_subtitle_language]
+        };
+        assert_eq!(wanted("de", "nl"), ["en", "fr"]);
+        assert_eq!(wanted("", ""), ["", ""]);
+    }
+
+    #[test]
+    fn a_source_of_another_title_is_not_played_unasked() {
+        let own = Source {
+            stream: Stream { url: Some("https://media.example.com/a.mkv".into()), ..Stream::default() },
+            ..Source::default()
+        };
+        assert!(own.is_safe());
+        assert!(!Source { is_other_title: true, ..own }.is_safe());
     }
 
     #[test]
@@ -699,11 +780,11 @@ mod tests {
             last.clone(),
             one("More", "size", 1080, None, false),
         ];
-        let mut failed = vec![last.stream.clone()];
+        let mut failed = vec![last.clone()];
         for expected in ["size", "best"] {
             let next = instead(&last, &failed, &all).expect("there is one");
             assert_eq!(next.name, expected);
-            failed.push(next.stream.clone());
+            failed.push(next.clone());
         }
         assert!(instead(&last, &failed, &all).is_none(), "only a torrent is left");
         let torrent = one("Files", "other", 1080, Some("Open"), true);

@@ -299,6 +299,19 @@ describe("LIB-24: Discord join desk rotation retains pending channels and reconn
     desk.stop();
   });
 
+  test("a closed request channel settles immediately while waiting for the host", async () => {
+    const w = joinWorld();
+    const desk = createJoinDesk(w.deps, () => ({ code: "K7Q2ZP", locked: false }), () => "ask");
+    await w.settle();
+    const ask = askToJoin(w.deps, desk.token()!, "Guest");
+    await w.settle();
+    const result = ask.done.catch((err) => err);
+    w.closers.get(w.openTopics[0])!.at(-1)!();
+    await w.settle();
+    expect(await result).toBeInstanceOf(Error);
+    desk.stop();
+  });
+
   test("server-closed join channel clears dead token and reconnects with a fresh token", async () => {
     const w = joinWorld();
     const desk = createJoinDesk(w.deps, () => ({ code: "K7Q2ZP", locked: false }), () => "ask");
