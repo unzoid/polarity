@@ -386,6 +386,8 @@ pub struct Player {
     plate: Plate,
     hint: Hint,
     told_now: Told,
+    /// When a key last went through the film, and how far it did since it began to.
+    hopped: Option<(Instant, f64)>,
     telling: Option<Task<()>>,
     /// Where the film was before somebody went a long way.
     left: Option<f64>,
@@ -500,6 +502,17 @@ pub fn clock(seconds: f64) -> String {
 
 fn rate_name(rate: f64) -> String {
     if rate == 1.0 { t("Normal").to_owned() } else { format!("{rate}×") }
+}
+
+/// How far keys went by now, after they were `before` there. One that goes `by` the other way begins anew.
+fn hopped(before: Option<f64>, by: f64, went: f64) -> f64 {
+    before.filter(|before| before * by >= 0.0).unwrap_or(0.0) + went
+}
+
+/// How far that is, as short as it can be.
+fn distance(by: f64, far: f64) -> String {
+    let (sign, seconds) = (if by < 0.0 { "−" } else { "+" }, far.abs().round());
+    if seconds < 60.0 { format!("{sign}{seconds} s") } else { format!("{sign}{}", clock(seconds)) }
 }
 
 /// The next faster speed, or the next slower one.
@@ -810,6 +823,7 @@ impl Player {
             plate: Plate::default(),
             hint: Hint::default(),
             told_now: Told::default(),
+            hopped: None,
             telling: None,
             left: None,
             leaving: None,
@@ -2346,7 +2360,14 @@ impl Player {
     }
 
     fn seek(&mut self, to: f64, is_exact: bool, cx: &mut Context<Self>) {
-        let Some(mpv) = self.mpv.as_ref().filter(|_| self.stage == Stage::Playing) else { return };
+        if self.move_to(to, is_exact, cx) {
+            self.show(false, cx);
+        }
+    }
+
+    /// Goes there without showing what steers the film. It is false if nothing plays.
+    fn move_to(&mut self, to: f64, is_exact: bool, cx: &mut Context<Self>) -> bool {
+        let Some(mpv) = self.mpv.as_ref().filter(|_| self.stage == Stage::Playing) else { return false };
         let to = to.clamp(0.0, (self.length - 1.0).max(0.0));
         match &mut self.cast {
             Some(cast) => cast.seek(to),
@@ -2360,7 +2381,7 @@ impl Player {
         }
         self.jumped = Some(cx.background_executor().now());
         self.stall(cx);
-        self.show(false, cx);
+        true
     }
 
     /// Goes so far that somebody may want to come back, and offers that for a moment.
@@ -2384,6 +2405,24 @@ impl Player {
 
     fn jump(&mut self, by: f64, cx: &mut Context<Self>) {
         self.seek(self.going.unwrap_or(self.position) + by, true, cx);
+    }
+
+    /// The same with a key or the wheel, which only says at the top how far it went.
+    fn hop(&mut self, by: f64, cx: &mut Context<Self>) {
+        if self.is_small() {
+            return self.jump(by, cx);
+        }
+        let from = self.going.unwrap_or(self.position);
+        if !self.move_to(from + by, true, cx) {
+            return;
+        }
+        let now = cx.background_executor().now();
+        let before = self.hopped.filter(|(at, _)| now.saturating_duration_since(*at) < TOLD);
+        let far = hopped(before.map(|(_, far)| far), by, self.position - from);
+        self.hopped = Some((now, far));
+        let symbol = if by < 0.0 { symbols::EARLIER } else { symbols::LATER };
+        self.show_told(What::Words(symbol, distance(by, far).into()), cx);
+        cx.notify();
     }
 
     /// Some TVs only change it with their own remote.
@@ -2902,7 +2941,7 @@ impl Player {
                 let steps = self.turned.trunc();
                 if steps != 0.0 {
                     self.turned -= steps;
-                    self.jump(steps * f64::from(self.settings.seek_step), cx);
+                    self.hop(steps * f64::from(self.settings.seek_step), cx);
                 }
             }
             _ => self.set_volume(self.volume + f64::from(notches) * 0.05, cx),
@@ -3009,8 +3048,8 @@ impl Player {
             Act::Episodes | Act::Sources | Act::Subtitles | Act::Audio | Act::Tv if self.is_small() => {}
             Act::Small => self.turn_small(window, cx),
             Act::Play => self.toggle(cx),
-            Act::Back => self.jump(-step, cx),
-            Act::Forward => self.jump(step, cx),
+            Act::Back => self.hop(-step, cx),
+            Act::Forward => self.hop(step, cx),
             Act::Start => self.travel(self.position, 0.0, cx),
             Act::Louder => self.set_volume(self.volume + 0.05, cx),
             Act::Quieter => self.set_volume(self.volume - 0.05, cx),
@@ -3819,6 +3858,19 @@ mod tests {
         assert_eq!((next_rate(1.0, true), next_rate(1.0, false)), (1.25, 0.75));
         assert_eq!((next_rate(2.0, true), next_rate(0.5, false)), (2.0, 0.5));
         assert_eq!([0.5, 1.0, 1.25].map(rate_name), ["0.5×", "Normal", "1.25×"]);
+    }
+
+    #[test]
+    fn keys_tell_how_far_they_went_in_one_direction() {
+        let told = |ways: &[(f64, f64)]| {
+            let far = ways.iter().fold(None, |before, (by, went)| Some(hopped(before, *by, *went)));
+            distance(ways.last().unwrap().0, far.unwrap())
+        };
+        assert_eq!(told(&[(10.0, 10.0)]), "+10 s");
+        assert_eq!(told(&[(10.0, 10.0); 3]), "+30 s");
+        assert_eq!(told(&[(-30.0, -30.0), (-30.0, -30.0), (-30.0, -20.0)]), "−1:20");
+        assert_eq!(told(&[(10.0, 10.0), (10.0, 10.0), (-10.0, -10.0)]), "−10 s", "it begins anew the other way");
+        assert_eq!(told(&[(-10.0, -10.0), (-10.0, -4.2), (-10.0, 0.0)]), "−14 s", "nothing is before the beginning");
     }
 
     #[test]

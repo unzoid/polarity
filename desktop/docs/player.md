@@ -17,8 +17,8 @@ One bar, and nothing on the film that isn't used. Point at something and what be
   for a mouse that is already beyond the bar, so that nobody has to run after it.
 - **Edges are targets.** What stands beside the edge of the window takes presses up to it. In full screen the lower
   left corner plays and pauses.
-- **Only what was asked for appears.** A key shows what it did and not all controls. A jump with the arrows shows the
-  bar without the title.
+- **Only what was asked for appears.** A key shows what it did and not all controls. A jump with the arrows or
+  the wheel says at the top how far it went, and adds up while more follow.
 - **The keys always belong to the film.** Also after a click on a button that is hidden again, and with a title page
   open behind it.
 - **Nothing holds up pause.** mpv does one order after another, so it never gets one that waits for a server. The app
