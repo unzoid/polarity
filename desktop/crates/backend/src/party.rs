@@ -1965,11 +1965,15 @@ mod tests {
         let media = film("tt2:1:1");
         host.backend.start_party(&media, 100.0, false);
         let code = host.until("host live", |party| party.stands == Stands::Live && party.is_host).code;
+        // Disable Rule::Wait so an initial guest-join loading hold does not arm the 6s room hold
+        // cooldown right before we exercise Rule::Stall on slower CI runners.
+        host.backend.set_rule(Rule::Wait, false);
         host.backend.set_rule(Rule::Stall, true);
 
         guest.backend.join_party(&code).unwrap();
-        guest
-            .until("guest live with Stall rule", |party| all_connected(party, 2) && party.rules.contains(&Rule::Stall));
+        guest.until("guest live with Stall rule", |party| {
+            all_connected(party, 2) && !party.rules.contains(&Rule::Wait) && party.rules.contains(&Rule::Stall)
+        });
         host.until("host sees guest", |party| all_connected(party, 2));
 
         let mut host_screen = Screen {
@@ -2000,7 +2004,7 @@ mod tests {
         // Drive sit() until host enters `timeline.held == true` and both receive `Do::Pause`.
         let mut guest_paused_by_hold = false;
         let mut host_paused_by_hold = false;
-        for _ in 0..120 {
+        for _ in 0..160 {
             let h_cmds = host_screen.step();
             if h_cmds.contains(&Do::Pause) {
                 host_paused_by_hold = true;
