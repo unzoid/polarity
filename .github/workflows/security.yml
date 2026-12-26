@@ -73,9 +73,9 @@ jobs:
           fallback=false
           if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
             if git rev-parse --verify HEAD^1 >/dev/null 2>&1 && git rev-parse --verify HEAD^2 >/dev/null 2>&1; then
-              files=$(git diff --name-only HEAD^1 HEAD) || fallback=true
+              files=$(git diff --no-renames --name-only HEAD^1 HEAD) || fallback=true
             elif [ -n "$BASE_SHA" ] && (git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$BASE_SHA" 2>/dev/null); then
-              files=$(git diff --name-only "$BASE_SHA" HEAD) || fallback=true
+              files=$(git diff --no-renames --name-only "$BASE_SHA" HEAD) || fallback=true
             else
               fallback=true
             fi
@@ -83,11 +83,11 @@ jobs:
             if [ -z "$BEFORE" ] || [ "$BEFORE" = "0000000000000000000000000000000000000000" ]; then
               fallback=true
             elif git cat-file -e "${BEFORE}^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$BEFORE" 2>/dev/null; then
-              files=$(git diff --name-only "$BEFORE" HEAD) || fallback=true
+              files=$(git diff --no-renames --name-only "$BEFORE" HEAD) || fallback=true
             else
               compare_json=$(gh api "repos/$GITHUB_REPOSITORY/compare/${BEFORE}...${GITHUB_SHA}" 2>/dev/null) || compare_json=""
-              if [ -n "$compare_json" ] && [ "$(printf '%s' "$compare_json" | jq '.files | length')" -lt 300 ]; then
-                files=$(printf '%s' "$compare_json" | jq -r '.files[].filename')
+              if [ -n "$compare_json" ] && [ "$(printf '%s' "$compare_json" | jq -r '.status')" != "diverged" ] && [ "$(printf '%s' "$compare_json" | jq '.files | length')" -lt 300 ]; then
+                files=$(printf '%s' "$compare_json" | jq -r '.files[] | .filename, (.previous_filename // empty)')
               else
                 fallback=true
               fi

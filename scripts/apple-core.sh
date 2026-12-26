@@ -62,11 +62,16 @@ sync_tree() {
 gen=$(mktemp -d)
 trap 'rm -rf "$gen"' EXIT
 
-cargo build --manifest-path "$root/crates/uniffi-bindgen/Cargo.toml" --target-dir "$target_dir" --locked
+if [ -n "${POLAR_UNIFFI_BINDGEN:-}" ] && [ -x "$POLAR_UNIFFI_BINDGEN" ]; then
+	uniffi_bindgen=$POLAR_UNIFFI_BINDGEN
+else
+	cargo build --manifest-path "$root/crates/uniffi-bindgen/Cargo.toml" --target-dir "$target_dir" --locked
+	uniffi_bindgen=$target_dir/debug/uniffi-bindgen
+fi
 
 if [ "$(uname -s)" != Darwin ]; then
 	cargo rustc -p polar-ffi --lib --locked --crate-type=cdylib
-	"$target_dir/debug/uniffi-bindgen" generate \
+	"$uniffi_bindgen" generate \
 		--library "$target_dir/debug/libpolar_ffi.so" \
 		--language swift \
 		--out-dir "$gen"
@@ -102,7 +107,7 @@ if [ -z "$first_target" ]; then
 	exit 1
 fi
 
-"$target_dir/debug/uniffi-bindgen" generate \
+"$uniffi_bindgen" generate \
 	--library "$target_dir/$first_target/$profile_dir/libpolar_ffi.a" \
 	--language swift \
 	--out-dir "$gen"

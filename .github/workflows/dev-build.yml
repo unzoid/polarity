@@ -53,11 +53,11 @@ jobs:
           if [ -z "$BEFORE" ] || [ "$BEFORE" = "0000000000000000000000000000000000000000" ]; then
             fallback=true
           elif git cat-file -e "${BEFORE}^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$BEFORE" 2>/dev/null; then
-            files=$(git diff --name-only "$BEFORE" HEAD) || fallback=true
+            files=$(git diff --no-renames --name-only "$BEFORE" HEAD) || fallback=true
           else
             compare_json=$(gh api "repos/$GITHUB_REPOSITORY/compare/${BEFORE}...${GITHUB_SHA}" 2>/dev/null) || compare_json=""
-            if [ -n "$compare_json" ] && [ "$(printf '%s' "$compare_json" | jq '.files | length')" -lt 300 ]; then
-              files=$(printf '%s' "$compare_json" | jq -r '.files[].filename')
+            if [ -n "$compare_json" ] && [ "$(printf '%s' "$compare_json" | jq -r '.status')" != "diverged" ] && [ "$(printf '%s' "$compare_json" | jq '.files | length')" -lt 300 ]; then
+              files=$(printf '%s' "$compare_json" | jq -r '.files[] | .filename, (.previous_filename // empty)')
             else
               fallback=true
             fi
@@ -73,7 +73,7 @@ jobs:
             [ -n "$f" ] || continue
             case "$f" in
               crates/ffi/*|crates/uniffi-bindgen/*) ;;
-              src/*|src-tauri/*|crates/*|locales/*|Cargo.toml|Cargo.lock|package.json|bun.lock|index.html|vite.config.ts|tsconfig.json|.github/actions/setup-android/*|.github/workflows/dev-build.yml|scripts/android-mpv.sh|scripts/ci-apt.sh)
+              src/*|src-tauri/*|crates/*|locales/*|Cargo.toml|Cargo.lock|package.json|bun.lock|index.html|vite.config.ts|tsconfig.json|.github/actions/setup-android/*|.github/workflows/dev-build.yml|scripts/android-mpv.sh|scripts/ci-apt.sh|scripts/pointScale.ts)
                 android=true ;;
             esac
           done <<< "$files"
@@ -108,7 +108,7 @@ jobs:
       - uses: ./.github/actions/setup-desktop
         with:
           workspace: desktop
-          shared-key: desktop-app-release
+          shared-key: desktop-app-dev
           save-cache: ${{ github.ref == 'refs/heads/dev' }}
           dev-debug: ''
           bun: 'true'
