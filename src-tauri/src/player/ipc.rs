@@ -241,6 +241,43 @@ impl Drop for HeadlessMpv {
 }
 
 #[cfg(desktop)]
+fn headless_mpv_args(pipe: &str, tail: &[&str], no_curl: bool, ca_file: Option<&std::path::Path>) -> Vec<String> {
+    let base = [
+        "--config=no",
+        "--idle=yes",
+        "--pause=yes",
+        "--terminal=no",
+        "--vo=null",
+        "--ao=null",
+        "--aid=no",
+        "--sid=no",
+        "--hwdec=no",
+        "--cache=no",
+        "--demuxer-max-bytes=8MiB",
+        "--demuxer-readahead-secs=1",
+        "--network-timeout=20",
+        "--tls-verify=yes",
+        "--ytdl=no",
+        "--sub-auto=no",
+        "--audio-file-auto=no",
+        "--screenshot-sw=yes",
+        "--screenshot-high-bit-depth=no",
+        "--screenshot-tag-colorspace=no",
+    ];
+    let mut args: Vec<String> = Vec::with_capacity(base.len() + tail.len() + 5);
+    args.push(format!("--input-ipc-server={pipe}"));
+    args.extend(base.into_iter().map(str::to_owned));
+    args.push(format!("--stream-lavf-o={}", super::LAVF_RECONNECT_OPTS));
+    args.push(format!("--demuxer-lavf-o={}", super::LAVF_RECONNECT_OPTS));
+    if no_curl {
+        args.push("--curl-enabled=no".into());
+    }
+    args.extend(ca_file.map(|ca| format!("--tls-ca-file={}", ca.display())));
+    args.extend(tail.iter().copied().map(str::to_owned));
+    args
+}
+
+#[cfg(desktop)]
 impl HeadlessMpv {
     /// Start a headless mpv with common silent/no-video/no-audio flags plus `extra` args.
     /// If `fallback_extra` is `Some`, a failed first launch (e.g. unsupported filter) retries with it.
@@ -257,40 +294,12 @@ impl HeadlessMpv {
         super::private_dir_builder().create(&dir).ok()?;
         let dir_guard = DirGuard(Some(dir));
 
-        let make_args = |tail: &[&str], no_curl: bool| -> Vec<String> {
-            let base = [
-                "--config=no",
-                "--idle=yes",
-                "--pause=yes",
-                "--terminal=no",
-                "--vo=null",
-                "--ao=null",
-                "--aid=no",
-                "--sid=no",
-                "--hwdec=no",
-                "--cache=no",
-                "--demuxer-max-bytes=8MiB",
-                "--demuxer-readahead-secs=1",
-                "--network-timeout=20",
-                "--tls-verify=yes",
-                "--ytdl=no",
-                "--sub-auto=no",
-                "--audio-file-auto=no",
-                "--screenshot-sw=yes",
-                "--screenshot-high-bit-depth=no",
-                "--screenshot-tag-colorspace=no",
-            ];
-            let mut args: Vec<String> = Vec::with_capacity(base.len() + tail.len() + 4);
-            args.push(format!("--input-ipc-server={}", pipe.as_str()));
-            args.extend(base.into_iter().map(str::to_owned));
-            args.push(format!("--stream-lavf-o={}", super::LAVF_RECONNECT_OPTS));
-            args.push(format!("--demuxer-lavf-o={}", super::LAVF_RECONNECT_OPTS));
-            if no_curl {
-                args.push("--curl-enabled=no".into());
-            }
-            args.extend(tail.iter().copied().map(str::to_owned));
-            args
-        };
+        #[cfg(target_os = "macos")]
+        let ca_file = polar_player::certs::macos_mpv_ca_file();
+        #[cfg(not(target_os = "macos"))]
+        let ca_file: Option<std::path::PathBuf> = None;
+        let make_args =
+            |tail: &[&str], no_curl: bool| headless_mpv_args(pipe.as_str(), tail, no_curl, ca_file.as_deref());
 
         let try_modern = super::try_modern_args();
         let try_no_curl = super::try_disable_curl();
@@ -370,6 +379,17 @@ impl HeadlessMpv {
 mod tests {
     use super::*;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    #[test]
+    fn headless_mpv_args_pass_system_ca_file() {
+        let ca = std::path::Path::new("/etc/ssl/cert.pem");
+        let with_ca = headless_mpv_args("pipe", &["--frames=1"], true, Some(ca));
+        assert!(with_ca.iter().any(|a| a == "--tls-ca-file=/etc/ssl/cert.pem"));
+        assert!(with_ca.iter().any(|a| a == "--curl-enabled=no"));
+        assert_eq!(with_ca.last().map(String::as_str), Some("--frames=1"));
+        let without = headless_mpv_args("pipe", &[], false, None);
+        assert!(!without.iter().any(|a| a.starts_with("--tls-ca-file=")));
+    }
 
     #[tokio::test]
     async fn headless_message_survives_invalid_utf8_bytes() {
