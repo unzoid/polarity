@@ -529,7 +529,7 @@ impl Render for Shelf {
                 store.update(cx, |store, cx| {
                     for entry in &self.last[last..preload_end] {
                         let of = if entry.going.is_some() { crate::card::veiled_pixels } else { crate::card::pixels };
-                        store.first_picture(&entry.title.wide, of(grid.card, scale), cx);
+                        store.preload(&entry.title.wide, of(grid.card, scale), cx);
                     }
                 });
             }
@@ -547,7 +547,7 @@ impl Render for Shelf {
                 let fit = crate::card::pixels(grid.card, scale);
                 store.update(cx, |store, cx| {
                     for title in &titles[last..preload_end] {
-                        store.first_picture(&title.wide, fit, cx);
+                        store.preload(&title.wide, fit, cx);
                     }
                 });
             }
@@ -585,7 +585,7 @@ impl Render for Shelf {
             if !preload.is_empty() {
                 store.update(cx, |store, cx| {
                     for (title, fit) in &preload {
-                        store.first_picture(&title.wide, *fit, cx);
+                        store.preload(&title.wide, *fit, cx);
                     }
                 });
             }

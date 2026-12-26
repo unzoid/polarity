@@ -11,6 +11,7 @@ use crate::store::{Progress, Store};
 use crate::symbols;
 use gpui::{Context, Entity, EventEmitter, FocusHandle, SharedString, Window, div, prelude::*, px};
 use polarity_backend::catalog::{AnimeShelf, List};
+use polarity_backend::pictures::Fit;
 use polarity_backend::tmdb::Shelf as Listed;
 use polarity_backend::words::t;
 use std::ops::Range;
@@ -36,8 +37,7 @@ pub struct Browse {
     genre: Option<Entity<Select>>,
     again: Entity<GlassButton>,
     shown_keys: [SharedString; 2],
-    prefetched: Range<usize>,
-    prefetched_len: usize,
+    prefetched: Option<(Range<usize>, usize, Fit)>,
 }
 
 impl EventEmitter<Leave> for Browse {}
@@ -133,8 +133,7 @@ impl Browse {
             genre,
             again,
             shown_keys,
-            prefetched: 0..0,
-            prefetched_len: 0,
+            prefetched: None,
         }
     }
 
@@ -179,8 +178,7 @@ impl Browse {
             _ => {}
         }
         self.shown_keys = shown_keys(&self.list);
-        self.prefetched = 0..0;
-        self.prefetched_len = 0;
+        self.prefetched = None;
         self.scroll = Scroll::default();
         cx.notify();
     }
@@ -215,22 +213,23 @@ impl Render for Browse {
         let need_more = more && f64::from(offset) + 2.0 * f64::from(window_height) > f64::from(all - window_height);
         let seen = grid.seen(count, offset - top, window_height);
         let next = seen.end.min(titles.len())..(seen.end + grid.columns).min(titles.len());
-        let need_prefetch = !next.is_empty() && (self.prefetched != next || self.prefetched_len != titles.len());
+        let fit = crate::card::pixels(grid.card, window.scale_factor());
+        let key = (next.clone(), titles.len(), fit);
+        let need_prefetch =
+            !next.is_empty() && !self.store.read(cx).is_resizing() && self.prefetched.as_ref() != Some(&key);
         if need_more || need_prefetch {
-            let fit = crate::card::pixels(grid.card, window.scale_factor());
             self.store.update(cx, |store, cx| {
                 if need_more {
                     store.more(&self.list, cx);
                 }
                 if need_prefetch {
-                    for title in &titles[next.clone()] {
-                        store.first_picture(&title.wide, fit, cx);
+                    for title in &titles[next] {
+                        store.preload(&title.wide, fit, cx);
                     }
                 }
             });
             if need_prefetch {
-                self.prefetched = next;
-                self.prefetched_len = titles.len();
+                self.prefetched = Some(key);
             }
         }
         let store = self.store.clone();

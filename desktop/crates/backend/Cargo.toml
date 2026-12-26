@@ -16,6 +16,7 @@ inside = ["dep:polarity-film", "polarity-film/inside"]
 [dependencies]
 anyhow.workspace = true
 base64 = "0.22"
+bytes = "1"
 chrono.workspace = true
 fast_image_resize = "5"
 flate2 = "1"

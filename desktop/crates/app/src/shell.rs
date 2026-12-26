@@ -2386,7 +2386,8 @@ impl Shell {
         // A page below something is drawn again only when it changes. That leaves more time for what moves.
         let is_below = covered || self.host.read(cx).is_animating();
         let was_below = std::mem::replace(&mut self.covered, is_below);
-        self.store.update(cx, |store, _| {
+        self.store.update(cx, |store, cx| {
+            store.set_viewport(window.viewport_size(), cx);
             store.grid = Some(grid);
             store.is_watched = watched;
             // Such a page does not ask for its pictures, but still needs them.

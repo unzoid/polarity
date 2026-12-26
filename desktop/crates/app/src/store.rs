@@ -49,12 +49,16 @@ const HEAP_PURGE_DELAY: Duration = Duration::from_secs(10);
 const MOST_FAILED: usize = 512;
 /// Cap on remembered art-lookup keys so long sessions do not grow without bound.
 const MOST_LOOKING: usize = 2048;
+/// The variants of recent artwork addresses. Their strings otherwise get rebuilt on every frame.
+const MOST_ADDRESSES: usize = 512;
 /// Cap on cached catalog/search lists kept in memory.
 const MOST_LISTS: usize = 72;
 /// How often background tidy sweeps cached pictures at most.
 const TIDY_INTERVAL: Duration = Duration::from_millis(500);
 /// Coalesce bursts of finished picture loads into a single store notification (~1 frame).
 const PICTURE_COALESCE: Duration = Duration::from_millis(16);
+/// While the window moves through intermediate sizes the GPU scales the pictures we already have.
+const RESIZE_PAUSE: Duration = Duration::from_millis(90);
 /// A download that nobody waits for any more is given up after this long.
 const PATIENCE: Duration = Duration::from_millis(400);
 /// How often it is told how much of an update is here.
@@ -135,7 +139,7 @@ impl Shown {
 }
 
 enum Slot {
-    Loading(#[expect(dead_code, reason = "dropping it gives the download up")] Task<()>),
+    Loading { _task: Task<()>, visible: bool },
     Ready { data: Rc<ImageData>, since: Instant },
     Failed,
 }
@@ -145,6 +149,41 @@ struct Held {
     used: Instant,
     /// Since when another size is shown in place of this one. It takes over then, and does not fade in from nothing.
     stand_in: Option<Instant>,
+}
+
+impl Held {
+    fn show(&mut self, now: Instant) -> Shown {
+        self.used = now;
+        match &mut self.slot {
+            Slot::Ready { data, since } => Shown::Ready { data: data.clone(), since: *since },
+            Slot::Failed => Shown::Missing,
+            Slot::Loading { visible, .. } => {
+                *visible = true;
+                Shown::Waiting
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct Addresses(HashMap<String, Rc<[(u32, String)]>>);
+
+impl Addresses {
+    fn variants(&mut self, url: &str) -> Rc<[(u32, String)]> {
+        if let Some(known) = self.0.get(url) {
+            return known.clone();
+        }
+        let variants: Rc<[_]> = sizes(url).into();
+        // Don't keep oversized addresses (such as an embedded image) after the picture is evicted.
+        if url.len() > 4096 {
+            return variants;
+        }
+        if self.0.len() >= MOST_ADDRESSES {
+            self.0.clear();
+        }
+        self.0.insert(url.to_owned(), variants.clone());
+        variants
+    }
 }
 
 /// How far a newer version is on its way.
@@ -194,11 +233,14 @@ pub struct Store {
     lists: HashMap<List, Listing>,
     list_seq: u64,
     pictures: HashMap<Rc<str>, Vec<(Fit, Held)>>,
+    addresses: Addresses,
     cached_bytes: usize,
     failed_count: usize,
     loading_count: usize,
     last_tidy: Option<Instant>,
     picture_notify_pending: bool,
+    viewport: Option<gpui::Size<gpui::Pixels>>,
+    resizing: Option<Task<()>>,
     /// The newest size there is of each picture, to be shown until the right one arrives.
     latest: HashMap<Rc<str>, Fit>,
     looking: HashSet<String>,
@@ -259,11 +301,14 @@ impl Store {
             lists: HashMap::new(),
             list_seq: 0,
             pictures: HashMap::new(),
+            addresses: Addresses::default(),
             cached_bytes: 0,
             failed_count: 0,
             loading_count: 0,
             last_tidy: None,
             picture_notify_pending: false,
+            viewport: None,
+            resizing: None,
             latest: HashMap::new(),
             looking: HashSet::new(),
             choices: HashMap::new(),
@@ -914,6 +959,26 @@ impl Store {
         title.art_key().is_some_and(|key| self.looking.contains(&key)) && self.backend.catalog.is_worth_a_look(title)
     }
 
+    pub fn set_viewport(&mut self, size: gpui::Size<gpui::Pixels>, cx: &mut Context<Self>) {
+        if self.viewport.replace(size).is_some_and(|before| before != size) {
+            // Replacing the task cancels the previous timer. A final draw asks for exact sizes,
+            // even if the user stopped moving the window with no animations running.
+            self.resizing = Some(cx.spawn(async move |store, cx| {
+                cx.background_executor().timer(RESIZE_PAUSE).await;
+                store
+                    .update(cx, |store, cx| {
+                        store.resizing = None;
+                        cx.notify();
+                    })
+                    .ok();
+            }));
+        }
+    }
+
+    pub fn is_resizing(&self) -> bool {
+        self.resizing.is_some()
+    }
+
     fn schedule_picture_notify(&mut self, cx: &mut Context<Self>) {
         if self.picture_notify_pending {
             return;
@@ -961,11 +1026,12 @@ impl Store {
         match slot {
             Slot::Ready { data, .. } => self.cached_bytes = self.cached_bytes.saturating_sub(data.byte_len()),
             Slot::Failed => self.failed_count = self.failed_count.saturating_sub(1),
-            Slot::Loading(_) => self.loading_count = self.loading_count.saturating_sub(1),
+            Slot::Loading { .. } => self.loading_count = self.loading_count.saturating_sub(1),
         }
     }
 
-    fn store_picture_slot(&mut self, url: Rc<str>, fit: Fit, mut slot: Slot, now: Instant) {
+    /// Returns whether a visible picture was waiting for this result.
+    fn store_picture_slot(&mut self, url: Rc<str>, fit: Fit, mut slot: Slot, now: Instant) -> bool {
         match &slot {
             Slot::Ready { data, .. } => {
                 self.cached_bytes = self.cached_bytes.saturating_add(data.byte_len());
@@ -974,7 +1040,7 @@ impl Store {
                 }
             }
             Slot::Failed => self.failed_count = self.failed_count.saturating_add(1),
-            Slot::Loading(_) => self.loading_count = self.loading_count.saturating_add(1),
+            Slot::Loading { .. } => self.loading_count = self.loading_count.saturating_add(1),
         }
         let entries = self.pictures.entry(url).or_default();
         if let Some((_, existing)) = entries.iter_mut().find(|(f, _)| *f == fit) {
@@ -984,63 +1050,108 @@ impl Store {
             let old = std::mem::replace(&mut existing.slot, slot);
             existing.used = now;
             self.account_removed(&old);
+            matches!(old, Slot::Loading { visible: true, .. })
         } else {
             entries.push((fit, Held { slot, used: now, stand_in: None }));
+            false
         }
+    }
+
+    fn start_picture(&mut self, url: &str, fit: Fit, visible: bool, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        let url_rc: Rc<str> = match self.pictures.get_key_value(url) {
+            Some((existing, _)) => existing.clone(),
+            None => Rc::from(url),
+        };
+        let (pictures, owned_url, own_rc) = (self.backend.pictures.clone(), url.to_owned(), url_rc.clone());
+        let task = self.fetch_if(async move { pictures.load(&owned_url, fit).await }, cx, move |store, picture, cx| {
+            let now = cx.background_executor().now();
+            let slot = match picture {
+                Ok(picture) => {
+                    let data = ImageData::new(picture.width, picture.height, picture.pixels);
+                    Slot::Ready { data: Rc::new(data), since: now }
+                }
+                Err(error) => {
+                    tracing::debug!("no picture: {error:#}");
+                    Slot::Failed
+                }
+            };
+            let visible = store.store_picture_slot(own_rc, fit, slot, now);
+            if store.cached_bytes > MOST_BYTES || store.failed_count > MOST_FAILED {
+                store.evict_pictures(now);
+            }
+            store.schedule_heap_purge(cx);
+            if visible {
+                store.schedule_picture_notify(cx);
+            }
+            false
+        });
+        self.store_picture_slot(url_rc, fit, Slot::Loading { _task: task, visible }, now);
+    }
+
+    fn held(&mut self, url: &str, fit: Fit) -> Option<&mut Held> {
+        self.pictures.get_mut(url)?.iter_mut().find(|(own, _)| *own == fit).map(|(_, held)| held)
+    }
+
+    /// Start offscreen cards after all visible rows have had a chance to request their pictures.
+    /// A card that comes into view before completion joins the same request and asks for a redraw.
+    pub fn preload(&mut self, urls: &[String], fit: Fit, cx: &mut Context<Self>) {
+        if self.is_resizing() {
+            return;
+        }
+        for url in urls {
+            let variants = self.addresses.variants(url);
+            let Some(best) = pick_size_url(&variants, wanted_width(fit)) else { continue };
+            if self.preload_url(best, fit, cx) {
+                break;
+            }
+        }
+    }
+
+    /// False if this address already failed and we should try the next one.
+    pub fn preload_url(&mut self, url: &str, fit: Fit, cx: &mut Context<Self>) -> bool {
+        if let Some(held) = self.held(url, fit) {
+            held.used = cx.background_executor().now();
+            return !matches!(held.slot, Slot::Failed);
+        }
+        let store = cx.weak_entity();
+        let url = url.to_owned();
+        cx.defer(move |cx| {
+            store
+                .update(cx, |store, cx| {
+                    if store.held(&url, fit).is_none() {
+                        store.start_picture(&url, fit, false, cx);
+                    }
+                })
+                .ok();
+        });
+        true
     }
 
     /// The picture at `url` as `fit` wants it, or meanwhile in another size that is there.
     pub fn picture(&mut self, url: &str, fit: Fit, cx: &mut Context<Self>) -> Shown {
+        let fit = if self.is_resizing() {
+            self.pictures.get(url).and_then(|entries| resize_fit(entries, fit)).unwrap_or(fit)
+        } else {
+            fit
+        };
         let now = cx.background_executor().now();
-        let missing = self.pictures.get(url).is_none_or(|entries| !entries.iter().any(|(f, _)| *f == fit));
-        if missing {
-            let url_rc: Rc<str> = match self.pictures.get_key_value(url) {
-                Some((existing, _)) => existing.clone(),
-                None => Rc::from(url),
-            };
-            let (pictures, owned_url, own_rc) = (self.backend.pictures.clone(), url.to_owned(), url_rc.clone());
-            let task =
-                self.fetch_if(async move { pictures.load(&owned_url, fit).await }, cx, move |store, picture, cx| {
-                    let now = cx.background_executor().now();
-                    let slot = match picture {
-                        Ok(picture) => {
-                            let data = ImageData::new(picture.width, picture.height, picture.pixels);
-                            Slot::Ready { data: Rc::new(data), since: now }
-                        }
-                        Err(error) => {
-                            tracing::debug!("no picture: {error:#}");
-                            Slot::Failed
-                        }
-                    };
-                    store.store_picture_slot(own_rc, fit, slot, now);
-                    if store.cached_bytes > MOST_BYTES || store.failed_count > MOST_FAILED {
-                        store.evict_pictures(now);
-                    }
-                    store.schedule_heap_purge(cx);
-                    store.schedule_picture_notify(cx);
-                    false
-                });
-            self.store_picture_slot(url_rc, fit, Slot::Loading(task), now);
+        if let Some(held) = self.held(url, fit) {
+            match held.show(now) {
+                Shown::Waiting => {}
+                shown => return shown,
+            }
+        } else {
+            self.start_picture(url, fit, true, cx);
         }
         let other = self.latest.get(url).filter(|other| same_shape(**other, fit)).copied();
-        let entries = self.pictures.get_mut(url).expect("it was just put there");
-        let idx = entries.iter().position(|(f, _)| *f == fit).expect("it was just put there");
-        entries[idx].1.used = now;
-        let ready = match &entries[idx].1.slot {
-            Slot::Ready { data, since } => Some(Shown::Ready { data: data.clone(), since: *since }),
-            Slot::Failed => Some(Shown::Missing),
-            Slot::Loading(_) => None,
-        };
-        if let Some(shown) = ready {
-            return shown;
-        }
         if let Some(other) = other
-            && let Some((_, held)) = entries.iter_mut().find(|(f, _)| *f == other)
+            && let Some(held) = self.held(url, other)
             && let Slot::Ready { data, since } = &held.slot
         {
             let (data, since) = (data.clone(), *since);
             held.used = now;
-            entries[idx].1.stand_in = Some(since);
+            self.held(url, fit).expect("just requested").stand_in = Some(since);
             return Shown::Ready { data, since };
         }
         Shown::Waiting
@@ -1048,12 +1159,9 @@ impl Store {
 
     /// The first picture of `urls` that can be had, in the smallest size that is large enough.
     pub fn first_picture(&mut self, urls: &[String], fit: Fit, cx: &mut Context<Self>) -> Shown {
-        let wanted = match fit {
-            Fit::Cover { width, .. } | Fit::Veiled { width, .. } => capped(width),
-            Fit::Logo { .. } | Fit::Icon { .. } | Fit::Whole | Fit::Wash { .. } | Fit::Blurred => 0,
-        };
+        let wanted = wanted_width(fit);
         for url in urls {
-            let sizes = sizes(url);
+            let sizes = self.addresses.variants(url);
             let Some(best) = pick_size_url(&sizes, wanted) else { continue };
             match self.picture(best, fit, cx) {
                 Shown::Missing => {}
@@ -1062,9 +1170,7 @@ impl Store {
                     let has_shapes = matches!(fit, Fit::Cover { .. } | Fit::Veiled { .. });
                     let smaller = has_shapes.then(|| sizes.iter().rev().find_map(|(_, url)| self.any_size(url)));
                     let Some(Shown::Ready { data, since }) = smaller.flatten() else { return Shown::Waiting };
-                    if let Some((_, held)) =
-                        self.pictures.get_mut(best).and_then(|all| all.iter_mut().find(|(own, _)| *own == fit))
-                    {
+                    if let Some(held) = self.held(best, fit) {
                         held.stand_in = Some(since);
                     }
                     return Shown::Ready { data, since };
@@ -1096,8 +1202,8 @@ impl Store {
             let mut dropped_loading = 0usize;
             self.pictures.retain(|_, entries| {
                 entries.retain(|(_, held)| {
-                    let drop =
-                        matches!(held.slot, Slot::Loading(_)) && now.saturating_duration_since(held.used) >= PATIENCE;
+                    let drop = matches!(held.slot, Slot::Loading { .. })
+                        && now.saturating_duration_since(held.used) >= PATIENCE;
                     if drop {
                         dropped_loading += 1;
                     }
@@ -1242,6 +1348,35 @@ fn stands(
     all.into_iter().map(|(_, status, entry)| (status, entry)).chain(plans).collect()
 }
 
+/// Pick the nearest ready size, or keep one decode running while the first picture arrives.
+/// Keep logos, plain covers and covers with a blurred lower edge separate.
+fn resize_fit(entries: &[(Fit, Held)], wanted: Fit) -> Option<Fit> {
+    let candidates = entries.iter().filter_map(|(fit, held)| {
+        let distance = match (*fit, wanted) {
+            (Fit::Cover { width, height }, Fit::Cover { width: w, height: h })
+            | (Fit::Veiled { width, height }, Fit::Veiled { width: w, height: h })
+            | (Fit::Logo { width, height }, Fit::Logo { width: w, height: h }) => {
+                width.abs_diff(w).saturating_add(height.abs_diff(h))
+            }
+            _ => return None,
+        };
+        let pending = match held.slot {
+            Slot::Ready { .. } => false,
+            Slot::Loading { .. } => true,
+            Slot::Failed => return None,
+        };
+        Some(((pending, distance), *fit))
+    });
+    candidates.min_by_key(|(key, _)| *key).map(|(_, fit)| fit)
+}
+
+fn wanted_width(fit: Fit) -> u32 {
+    match fit {
+        Fit::Cover { width, .. } | Fit::Veiled { width, .. } => capped(width),
+        Fit::Logo { .. } | Fit::Icon { .. } | Fit::Whole | Fit::Wash { .. } | Fit::Blurred => 0,
+    }
+}
+
 /// Picks the smallest available server variant that covers `wanted` pixels.
 fn pick_size_url(sizes: &[(u32, String)], wanted: u32) -> Option<&str> {
     // A little too small is not seen, and much faster.
@@ -1277,6 +1412,62 @@ pub fn plain_words(error: &anyhow::Error) -> SharedString {
         t("No connection to the catalog.").into()
     } else {
         t("This could not be loaded.").into()
+    }
+}
+
+#[cfg(test)]
+mod picture_tests {
+    use super::*;
+
+    fn held(slot: Slot) -> Held {
+        Held { slot, used: Instant::now(), stand_in: None }
+    }
+
+    fn pending() -> Held {
+        held(Slot::Loading { _task: Task::ready(()), visible: false })
+    }
+
+    #[test]
+    fn a_card_becoming_visible_promotes_its_pending_preload() {
+        let mut card = pending();
+        let now = card.used + PATIENCE;
+        assert!(matches!(card.show(now), Shown::Waiting));
+        assert!(matches!(card.slot, Slot::Loading { visible: true, .. }));
+        assert_eq!(card.used, now);
+    }
+
+    #[test]
+    fn resizing_uses_the_nearest_ready_picture_with_the_right_effect() {
+        let cover = |width| Fit::Cover { width, height: 100 };
+        let ready = || held(Slot::Ready { data: Rc::new(ImageData::new(1, 1, vec![255; 4])), since: Instant::now() });
+        let entries = [
+            (cover(100), ready()),
+            (cover(500), ready()),
+            (cover(110), pending()),
+            (cover(115), held(Slot::Failed)),
+            (Fit::Logo { width: 120, height: 100 }, ready()),
+        ];
+        assert_eq!(resize_fit(&entries, cover(120)), Some(cover(100)));
+        assert_eq!(resize_fit(&entries, cover(480)), Some(cover(500)));
+        assert_eq!(resize_fit(&entries[2..], cover(120)), Some(cover(110)));
+        assert_eq!(resize_fit(&entries[3..], cover(120)), None);
+        assert_eq!(resize_fit(&entries, Fit::Veiled { width: 100, height: 100 }), None);
+        assert_eq!(resize_fit(&entries, Fit::Blurred), None);
+    }
+
+    #[test]
+    fn repeated_draws_share_addresses_but_still_choose_the_requested_size() {
+        let mut cache = Addresses::default();
+        let url = "https://image.tmdb.org/t/p/w780/hero.jpg";
+        let variants = cache.variants(url);
+        assert!(Rc::ptr_eq(&variants, &cache.variants(url)));
+        assert_eq!(pick_size_url(&variants, 320), Some(url));
+        assert!(pick_size_url(&variants, 1200).unwrap().contains("/w1280/"));
+        for i in 0..MOST_ADDRESSES {
+            cache.variants(&i.to_string());
+        }
+        assert!(cache.0.len() <= MOST_ADDRESSES);
+        assert_eq!(cache.variants(url), variants);
     }
 }
 

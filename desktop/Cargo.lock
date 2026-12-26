@@ -5348,6 +5348,7 @@ version = "0.26.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
+ "bytes",
  "chrono",
  "fast_image_resize",
  "flate2",

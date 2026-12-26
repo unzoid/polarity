@@ -461,21 +461,20 @@ impl Render for Hero {
         {
             let next = &titles[(at + 1) % titles.len()];
             let key = (next.id.clone(), extent.width.to_bits(), extent.height.to_bits(), scale.to_bits(), is_light);
-            if self.preloaded.as_ref() != Some(&key) {
+            if self.preloaded.as_ref() != Some(&key) && !self.store.read(cx).is_resizing() {
                 self.store.update(cx, |store, cx| {
                     store.look_up(next, cx);
-                    store.first_picture(&next.wide, fit, cx);
-                    store.first_picture(&next.wide, wash_fit, cx);
+                    store.preload(&next.wide, fit, cx);
+                    store.preload(&next.wide, wash_fit, cx);
                     if let Some(logo) = &next.logo {
-                        store.picture(logo, logo_fit, cx);
+                        store.preload_url(logo, logo_fit, cx);
                     }
                 });
                 self.preloaded = Some(key);
             }
-            let autoplay = self.store.read(cx).backend.core.settings().hero_autoplay;
             let is_watched = self.store.read(cx).is_watched;
-            if !still && autoplay && is_watched && !self.hovered {
-                if self.turning.is_none() {
+            if !still && is_watched && !self.hovered {
+                if self.turning.is_none() && self.store.read(cx).backend.core.settings().hero_autoplay {
                     self.turning = Some(cx.spawn(async move |hero, cx| {
                         cx.background_executor().timer(STAY).await;
                         hero.update(cx, |hero, cx| {

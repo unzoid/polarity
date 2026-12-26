@@ -260,9 +260,26 @@ fn share_out<'a>(lists: impl IntoIterator<Item = &'a [Rc<Title>]>) -> Vec<Vec<Rc
 /// What was last shared out, and of what.
 #[derive(Default)]
 struct Shared {
+    /// Local rows and lists outside the viewport have no catalog titles. Give them a stable
+    /// identity too, or every frame looks like a change to the whole page.
+    empty: Rc<Vec<Rc<Title>>>,
     /// The titles of each list, and whether it is still to come.
     from: Vec<(Rc<Vec<Rc<Title>>>, bool)>,
     shelves: Vec<Rc<Vec<Rc<Title>>>>,
+}
+
+impl Shared {
+    fn update(&mut self, from: Vec<(Rc<Vec<Rc<Title>>>, bool)>) -> bool {
+        if self.from.len() == from.len()
+            && self.from.iter().zip(&from).all(|(old, new)| Rc::ptr_eq(&old.0, &new.0) && old.1 == new.1)
+        {
+            return false;
+        }
+        let shelves = share_out(from.iter().map(|(titles, _)| titles.as_slice()));
+        self.from = from;
+        self.shelves = shelves.into_iter().map(Rc::new).collect();
+        true
+    }
 }
 
 pub struct Page {
@@ -420,24 +437,20 @@ impl Page {
                             let waits = listing.titles.is_empty() && listing.progress == Progress::Loading;
                             (listing.titles.clone(), waits)
                         }
-                        Content::List(_) => (Rc::default(), true),
-                        Content::Going | Content::Mine => (Rc::default(), false),
+                        Content::List(_) => (self.shared.empty.clone(), true),
+                        Content::Going | Content::Mine => (self.shared.empty.clone(), false),
                     }
                 })
                 .collect();
             (from, own)
         });
-        let is_same = self.shared.from.len() == from.len()
-            && self.shared.from.iter().zip(&from).all(|(old, new)| Rc::ptr_eq(&old.0, &new.0) && old.1 == new.1);
-        if !is_same {
-            let shelves = share_out(from.iter().map(|(titles, _)| titles.as_slice()));
-            self.shared = Shared { from, shelves: shelves.into_iter().map(Rc::new).collect() };
+        if self.shared.update(from) {
             let mut waits = false;
             for (index, shelf) in self.shelves.iter().enumerate() {
                 // What comes later on the page depends on what is before it.
                 waits |= self.shared.from[index].1;
                 if matches!(self.contents[index], Content::List(_)) {
-                    let titles = if waits { Rc::default() } else { self.shared.shelves[index].clone() };
+                    let titles = if waits { self.shared.empty.clone() } else { self.shared.shelves[index].clone() };
                     shelf.update(cx, |shelf, _| shelf.give(titles, waits));
                 }
             }
@@ -625,14 +638,18 @@ impl Render for Page {
 impl Page {
     /// Why there is nothing at all to see.
     fn failure(&self, cx: &mut Context<Self>) -> Option<Empty> {
-        let mut why = None;
-        if self.store.read(cx).backend.catalog.has_limit() {
-            let words = t("Nothing here is within the age limit of this profile.");
-            why = Some(Empty::new(&empty::LIMIT, t("Nothing here")).line(words));
-        } else if self.category.is_some() {
-            why = Some(Empty::new(&empty::SCREEN, t("Nothing here")));
-        }
+        // Looking up the profile for an empty-state message copies account data. A page with
+        // titles or a pending first list doesn't need a message at all.
+        let empty = |store: &Store| {
+            if store.backend.catalog.has_limit() {
+                let words = t("Nothing here is within the age limit of this profile.");
+                Some(Empty::new(&empty::LIMIT, t("Nothing here")).line(words))
+            } else {
+                self.category.is_some().then(|| Empty::new(&empty::SCREEN, t("Nothing here")))
+            }
+        };
         self.store.update(cx, |store, cx| {
+            let mut why = None;
             for content in &self.contents {
                 let Content::List(list) = content else { continue };
                 let listing = store.list(list, cx);
@@ -640,11 +657,15 @@ impl Page {
                 match &listing.progress {
                     Progress::Failed(words) => why = Some(Empty::failed(words.clone())),
                     // All of it was above the limit.
-                    Progress::Ready if is_empty && why.is_some() => {}
+                    Progress::Ready if is_empty => {
+                        if why.is_none() {
+                            why = Some(empty(store)?);
+                        }
+                    }
                     Progress::Loading | Progress::Ready => return None,
                 }
             }
-            why
+            why.or_else(|| empty(store))
         })
     }
 }
@@ -656,6 +677,23 @@ mod tests {
 
     fn title(id: &str, name: &str) -> Rc<Title> {
         Rc::new(Title { id: id.into(), name: name.into(), year: Some(2026), ..Title::of_file(Path::new("a.mkv")) })
+    }
+
+    #[test]
+    fn scrolling_past_local_and_pending_rows_reuses_the_shared_shelves() {
+        let mut shared = Shared::default();
+        let mut list = Rc::new(vec![title("a", "One")]);
+        let rows = |shared: &Shared, list: &Rc<Vec<Rc<Title>>>, waits| {
+            vec![(shared.empty.clone(), false), (list.clone(), false), (shared.empty.clone(), waits)]
+        };
+        assert!(shared.update(rows(&shared, &list, true)));
+        let first = shared.shelves[1].clone();
+        assert!(!shared.update(rows(&shared, &list, true)));
+        assert!(Rc::ptr_eq(&first, &shared.shelves[1]));
+        assert!(shared.update(rows(&shared, &list, false)));
+        Rc::make_mut(&mut list).push(title("b", "Two"));
+        assert!(shared.update(rows(&shared, &list, false)));
+        assert_eq!(shared.shelves[1].len(), 2);
     }
 
     #[test]

@@ -665,13 +665,13 @@ pub fn card(
         let feel = feel.read(cx);
         feel.prefetch_ready && !feel.prefetched
     };
-    if do_prefetch {
+    if do_prefetch && !store.read(cx).is_resizing() {
         if let Some(url) = face.logo.as_ref() {
             // Somebody may open it next, and then it is seen much larger.
             let header_extent = header(window);
             store.update(cx, |store, cx| {
-                store.first_picture(&face.art, pixels(header_extent, scale), cx);
-                store.picture(url, logo_pixels(HEADER_LOGO, scale), cx);
+                store.preload(&face.art, pixels(header_extent, scale), cx);
+                store.preload_url(url, logo_pixels(HEADER_LOGO, scale), cx);
             });
         }
         feel.update(cx, |feel, _| feel.prefetched = true);

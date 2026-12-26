@@ -3,6 +3,7 @@
 use crate::frames::RawFrame;
 use crate::keep;
 use anyhow::{Context, bail, ensure};
+use bytes::Bytes;
 use fast_image_resize as fir;
 use fir::images::Image;
 use image::{DynamicImage, ExtendedColorType, ImageDecoder, ImageReader, Limits, RgbImage, RgbaImage};
@@ -55,7 +56,8 @@ const AT_ONCE: usize = 16;
 const STALE_TEMP_AGE: Duration = Duration::from_secs(60);
 const MAX_DECODE_ALLOC: u64 = if cfg!(target_os = "macos") { 64 << 20 } else { 192 << 20 };
 
-type InFlight = Mutex<HashMap<String, broadcast::Sender<Result<Arc<[u8]>, String>>>>;
+// Keep the allocation from the file or response when sharing it with the decoder and disk cache.
+type InFlight = Mutex<HashMap<String, broadcast::Sender<Result<Bytes, String>>>>;
 
 struct LeaderGuard<'a> {
     map: &'a InFlight,
@@ -79,8 +81,8 @@ impl Drop for LeaderGuard<'_> {
 }
 
 enum Ticket<'a> {
-    Lead(broadcast::Sender<Result<Arc<[u8]>, String>>, LeaderGuard<'a>),
-    Wait(broadcast::Receiver<Result<Arc<[u8]>, String>>),
+    Lead(broadcast::Sender<Result<Bytes, String>>, LeaderGuard<'a>),
+    Wait(broadcast::Receiver<Result<Bytes, String>>),
 }
 
 fn claim<'a>(map: &'a InFlight, key: &str) -> Ticket<'a> {
@@ -97,7 +99,7 @@ pub struct Pictures {
     http: reqwest::Client,
     folder: PathBuf,
     downloads: Semaphore,
-    decoders: Semaphore,
+    decoders: Arc<Semaphore>,
     film_jobs: Semaphore,
     in_flight_http: InFlight,
     in_flight_films: InFlight,
@@ -128,7 +130,7 @@ impl Pictures {
             http,
             folder,
             downloads: Semaphore::new(AT_ONCE),
-            decoders: Semaphore::new(max_decoders),
+            decoders: Arc::new(Semaphore::new(max_decoders)),
             film_jobs: Semaphore::new((cores / 2).clamp(1, 3)),
             in_flight_http: Mutex::default(),
             in_flight_films: Mutex::default(),
@@ -169,12 +171,21 @@ impl Pictures {
             return self.load_film(url, PathBuf::from(film), fit).await;
         }
         let bytes = match url {
-            CLOUDS => Arc::from(&include_bytes!("../art/clouds.jpg")[..]),
-            ICON => Arc::from(&include_bytes!("../../app/icons/polarity.png")[..]),
+            CLOUDS => Bytes::from_static(include_bytes!("../art/clouds.jpg")),
+            ICON => Bytes::from_static(include_bytes!("../../app/icons/polarity.png")),
             _ => self.bytes(url).await?,
         };
-        let _turn = self.decoders.acquire().await?;
-        tokio::task::spawn_blocking(move || draw(&bytes, fit)).await?
+        self.decode(bytes, fit).await
+    }
+
+    async fn decode(&self, bytes: Bytes, fit: Fit) -> anyhow::Result<Picture> {
+        // A started blocking job outlives a cancelled card. Keep its slot until the work actually ends.
+        let turn = self.decoders.clone().acquire_owned().await?;
+        tokio::task::spawn_blocking(move || {
+            let _turn = turn;
+            draw(&bytes, fit)
+        })
+        .await?
     }
 
     async fn load_film(&self, url: &str, film: PathBuf, fit: Fit) -> anyhow::Result<Picture> {
@@ -185,18 +196,13 @@ impl Pictures {
         let kept = self.folder.join(&key);
 
         if let Ok(bytes) = tokio::fs::read(&kept).await {
-            let bytes: Arc<[u8]> = Arc::from(bytes);
-            let _turn = self.decoders.acquire().await?;
-            return tokio::task::spawn_blocking(move || draw(&bytes, fit)).await?;
+            return self.decode(bytes.into(), fit).await;
         }
 
         for _ in 0..3 {
             let (tx, mut guard) = match claim(&self.in_flight_films, &key) {
                 Ticket::Wait(mut rx) => match rx.recv().await {
-                    Ok(Ok(bytes)) => {
-                        let _turn = self.decoders.acquire().await?;
-                        return tokio::task::spawn_blocking(move || draw(&bytes, fit)).await?;
-                    }
+                    Ok(Ok(bytes)) => return self.decode(bytes, fit).await,
                     Ok(Err(error)) => bail!("{error}"),
                     Err(_) => continue,
                 },
@@ -229,13 +235,11 @@ impl Pictures {
         key: &str,
         kept: &Path,
         fit: Fit,
-    ) -> anyhow::Result<(Picture, Option<Arc<[u8]>>)> {
+    ) -> anyhow::Result<(Picture, Option<Bytes>)> {
         let _film_turn = self.film_jobs.acquire().await?;
         if let Ok(bytes) = tokio::fs::read(kept).await {
-            let bytes: Arc<[u8]> = Arc::from(bytes);
-            let for_draw = Arc::clone(&bytes);
-            let _turn = self.decoders.acquire().await?;
-            let picture = tokio::task::spawn_blocking(move || draw(&for_draw, fit)).await??;
+            let bytes = Bytes::from(bytes);
+            let picture = self.decode(bytes.clone(), fit).await?;
             return Ok((picture, Some(bytes)));
         }
 
@@ -243,19 +247,19 @@ impl Pictures {
         let shell_frame = tokio::task::spawn_blocking(move || crate::frames::raw_frame_of(&film_for_shell)).await?;
         if let Ok(raw) = shell_frame {
             let kept_path = kept.to_path_buf();
-            let _turn = self.decoders.acquire().await?;
-            let (picture, jpeg) =
-                tokio::task::spawn_blocking(move || -> anyhow::Result<(Picture, Option<Arc<[u8]>>)> {
-                    let encoded = encode_jpeg(&raw).ok().map(Arc::<[u8]>::from);
-                    if let Some(bytes) = encoded.as_ref()
-                        && let Err(error) = keep::write(&kept_path, bytes)
-                    {
-                        tracing::debug!("could not keep a film picture: {error}");
-                    }
-                    let picture = shaped_raw(raw, fit)?;
-                    Ok((picture, encoded))
-                })
-                .await??;
+            let turn = self.decoders.clone().acquire_owned().await?;
+            let (picture, jpeg) = tokio::task::spawn_blocking(move || -> anyhow::Result<(Picture, Option<Bytes>)> {
+                let _turn = turn;
+                let encoded = encode_jpeg(&raw).ok().map(Bytes::from);
+                if let Some(bytes) = encoded.as_ref()
+                    && let Err(error) = keep::write(&kept_path, bytes)
+                {
+                    tracing::debug!("could not keep a film picture: {error}");
+                }
+                let picture = shaped_raw(raw, fit)?;
+                Ok((picture, encoded))
+            })
+            .await??;
             if let Some(bytes) = jpeg.as_ref() {
                 self.note_write(bytes.len());
             }
@@ -269,15 +273,13 @@ impl Pictures {
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
-        let bytes: Arc<[u8]> = Arc::from(crate::frames::frame_by_mpv_async(film.to_path_buf(), own).await?);
-        self.save_bg(kept.to_path_buf(), Arc::clone(&bytes));
-        let for_draw = Arc::clone(&bytes);
-        let _turn = self.decoders.acquire().await?;
-        let picture = tokio::task::spawn_blocking(move || draw(&for_draw, fit)).await??;
+        let bytes = Bytes::from(crate::frames::frame_by_mpv_async(film.to_path_buf(), own).await?);
+        self.save_bg(kept.to_path_buf(), bytes.clone());
+        let picture = self.decode(bytes.clone(), fit).await?;
         Ok((picture, Some(bytes)))
     }
 
-    fn save_bg(&self, path: PathBuf, bytes: Arc<[u8]>) {
+    fn save_bg(&self, path: PathBuf, bytes: Bytes) {
         self.note_write(bytes.len());
         tokio::task::spawn_blocking(move || {
             if let Err(error) = keep::write(&path, &bytes) {
@@ -286,14 +288,14 @@ impl Pictures {
         });
     }
 
-    async fn bytes(&self, url: &str) -> anyhow::Result<Arc<[u8]>> {
+    async fn bytes(&self, url: &str) -> anyhow::Result<Bytes> {
         if let Some(path) = url.strip_prefix("file:") {
-            return Ok(Arc::from(tokio::fs::read(path).await?));
+            return Ok(Bytes::from(tokio::fs::read(path).await?));
         }
         let key = keep::file_name(url);
         let path = self.folder.join(&key);
         if let Ok(bytes) = tokio::fs::read(&path).await {
-            return Ok(Arc::from(bytes));
+            return Ok(Bytes::from(bytes));
         }
 
         for _ in 0..3 {
@@ -309,9 +311,9 @@ impl Pictures {
             let fetched = self.download(url).await;
             match fetched {
                 Ok(bytes) => {
-                    self.save_bg(path, Arc::clone(&bytes));
+                    self.save_bg(path, bytes.clone());
                     guard.finish();
-                    let _ = tx.send(Ok(Arc::clone(&bytes)));
+                    let _ = tx.send(Ok(bytes.clone()));
                     return Ok(bytes);
                 }
                 Err(error) => {
@@ -324,7 +326,7 @@ impl Pictures {
         bail!("picture download cancelled")
     }
 
-    async fn download(&self, url: &str) -> anyhow::Result<Arc<[u8]>> {
+    async fn download(&self, url: &str) -> anyhow::Result<Bytes> {
         let _turn = self.downloads.acquire().await?;
         let mut answer = self.http.get(url).send().await?.error_for_status()?;
         let mut bytes = Vec::with_capacity(answer.content_length().unwrap_or(0).min(LARGEST_FILE as u64) as usize);
@@ -333,7 +335,7 @@ impl Pictures {
             bytes.extend_from_slice(&part);
         }
         ensure!(!bytes.is_empty(), "an empty picture");
-        Ok(Arc::from(bytes))
+        Ok(Bytes::from(bytes))
     }
 }
 
@@ -1050,6 +1052,18 @@ mod tests {
         let mut bytes = Cursor::new(Vec::new());
         image.write_to(&mut bytes, ImageFormat::Png).unwrap();
         bytes.into_inner()
+    }
+
+    #[tokio::test]
+    async fn cached_and_bundled_artwork_decode_to_the_same_pixels() {
+        let dir = std::env::temp_dir().join(format!("polarity-pictures-{}", std::process::id()));
+        let pictures = Pictures::new(reqwest::Client::new(), dir.clone());
+        let key = "test-clouds";
+        keep::write(&dir.join(keep::file_name(key)), include_bytes!("../art/clouds.jpg")).unwrap();
+        let fit = Fit::Cover { width: 320, height: 180 };
+        let (cached, bundled) = tokio::join!(pictures.load(key, fit), pictures.load(CLOUDS, fit));
+        assert_eq!(cached.unwrap(), bundled.unwrap());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
