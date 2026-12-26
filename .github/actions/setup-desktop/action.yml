@@ -90,8 +90,30 @@ runs:
         shared-key: '${{ inputs.shared-key }}'
         key: '${{ inputs.cache-key }}'
         save-if: '${{ inputs.save-cache }}'
+        cache-targets: ${{ inputs.cache-all-crates == 'true' && inputs.workspace == 'desktop' && 'false' || 'true' }}
         cache-all-crates: '${{ inputs.cache-all-crates }}'
-        cache-directories: ${{ inputs.cache-all-crates == 'true' && inputs.workspace == 'desktop' && format('{0}/polarity-mtimes', runner.temp) || '' }}
+    - name: Cache desktop target and mtime manifest (write)
+      if: inputs.cache-all-crates == 'true' && inputs.workspace == 'desktop' && inputs.save-cache == 'true'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          desktop/target
+          !desktop/target/*/incremental
+          !desktop/target/*/doc
+          ${{ runner.temp }}/polarity-mtimes
+        key: ${{ runner.os }}-desktop-target-${{ inputs.shared-key || inputs.cache-key || 'desktop' }}-${{ hashFiles('desktop/Cargo.lock', 'desktop/rust-toolchain.toml', 'desktop/Cargo.toml') }}
+        restore-keys: ${{ runner.os }}-desktop-target-${{ inputs.shared-key || inputs.cache-key || 'desktop' }}-
+    - name: Restore desktop target and mtime manifest (read-only)
+      if: inputs.cache-all-crates == 'true' && inputs.workspace == 'desktop' && inputs.save-cache != 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          desktop/target
+          !desktop/target/*/incremental
+          !desktop/target/*/doc
+          ${{ runner.temp }}/polarity-mtimes
+        key: ${{ runner.os }}-desktop-target-${{ inputs.shared-key || inputs.cache-key || 'desktop' }}-${{ hashFiles('desktop/Cargo.lock', 'desktop/rust-toolchain.toml', 'desktop/Cargo.toml') }}
+        restore-keys: ${{ runner.os }}-desktop-target-${{ inputs.shared-key || inputs.cache-key || 'desktop' }}-
     - name: Stabilize mtimes for cached vendored and path crates
       if: inputs.cache-all-crates == 'true' && inputs.workspace == 'desktop'
       shell: bash
@@ -109,11 +131,12 @@ runs:
             const stack = [targetDir];
             while (stack.length) {
               const cur = stack.pop();
+              const base = path.basename(cur);
               for (const ent of fs.readdirSync(cur, { withFileTypes: true })) {
                 if (ent.name === "incremental" || ent.name === "tmp") continue;
                 const p = path.join(cur, ent.name);
                 if (ent.isDirectory()) stack.push(p);
-                else if (ent.isFile() && (cur.includes(".fingerprint") || cur.endsWith("fingerprint"))) {
+                else if (ent.isFile() && (base === "fingerprint" || ent.name === "fingerprint" || cur.includes(".fingerprint"))) {
                   const m = Math.ceil(fs.statSync(p).mtimeMs / 1000);
                   if (m > maxTarget) maxTarget = m;
                 }
