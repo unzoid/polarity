@@ -16,14 +16,23 @@ inputs:
   save-cache:
     description: Whether to save the Rust cache.
     default: 'false'
+  cache-all-crates:
+    description: Whether to cache workspace/path crates in rust-cache (with deterministic mtimes for desktop/vendor and crates).
+    default: 'false'
   dev-debug:
     description: CARGO_PROFILE_DEV_DEBUG value to export (empty leaves Cargo default).
     default: line-tables-only
   bun:
-    description: Whether to install Bun and run bun install.
+    description: Whether to install Bun (and optionally run bun install).
     default: 'false'
+  bun-install:
+    description: Whether to restore Bun cache and run bun install when bun is enabled.
+    default: 'true'
   linux-deps:
     description: Whether to install Linux desktop build dependencies.
+    default: 'false'
+  linux-tauri-deps:
+    description: Whether to install Tauri WebKitGTK/GTK packages on Linux when workspace is not desktop.
     default: 'false'
   linux-extra:
     description: Extra apt packages to install on Linux.
@@ -45,12 +54,18 @@ runs:
           Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.bun", $env:RUNNER_TEMP
         } catch {}
     - name: Configure Cargo profile and linker
-      if: inputs.dev-debug != ''
       shell: bash
       run: |
-        echo "CARGO_PROFILE_DEV_DEBUG=${{ inputs.dev-debug }}" >> "$GITHUB_ENV"
+        echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
+        if [ -n "${{ inputs.dev-debug }}" ]; then
+          echo "CARGO_PROFILE_DEV_DEBUG=${{ inputs.dev-debug }}" >> "$GITHUB_ENV"
+        fi
         if [ "${{ inputs.linux-deps }}" = "true" ] && [ "$RUNNER_OS" = "Linux" ]; then
-          echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
+          if [ -n "${{ inputs.dev-debug }}" ]; then
+            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
+          else
+            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
+          fi
         fi
     - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable branch
       if: inputs.workspace == '.'
@@ -60,9 +75,10 @@ runs:
       shell: bash
       working-directory: desktop
       run: rustup toolchain install --no-self-update
-    - name: Configure bundled rust-lld linker (Windows dev/test)
-      if: runner.os == 'Windows' && inputs.dev-debug != '' && inputs.workspace == '.'
+    - name: Configure bundled rust-lld linker (Windows dev/ci)
+      if: runner.os == 'Windows' && inputs.dev-debug != ''
       shell: bash
+      working-directory: ${{ inputs.workspace }}
       run: |
         lld="$(rustc --print sysroot | tr '\\' '/')/lib/rustlib/x86_64-pc-windows-msvc/bin/rust-lld.exe"
         if [ -f "$lld" ]; then
@@ -74,35 +90,100 @@ runs:
         shared-key: '${{ inputs.shared-key }}'
         key: '${{ inputs.cache-key }}'
         save-if: '${{ inputs.save-cache }}'
+        cache-all-crates: '${{ inputs.cache-all-crates }}'
+        cache-directories: ${{ inputs.cache-all-crates == 'true' && inputs.workspace == 'desktop' && format('{0}/polarity-mtimes', runner.temp) || '' }}
+    - name: Stabilize mtimes for cached vendored and path crates
+      if: inputs.cache-all-crates == 'true' && inputs.workspace == 'desktop'
+      shell: bash
+      run: |
+        node -e '
+          const fs = require("node:fs");
+          const path = require("node:path");
+          const crypto = require("node:crypto");
+          const manifestFile = path.join(process.env.RUNNER_TEMP, "polarity-mtimes", "manifest.json");
+          const targetDir = path.resolve("desktop", "target");
+          const prev = fs.existsSync(manifestFile) ? JSON.parse(fs.readFileSync(manifestFile, "utf8")) : null;
+          const prevFiles = prev?.files ?? {};
+          let maxTarget = 0;
+          if (fs.existsSync(targetDir)) {
+            const stack = [targetDir];
+            while (stack.length) {
+              const cur = stack.pop();
+              for (const ent of fs.readdirSync(cur, { withFileTypes: true })) {
+                if (ent.name === "incremental" || ent.name === "tmp") continue;
+                const p = path.join(cur, ent.name);
+                if (ent.isDirectory()) stack.push(p);
+                else if (ent.isFile() && (cur.includes(".fingerprint") || cur.endsWith("fingerprint"))) {
+                  const m = Math.ceil(fs.statSync(p).mtimeMs / 1000);
+                  if (m > maxTarget) maxTarget = m;
+                }
+              }
+            }
+          }
+          const nowSec = Math.floor(Date.now() / 1000);
+          const warm = Boolean(prev && maxTarget > 0);
+          const dirtyMtime = warm ? (nowSec - 1 > maxTarget ? nowSec - 1 : maxTarget + 1) : 1577836800;
+          const nextFiles = {};
+          let restored = 0, dirty = 0;
+          function walk(dir) {
+            if (!fs.existsSync(dir)) return;
+            for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+              if (ent.name === ".git" || ent.name === "target") continue;
+              const p = path.join(dir, ent.name);
+              if (ent.isDirectory()) walk(p);
+              else if (ent.isFile()) {
+                const key = p.replaceAll("\\", "/");
+                const hash = crypto.createHash("sha256").update(fs.readFileSync(p)).digest("hex");
+                const old = prevFiles[key];
+                const mtime = warm && old && old.hash === hash ? old.mtime : dirtyMtime;
+                fs.utimesSync(p, mtime, mtime);
+                nextFiles[key] = { hash, mtime };
+                if (warm && old && old.hash === hash) restored++;
+                else dirty++;
+              }
+            }
+          }
+          for (const dir of ["desktop/vendor", "crates"]) walk(dir);
+          fs.mkdirSync(path.dirname(manifestFile), { recursive: true });
+          fs.writeFileSync(manifestFile, JSON.stringify({ files: nextFiles }));
+          console.log(`mtimes: ${restored} restored, ${dirty} dirty (maxTarget=${maxTarget}, dirtyMtime=${dirtyMtime})`);
+        '
     - if: inputs.bun == 'true'
       uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
       with: { bun-version: 1.4.4 }
     - name: Cache Bun packages (Windows, write)
-      if: inputs.bun == 'true' && runner.os == 'Windows' && inputs.save-cache == 'true'
+      if: inputs.bun == 'true' && inputs.bun-install == 'true' && runner.os == 'Windows' && inputs.save-cache == 'true'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.bun/install/cache
         key: Windows-bun-${{ hashFiles('bun.lock') }}
         restore-keys: Windows-bun-
     - name: Restore Bun packages (Windows, read-only)
-      if: inputs.bun == 'true' && runner.os == 'Windows' && inputs.save-cache != 'true'
+      if: inputs.bun == 'true' && inputs.bun-install == 'true' && runner.os == 'Windows' && inputs.save-cache != 'true'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.bun/install/cache
         key: Windows-bun-${{ hashFiles('bun.lock') }}
         restore-keys: Windows-bun-
-    - if: inputs.bun == 'true'
+    - if: inputs.bun == 'true' && inputs.bun-install == 'true'
       shell: bash
       run: bun install --frozen-lockfile
     - name: Install Linux build dependencies
       if: inputs.linux-deps == 'true' && runner.os == 'Linux'
       shell: bash
       run: |
-        case "${{ inputs.workspace }}" in
-          desktop) needs="libfontconfig-dev libudev-dev libwayland-dev libxkbcommon-x11-dev pkg-config" ;;
-          *) needs="libwebkit2gtk-4.1-dev libsoup-3.0-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev libudev-dev" ;;
-        esac
-        [ -z "${{ inputs.dev-debug }}" ] || needs="$needs mold"
+        if [ "${{ inputs.workspace }}" = "desktop" ]; then
+          needs="libfontconfig-dev libudev-dev libwayland-dev libxkbcommon-x11-dev pkg-config"
+        elif [ "${{ inputs.linux-tauri-deps }}" = "true" ]; then
+          needs="libwebkit2gtk-4.1-dev libsoup-3.0-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev libudev-dev pkg-config"
+        else
+          needs="libssl-dev libudev-dev pkg-config"
+        fi
+        if [ -n "${{ inputs.dev-debug }}" ]; then
+          needs="$needs mold"
+        else
+          needs="$needs lld"
+        fi
         scripts/ci-apt.sh --no-install-recommends $needs ${{ inputs.linux-extra }}
     - name: Create Windows mpv stand-ins
       if: inputs.windows-mpv == 'true' && runner.os == 'Windows' && inputs.windows-mpv-mode == 'standin'
