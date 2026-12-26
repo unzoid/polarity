@@ -131,6 +131,26 @@ pub struct Scene {
     pub seen: f64,
 }
 
+/// The blurred picture over a whole window, dark enough for white on it.
+fn backdrop(blurred: Option<&Rc<ImageData>>, whole: Rect) -> Layer {
+    let all = Layer::new();
+    all.set_frame(whole);
+    all.set_background(Color::BLACK);
+    if let Some(blurred) = blurred {
+        all.add_sublayer(&image(blurred, covering(blurred, whole), 1.0));
+    }
+    all.add_sublayer(&black(whole, DARK));
+    all
+}
+
+/// The same without a logo, over a film that is seen somewhere else.
+pub fn paint_backdrop(blurred: &Rc<ImageData>, seen: f64, bounds: Bounds<Pixels>, window: &mut Window) {
+    let [width, height] = [bounds.size.width, bounds.size.height].map(|side| f64::from(f32::from(side)));
+    let all = backdrop(Some(blurred), rect(0.0, 0.0, width, height));
+    all.set_opacity(seen);
+    uiui::paint(&all, bounds.origin, window.content_mask().bounds, window);
+}
+
 /// Where the logo or the name is in the middle of a window.
 pub fn middle(extent: Size, logo: Option<&ImageData>, name: Option<&SharedString>, window: &Window) -> Rect {
     let own = match (logo, name) {
@@ -326,13 +346,7 @@ impl Curtain {
                 }
             }
             None => {
-                let all = Layer::new();
-                all.set_frame(whole);
-                all.set_background(Color::BLACK);
-                if let Some(blurred) = &scene.blurred {
-                    all.add_sublayer(&image(blurred, covering(blurred, whole), 1.0));
-                }
-                all.add_sublayer(&black(whole, DARK));
+                let all = backdrop(scene.blurred.as_ref(), whole);
                 let part = if cx.reduce_motion() { 1.0 } else { 1.0 - SMALLER * (1.0 - shown) };
                 // It fades as one, and what is around it as it grows gets as dark.
                 root.add_sublayer(&black(whole, shown));

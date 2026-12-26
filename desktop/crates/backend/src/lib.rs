@@ -3,10 +3,12 @@
 pub mod accounts;
 pub mod addons;
 pub mod ages;
+mod airplay;
 pub mod backend;
 pub mod badges;
 mod bars;
 pub mod calendar;
+pub mod cast;
 pub mod catalog;
 pub mod channel;
 pub mod choice;

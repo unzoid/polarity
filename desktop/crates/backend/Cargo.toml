@@ -28,15 +28,19 @@ polar-account.workspace = true
 polar-addon.workspace = true
 polar-anime.workspace = true
 polar-app.workspace = true
+polar-cast.workspace = true
 polar-index.workspace = true
 polar-library.workspace = true
 polar-party.workspace = true
 polar-player.workspace = true
 polar-torrent.workspace = true
 minisign-verify = "0.3"
+num-bigint = "0.4"
+plist = { version = "1.10", default-features = false }
 regex = "1"
 reqwest.workspace = true
 resvg = { version = "0.51", default-features = false }
+ring = "0.17"
 semver = { version = "1", features = ["serde"] }
 serde.workspace = true
 serde_json.workspace = true

@@ -1,6 +1,7 @@
 //! A film, and what steers it on top of the picture.
 
 mod ahead;
+mod cast;
 mod crown;
 mod deck;
 mod hint;
@@ -29,6 +30,7 @@ use crate::store::{Shown, Store};
 use crate::video::{self, Sight, Video};
 use crate::{symbols, title_bar, tv};
 use ahead::{Ahead, Coming};
+use cast::{Cast, Televisions};
 use crown::Crown;
 use deck::{DIGITS, Deck, Glass, Look, Part};
 use futures::StreamExt as _;
@@ -42,6 +44,7 @@ use hint::{Hint, Says, Still};
 use next::Next;
 use place::Placement;
 use polarity_backend::backend::Settings;
+use polarity_backend::cast::{Command, Device};
 use polarity_backend::files;
 use polarity_backend::fillers::{Extras, next_of_story};
 use polarity_backend::languages;
@@ -68,6 +71,7 @@ use told::{Told, What};
 use tracks::Tracks;
 use uiui::animation::{Animated, Spring};
 use uiui::color::Color;
+use uiui::colors::DynamicColor;
 use uiui::flow::travels;
 use uiui::geometry::Rect;
 use uiui::glass::Appearance;
@@ -132,6 +136,8 @@ const RETURNS: Duration = Duration::from_secs(30);
 const AHEAD: f64 = 20.0;
 /// How long something that was changed is told.
 const TOLD: Duration = Duration::from_millis(1100);
+/// How dark the film is here while it is on a TV, if there is no picture to cover it with.
+const SHADE: f32 = 0.55;
 /// How long all of it stays when the film goes on, or the mouse leaves the window.
 const LEAVES: Duration = Duration::from_millis(600);
 const POINTED: Duration = Duration::from_secs(8);
@@ -231,6 +237,8 @@ struct Notes {
     skips: Animated,
     goes_on: Animated,
     returns: Animated,
+    /// The film is on a TV.
+    away: Animated,
     /// Where an offer is: 0 at the end of the bar, 1 at the side of the window while there is no bar.
     aside: Animated,
     /// What was said last.
@@ -432,6 +440,13 @@ pub struct Player {
     fetching: Option<usize>,
     others: Entity<GlassButton>,
     again: Entity<GlassButton>,
+
+    televisions: Option<Televisions>,
+    cast: Option<Cast>,
+    /// The TV that gets the next film too.
+    casts_to: Option<Device>,
+    /// The TV that may not know the sound of this film, while somebody is asked about it.
+    silent: Option<Device>,
 
     together: Entity<Together>,
     /// Its place in the watch party.
@@ -665,15 +680,29 @@ impl Player {
                 player.go(Way::Next, window, cx);
             }
             PresentationResult::Action(id) if id == AWAY => player.close(window, cx),
-            PresentationResult::Action(id) if id == "sources" => player.show_sources(window, cx),
+            PresentationResult::Action(id) if id == "sources" => player.show_sources(None, window, cx),
+            PresentationResult::Action(id) if id == "cast" => player.show_televisions(window, cx),
+            PresentationResult::Action(id) if id == "stop casting" => {
+                // The keys are for the film again, and not for the button the menu came from.
+                window.focus(&player.focus, cx);
+                player.stop_casting(!player.paused, cx);
+            }
+            PresentationResult::Action(id) if id == cast::ANYWAY => player.cast_anyway(window, cx),
+            PresentationResult::Action(id) if id == cast::ELSE => {
+                let device = player.silent.take();
+                player.show_sources(device, window, cx);
+            }
+            PresentationResult::Action(id) if id == cast::NO_CODE => player.give_up_code(window, cx),
+            PresentationResult::Action(id) if id.starts_with("tv ") => player.choose_television(&id[3..], window, cx),
             PresentationResult::Action(id) if id == "party" => player.store.update(cx, |_, cx| cx.emit(Go::Party)),
             PresentationResult::Action(id) => player.chosen(id, cx),
             // Nobody is there any more.
             PresentationResult::Cancelled if player.ended => player.close(window, cx),
-            PresentationResult::Cancelled => {}
+            PresentationResult::Cancelled => player.give_up_code(window, cx),
         })
         .detach();
         cx.observe_in(&host, window, |player, _, window, cx| {
+            player.forget_televisions(cx);
             // What is open lies on what the mouse was on.
             player.point_at(window, cx);
             player.wake(cx);
@@ -818,6 +847,10 @@ impl Player {
             fetching: None,
             others,
             again,
+            televisions: None,
+            cast: None,
+            casts_to: None,
+            silent: None,
             together,
             seat: None,
             paced: 1.0,
@@ -887,6 +920,10 @@ impl Player {
         }
     }
 
+    pub fn title(&self) -> &Rc<Title> {
+        &self.watch.title
+    }
+
     /// What the others would see too. Nobody hears of a file of the user.
     pub fn media(&self) -> Option<Media> {
         let watch = Some(&self.watch).filter(|watch| watch.has_sources() || watch.is_link)?;
@@ -937,6 +974,7 @@ impl Player {
             self.pace_by(self.rate);
             return false;
         }
+        self.stop_casting(!self.paused, cx);
         let media = self.media();
         if let Some(before) = self.seat.take_if(|seat| media.as_ref().is_none_or(|media| media.video != seat.video())) {
             backend.leave_seat(before);
@@ -1020,7 +1058,12 @@ impl Player {
                 }
                 self.hearing = Some(cx.spawn_in(window, async move |player, cx| {
                     while let Some(news) = news.next().await {
-                        if player.update_in(cx, |player, window, cx| player.hear(news, window, cx)).is_err() {
+                        let hears = |player: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                            if !player.is_about_here(&news) {
+                                player.hear(news, window, cx);
+                            }
+                        };
+                        if player.update_in(cx, hears).is_err() {
                             return;
                         }
                     }
@@ -1210,6 +1253,8 @@ impl Player {
     fn fail(&mut self, words: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.light.go(Near::Lost);
         self.asked_at = None;
+        self.take_television_along(cx);
+        self.casts_to = None;
         self.stage = Stage::Failed(words.into());
         self.keep_on(cx);
         self.hides_film = true;
@@ -1281,6 +1326,9 @@ impl Player {
                     if self.stand == Stand::Fills {
                         self.wake(cx);
                     }
+                    if let Some(device) = self.casts_to.take() {
+                        self.cast_to(device, window, cx);
+                    }
                 }
                 self.show_elsewhere(self.paused, cx);
             }
@@ -1302,7 +1350,7 @@ impl Player {
                 if self.pass(before, window, cx) {
                     return;
                 }
-                if self.pauses_hidden && !self.paused && video::is_minimized(window) {
+                if self.pauses_hidden && !self.paused && self.cast.is_none() && video::is_minimized(window) {
                     self.toggle(cx);
                 }
                 // Nobody sees more of it than that.
@@ -1694,6 +1742,7 @@ impl Player {
 
     /// Forgets the film, and has its picture cover it.
     fn let_go_of_film(&mut self, cx: &mut Context<Self>) {
+        self.take_television_along(cx);
         self.ready = None;
         self.reset(cx);
         self.hides_film = true;
@@ -1725,8 +1774,8 @@ impl Player {
         self.host.update(cx, |host, cx| host.present_sheet(sheet, window, cx));
     }
 
-    /// Shows where else this can be played from. The film goes on until something is chosen.
-    fn show_sources(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Shows where else this can be played from. The film goes on until something is chosen, which may go on a TV.
+    fn show_sources(&mut self, on: Option<Device>, window: &mut Window, cx: &mut Context<Self>) {
         let (title, line) = self.names();
         let wanted = Wanted {
             kind: self.watch.title.kind,
@@ -1738,7 +1787,7 @@ impl Player {
         };
         let (store, host) = (self.store.clone(), self.host.clone());
         let sources = cx.new(|cx| Sources::new(wanted, store, host, window, cx));
-        cx.subscribe_in(&sources, window, |player, _, event: &SourcesEvent, window, cx| {
+        cx.subscribe_in(&sources, window, move |player, _, event: &SourcesEvent, window, cx| {
             player.host.update(cx, |host, cx| host.dismiss(cx));
             if let SourcesEvent::Save(source) = event {
                 let watch = Watch { source: source.clone(), ..Watch::clone(&player.watch) };
@@ -1748,6 +1797,7 @@ impl Player {
                 let at = player.position;
                 player.save(cx);
                 player.leave(cx);
+                player.casts_to = on.clone().or(player.casts_to.take());
                 player.position = at;
                 player.failed.clear();
                 Rc::make_mut(&mut player.watch).source = source.clone();
@@ -1793,11 +1843,15 @@ impl Player {
         let chapters = (parts.len() > 1).then(|| {
             MenuItem::new("chapters", t("Chapters")).symbol(symbols::LIST).submenu(Menu::new().section(parts))
         });
-        let menu = Menu::new().section(chapters.into_iter().chain([speed, fill, bars]));
+        // These are about the film here, which stands still while it is on a TV.
+        let here = [speed, fill, bars].into_iter().filter(|_| self.cast.is_none());
+        let menu = Menu::new().section(chapters.into_iter().chain(here));
+        let cast = self.cast_item();
         match self.watch.is_link {
-            true => menu.section([crate::party::item()]),
-            false if self.watch.has_sources() => menu.section([crate::party::item(), sources]),
-            false => menu,
+            true => menu.section([crate::party::item(), cast]),
+            false if self.watch.has_sources() => menu.section([crate::party::item(), cast, sources]),
+            false if self.watch.is_fleeting => menu,
+            false => menu.section([cast]),
         }
     }
 
@@ -2040,7 +2094,8 @@ impl Player {
     /// Keeps how loud it is, and how far the film is.
     pub fn save(&mut self, cx: &App) {
         self.refresh_next();
-        let (volume, is_muted) = (self.volume, self.is_muted);
+        // A TV is as loud as it is. That is not kept.
+        let (volume, is_muted) = self.cast.as_ref().map_or((self.volume, self.is_muted), |cast| cast.sound);
         self.store.read(cx).backend.remember(|memory| (memory.volume, memory.is_muted) = (volume, is_muted));
         self.saved_at = self.position;
         if self.watch.is_fleeting || self.stage != Stage::Playing || self.length < 60.0 || self.position < 5.0 {
@@ -2161,6 +2216,7 @@ impl Player {
         if self.stage == Stage::Playing {
             self.show_elsewhere(true, cx);
         }
+        (self.cast, self.casts_to, self.televisions) = (None, None, None);
         self.store.read(cx).backend.show(None);
         self.sitting = None;
         if let Some(seat) = self.seat.take() {
@@ -2197,7 +2253,10 @@ impl Player {
     fn toggle(&mut self, cx: &mut Context<Self>) {
         self.wake(cx);
         if let Some(mpv) = self.mpv.as_ref().filter(|_| self.stage == Stage::Playing) {
-            mpv.set("pause", !self.paused);
+            match &self.cast {
+                Some(cast) => cast.tell(if self.paused { Command::Play } else { Command::Pause }),
+                None => mpv.set("pause", !self.paused),
+            }
             self.turn(!self.paused, cx);
         }
     }
@@ -2251,7 +2310,10 @@ impl Player {
     fn seek(&mut self, to: f64, is_exact: bool, cx: &mut Context<Self>) {
         let Some(mpv) = self.mpv.as_ref().filter(|_| self.stage == Stage::Playing) else { return };
         let to = to.clamp(0.0, (self.length - 1.0).max(0.0));
-        mpv.seek(to, is_exact);
+        match &mut self.cast {
+            Some(cast) => cast.seek(to),
+            None => mpv.seek(to, is_exact),
+        }
         self.position = to;
         self.going = Some(to);
         let now = self.moment();
@@ -2286,46 +2348,76 @@ impl Player {
         self.seek(self.going.unwrap_or(self.position) + by, true, cx);
     }
 
+    /// Some TVs only change it with their own remote.
+    fn is_loud_elsewhere(&mut self, cx: &mut Context<Self>) -> bool {
+        let is_so = self.cast.as_ref().is_some_and(|cast| !cast.has_volume());
+        if is_so {
+            self.show_told(What::Words(Symbol::SPEAKER, t("Change the volume on the TV").into()), cx);
+        }
+        is_so
+    }
+
     fn set_volume(&mut self, volume: f64, cx: &mut Context<Self>) {
+        if self.is_loud_elsewhere(cx) {
+            return;
+        }
         self.volume = volume.clamp(0.0, 1.0);
-        if let Some(mpv) = &self.mpv {
+        if let Some(cast) = &self.cast {
+            cast.tell(Command::Volume(self.volume));
+        } else if let Some(mpv) = &self.mpv {
             // mpv's volume is a cube already, as ears want it.
             mpv.set("volume", (self.volume * 100.0).round());
         }
-        self.is_muted &= self.mpv.is_none();
         self.set_muted(false, cx);
     }
 
     fn set_muted(&mut self, muted: bool, cx: &mut Context<Self>) {
-        self.is_muted = muted;
-        if let Some(mpv) = &self.mpv {
+        if self.is_loud_elsewhere(cx) {
+            return;
+        }
+        let was_muted = std::mem::replace(&mut self.is_muted, muted);
+        if let Some(cast) = &self.cast {
+            if was_muted != muted {
+                cast.tell(Command::Mute(muted));
+            }
+        } else if let Some(mpv) = &self.mpv {
             mpv.set("mute", muted);
         }
-        let level = if muted { 0.0 } else { self.volume };
-        let symbol = match level {
-            0.0 => symbols::MUTED,
-            ..0.4 => Symbol::SPEAKER_LOW,
-            _ => Symbol::SPEAKER,
-        };
-        let name = if muted { t("Unmute") } else { t("Mute") };
-        self.speaker.update(cx, |speaker, cx| {
-            speaker.set_symbol(Some(symbol), cx);
-            speaker.set_accessibility_label(name, cx);
-        });
+        let (symbol, level) = self.turn_speaker(cx);
         if self.hint.of() != Some(Part::Volume) {
             self.show_told(What::Level(symbol, level), cx);
         }
         cx.notify();
     }
 
+    /// Has its button show how loud it is.
+    fn turn_speaker(&self, cx: &mut Context<Self>) -> (Symbol, f64) {
+        let level = if self.is_muted { 0.0 } else { self.volume };
+        let symbol = match level {
+            0.0 => symbols::MUTED,
+            ..0.4 => Symbol::SPEAKER_LOW,
+            _ => Symbol::SPEAKER,
+        };
+        let name = if self.is_muted { t("Unmute") } else { t("Mute") };
+        self.speaker.update(cx, |speaker, cx| {
+            speaker.set_symbol(Some(symbol), cx);
+            speaker.set_accessibility_label(name, cx);
+        });
+        (symbol, level)
+    }
+
     /// Says at the top what a key just changed. Nothing else comes for that.
     fn show_told(&mut self, what: What, cx: &mut Context<Self>) {
+        self.show_told_for(what, TOLD, cx);
+    }
+
+    fn show_told_for(&mut self, what: What, time: Duration, cx: &mut Context<Self>) {
         if self.stage != Stage::Playing || self.stand != Stand::Fills {
             return;
         }
         self.told_now.tell(what);
         self.telling = Some(cx.spawn(async move |player, cx| {
-            cx.background_executor().timer(TOLD).await;
+            cx.background_executor().timer(time).await;
             player
                 .update(cx, |player, cx| {
                     player.told_now.leave();
@@ -2421,7 +2513,8 @@ impl Player {
 
     /// Whether what steers the film stays up without a hide countdown.
     fn should_stay_awake(&self, cx: &App) -> bool {
-        self.stage != Stage::Playing || self.held.is_some() || self.host.read(cx).current().is_some()
+        let is_away = self.stage != Stage::Playing || self.cast.is_some();
+        is_away || self.held.is_some() || self.host.read(cx).current().is_some()
     }
 
     fn hides_after(&self) -> Duration {
@@ -2515,7 +2608,11 @@ impl Player {
         if self.is_small() {
             return Deck::small(extent);
         }
-        let lacks = [(Part::Episodes, self.has_episodes()), (Part::Small, Self::can_shrink(window, cx))];
+        let lacks = [
+            (Part::Volume, self.cast.as_ref().is_none_or(|cast| cast.has_volume())),
+            (Part::Episodes, self.has_episodes()),
+            (Part::Small, Self::can_shrink(window, cx)),
+        ];
         let lacks: Vec<_> = lacks.into_iter().filter(|(_, is_there)| !is_there).map(|(part, _)| part).collect();
         Deck::new(extent, &lacks, digits)
     }
@@ -2678,7 +2775,8 @@ impl Player {
     fn hold_film(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
         self.rush = Rush::No;
         let speed = f64::from(self.memory.hold_speed) / 10.0;
-        let is_free = self.stage == Stage::Playing && !self.paused && self.seat.is_none() && !self.is_placing();
+        let is_alone = self.seat.is_none() && self.cast.is_none();
+        let is_free = self.stage == Stage::Playing && !self.paused && is_alone && !self.is_placing();
         if speed <= self.rate || !is_free || self.is_small() {
             return;
         }
@@ -2884,7 +2982,7 @@ impl Player {
             Act::Next => self.go(Way::Next, window, cx),
             Act::Previous => self.go(Way::Back, window, cx),
             Act::Episodes => self.show_episodes(window, cx),
-            Act::Sources if self.watch.has_sources() => self.show_sources(window, cx),
+            Act::Sources if self.watch.has_sources() => self.show_sources(None, window, cx),
             Act::Subtitles | Act::Audio => self.show_tracks(window, cx),
             Act::Slower | Act::Faster => {
                 self.set_rate(next_rate(self.rate, act == Act::Faster), cx);
@@ -3083,6 +3181,7 @@ impl Player {
             _ if !is_here => None,
             Stage::Opening(_) if self.is_quick() => None,
             Stage::Opening(opening) => Some(self.speed.clone().unwrap_or(opening.clone())),
+            Stage::Playing if self.cast.is_some() => self.cast.as_ref().map(Cast::words),
             Stage::Playing if self.waiting => self.speed.clone(),
             Stage::Failed(failed) => Some(failed.clone()),
             Stage::Asking | Stage::Playing => None,
@@ -3114,6 +3213,7 @@ impl Player {
             notes.goes_on.target,
             notes.returns.target,
         ] = shown;
+        notes.away.target = f64::from(u8::from(is_here && self.cast.is_some()));
         notes.words = said.unwrap_or(std::mem::take(&mut notes.words));
         let length = self.length;
         let part = |at: f64| if length > 0.0 { (at / length).clamp(0.0, 1.0) } else { 0.0 };
@@ -3166,6 +3266,7 @@ impl Player {
             (&mut notes.skips, 0.24),
             (&mut notes.goes_on, 0.24),
             (&mut notes.returns, 0.2),
+            (&mut notes.away, 0.2),
             (&mut notes.aside, 0.32),
         ] {
             if still {
@@ -3240,6 +3341,12 @@ impl Player {
         let notes = &self.notes;
         let notes = [&notes.busy, &notes.said, &notes.failed, &notes.skips, &notes.goes_on, &notes.returns];
         let [busy, said, failed, skips, goes_on, returns] = notes.map(|value| value.value.clamp(0.0, 1.0));
+        let away = self.notes.away.value.clamp(0.0, 1.0);
+        let elsewhere = (away > 0.0).then(|| {
+            let wide = self.watch.title.wide.clone();
+            self.store.update(cx, |store, cx| store.first_picture(&wide, Fit::Blurred, cx).data().cloned())
+        });
+        let elsewhere = elsewhere.flatten();
         // What stands above the bar makes room for a hint that is as high.
         let above = |wide: f64, high: f64, is_left: bool| {
             let x = if is_left { deck.bar.min_x() } else { deck.bar.max_x() - wide };
@@ -3430,6 +3537,14 @@ impl Player {
                         }
                         #[cfg(feature = "picture")]
                         crate::picture::paint_film(bounds, 1.0 - veil, window);
+                        match &elsewhere {
+                            Some(blurred) => curtain::paint_backdrop(blurred, away, bounds, window),
+                            None if away > 0.0 => {
+                                let shade = gpui::black().opacity(SHADE * away as f32);
+                                window.paint_quad(gpui::fill(bounds, shade));
+                            }
+                            None => {}
+                        }
                         if let Some(layer) = &window_glass {
                             uiui::paint(layer, bounds.origin, window.content_mask().bounds, window);
                         }
@@ -3484,6 +3599,20 @@ impl Player {
                                 .style(TextStyle::SUBHEADLINE)
                                 .color(Color::WHITE.with_alpha(0.7)),
                         ),
+                )
+            })
+            // The wheel turns in its place until the film is there.
+            .when(away > 0.0, |view| {
+                let seen = (away * (1.0 - busy)) as f32;
+                view.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .opacity(seen)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(symbols::CAST.icon(48.0, DynamicColor::LABEL)),
                 )
             })
             .when(busy > 0.0, |view| {

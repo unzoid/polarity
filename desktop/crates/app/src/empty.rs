@@ -54,8 +54,6 @@ const HEAD: &str =
 const PAGE: &str = "M30 30h36a8 8 0 0 1 8 8v32a8 8 0 0 1-8 8H30a8 8 0 0 1-8-8V38a8 8 0 0 1 8-8z";
 const PIECE: &str = "M29 38h10.500a8 8 0 1 1 13 0H63a5 5 0 0 1 5 5v10.500a8 8 0 1 1 0 13V77a5 5 0 0 1-5 5H29a5 5 0 0 1-5-5V66.500\
                      a8 8 0 1 0 0-13V43a5 5 0 0 1 5-5z";
-const BUBBLE: &str =
-    "M30 28h36a11 11 0 0 1 11 11v16a11 11 0 0 1-11 11H46L33 76V66h-3a11 11 0 0 1-11-11V39a11 11 0 0 1 11-11z";
 const STAR: &str = "M48 21.500l8 16.900 18.500 2.500-13.500 12.900 3.300 18.400L48 63.300l-16.300 8.900L35 53.800 21.500 40.900l18.500-2.500z";
 const BODY: &str = "M32 46h32a7 7 0 0 1 7 7v18a7 7 0 0 1-7 7H32a7 7 0 0 1-7-7V53a7 7 0 0 1 7-7z";
 
@@ -161,13 +159,6 @@ pub const WORDS: Drawn = Drawn {
     copied: PAGE,
     hides: PAGE,
     step: [6, -8],
-    ..PLAIN
-};
-pub const CHAT: Drawn = Drawn {
-    lines: "M30 28h36a11 11 0 0 1 11 11v16a11 11 0 0 1-11 11H46L33 76V66h-3a11 11 0 0 1-11-11V39a11 11 0 0 1 11-11zM37 47.500h.1M48 47.500h.1M59 47.500h.1",
-    copied: BUBBLE,
-    hides: BUBBLE,
-    step: [8, -8],
     ..PLAIN
 };
 pub const LIMIT: Drawn = Drawn {
@@ -414,7 +405,7 @@ impl Empty {
 mod tests {
     use super::*;
 
-    const ALL: [(&str, &Drawn); 18] = [
+    const ALL: [(&str, &Drawn); 17] = [
         ("list", &LIST),
         ("going", &GOING),
         ("calendar", &CALENDAR),
@@ -431,7 +422,6 @@ mod tests {
         ("rating", &RATING),
         ("friends", &FRIENDS),
         ("words", &WORDS),
-        ("chat", &CHAT),
         ("limit", &LIMIT),
     ];
 

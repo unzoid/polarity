@@ -55,7 +55,7 @@ Use `--data <folder>` with a fresh folder to try an isolated profile. Run the te
 ## To decide
 
 - **Uploading.** It is off until somebody turns it on in Settings, Torrents. The current app uploads up to 4 Mbit/s from the start. That choice is not taken over.
-- **What’s New.** It names what is better, not what is missing. Those who cast or use the sleep timer will look for them, see the last part of this list. Its words are in `news.rs`, go over them before the release.
+- **What’s New.** It names what is better, not what is missing. Those who use the sleep timer will look for it, see the last part of this list. Its words are in `news.rs`, go over them before the release.
 - **The current app.** By its code it refuses torrents above its cache limit, 20 GB unless changed, so larger films fail there. The faster skips are only in `vendor/librqbit` here. Both could go into the current app.
 
 ## To build
@@ -67,7 +67,7 @@ Use `--data <folder>` with a fresh folder to try an isolated profile. Run the te
 
 Compared on 24 December 2026. The first of each list is worth the most.
 
-- **Player.** A sleep timer. A play queue and shuffle. Bookmarks and a part that repeats. A small window that stays on top. Brightness and colours. A page about the film while it is paused. Casting to Chromecast and AirPlay
+- **Player.** A sleep timer. A play queue and shuffle. Bookmarks and a part that repeats. A small window that stays on top. Brightness and colours. A page about the film while it is paused. Subtitles on a TV a film is cast to
 - **Browsing.** The catalogs of add-ons, and a place to find add-ons. Filters for years, ratings and more than one genre. When anime airs, its seasons, characters and voice actors. Hiding titles. Films that belong together. A choice made for you. A window for commands
 - **Library.** More about what was watched
 

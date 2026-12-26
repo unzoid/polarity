@@ -110,6 +110,10 @@ These never go to the account server:
     Polarity; it reads nothing about them from Discord beyond the request.
 
   Neither carries stream links, add-on links or anything about you.
+- **Casting to a TV** (when you choose Cast in the player): your device looks for TVs with Chromecast or AirPlay on your
+  own network. The one you pick is told the title, its picture and where to read the video: at its source, whose
+  server then sees the TV's request, or on your computer, which hands the video on within your network for as long as
+  it plays there. A TV that asks for a code is remembered in the system's keychain where there is one.
 - **Starting Polarity from Discord**, up to version 0.25: so that Discord can start Polarity when you press Join on a
   friend's profile, the desktop app registers itself with Discord as the app to start for Polarity's Discord
   application, as Discord's own developer library does: a `discord-<application id>` link registration for your user on

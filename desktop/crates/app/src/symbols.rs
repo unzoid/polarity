@@ -14,6 +14,11 @@ pub const TV: Symbol = Symbol::new(
     "M4.8 4.6h14.4a1.8 1.8 0 0 1 1.8 1.8v8.8a1.8 1.8 0 0 1-1.8 1.8H4.8A1.8 1.8 0 0 1 3 15.2V6.4a1.8 1.8 0 0 1 1.8-1.8zM8.4 20h7.2",
     "",
 );
+/// A screen that something is sent to.
+pub const CAST: Symbol = Symbol::new(
+    "M3 8.4V6.4a1.8 1.8 0 0 1 1.8-1.8h14.4a1.8 1.8 0 0 1 1.8 1.8v11.2a1.8 1.8 0 0 1-1.8 1.8h-5.6M3 11.8a7.6 7.6 0 0 1 7.6 7.6M3 15.4a4 4 0 0 1 4 4",
+    "M3 18.1a1.3 1.3 0 0 1 1.3 1.3H3z",
+);
 pub const PLAY: Symbol =
     Symbol::new("", "M6.6 5.2a1.7 1.7 0 0 1 2.6-1.5l11 6.8a1.75 1.75 0 0 1 0 3l-11 6.8a1.7 1.7 0 0 1-2.6-1.5z");
 pub const PAUSE: Symbol = Symbol::new(

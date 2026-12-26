@@ -219,7 +219,7 @@ impl Focusable for Friends {
 }
 
 /// What a friend does, in a few words.
-fn does(friend: &Friend) -> String {
+pub fn does(friend: &Friend) -> String {
     let on = |watching: &Watching| match &watching.label {
         Some(label) => format!("{} · {label}", watching.title),
         None => watching.title.clone(),

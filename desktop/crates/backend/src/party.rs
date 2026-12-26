@@ -14,8 +14,8 @@ use polar_addon::probe::Readiness;
 use polar_app::party::{PartyOutbound, PartySocketPlan};
 use polar_party::links::{LinkCheck, check_link, is_stream_link, link_media, youtube_id};
 use polar_party::{
-    ActPatch, EngineSnapshot, FollowerCommand, Member, PartyMedia, PartyState, PartyStatus, RoomControl, RulesPatch,
-    member_status,
+    ActPatch, EngineSnapshot, FollowerCommand, Member, MemberStatus, PartyMedia, PartyState, PartyStatus, RoomControl,
+    RulesPatch, member_status,
 };
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock, PoisonError};
@@ -97,8 +97,10 @@ pub struct Guest {
     pub id: String,
     pub name: String,
     pub avatar: String,
-    /// What they are doing, in a word or two.
-    pub does: String,
+    /// What keeps them from seeing the same as the others, in a word or two.
+    pub does: Option<String>,
+    /// How many seconds they are behind, once that is worth telling.
+    pub behind: Option<u32>,
     pub is_me: bool,
     pub is_host: bool,
 }
@@ -241,15 +243,20 @@ impl Seat {
 
 fn guest(member: &Member, state: &PartyState, behind: Option<f64>) -> Guest {
     let presence = &member.presence;
-    let does = match behind {
-        Some(behind) if behind > BEHIND => say!("{} s behind", behind.round()),
-        _ => t(member_status(member, state.playback.as_ref()).as_str()).to_owned(),
+    let status = member_status(member, state.playback.as_ref());
+    let is_there = !matches!(status, MemberStatus::Disconnected | MemberStatus::Reconnecting | MemberStatus::Away);
+    let behind = behind.filter(|gap| is_there && *gap > BEHIND).map(|gap| gap.round() as u32);
+    let does = match (behind, status) {
+        (Some(behind), _) => Some(say!("{} s behind", behind)),
+        (None, MemberStatus::Paused | MemberStatus::Watching) => None,
+        (None, status) => Some(t(status.as_str()).to_owned()),
     };
     Guest {
         id: presence.id.clone(),
         name: presence.name.clone(),
         avatar: presence.avatar.clone(),
         does,
+        behind,
         is_me: presence.id == state.me,
         is_host: state.host_id.as_ref() == Some(&presence.id),
     }

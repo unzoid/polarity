@@ -22,7 +22,7 @@ use crate::news::{News, Told};
 use crate::opinion::{Done, Opinion};
 use crate::pad::{self, Does, Place};
 use crate::page::{Page, Tab};
-use crate::party::{self, Given, Leave as Leaves, Room, Shown, Together};
+use crate::party::{self, Given, Leave as Leaves, Room, Together};
 use crate::pen::{self, Pen, Put};
 use crate::person::{self, Portrait};
 use crate::player::{Arrived, Closed, Gone, Player};
@@ -686,20 +686,14 @@ impl Shell {
 
     /// Shows who is in the watch party, or its door. Somebody may have an address to watch with others.
     fn open_room(&mut self, given: Option<Given>, window: &mut Window, cx: &mut Context<Self>) {
-        let shown = self.player.as_ref().and_then(|player| {
-            let player = player.read(cx);
-            let (media, now) = (player.media()?, player.moment());
-            Some(Shown { media, position: now.position, is_paused: now.is_paused })
-        });
+        let player = self.player.as_ref().map(Entity::downgrade);
         let (together, store, host) = (self.together.clone(), self.store.clone(), self.layers(cx));
-        let room = cx.new(|cx| Room::new(shown, given.clone(), together, store, host.clone(), window, cx));
+        let room = cx.new(|cx| Room::new(player, given.clone(), together, store, host.clone(), window, cx));
         let below = host.clone();
         cx.subscribe_in(&room, window, move |shell, _, leave: &Leaves, window, cx| {
             shell.room = None;
             match leave {
                 Leaves::Close => below.update(cx, |host, cx| host.dismiss(cx)),
-                Leaves::Turn => shell.open_room(None, window, cx),
-                Leaves::Friends => shell.open_friends(window, cx),
                 Leaves::SignIn => {
                     below.update(cx, |host, cx| host.dismiss(cx));
                     if let Some(player) = shell.player.clone() {
@@ -712,8 +706,14 @@ impl Shell {
         })
         .detach();
         self.room = Some(room.downgrade());
-        let sheet = Room::sheet(room, cx);
-        host.update(cx, |host, cx| host.turn_sheet(sheet, window, cx));
+        let tray = Room::tray(room, cx);
+        host.update(cx, |host, cx| {
+            // The friends, or the party with another link in it.
+            if matches!(host.current(), Some(Presentation::Sheet(_) | Presentation::Tray(_))) {
+                host.dismiss(cx);
+            }
+            host.present_tray(tray, None, window, cx);
+        });
     }
 
     fn tabs(shown: &[Tab], tab: Tab, window: &mut Window, cx: &mut Context<Self>) -> Entity<GlassTabs> {
@@ -2500,7 +2500,7 @@ impl Render for Shell {
             && !is_shut
             && (self.bin.is_some()
                 || self.categories.is_some()
-                || matches!(self.host.read(cx).current(), Some(Presentation::Sheet(_))));
+                || matches!(self.host.read(cx).current(), Some(Presentation::Sheet(_) | Presentation::Tray(_))));
         let strip = has_sheet.then(|| title_bar::drags("strip").absolute().top_0().left_0().w_full().h(px(SHEET_EDGE)));
         let has_buttons = !is_film && !tv::is_on(cx);
         let flown = self.fly(window, cx);

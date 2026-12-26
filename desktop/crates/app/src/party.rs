@@ -2,33 +2,52 @@
 //! moment beside a film.
 
 use crate::avatar::avatar;
-use crate::design::{TITLE, button, color, glass, heading, plate};
-use crate::empty::{self, Empty};
-use crate::form::{answers, small, telling};
+use crate::card;
+use crate::design::{HEADLINE, button, color, glass, plate, rounded};
+use crate::form::{small, telling};
+use crate::friends;
 use crate::go::{Go, Watch};
+use crate::player::Player;
+use crate::quiet::chip;
 use crate::steer::{reach, spot, walk};
 use crate::store::Store;
 use crate::symbols;
 use gpui::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
-    Role, ScrollHandle, SharedString, Stateful, Task, Window, div, prelude::*, px,
+    Role, ScrollHandle, SharedString, Stateful, Task, WeakEntity, Window, canvas, div, prelude::*, px,
 };
+use polarity_backend::friends::{Bond, Circle};
 use polarity_backend::party::{FACES, Guest, LETTERS, Media, Party, Rule, Said, Stands};
 use polarity_backend::say;
 use polarity_backend::words::t;
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use uiui::colors::DynamicColor;
-use uiui::flow::flow;
+use uiui::flow::{Flow, flow};
+use uiui::geometry::{rect, size};
+use uiui::layer::Layer;
 use uiui::letters::morph;
 use uiui::{
-    GlassButton, GlassButtonEvent, GlassButtonSize, Menu, MenuItem, PresentationHost, PresentationResult, Sheet,
-    TextField, TextFieldEvent, TextFieldStyle,
+    GlassButton, GlassButtonEvent, GlassButtonSize, Menu, MenuItem, PresentationHost, PresentationResult, Symbol,
+    TextField, TextFieldEvent, TextFieldStyle, Tray,
 };
 
-const SMALL: [f32; 2] = [420.0, 252.0];
-const WIDE: [f32; 2] = [780.0, 560.0];
-const PEOPLE: f32 = 320.0;
+const WIDTH: f32 = 420.0;
+const INSET: f32 = 24.0;
+/// The picture of what is watched.
+const PICTURE: [f32; 2] = [80.0, 45.0];
+const FACE: f32 = 52.0;
+/// Five people are beside each other, the first and the last as near to the edge as all else.
+const PERSON: [f32; 2] = [80.0, 98.0];
+const PEOPLE_EDGE: f32 = -14.0;
+/// How high the words of the others get at most, and at least in a small window.
+const CHAT: [f32; 2] = [90.0, 280.0];
+/// How high all is but the words and the people.
+const REST: f32 = 330.0;
+/// How often is looked whether this player is behind the others, and how many seconds are worth telling.
+const LOOKS: Duration = Duration::from_secs(1);
+const BEHIND: f64 = 2.0;
 /// How long somebody's words stay beside a film.
 const STAY: Duration = Duration::from_secs(6);
 /// The letters of the app have a heart as well, but not in colour.
@@ -188,19 +207,21 @@ impl Together {
     }
 }
 
-/// The sheet is done.
+/// The card is done.
 pub enum Leave {
     Close,
-    /// It needs another size.
-    Turn,
     /// To where somebody signs in.
     SignIn,
-    /// To the friends, to ask some of them.
-    Friends,
+}
+
+/// What lies over the room until somebody goes back.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Step {
+    Invite,
+    Link,
 }
 
 /// What plays here, which a party can begin with.
-#[derive(Clone)]
 pub struct Shown {
     pub media: Media,
     pub position: f64,
@@ -218,16 +239,24 @@ pub struct Room {
     store: Entity<Store>,
     together: Entity<Together>,
     party: Option<Rc<Party>>,
-    has_friends: bool,
+    circle: Option<Circle>,
+    /// Who was asked into the party from here.
+    invited: HashSet<String>,
     host: Entity<PresentationHost>,
-    shown: Option<Shown>,
+    player: Option<WeakEntity<Player>>,
     given: Option<Given>,
+    step: Option<Step>,
+    /// Where the next step comes from.
+    way: f64,
     focus: FocusHandle,
     code: Entity<TextField>,
     words: Entity<TextField>,
+    link: Entity<TextField>,
     told: Option<SharedString>,
-    is_wide: bool,
+    was_open: bool,
     is_done: bool,
+    /// How many seconds this player is behind the others.
+    behind: Option<u32>,
     /// The last words, and when they came. The list stays at its end while it makes room for them.
     heard: Option<(String, Instant)>,
     list: ScrollHandle,
@@ -237,19 +266,15 @@ pub struct Room {
     join_state: (&'static str, bool, bool),
     begin: Entity<GlassButton>,
     copy: Entity<GlassButton>,
-    go: Entity<GlassButton>,
-    go_title: &'static str,
-    /// The one for an address inside a party, once somebody wants to give one.
-    link: Entity<TextField>,
-    gives_link: bool,
+    watch: Entity<GlassButton>,
     /// An address that is looked at.
     looking: Option<Task<()>>,
-    rules: Entity<GlassButton>,
     leave: Entity<GlassButton>,
-    leave_small: bool,
-    end: Entity<GlassButton>,
     sign_in: Entity<GlassButton>,
+    back: Entity<GlassButton>,
+    more: Entity<GlassButton>,
     close: Entity<GlassButton>,
+    _looks: Task<()>,
 }
 
 impl EventEmitter<Leave> for Room {}
@@ -298,7 +323,7 @@ pub fn quiet(
 
 impl Room {
     pub fn new(
-        shown: Option<Shown>,
+        player: Option<WeakEntity<Player>>,
         given: Option<Given>,
         together: Entity<Together>,
         store: Entity<Store>,
@@ -306,21 +331,18 @@ impl Room {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let party = together.read(cx).party.as_ref().cloned().map(Rc::new);
-        let is_wide = together.read(cx).is_open();
-        let has_friends = store.read(cx).backend.friends().is_some_and(|circle| circle.is_on == Some(true));
+        let party = together.read(cx).party.clone().map(Rc::new);
+        let is_open = together.read(cx).is_open();
+        let circle = store.read(cx).backend.friends();
         cx.observe(&together, |room, together, cx| {
-            let (party, is_open) = {
-                let together = together.read(cx);
-                (together.party.as_ref().cloned().map(Rc::new), together.is_open())
-            };
-            room.party = party;
-            if is_open != room.is_wide && !std::mem::replace(&mut room.is_done, true) {
-                cx.emit(Leave::Turn);
+            // What was there stays on the card while it goes.
+            if !room.is_done {
+                room.party = together.read(cx).party.clone().map(Rc::new);
+                cx.notify();
             }
-            cx.notify();
         })
         .detach();
+        cx.observe(&store, |_, _, cx| cx.notify()).detach();
         let code = cx.new(|cx| TextField::new(t("Code or link"), cx));
         cx.subscribe_in(&code, window, |room, _, event: &TextFieldEvent, window, cx| match event {
             TextFieldEvent::Submitted => room.join(window, cx),
@@ -332,22 +354,16 @@ impl Room {
         })
         .detach();
         let link = cx.new(|cx| TextField::new(t("Link to a video"), cx));
-        cx.subscribe(&link, |room, link, event: &TextFieldEvent, cx| match event {
-            TextFieldEvent::Submitted => {
-                let text = link.read(cx).text().to_owned();
-                room.look_at(text, cx);
-            }
-            TextFieldEvent::Cancelled => {
-                (room.gives_link, room.told, room.looking) = (false, None, None);
-                cx.notify();
-            }
+        cx.subscribe_in(&link, window, |room, _, event: &TextFieldEvent, window, cx| match event {
+            TextFieldEvent::Submitted => room.watch_link(cx),
+            TextFieldEvent::Cancelled => room.go_to(None, window, cx),
             TextFieldEvent::Changed => {
                 room.told = None;
                 cx.notify();
             }
         })
         .detach();
-        let words = cx.new(|cx| TextField::new(t("Say something"), cx).style(TextFieldStyle::default()));
+        let words = cx.new(|cx| TextField::new(t("Say something"), cx).style(TextFieldStyle::Bare));
         cx.subscribe(&words, |room, words, event: &TextFieldEvent, cx| match event {
             TextFieldEvent::Submitted => {
                 if room.store.read(cx).backend.say_to_party(words.read(cx).text()) {
@@ -355,38 +371,48 @@ impl Room {
                 }
             }
             TextFieldEvent::Cancelled => cx.emit(Leave::Close),
-            TextFieldEvent::Changed => {}
+            TextFieldEvent::Changed => cx.notify(),
         })
         .detach();
         // Nothing is watched before they pressed the button beside it.
         if let Some(given) = &given {
-            let field = if is_wide { &link } else { &code };
+            let field = if is_open { &link } else { &code };
             field.update(cx, |field, cx| field.set_text(given.address.clone(), cx));
         }
-        let rules = cx.new(|cx| GlassButton::title(t("Rules"), cx).size(GlassButtonSize::Small).opens_menu());
-        cx.subscribe_in(&rules, window, |room, button, event: &GlassButtonEvent, window, cx| {
+        let more = cx.new(|cx| {
+            GlassButton::symbol(Symbol::ELLIPSIS, t("Options"), cx).size(GlassButtonSize::Small).opens_menu()
+        });
+        cx.subscribe_in(&more, window, |room, button, event: &GlassButtonEvent, window, cx| {
             if *event == GlassButtonEvent::MenuWanted {
-                let (menu, button) = (room.rules_menu(cx), button.clone());
+                let (menu, button) = (room.menu(cx), button.clone());
                 room.host.update(cx, |host, cx| host.present_menu(menu, button, window, cx));
             }
         })
         .detach();
-        cx.subscribe(&host, |room, _, result: &PresentationResult, cx| {
+        cx.subscribe_in(&host, window, |room, _, result: &PresentationResult, window, cx| {
             if let PresentationResult::Action(id) = result {
-                room.act(id, cx);
+                room.act(id, window, cx);
             }
         })
         .detach();
+        let looks = cx.spawn(async move |room, cx| {
+            while room.update(cx, |room: &mut Self, cx| room.look(cx)).is_ok() {
+                cx.background_executor().timer(LOOKS).await;
+            }
+        });
         Self {
             focus: cx.focus_handle(),
             code,
             words,
             link,
-            gives_link: is_wide && given.is_some(),
+            step: (is_open && given.is_some()).then_some(Step::Link),
+            way: 0.0,
             looking: None,
             told: None,
-            is_wide,
+            was_open: is_open,
             is_done: false,
+            behind: None,
+            invited: HashSet::new(),
             heard: None,
             list: ScrollHandle::new(),
             guests: ScrollHandle::new(),
@@ -398,7 +424,7 @@ impl Room {
             ),
             join_state: (t("Join"), true, false),
             begin: button(
-                |cx| GlassButton::title(t("Start Party"), cx).prominent(),
+                |cx| GlassButton::title(t("Start Party"), cx).prominent().wide(),
                 window,
                 cx,
                 |room: &mut Self, _, cx| room.begin(cx),
@@ -409,63 +435,106 @@ impl Room {
                 cx,
                 |room: &mut Self, _, cx| room.copy(cx),
             ),
-            go: button(
-                |cx| GlassButton::title(t("Watch"), cx).size(GlassButtonSize::Small),
+            watch: button(
+                |cx| GlassButton::title(t("Watch"), cx).prominent().wide(),
                 window,
                 cx,
-                |room: &mut Self, _, cx| room.go(cx),
+                |room: &mut Self, _, cx| room.watch_link(cx),
             ),
-            go_title: t("Watch"),
             leave: button(
-                |cx| GlassButton::title(t("Leave"), cx),
+                |cx| GlassButton::title(t("Leave"), cx).wide(),
                 window,
                 cx,
-                |room: &mut Self, _, cx| {
-                    room.is_done = true;
-                    room.store.read(cx).backend.leave_party();
-                    cx.emit(Leave::Close);
-                },
-            ),
-            leave_small: false,
-            end: button(
-                |cx| GlassButton::title(t("End for Everyone"), cx).size(GlassButtonSize::Small),
-                window,
-                cx,
-                |room: &mut Self, _, cx| {
-                    room.is_done = true;
-                    room.store.read(cx).backend.end_party();
-                    cx.emit(Leave::Close);
-                },
+                |room: &mut Self, _, cx| room.leave(false, cx),
             ),
             sign_in: button(
-                |cx| GlassButton::title(t("Sign In…"), cx).prominent(),
+                |cx| GlassButton::title(t("Sign In…"), cx).prominent().wide(),
                 window,
                 cx,
                 |_: &mut Self, _, cx| cx.emit(Leave::SignIn),
             ),
+            back: button(
+                |cx| GlassButton::symbol(symbols::BACK, t("Back"), cx).size(GlassButtonSize::Small),
+                window,
+                cx,
+                |room: &mut Self, window, cx| room.go_to(None, window, cx),
+            ),
             close: button(
-                |cx| GlassButton::title(t("Close"), cx),
+                |cx| GlassButton::symbol(Symbol::XMARK, t("Close"), cx).size(GlassButtonSize::Small),
                 window,
                 cx,
                 |_: &mut Self, _, cx| cx.emit(Leave::Close),
             ),
-            rules,
-            shown,
+            more,
+            player,
             given,
             together,
             party,
-            has_friends,
+            circle,
             store,
             host,
+            _looks: looks,
         }
     }
 
-    pub fn sheet(view: Entity<Self>, cx: &App) -> Sheet {
+    pub fn tray(view: Entity<Self>, cx: &App) -> Tray {
         let room = view.read(cx);
-        let is_in = room.is_wide;
-        let focus = if is_in { room.words.focus_handle(cx) } else { room.code.focus_handle(cx) };
-        let [width, height] = if is_in { WIDE } else { SMALL };
-        Sheet::new(view, t("Watch Party")).size(gpui::size(px(width), px(height))).focus(focus)
+        let focus = match room.step {
+            Some(Step::Link) => room.link.focus_handle(cx),
+            _ if room.was_open => room.words.focus_handle(cx),
+            _ => room.code.focus_handle(cx),
+        };
+        Tray::new(view, t("Watch Party"), px(WIDTH)).focus(focus)
+    }
+
+    /// What plays here now.
+    fn shown(&self, cx: &App) -> Option<Shown> {
+        let player = self.player.as_ref()?.upgrade()?;
+        let player = player.read(cx);
+        let now = player.moment();
+        Some(Shown { media: player.media()?, position: now.position, is_paused: now.is_paused })
+    }
+
+    /// Sees what nobody tells: how far this player is behind, and who of the friends is there.
+    fn look(&mut self, cx: &mut Context<Self>) {
+        let backend = self.store.read(cx).backend.clone();
+        let behind = self.shown(cx).and_then(|shown| Some(backend.party_is_at(&shown.media.video)? - shown.position));
+        let behind = behind.filter(|gap| *gap > BEHIND).map(|gap| gap.round() as u32);
+        let circle = backend.friends();
+        if (behind, &circle) != (self.behind, &self.circle) {
+            (self.behind, self.circle) = (behind, circle);
+            cx.notify();
+        }
+    }
+
+    fn go_to(&mut self, step: Option<Step>, window: &mut Window, cx: &mut Context<Self>) {
+        self.way = if step.is_some() { 24.0 } else { -24.0 };
+        (self.step, self.told, self.looking) = (step, None, None);
+        let focus = match step {
+            Some(Step::Link) => self.link.focus_handle(cx),
+            Some(Step::Invite) => self.focus.clone(),
+            None => self.words.focus_handle(cx),
+        };
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    fn watch_link(&mut self, cx: &mut Context<Self>) {
+        let text = self.link.read(cx).text().to_owned();
+        if self.looking.is_none() && !text.trim().is_empty() {
+            self.look_at(text, cx);
+        }
+    }
+
+    fn leave(&mut self, for_all: bool, cx: &mut Context<Self>) {
+        self.is_done = true;
+        let backend = &self.store.read(cx).backend;
+        if for_all {
+            backend.end_party()
+        } else {
+            backend.leave_party()
+        }
+        cx.emit(Leave::Close);
     }
 
     fn join(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -518,8 +587,8 @@ impl Room {
     }
 
     fn begin(&mut self, cx: &mut Context<Self>) {
-        if let Some(Shown { media, position, is_paused }) = &self.shown {
-            self.together.update(cx, |together, cx| together.begin(media, *position, *is_paused, cx));
+        if let Some(Shown { media, position, is_paused }) = self.shown(cx) {
+            self.together.update(cx, |together, cx| together.begin(&media, position, is_paused, cx));
         }
     }
 
@@ -529,14 +598,14 @@ impl Room {
         self.copy.update(cx, |copy, cx| copy.tell(t("Copied"), cx));
     }
 
-    fn is_there(&self, party: &Party) -> bool {
-        self.shown.as_ref().zip(party.media.as_ref()).is_some_and(|(shown, media)| shown.media.video == media.video)
+    fn is_there(&self, party: &Party, cx: &App) -> bool {
+        self.shown(cx).zip(party.media.as_ref()).is_some_and(|(shown, media)| shown.media.video == media.video)
     }
 
     /// To what the others watch, or to where they are in it.
     fn go(&mut self, cx: &mut Context<Self>) {
         let Some(party) = self.together.read(cx).party.clone() else { return };
-        if self.is_there(&party) {
+        if self.is_there(&party, cx) {
             self.store.read(cx).backend.come_together();
         } else if let Some(media) = party.media {
             cx.emit(Leave::Close);
@@ -544,88 +613,129 @@ impl Room {
         }
     }
 
-    fn rules_menu(&self, cx: &App) -> Menu {
-        let rules = self.together.read(cx).party.as_ref().map(|party| party.rules.clone()).unwrap_or_default();
-        Menu::new().section(Rule::ALL.map(|rule| {
-            MenuItem::new(format!("rule {rule:?}"), rule.name()).checked(rules.contains(&rule)).keeps_open()
-        }))
+    /// What is wanted less often.
+    fn menu(&self, cx: &App) -> Menu {
+        let Some(party) = self.together.read(cx).party.as_ref() else { return Menu::new() };
+        let rules = Rule::ALL.map(|rule| {
+            MenuItem::new(format!("rule {rule:?}"), rule.name()).checked(party.rules.contains(&rule)).keeps_open()
+        });
+        let link = (party.is_host || !party.rules.contains(&Rule::HostOnly))
+            .then(|| MenuItem::new("party link", t("Watch a Link…")).symbol(symbols::LINK));
+        let rules = party.is_host.then(|| {
+            MenuItem::new("party rules", t("Rules")).symbol(symbols::LOCK).submenu(Menu::new().section(rules))
+        });
+        let end = (party.is_host && party.guests.len() > 1)
+            .then(|| MenuItem::new("party end", t("End for Everyone")).destructive());
+        let first: Vec<_> = link.into_iter().chain(rules).collect();
+        let last = std::iter::once(MenuItem::new("party leave", t("Leave"))).chain(end);
+        let menu = Menu::new();
+        if first.is_empty() { menu } else { menu.section(first) }.section(last)
     }
 
-    fn act(&mut self, id: &str, cx: &mut Context<Self>) {
+    fn act(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let backend = self.store.read(cx).backend.clone();
         if let Some(rule) = Rule::ALL.into_iter().find(|rule| id == format!("rule {rule:?}")) {
             let is_on = self.together.read(cx).party.as_ref().is_some_and(|party| party.rules.contains(&rule));
             backend.set_rule(rule, !is_on);
             let party = backend.party();
             self.together.update(cx, |together, cx| together.hear(party, None, cx));
-            let menu = self.rules_menu(cx);
+            let menu = self.menu(cx);
             self.host.update(cx, |host, cx| host.update_menu(menu, cx));
         } else if let Some(guest) = id.strip_prefix("host is ") {
             backend.make_host(guest);
         } else if let Some(guest) = id.strip_prefix("put out ") {
             backend.put_out(guest);
+        } else {
+            match id {
+                "party link" => self.go_to(Some(Step::Link), window, cx),
+                "party leave" => self.leave(false, cx),
+                "party end" => self.leave(true, cx),
+                _ => {}
+            }
         }
     }
 
-    fn guest(&self, guest: &Guest, party: &Party, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// Somebody, or the way to ask somebody, as a face with a name.
+    fn person(
+        id: SharedString,
+        face: impl IntoElement,
+        name: SharedString,
+        about: Option<SharedString>,
+        is_pressed: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Stateful<Div> {
         let [secondary, hover] =
-            [DynamicColor::SECONDARY_LABEL, DynamicColor::TERTIARY_SYSTEM_FILL].map(|ink| color(ink, window, cx));
-        let name = if guest.is_me { say!("{} (you)", guest.name) } else { guest.name.clone() };
-        let does = if guest.is_host { say!("Host · {}", guest.does) } else { guest.does.clone() };
-        let row = div()
+            [DynamicColor::SECONDARY_LABEL, DynamicColor::QUATERNARY_SYSTEM_FILL].map(|ink| color(ink, window, cx));
+        let ring = crate::design::focus(window, cx);
+        let control = is_pressed.then(|| spot(&id, window, cx));
+        let view = div()
+            .id(id)
+            .relative()
+            .flex_none()
+            .w(px(PERSON[0]))
+            .h(px(PERSON[1]))
+            .pt(px(6.0))
+            .rounded(px(16.0))
             .flex()
+            .flex_col()
             .items_center()
-            .gap(px(11.0))
-            .py(px(6.0))
-            .px(px(8.0))
-            .rounded(px(12.0))
-            .border_2()
-            .child(avatar(&guest.avatar, 34.0))
+            .child(face)
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(px(15.0))
-                            .line_height(px(19.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(name),
-                    )
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(px(13.0))
-                            .line_height(px(17.0))
-                            .text_color(secondary)
-                            .child(morph("does", does)),
-                    ),
-            );
-        if !party.is_host || guest.is_me {
-            return row.into_any_element();
-        }
-        // The host can do more about somebody.
-        let (id, own, ring) =
-            (SharedString::from(format!("guest {}", guest.id)), guest.id.clone(), crate::design::focus(window, cx));
-        let (focus, place) = spot(&id, window, cx);
-        row.id(id)
-            .role(Role::Button)
-            .aria_label(guest.name.clone())
+                    .mt(px(6.0))
+                    .max_w_full()
+                    .px(px(4.0))
+                    .truncate()
+                    .text_size(px(13.0))
+                    .line_height(px(17.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(name.clone()),
+            )
+            .children(about.map(|about| {
+                div()
+                    .max_w_full()
+                    .px(px(4.0))
+                    .truncate()
+                    .text_size(px(12.0))
+                    .line_height(px(15.0))
+                    .text_color(secondary)
+                    .child(about)
+            }));
+        let Some((focus, place)) = control else { return view };
+        view.role(Role::Button)
+            .aria_label(name)
             .track_focus(&focus)
-            .relative()
-            .focus_visible(move |style| style.border_color(ring))
             .hover(move |style| style.bg(hover))
+            .focus_visible(move |style| style.border_2().border_color(ring))
             .child(place)
-            .child(uiui::Symbol::ELLIPSIS.icon(14.0, DynamicColor::SECONDARY_LABEL))
-            .on_click(cx.listener(move |room, event: &ClickEvent, window, cx| {
-                let menu = Menu::new().section([
-                    MenuItem::new(format!("host is {own}"), t("Make Host")),
-                    MenuItem::new(format!("put out {own}"), t("Remove from Party")).destructive(),
-                ]);
-                room.host.update(cx, |host, cx| host.present_menu(menu, event.position(), window, cx));
-            }))
-            .into_any_element()
+    }
+
+    fn guest(&self, guest: &Guest, party: &Party, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let about = guest.does.clone().or_else(|| guest.is_host.then(|| t("Host").into()));
+        // The host can do more about somebody.
+        let is_pressed = party.is_host && !guest.is_me;
+        let view = Self::person(
+            format!("guest {}", guest.id).into(),
+            avatar(&guest.avatar, FACE),
+            guest.name.clone().into(),
+            about.map(Into::into),
+            is_pressed,
+            window,
+            cx,
+        );
+        if !is_pressed {
+            return view.into_any_element();
+        }
+        let own = guest.id.clone();
+        view.on_click(cx.listener(move |room, event: &ClickEvent, window, cx| {
+            let menu = Menu::new().section([
+                MenuItem::new(format!("host is {own}"), t("Make Host")),
+                MenuItem::new(format!("put out {own}"), t("Remove from Party")).destructive(),
+            ]);
+            room.host.update(cx, |host, cx| host.present_menu(menu, event.position(), window, cx));
+        }))
+        .into_any_element()
     }
 
     fn knocker(&self, guest: &Guest, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -639,180 +749,262 @@ impl Room {
         div()
             .flex()
             .items_center()
-            .gap(px(4.0))
+            .gap(px(8.0))
             .py(px(6.0))
-            .px(px(8.0))
-            .child(avatar(&guest.avatar, 34.0))
+            .child(avatar(&guest.avatar, 36.0))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .pl(px(7.0))
+                    .pl(px(4.0))
                     .truncate()
                     .text_size(px(15.0))
                     .font_weight(FontWeight::MEDIUM)
                     .child(guest.name.clone()),
             )
             .child(
-                quiet(format!("refuse {}", guest.id).into(), t("Not Now"), DynamicColor::SECONDARY_LABEL, window, cx)
-                    .on_click(no),
+                chip(format!("refuse {}", guest.id), t("Not Now"), None, false, window, cx).rounded_full().on_click(no),
             )
             .child(
-                quiet(format!("welcome {}", guest.id).into(), t("Let In"), cx.global::<uiui::Theme>().tint, window, cx)
-                    .on_click(yes),
+                chip(format!("welcome {}", guest.id), t("Let In"), None, true, window, cx).rounded_full().on_click(yes),
             )
     }
 
-    fn people(&mut self, party: &Party, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    /// The picture of what is watched, or a mark in its place.
+    fn picture(&self, media: &Media, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let extent = size(PICTURE[0].into(), PICTURE[1].into());
+        let title = self.player.as_ref().and_then(WeakEntity::upgrade).map(|player| player.read(cx).title().clone());
+        let picture = title.filter(|title| title.id == media.id).and_then(|title| {
+            let fit = card::pixels(extent, window.scale_factor());
+            self.store.update(cx, |store, cx| store.first_picture(&title.wide, fit, cx)).data().cloned()
+        });
+        let view = div().relative().flex_none().w(px(PICTURE[0])).h(px(PICTURE[1]));
+        let Some(data) = picture else {
+            let mark = if media.url.is_some() { symbols::LINK } else { symbols::FILM };
+            return view
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(plate(DynamicColor::QUATERNARY_SYSTEM_FILL, 10.0))
+                .child(mark.icon(18.0, DynamicColor::SECONDARY_LABEL));
+        };
+        let paint = move |bounds: gpui::Bounds<gpui::Pixels>, (), window: &mut Window, _: &mut App| {
+            let whole = rect(0.0, 0.0, extent.width, extent.height);
+            let [clip, inside]: [Layer; 2] = rounded(whole, 10.0);
+            inside.add_sublayer(&card::image(&data, whole, 1.0));
+            uiui::paint(&clip, bounds.origin, window.content_mask().bounds, window);
+        };
+        view.child(canvas(|_, _, _| {}, paint).size_full())
+    }
+
+    /// What is watched, and what brings everybody to the same moment if they are not there.
+    fn now(&self, party: &Party, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
+        let media = party.media.as_ref()?;
+        let label = media.label.clone().unwrap_or_else(|| t("Something").into());
+        let (part, name) = match label.split_once(" · ") {
+            Some((part, name)) => (Some(part.to_owned()), name.to_owned()),
+            None => (None, label),
+        };
+        let (is_there, is_page) = (self.is_there(party, cx), media.is_page());
+        let last = party.guests.iter().filter(|guest| !guest.is_me && guest.behind.is_some());
+        let last = last.max_by_key(|guest| guest.behind).filter(|_| party.is_host);
+        let (state, press) = match &party.stands {
+            Stands::Lost(Some(words)) => (words.clone(), None),
+            Stands::Lost(None) => (t("Connecting again…").into(), None),
+            _ if is_page => (t("This app does not open YouTube").into(), None),
+            _ if !is_there => (if party.is_paused { t("Paused") } else { t("Playing") }.into(), Some(t("Watch"))),
+            _ => match (last, self.behind.filter(|_| !party.is_host)) {
+                (Some(guest), _) => {
+                    (format!("{} · {}", guest.name, guest.does.clone().unwrap_or_default()), Some(t("Sync")))
+                }
+                (_, Some(behind)) => (say!("{} s behind", behind), Some(t("Catch Up"))),
+                _ => (if party.is_paused { t("Paused") } else { t("Playing") }.into(), None),
+            },
+        };
+        let state = part.map_or_else(|| state.clone(), |part| format!("{part} · {state}"));
+        let press = press.map(|words| {
+            let view = chip(words, words, None, !is_there, window, cx).rounded_full();
+            (words, view.on_click(cx.listener(|room, _, _, cx| room.go(cx))))
+        });
+        let secondary = color(DynamicColor::SECONDARY_LABEL, window, cx);
+        let words = div()
+            .flex_1()
+            .min_w_0()
+            .child(
+                div().truncate().text_size(px(15.0)).line_height(px(19.0)).font_weight(FontWeight::MEDIUM).child(name),
+            )
+            .child(div().line_clamp(2).text_size(px(13.0)).line_height(px(17.0)).text_color(secondary).child(state));
+        let row = div().w_full().flex().items_center().gap(px(12.0));
+        Some(
+            row.child(self.picture(media, window, cx))
+                .child(words)
+                .child(flow("go").flex_none().hugs(1.0).items(press)),
+        )
+    }
+
+    /// How somebody else gets in: the code, and the friends who are here.
+    fn invite(&self, party: &Party, window: &mut Window, cx: &mut Context<Self>) -> Flow {
         let secondary = color(DynamicColor::SECONDARY_LABEL, window, cx);
         let code = div()
+            .relative()
+            .w_full()
+            .px(px(16.0))
+            .py(px(12.0))
             .flex()
             .items_center()
             .justify_between()
-            .child(div().child(small(t("Code for the others"), window, cx)).child(
-                div().text_size(px(26.0)).line_height(px(32.0)).font_weight(FontWeight::BOLD).child(party.code.clone()),
+            .child(plate(DynamicColor::QUATERNARY_SYSTEM_FILL, 16.0))
+            .child(div().relative().child(small(t("Code for the others"), window, cx)).child(
+                div().text_size(px(24.0)).line_height(px(30.0)).font_weight(FontWeight::BOLD).child(party.code.clone()),
             ))
             .child(reach(&self.copy, window, cx));
-        let is_there = self.is_there(party);
-        let may_give = party.is_host || !party.rules.contains(&Rule::HostOnly);
-        let has_friends = self.has_friends;
-        let friends = has_friends.then(|| {
-            let ask = quiet("ask friends".into(), t("Invite Friends…"), cx.global::<uiui::Theme>().tint, window, cx);
-            ask.on_click(cx.listener(|_, _, _, cx| cx.emit(Leave::Friends)))
+        let friends = self.circle.iter().filter(|circle| circle.is_on == Some(true)).flat_map(|circle| &circle.friends);
+        let friends = friends.filter(|friend| {
+            let there = friend.there.as_ref();
+            friend.bond == Bond::Friend && there.is_some_and(|there| there.party.as_ref() != Some(&party.code))
         });
-        let about = self.told.clone().or_else(|| self.looking.is_some().then(|| t("Looking at the link…").into()));
-        let state: SharedString = match &party.stands {
-            Stands::Lost(Some(words)) => words.clone().into(),
-            Stands::Lost(None) => t("Connecting again…").into(),
-            Stands::Connecting => t("Connecting…").into(),
-            _ if party.media.as_ref().is_some_and(Media::is_page) => t("This app does not open YouTube").into(),
-            _ if party.is_paused => t("Paused").into(),
-            _ => t("Playing").into(),
-        };
-        let label = party.media.as_ref().map(|media| media.label.clone().unwrap_or_else(|| t("Something").into()));
-        let label = label.unwrap_or_else(|| t("Nothing yet").into());
-        let go_title = if !is_there {
-            t("Watch")
-        } else if party.is_host {
-            t("Sync")
-        } else {
-            t("Catch Up")
-        };
-        if self.go_title != go_title {
-            self.go_title = go_title;
-            self.go.update(cx, |go, cx| go.set_title(go_title, cx));
-        }
-        let now = div()
-            .relative()
-            .p(px(14.0))
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(12.0))
-            .child(plate(DynamicColor::QUATERNARY_SYSTEM_FILL, 14.0))
-            .child(
-                div()
-                    .relative()
-                    .min_w_0()
+        let rows: Vec<_> = friends
+            .map(|friend| {
+                let id = friend.id.clone();
+                let words = if self.invited.contains(&id) { t("Invited") } else { t("Invite") };
+                let ask = chip(format!("invite {id}"), words, None, false, window, cx).rounded_full();
+                let row = div()
+                    .w_full()
+                    .py(px(7.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(12.0))
+                    .child(avatar(friend.avatar, 36.0))
                     .child(
                         div()
-                            .truncate()
-                            .text_size(px(15.0))
-                            .line_height(px(19.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(morph("label", label)),
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(15.0))
+                                    .line_height(px(19.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(friend.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(13.0))
+                                    .line_height(px(17.0))
+                                    .text_color(secondary)
+                                    .child(friends::does(friend)),
+                            ),
                     )
-                    .child(
-                        div()
-                            .text_size(px(13.0))
-                            .line_height(px(17.0))
-                            .text_color(secondary)
-                            .child(morph("state", state)),
-                    ),
-            )
-            .child(flow("go").flex_none().hugs(1.0).items(
-                party.media.as_ref().is_some_and(|media| !media.is_page()).then(|| ("go", reach(&self.go, window, cx))),
-            ));
-        let wanting = (!party.knockers.is_empty()).then(|| {
-            (
-                SharedString::from("want to join"),
-                div().px(px(8.0)).child(small(t("Want to join"), window, cx)).into_any_element(),
-            )
-        });
-        let knockers: Vec<_> = party
-            .knockers
-            .iter()
-            .map(|guest| {
-                (
-                    SharedString::from(format!("at the door {}", guest.id)),
-                    self.knocker(guest, window, cx).into_any_element(),
-                )
+                    .child(ask.on_click(cx.listener(move |room, _, _, cx| room.ask(id.clone(), cx))));
+                (SharedString::from(friend.id.clone()), row)
             })
             .collect();
-        let guests: Vec<_> = party
+        let list = div()
+            .id("friends")
+            .w_full()
+            .pt(px(10.0))
+            .max_h(px(CHAT[1]))
+            .overflow_y_scroll()
+            .track_scroll(&self.guests)
+            .child(flow("rows").w_full().items(rows));
+        flow("invite")
+            .keeps_size()
+            .w_full()
+            .item("code", code)
+            .item("friends", list)
+            .item("told", telling("told", self.told.clone(), 8.0, window, cx))
+    }
+
+    fn ask(&mut self, friend: String, cx: &mut Context<Self>) {
+        if !self.invited.insert(friend.clone()) {
+            return;
+        }
+        let backend = self.store.read(cx).backend.clone();
+        let asking = backend.spawn(backend.clone().invite_friend(friend.clone()));
+        cx.spawn(async move |room, cx| {
+            if let Ok(Err(words)) = asking.await {
+                room.update(cx, |room, cx| {
+                    room.invited.remove(&friend);
+                    room.told = Some(words.into());
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn give_link(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let (is_busy, has_text) = (self.looking.is_some(), !self.link.read(cx).text().trim().is_empty());
+        self.watch.update(cx, |watch, cx| {
+            watch.set_busy(is_busy, cx);
+            watch.set_enabled(has_text && !is_busy, cx);
+        });
+        div()
+            .w_full()
+            .child(reach(&self.link, window, cx))
+            .child(telling("told", self.told.clone(), 8.0, window, cx))
+            .child(glass(&self.watch, window, cx).w_full().mt(px(16.0)))
+    }
+
+    /// Who is there, and what they say. Whoever is alone sees how others get in instead.
+    fn room(&mut self, party: &Party, window: &mut Window, cx: &mut Context<Self>) -> Flow {
+        let now = self.now(party, window, cx);
+        let mut all = flow("room").keeps_size().w_full().items(now.map(|now| ("now", now)));
+        if !party.knockers.is_empty() {
+            let knockers: Vec<_> = party
+                .knockers
+                .iter()
+                .map(|guest| (SharedString::from(guest.id.clone()), self.knocker(guest, window, cx)))
+                .collect();
+            let wanting = div().w_full().pt(px(18.0)).child(small(t("Want to join"), window, cx));
+            all = all.item("knockers", wanting.child(flow("at the door").w_full().items(knockers)));
+        }
+        if party.guests.len() < 2 {
+            return all.item("invite", div().w_full().pt(px(20.0)).child(self.invite(party, window, cx)));
+        }
+        let mut people: Vec<_> = party
             .guests
             .iter()
             .map(|guest| (SharedString::from(guest.id.clone()), self.guest(guest, party, window, cx)))
             .collect();
-        let own = [
-            party.is_host.then_some(("rules", &self.rules)),
-            Some(("leave", &self.leave)),
-            party.is_host.then_some(("end", &self.end)),
-        ];
-        let last = flow("last")
-            .hugs(0.0)
-            .flex_row()
-            .gap(px(8.0))
-            .items(own.into_iter().flatten().map(|(key, one)| (key, reach(one, window, cx))));
-        div()
-            .w(px(PEOPLE))
-            .flex_none()
-            .h_full()
+        let plus = div()
+            .relative()
+            .size(px(FACE))
             .flex()
-            .flex_col()
-            .gap(px(16.0))
-            .child(code)
-            .child(now)
-            .children((may_give || has_friends).then(|| {
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.0))
-                    .when(self.gives_link, |view| {
-                        let link = div()
-                            .w_full()
-                            .child(reach(&self.link, window, cx))
-                            .child(telling("about", about, 8.0, window, cx));
-                        view.child(flow("link").item("field", link))
-                    })
-                    .when(!self.gives_link, |view| {
-                        let open =
-                            quiet("give link".into(), t("Watch a Link…"), cx.global::<uiui::Theme>().tint, window, cx);
-                        let open = open.on_click(cx.listener(|room, _, window, cx| {
-                            room.gives_link = true;
-                            window.focus(&room.link.focus_handle(cx), cx);
-                            cx.notify();
-                        }));
-                        view.child(
-                            flow("link")
-                                .item("ways", div().flex().ml(px(-9.0)).mt(px(-6.0)).child(open).children(friends)),
-                        )
-                    })
-            }))
-            .child(
-                div()
-                    .id("people")
-                    .flex_1()
-                    .min_h_0()
-                    .mx(px(-8.0))
-                    .overflow_y_scroll()
-                    .track_scroll(&self.guests)
-                    .child(flow("who").w_full().items(wanting).items(knockers).items(guests)),
-            )
-            .child(last)
+            .items_center()
+            .justify_center()
+            .child(plate(DynamicColor::TERTIARY_SYSTEM_FILL, f64::from(FACE) / 2.0))
+            .child(Symbol::PLUS.icon(18.0, DynamicColor::LABEL));
+        let plus = Self::person("ask somebody".into(), plus, t("Invite").into(), None, true, window, cx);
+        let plus = plus.on_click(cx.listener(|room, _, window, cx| room.go_to(Some(Step::Invite), window, cx)));
+        people.push(("ask somebody".into(), plus.into_any_element()));
+        // More than ten are scrolled.
+        let lines = people.len().div_ceil(5).min(2) as f32;
+        let people = div()
+            .id("people")
+            .mx(px(PEOPLE_EDGE))
+            .mt(px(16.0))
+            .h(px(lines * PERSON[1]))
+            .overflow_y_scroll()
+            .track_scroll(&self.guests)
+            .child(flow("who").w_full().flex_row().flex_wrap().items(people));
+        let taken = REST + lines * PERSON[1] + if party.knockers.is_empty() { 0.0 } else { 84.0 };
+        let free = f32::from(window.viewport_size().height) - taken;
+        let chat =
+            (!party.chat.is_empty()).then(|| ("chat", self.chat(party, free.clamp(CHAT[0], CHAT[1]), window, cx)));
+        all.item("people", people).items(chat).item("say", self.say(window, cx))
     }
 
-    fn chat(&mut self, party: &Party, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn chat(
+        &mut self,
+        party: &Party,
+        height: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let (now, last) = (cx.background_executor().now(), party.chat.last().map(|said| &said.id));
         if self.heard.as_ref().map(|(heard, _)| heard) != last {
             self.heard = last.map(|last| (last.clone(), now));
@@ -853,6 +1045,18 @@ impl Room {
                 (SharedString::from(said.id.clone()), line)
             })
             .collect();
+        div()
+            .id("chat")
+            .w_full()
+            .mt(px(8.0))
+            .max_h(px(height))
+            .overflow_y_scroll()
+            .track_scroll(&self.list)
+            .child(flow("lines").w_full().items(lines))
+    }
+
+    /// Where somebody says something, in words or with a face.
+    fn say(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let hover = color(DynamicColor::TERTIARY_SYSTEM_FILL, window, cx);
         let ring = crate::design::focus(window, cx);
         let faces: Vec<_> = FACES
@@ -866,7 +1070,7 @@ impl Room {
                     .aria_label(*face)
                     .track_focus(&focus)
                     .relative()
-                    .size(px(38.0))
+                    .size(px(32.0))
                     .rounded_full()
                     .border_2()
                     .focus_visible(move |style| style.border_color(ring))
@@ -874,7 +1078,7 @@ impl Room {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_size(px(20.0))
+                    .text_size(px(18.0))
                     .font_family(EMOJI)
                     .child(place)
                     .child(*face)
@@ -883,47 +1087,26 @@ impl Room {
                     }))
             })
             .collect();
-        let quiet = flow("quiet").keeps_size().items(lines.is_empty().then(|| {
-            let nothing = Empty::new(&empty::CHAT, t("No messages yet")).line(t("Nobody said anything yet"));
-            ("quiet", nothing.small().view(window, cx))
-        }));
+        // Whoever writes needs the room for that.
+        let faces = self.words.read(cx).text().is_empty().then(|| ("faces", div().flex().children(faces)));
         div()
             .relative()
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .w_full()
-                    .bottom(px(92.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(quiet),
-            )
-            .flex_1()
-            .min_w_0()
-            .h_full()
+            .w_full()
+            .h(px(44.0))
+            .mt(px(16.0))
+            .pr(px(6.0))
             .flex()
-            .flex_col()
-            .gap(px(10.0))
-            .child(
-                div()
-                    .id("chat")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.list)
-                    .child(flow("lines").w_full().items(lines)),
-            )
-            .child(div().flex().justify_between().children(faces))
-            .child(reach(&self.words, window, cx))
+            .items_center()
+            .child(plate(DynamicColor::TERTIARY_SYSTEM_FILL, 22.0))
+            .child(reach(&self.words, window, cx).flex_1().min_w_0().h_full())
+            .child(flow("faces").flex_none().hugs(1.0).keeps_size().items(faces))
     }
 
     /// What somebody sees who is in no party.
     fn door(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let store = self.store.read(cx);
         let is_in = store.viewer().is_some();
+        let has_film = self.shown(cx).is_some();
         let party = self.party.clone();
         let is_waiting = party.is_some();
         let over = self.together.read(cx).over.clone();
@@ -953,60 +1136,89 @@ impl Room {
             (Some(_), ..) => t("Looking for the party…").into(),
             (_, Some(told), _) => told.clone(),
             (.., Some(over)) => over,
-            _ if self.shown.is_some() => t("Start one with what plays now or with a link to a video, or join another with its code.").into(),
+            _ if has_film => t("Start one with what plays now or with a link to a video, or join another with its code.").into(),
             _ => t("Join with the code somebody gave you. To start one, paste a link to a video, or play something and choose Watch Party there.").into(),
         };
         let last = match (is_in, is_waiting) {
-            (false, _) => vec![("close", &self.close), ("sign in", &self.sign_in)],
-            (true, true) => vec![("leave", &self.leave)],
-            _ if self.shown.is_some() => vec![("close", &self.close), ("begin", &self.begin)],
-            _ => vec![("close", &self.close)],
+            (false, _) => Some(("sign in", &self.sign_in)),
+            (true, true) => Some(("leave", &self.leave)),
+            _ => has_film.then_some(("begin", &self.begin)),
         };
-        let last: Vec<_> =
-            last.into_iter().map(|(key, one)| (key, reach(one, window, cx).into_any_element())).collect();
+        let last = last.map(|(key, one)| (key, div().w_full().pt(px(16.0)).child(reach(one, window, cx).w_full())));
         let code = (is_in && !is_waiting).then(|| {
-            let code = div().w_full().flex().items_center().gap(px(8.0));
+            let code = div().w_full().pt(px(12.0)).flex().items_center().gap(px(8.0));
             ("code", code.child(reach(&self.code, window, cx).flex_1()).child(glass(&self.join, window, cx)))
         });
         div()
-            .size_full()
-            .p(px(24.0))
-            .flex()
-            .flex_col()
-            .gap(px(12.0))
-            .child(heading(t("Watch Party"), TITLE, DynamicColor::LABEL, window))
+            .w_full()
             .child(telling("about", Some(about), 0.0, window, cx))
-            .child(div().flex_1())
-            .child(flow("code").keeps_size().items(code))
-            .child(answers(last))
+            .child(flow("code").keeps_size().w_full().items(code))
+            .child(flow("last").keeps_size().w_full().items(last))
+    }
+
+    fn head(&self, title: &'static str, has_more: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let back = self.step.map(|_| ("back", div().pr(px(10.0)).child(reach(&self.back, window, cx))));
+        let more = has_more.then(|| ("more", reach(&self.more, window, cx)));
+        div()
+            .w_full()
+            .h(px(34.0))
+            .mb(px(18.0))
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(
+                flow("lead")
+                    .hugs(0.0)
+                    .flex_row()
+                    .items_center()
+                    .items(back)
+                    .item("title", div().child(morph("title", title).style(HEADLINE))),
+            )
+            .child(
+                flow("ends")
+                    .hugs(1.0)
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .items(more)
+                    .item("close", reach(&self.close, window, cx)),
+            )
     }
 }
 
 impl Render for Room {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let party = self.party.clone().filter(|_| self.is_wide);
-        // At the door it is the one button, and in the room one of three.
-        let is_small = party.is_some();
-        if self.leave_small != is_small {
-            self.leave_small = is_small;
-            let size = if is_small { GlassButtonSize::Small } else { GlassButtonSize::Regular };
-            self.leave.update(cx, |leave, cx| leave.set_size(size, cx));
+        let is_in = |party: &Rc<Party>| party.stands != Stands::Knocking && party.media.is_some();
+        let party = self.party.clone().filter(is_in);
+        if self.was_open != party.is_some() {
+            (self.was_open, self.step, self.way) = (party.is_some(), None, 0.0);
+            let field = if self.was_open { &self.words } else { &self.code };
+            window.focus(&field.focus_handle(cx), cx);
         }
-        let content = match party {
-            Some(party) => {
-                let line = color(DynamicColor::SEPARATOR, window, cx);
-                div()
-                    .size_full()
-                    .p(px(24.0))
-                    .flex()
-                    .gap(px(24.0))
-                    .child(self.people(&party, window, cx))
-                    .child(div().w(px(1.0)).h_full().bg(line))
-                    .child(self.chat(&party, window, cx))
+        let (key, title, content) = match (&party, self.step) {
+            (None, _) => ("door", t("Watch Party"), self.door(window, cx).into_any_element()),
+            (Some(party), None) => ("room", t("Watch Party"), self.room(party, window, cx).into_any_element()),
+            (Some(party), Some(Step::Invite)) => {
+                ("invite", t("Invite"), self.invite(party, window, cx).into_any_element())
             }
-            None => self.door(window, cx),
+            (Some(_), Some(Step::Link)) => {
+                ("link", t("Link to a video"), self.give_link(window, cx).into_any_element())
+            }
         };
-        div().size_full().track_focus(&self.focus).on_key_down(walk(&self.focus, Some(&self.guests))).child(content)
+        div()
+            .id("party")
+            .track_focus(&self.focus)
+            .w_full()
+            .p(px(INSET))
+            .on_key_down(walk(&self.focus, [&self.guests, &self.list]))
+            .on_key_down(cx.listener(|room, event: &gpui::KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" && room.step.is_some() {
+                    room.go_to(None, window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .child(self.head(title, key == "room", window, cx))
+            .child(flow("steps").keeps_size().w_full().way(self.way, 0.0).item(key, content))
     }
 }
 

@@ -224,6 +224,13 @@ pub struct Track {
     pub is_forced: bool,
     /// Subtitles that also say what can be heard.
     pub tells_sounds: bool,
+    /// What it is called in the film, if that is known.
+    pub number: Option<i64>,
+    pub codec: Option<String>,
+    /// The film says that this one is meant.
+    pub is_default: bool,
+    /// Somebody talks about the film, or tells what is seen in it.
+    pub is_aside: bool,
 }
 
 /// Parts of an episode that can be left out, from one second to another.
@@ -1497,6 +1504,17 @@ impl Listener {
     }
 }
 
+/// What a kind of sound is called on boxes and TVs.
+pub(crate) fn format_name(codec: &str) -> String {
+    match codec {
+        "ac3" => "Dolby Digital".to_owned(),
+        "eac3" => "Dolby Digital+".to_owned(),
+        "truehd" => "Dolby TrueHD".to_owned(),
+        "dts" => "DTS".to_owned(),
+        other => other.to_uppercase(),
+    }
+}
+
 fn track(data: &Value) -> Option<Track> {
     let text = |key: &str| data.get(key).and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty());
     let flag = |key: &str| data.get(key).and_then(Value::as_bool).unwrap_or(false);
@@ -1524,13 +1542,7 @@ fn track(data: &Value) -> Option<Track> {
     };
     match kind {
         TrackKind::Sound => {
-            let codec = text("codec").map(|codec| match codec {
-                "ac3" => "Dolby Digital".to_owned(),
-                "eac3" => "Dolby Digital+".to_owned(),
-                "truehd" => "Dolby TrueHD".to_owned(),
-                "dts" => "DTS".to_owned(),
-                other => other.to_uppercase(),
-            });
+            let codec = text("codec").map(format_name);
             let channels = data.get("demux-channel-count").and_then(Value::as_i64).map(|count| match count {
                 1 => t("Mono").to_owned(),
                 2 => t("Stereo").to_owned(),
@@ -1573,6 +1585,12 @@ fn track(data: &Value) -> Option<Track> {
         is_added: flag("external"),
         is_forced: flag("forced") || is_one_of(&["forced", "signs"]) && !is_one_of(&["full", "dialogue", "dialog"]),
         tells_sounds: flag("hearing-impaired") || is_one_of(&["sdh", "cc", "hoh"]),
+        number: data.get("src-id").and_then(Value::as_i64),
+        codec: text("codec").map(str::to_owned),
+        is_default: flag("default"),
+        is_aside: flag("commentary")
+            || flag("visual-impaired")
+            || ["comment", "descri"].iter().any(|word| says.contains(word)),
     })
 }
 
@@ -1880,7 +1898,9 @@ mod tests {
         let mut wait = |seconds: f64| {
             let begun = Instant::now();
             while begun.elapsed().as_secs_f64() < seconds {
-                while news.try_recv().is_ok_and(|news| !matches!(news, News::Failed(_) | News::Gone)) {}
+                while let Some(Some(news)) = futures::FutureExt::now_or_never(news.next())
+                    && !matches!(news, News::Failed(_) | News::Gone)
+                {}
                 std::thread::sleep(Duration::from_millis(20));
             }
         };

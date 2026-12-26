@@ -68,6 +68,10 @@ mod tests {
             is_added: false,
             is_forced: false,
             tells_sounds: false,
+            number: None,
+            codec: None,
+            is_default: false,
+            is_aside: false,
         }
     }
 

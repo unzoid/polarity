@@ -135,6 +135,8 @@ pub struct MenuItem {
     pub checked: bool,
     pub destructive: bool,
     pub enabled: bool,
+    /// It only tells something, as clearly as the others.
+    pub is_note: bool,
     /// Whether the menu stays when the item is chosen.
     pub keeps_open: bool,
     pub submenu: Option<Rc<Menu>>,
@@ -153,6 +155,7 @@ impl MenuItem {
             checked: false,
             destructive: false,
             enabled: true,
+            is_note: false,
             keeps_open: false,
             submenu: None,
         }
@@ -195,6 +198,12 @@ impl MenuItem {
 
     pub fn disabled(mut self) -> Self {
         self.enabled = false;
+        self
+    }
+
+    /// Makes it words to read, and nothing to choose.
+    pub fn note(mut self) -> Self {
+        (self.enabled, self.is_note) = (false, true);
         self
     }
 

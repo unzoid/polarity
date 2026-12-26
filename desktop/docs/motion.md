@@ -222,6 +222,7 @@ Where Polarity is different, on purpose:
 - What is done with the keyboard all day (moving the focus, typing in the search) does not wait for anything.
 - What the mouse holds follows it one to one. The bars of the player glide only after a jump.
 - What shows where the mouse is, such as the time above the bar of the player, is there at once and never glides.
+  The same goes for the light behind the row of a menu.
 
 And always:
 

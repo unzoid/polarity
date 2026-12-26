@@ -1,4 +1,4 @@
-//! Six cells for the code out of a mail. A ring slides from cell to cell and back again when the code was wrong.
+//! Six cells for the code out of a mail, or four for the one on a TV. A ring slides from cell to cell and back again when the code was wrong.
 
 use crate::design::color;
 use gpui::{
@@ -10,7 +10,8 @@ use uiui::animation::{Animated, Spring};
 use uiui::colors::DynamicColor;
 use uiui::{TextField, TextFieldEvent, TextFieldStyle, Theme};
 
-pub const LENGTH: usize = 6;
+const LENGTH: usize = 6;
+const SHORT: usize = 4;
 const CELL: [f32; 2] = [46.0, 50.0];
 const RADIUS: f32 = 13.0;
 const GAP: f32 = 8.0;
@@ -45,6 +46,8 @@ pub struct Code {
     /// Nobody sees it. It knows about keyboards, the clipboard and controllers.
     field: Entity<TextField>,
     cells: [Cell; LENGTH],
+    /// How many of them there are.
+    length: usize,
     ring: Animated,
     /// How much of the ring is seen, and how red it is.
     seen: Animated,
@@ -70,23 +73,20 @@ impl Focusable for Code {
     }
 }
 
-/// Where a cell begins.
-fn left(index: usize) -> f32 {
-    index as f32 * (CELL[0] + GAP) + if index < LENGTH / 2 { 0.0 } else { DASH[0] + GAP }
-}
-
-fn width() -> f32 {
-    left(LENGTH - 1) + CELL[0]
+/// Where a cell begins. Six of them are read as twice three.
+fn left(index: usize, length: usize) -> f32 {
+    let is_after = length == LENGTH && index >= LENGTH / 2;
+    index as f32 * (CELL[0] + GAP) + if is_after { DASH[0] + GAP } else { 0.0 }
 }
 
 /// The digits in what was typed or pasted.
-fn digits(text: &str) -> String {
-    text.chars().filter(char::is_ascii_digit).take(LENGTH).collect()
+fn digits(text: &str, length: usize) -> String {
+    text.chars().filter(char::is_ascii_digit).take(length).collect()
 }
 
 /// How many cells still have their digit, `time` after the code was refused.
-fn kept(time: f64) -> usize {
-    LENGTH.saturating_sub((time / SWEEP) as usize)
+fn kept(time: f64, length: usize) -> usize {
+    length.saturating_sub((time / SWEEP) as usize)
 }
 
 fn out(part: f64) -> f64 {
@@ -117,7 +117,8 @@ impl Code {
         Self {
             field,
             cells: Default::default(),
-            ring: Animated::at(left(0).into()),
+            length: LENGTH,
+            ring: Animated::default(),
             seen: Animated::default(),
             red: Animated::default(),
             light: Animated::at(1.0),
@@ -130,20 +131,26 @@ impl Code {
         }
     }
 
+    /// Only four cells.
+    pub fn short(mut self) -> Self {
+        self.length = SHORT;
+        self
+    }
+
     pub fn text(&self, cx: &App) -> String {
         self.field.read(cx).text().to_owned()
     }
 
     fn typed(&mut self, cx: &mut Context<Self>) {
         let written = self.text(cx);
-        let kept: String = if self.is_busy { self.kept.clone() } else { digits(&written) };
+        let kept: String = if self.is_busy { self.kept.clone() } else { digits(&written, self.length) };
         if kept != written {
             self.field.update(cx, |field, cx| field.set_text(kept.clone(), cx));
         }
         if self.is_busy {
             return;
         }
-        let was_full = std::mem::replace(&mut self.kept, kept).len() == LENGTH;
+        let was_full = std::mem::replace(&mut self.kept, kept).len() == self.length;
         (self.refused, self.shaken, self.is_wrong) = (None, None, false);
         cx.emit(Typed::Changed);
         if !was_full {
@@ -154,7 +161,7 @@ impl Code {
 
     fn submit(&mut self, cx: &mut Context<Self>) {
         let code = self.text(cx);
-        if code.len() == LENGTH && !self.is_busy {
+        if code.len() == self.length && !self.is_busy {
             cx.emit(Typed::Full(code));
         }
     }
@@ -167,7 +174,7 @@ impl Code {
     /// Begins anew.
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.field.update(cx, |field, cx| field.set_text("", cx));
-        (self.cells, self.ring) = (Default::default(), Animated::at(left(0).into()));
+        (self.cells, self.ring) = (Default::default(), Animated::default());
         self.kept.clear();
         (self.refused, self.shaken, self.is_wrong, self.is_busy) = (None, None, false, false);
         self.red.set(0.0);
@@ -187,7 +194,7 @@ impl Code {
         let mut out = [None; LENGTH];
         let mut len = 0;
         if let Some((code, since)) = &self.refused {
-            let left = kept(now.saturating_duration_since(*since).as_secs_f64());
+            let left = kept(now.saturating_duration_since(*since).as_secs_f64(), self.length);
             if left > 0 && !still {
                 for ch in code.chars().take(left.min(LENGTH)) {
                     out[len] = Some(ch);
@@ -217,8 +224,8 @@ impl Code {
         self.shaken = self.shaken.filter(|since| now.saturating_duration_since(*since).as_secs_f64() < SHAKE);
         let time = self.at.map_or(0.0, |at| now.saturating_duration_since(at).as_secs_f64().min(0.05));
         // On its way back the ring is at the last digit there is, and else at the next one.
-        let place = if self.refused.is_some() { shown_len.saturating_sub(1) } else { shown_len.min(LENGTH - 1) };
-        self.ring.target = left(place).into();
+        let place = if self.refused.is_some() { shown_len.saturating_sub(1) } else { shown_len.min(self.length - 1) };
+        self.ring.target = left(place, self.length).into();
         self.seen.target = if has_focus && !self.is_busy { 1.0 } else { 0.0 };
         self.red.target = if self.is_wrong { 1.0 } else { 0.0 };
         self.light.target = if self.is_busy { 0.55 } else { 1.0 };
@@ -289,7 +296,13 @@ impl Cell {
 impl Render for Code {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Its signs are read from left to right in every language.
-        gpui::left_to_right(self.view(window, cx))
+        let cells = gpui::left_to_right(self.view(window, cx));
+        // Fewer of them are in the middle of what asks.
+        if self.length == LENGTH {
+            cells.into_any_element()
+        } else {
+            div().flex().justify_center().child(cells).into_any_element()
+        }
     }
 }
 
@@ -313,8 +326,8 @@ impl Code {
         let tint = color(cx.try_global::<Theme>().copied().unwrap_or_default().tint, window, cx);
         let ring = mix(tint, red, self.red.value.clamp(0.0, 1.0) as f32);
         let mut row = div().flex().items_center().gap(px(GAP));
-        for (index, cell) in self.cells.iter().enumerate() {
-            if index == LENGTH / 2 {
+        for (index, cell) in self.cells.iter().take(self.length).enumerate() {
+            if self.length == LENGTH && index == LENGTH / 2 {
                 row = row.child(div().flex_none().w(px(DASH[0])).h(px(DASH[1])).rounded_full().bg(line));
             }
             row = row.child(cell.view(now, ground, [ink, pale]));
@@ -323,7 +336,7 @@ impl Code {
         div()
             .relative()
             .left(px(aside as f32))
-            .w(px(width()))
+            .w(px(left(self.length - 1, self.length) + CELL[0]))
             .h(px(CELL[1]))
             .text_size(px(21.0))
             .line_height(px(26.0))
@@ -400,6 +413,14 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_short_one_is_sent_after_four_digits(cx: &mut TestAppContext) {
+        let (code, full, mut cx) = code(cx);
+        code.update(&mut cx, |code, _| code.length = SHORT);
+        cx.simulate_input("1234");
+        assert_eq!(*full.borrow(), ["1234"]);
+    }
+
+    #[gpui::test]
     fn nothing_changes_while_somebody_looks_at_the_code(cx: &mut TestAppContext) {
         let (code, full, mut cx) = code(cx);
         cx.simulate_input("123456");
@@ -437,8 +458,8 @@ mod tests {
 
     #[test]
     fn the_cells_lie_beside_each_other() {
-        assert_eq!([0, 2, 3, 5].map(left), [0.0, 108.0, 180.0, 288.0]);
-        assert_eq!(width(), 334.0);
-        assert_eq!(digits("12 34-567"), "123456");
+        assert_eq!([0, 2, 3, 5].map(|index| left(index, LENGTH)), [0.0, 108.0, 180.0, 288.0]);
+        assert_eq!([2, 3].map(|index| left(index, SHORT)), [108.0, 162.0]);
+        assert_eq!(digits("12 34-567", LENGTH), "123456");
     }
 }

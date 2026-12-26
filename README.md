@@ -90,6 +90,7 @@ and on Linux as an AppImage, the app updates itself when a new version is out.
         <li>Pictures of the film as you point at the timeline</li>
         <li>Two subtitles at once, subtitle timing and look, dialogue boost, and black bars cropped away</li>
         <li>Can match the screen's refresh rate to the film</li>
+        <li>Casts to TVs with Chromecast or AirPlay, and says so first when a TV is likely to have no sound for a source</li>
         <li>Video files on your computer: open one, or drop it on the window</li>
         <li>Resume where you left off, on this computer or another</li>
       </ul>

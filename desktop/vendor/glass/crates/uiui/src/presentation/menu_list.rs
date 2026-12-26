@@ -89,9 +89,10 @@ struct HeaderPart {
     width: f64,
 }
 
+/// It is at the row that is pointed at in the same frame, and never on its way to it.
 struct Highlight {
     layer: Layer,
-    frame: [Animated; 4],
+    frame: Rect,
     opacity: Animated,
     radius: f64,
 }
@@ -103,16 +104,12 @@ impl Highlight {
         layer.set_background(Color::BLACK);
         layer.set_filters(vec![ink::shade(environment.appearance)]);
         layer.set_opacity(0.0);
-        Self { layer, frame: Default::default(), opacity: Animated::default(), radius: 0.0 }
+        Self { layer, frame: Rect::default(), opacity: Animated::default(), radius: 0.0 }
     }
 
     fn show(&mut self, frame: Rect, radius: f64) {
-        let target = [frame.origin.x, frame.origin.y, frame.size.width, frame.size.height];
-        for (value, target) in self.frame.iter_mut().zip(target) {
-            if self.opacity.value < 0.01 { value.set(target) } else { value.target = target }
-        }
-        self.radius = radius.min(frame.size.shorter_side() / 2.0);
-        self.opacity.target = 1.0;
+        (self.frame, self.radius) = (frame, radius.min(frame.size.shorter_side() / 2.0));
+        self.opacity.set(1.0);
         self.place();
     }
 
@@ -122,20 +119,14 @@ impl Highlight {
     }
 
     fn advance(&mut self, time: f64) -> bool {
-        let mut moves = false;
-        for value in &mut self.frame {
-            value.advance(Spring::from_response(0.12, 1.0), time);
-            moves |= value.settle(0.01, 0.1);
-        }
         self.opacity.advance(Spring::from_response(0.3, 1.0), time);
-        moves |= self.opacity.settle(0.001, 0.01);
+        let moves = self.opacity.settle(0.001, 0.01);
         self.place();
         moves
     }
 
     fn place(&self) {
-        let [x, y, width, height] = self.frame.map(|value| value.value);
-        self.layer.set_frame(rect(x, y, width.max(0.0), height.max(0.0)));
+        self.layer.set_frame(self.frame);
         self.layer.set_corner_radius(self.radius);
         self.layer.set_opacity(self.opacity.value);
     }
@@ -321,14 +312,14 @@ impl Builder<'_> {
             ));
         }
         if let Some(badge) = &item.badge {
-            let kind = if item.enabled { Ink::Secondary } else { Ink::Tertiary };
+            let kind = if item.enabled || item.is_note { Ink::Secondary } else { Ink::Tertiary };
             let (ink, color) = kind.layer(parent, area, appearance, flat);
             let badge = self.text(badge, SUBTITLE, WIDTH, 1);
             let x = WIDTH - trailing(item) - badge.width();
             ink.add_sublayer(&text_layer(self.lines(&badge, x, TOP_TO_BASELINE), color));
         }
         if let Some(subtitle) = subtitle {
-            let kind = if item.enabled { Ink::Secondary } else { Ink::Tertiary };
+            let kind = if item.enabled || item.is_note { Ink::Secondary } else { Ink::Tertiary };
             let (ink, color) = kind.layer(parent, area, appearance, flat);
             let baseline = TOP_TO_BASELINE + title.drop() + TITLE_TO_SUBTITLE;
             ink.add_sublayer(&text_layer(self.lines(&subtitle, leading.text, baseline), color));
@@ -462,7 +453,7 @@ impl Builder<'_> {
 }
 
 fn ink(item: &MenuItem) -> Ink {
-    match (item.enabled, item.destructive) {
+    match (item.enabled || item.is_note, item.destructive) {
         (false, _) => Ink::Tertiary,
         (true, true) => Ink::Red,
         (true, false) => Ink::Title,
