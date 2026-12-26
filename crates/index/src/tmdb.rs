@@ -592,11 +592,13 @@ impl Tmdb {
         // When `lookups` already holds logos + certification (e.g. user clicked a catalog card),
         // omit `images` and `content_ratings`/`release_dates` to shrink payload and avoid a 2nd `/images` call.
         let d: TitleDetailPayload = if cached_lookup.is_some() {
-            self.get(&format!("/{kind}/{tmdb_id}"), &[("append_to_response", "credits,videos")]).await?
+            let append = format!("credits,videos,{TITLE_NAMES}");
+            self.get(&format!("/{kind}/{tmdb_id}"), &[("append_to_response", &append)]).await?
         } else {
+            let append = format!("{},{TITLE_NAMES}", meta_append(ty));
             self.get(
                 &format!("/{kind}/{tmdb_id}"),
-                &[("append_to_response", meta_append(ty)), ("include_image_language", "en,null")],
+                &[("append_to_response", &append), ("include_image_language", "en,null")],
             )
             .await?
         };
@@ -1210,6 +1212,47 @@ struct TitleDetailPayload {
     release_dates: ReleaseDatesPayload,
     #[serde(default)]
     seasons: Vec<SeasonSummary>,
+    #[serde(default)]
+    alternative_titles: AlternativeTitles,
+    #[serde(default)]
+    translations: Translations,
+}
+
+#[derive(Default, Deserialize)]
+struct AlternativeTitles {
+    /// Those of a show are called `results`.
+    #[serde(default, alias = "results")]
+    titles: Vec<TitleName>,
+}
+
+#[derive(Default, Deserialize)]
+struct Translations {
+    #[serde(default)]
+    translations: Vec<Translation>,
+}
+
+#[derive(Default, Deserialize)]
+struct Translation {
+    #[serde(default)]
+    data: TitleName,
+}
+
+#[derive(Default, Deserialize)]
+struct TitleName {
+    #[serde(default, alias = "name")]
+    title: Option<String>,
+}
+
+/// Every other name of a title, each once.
+fn other_titles(alternative: AlternativeTitles, translations: Translations, known: [Option<&str>; 2]) -> Vec<String> {
+    let translated = translations.translations.into_iter().map(|translation| translation.data);
+    let mut names: Vec<String> = Vec::new();
+    for name in alternative.titles.into_iter().chain(translated).filter_map(|name| non_empty(name.title)) {
+        if !known.contains(&Some(name.as_str())) && !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
 }
 
 /// The YouTube key of a title's best video from TMDB's `videos`: an official
@@ -1260,6 +1303,9 @@ fn lookup_append(ty: &str) -> &'static str {
         "external_ids,images,release_dates"
     }
 }
+
+/// What a title is called elsewhere, which files are named by.
+const TITLE_NAMES: &str = "alternative_titles,translations";
 
 fn meta_append(ty: &str) -> &'static str {
     if ty == "series" {
@@ -1413,7 +1459,11 @@ fn detail_payload_to_meta(
         d.belongs_to_collection.and_then(|c| c.id.zip(non_empty(c.name))).map(|(id, name)| CollectionInfo { id, name })
     };
     let positive = |v: Option<u64>| v.filter(|n| *n > 0);
+    let own_names =
+        [d.title.as_deref().or(d.name.as_deref()), d.original_title.as_deref().or(d.original_name.as_deref())];
+    let other_titles = other_titles(d.alternative_titles, d.translations, own_names);
     let details = MetaDetails {
+        other_titles,
         tagline: non_empty(d.tagline),
         status: non_empty(d.status),
         released: non_empty(d.release_date).or_else(|| non_empty(d.first_air_date)),
@@ -1816,6 +1866,22 @@ pub(super) mod tests {
                 .as_deref(),
             Some("Glass Coast")
         );
+        let film = json!({
+            "id": 2, "title": "Glass Coast", "original_title": "Glass Coast",
+            "alternative_titles": { "titles": [{ "iso_3166_1": "US", "title": "Glass Coast: Part One", "type": "" }] },
+            "translations": { "translations": [
+                { "iso_639_1": "fr", "data": { "title": "La Côte de Verre", "overview": "" } },
+                { "iso_639_1": "en", "data": { "title": "Glass Coast" } },
+                { "iso_639_1": "de", "data": { "title": "" } },
+            ]},
+        });
+        assert_eq!(meta_of("movie", film).other_titles, ["Glass Coast: Part One", "La Côte de Verre"]);
+        let show = json!({
+            "id": 1, "name": "Silver Harbor",
+            "alternative_titles": { "results": [{ "iso_3166_1": "JP", "title": "Gin no Minato", "type": "Romaji" }] },
+            "translations": { "translations": [{ "iso_639_1": "fr", "data": { "name": "Port d'Argent" } }] },
+        });
+        assert_eq!(meta_of("series", show).other_titles, ["Gin no Minato", "Port d'Argent"]);
         let item: Item = serde_json::from_value(json!({"id": 1, "name": "T", "genre_ids": [16, 10759, 1]})).unwrap();
         assert_eq!(item.into_preview("series", "tt0000001".into(), Vec::new()).genres, ["Animation", "Action"]);
 

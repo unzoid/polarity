@@ -128,6 +128,7 @@ impl Source {
         facts.add(t("Release group"), self.group.clone());
         facts.add(t("Names the episode"), self.says.clone());
         facts.add(t("May be another episode"), yes(self.is_other_episode));
+        facts.add(t("May be another title"), yes(self.is_other_title));
         facts.add(t("Filmed in a cinema"), yes(self.is_filmed));
         facts.add(t("Larger than your free disk space"), yes(self.is_too_large));
         facts.add(t("Last used"), yes(is_last_used));

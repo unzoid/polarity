@@ -56,7 +56,7 @@ use polarity_backend::player::{Chapter, News, Player as Mpv, Ready, Segments, Tr
 use polarity_backend::presence::Playing;
 use polarity_backend::say;
 use polarity_backend::scores::Previews;
-use polarity_backend::sources::{Following, Found, Source, Stream, first_following, instead};
+use polarity_backend::sources::{Following, Found, Source, first_following, instead};
 use polarity_backend::spots::{HIGH, Room};
 use polarity_backend::title::{self, Kind, Meta, Title};
 use polarity_backend::torrents::{EpisodeHint, Step};
@@ -127,6 +127,8 @@ const AGAIN: f64 = 15.0;
 const AFTER: f64 = 15.0;
 /// How many other sources are tried by themselves.
 const OTHERS: usize = 3;
+/// A source that plays for so long is one that works.
+const PROVES: Duration = Duration::from_secs(8);
 /// How long the mouse is held down on the film until it goes faster.
 const HOLDS: Duration = Duration::from_millis(400);
 /// Whoever goes further than this at once may want to come back, and can for a moment.
@@ -336,7 +338,9 @@ pub struct Player {
     speed: Option<SharedString>,
     retries: u32,
     /// The sources that did not play what is watched now.
-    failed: Vec<Stream>,
+    failed: Vec<Source>,
+    /// When the source was asked for, and when its film was seen, until it is known how it does.
+    trial: Option<(Instant, Option<Instant>)>,
     saved_at: f64,
     /// When another episode was asked for that is not seen yet.
     asked_at: Option<Instant>,
@@ -772,6 +776,7 @@ impl Player {
             speed: None,
             retries: 0,
             failed: Vec::new(),
+            trial: None,
             saved_at: 0.0,
             asked_at: None,
             ahead: None,
@@ -1089,6 +1094,7 @@ impl Player {
             self.host.update(cx, |host, cx| host.present_dialog(about_torrents(gives), window, cx));
             return cx.notify();
         }
+        self.trial = Some((Instant::now(), None));
         self.stage = Stage::Opening(t("Opening").into());
         self.keep_on(cx);
         self.light.go(Near::Found);
@@ -1268,7 +1274,7 @@ impl Player {
     fn give_up(&mut self, words: impl Into<SharedString>, window: &mut Window, cx: &mut Context<Self>) {
         let words = words.into();
         let is_replaceable = self.watch.has_sources() && self.watch.source.file.is_none();
-        self.failed.push(self.watch.source.stream.clone());
+        self.failed.push(self.watch.source.clone());
         if !self.memory.tries_others || !is_replaceable || self.mpv.is_none() || self.failed.len() > OTHERS {
             return self.fail(words, cx);
         }
@@ -1318,6 +1324,9 @@ impl Player {
                     self.stage = Stage::Playing;
                     self.keep_on(cx);
                     (self.retries, self.trusts) = (0, None);
+                    if let Some((_, seen @ None)) = &mut self.trial {
+                        *seen = Some(Instant::now());
+                    }
                     if let Some(asked) = self.asked_at.take() {
                         tracing::info!("the next episode is seen after {} ms", asked.elapsed().as_millis());
                     }
@@ -1342,7 +1351,7 @@ impl Player {
                 if (self.position - self.saved_at).abs() > SAVED_EVERY {
                     self.save(cx);
                     self.retries = 0;
-                    self.failed.clear();
+                    self.learn(cx);
                 }
                 if self.stage == Stage::Playing {
                     self.look_ahead(window, cx);
@@ -1487,6 +1496,35 @@ impl Player {
         }));
     }
 
+    /// Keeps how it went with the source once it played for a while, and with those that were tried before it.
+    fn learn(&mut self, cx: &mut Context<Self>) {
+        let Some((asked, Some(seen))) = self.trial.filter(|(_, seen)| seen.is_some_and(|at| at.elapsed() > PROVES))
+        else {
+            return;
+        };
+        self.trial = None;
+        let failed = std::mem::take(&mut self.failed);
+        if self.watch.is_fleeting {
+            return;
+        }
+        let (source, has_chapters) = (self.watch.source.clone(), self.chapters.len() > 1);
+        // A TV fetches and decodes what it shows by itself.
+        let numbers = self.mpv.as_ref().filter(|_| self.cast.is_none()).map(Mpv::numbers).unwrap_or_default();
+        let is_spared = self.memory.spares_graphics;
+        let backend = self.store.read(cx).backend.clone();
+        backend.clone().spawn(async move {
+            failed.iter().for_each(|failed| backend.trials.failed(failed));
+            backend.trials.started(&source, (seen - asked).as_millis() as u64, has_chapters);
+            if let (Some(format), Some(size), false) = (&numbers.format, numbers.size, is_spared) {
+                backend.trials.decoded(format, size, numbers.decoder.is_some());
+            }
+            // A torrent is as fast as those who share it.
+            if let Some(mbps) = numbers.mbps().filter(|_| !source.is_torrent() && source.file.is_none()) {
+                backend.trials.measured(mbps);
+            }
+        });
+    }
+
     /// All of it was seen.
     fn finish(&mut self, cx: &mut Context<Self>) {
         self.ended = true;
@@ -1512,10 +1550,8 @@ impl Player {
         }
         let recap = self.segments.recap.filter(|_| skips_recaps);
         let intro = self.segments.intro.filter(|_| self.settings.auto_skip);
-        for (start, end) in [recap, intro].into_iter().flatten() {
-            if before < start.max(0.1) && self.position >= start && self.position < end {
-                self.seek(end, true, cx);
-            }
+        if let Some(end) = past(recap, intro, before, self.position) {
+            self.seek(end, true, cx);
         }
         let outro = self.segments.outro.filter(|_| self.memory.skips_credits);
         let Some((_, end)) = outro.filter(|(start, _)| before < *start && self.position >= *start) else {
@@ -1672,6 +1708,7 @@ impl Player {
         self.refresh_next();
         let Some(film) = film.filter(|_| self.mpv.is_some()) else { return self.open(window, cx) };
         self.trusts = Some(last);
+        self.trial = Some((Instant::now(), None));
         if self.stage == Stage::Playing {
             self.stage = Stage::Opening(SharedString::default());
         }
@@ -2122,6 +2159,7 @@ impl Player {
         let is_seen = self.position / self.length >= self.settings.watched_fraction();
         if is_seen && self.told.replace(video.clone()).as_ref() != Some(video) {
             backend.tell_seen(title, id, vec![video.clone()]);
+            backend.trials.played_through(source);
         }
     }
 
@@ -3065,6 +3103,16 @@ fn after_credits(end: f64, length: f64) -> Option<f64> {
     (length - end > AFTER).then_some(end)
 }
 
+/// Where the film goes on if it came from `before` into a part nobody wants to see. An opening right behind a recap
+/// is left out with it, as the film would never be seen to come into it.
+fn past(recap: Option<(f64, f64)>, intro: Option<(f64, f64)>, before: f64, at: f64) -> Option<f64> {
+    const BESIDE: f64 = 2.0;
+    let is_entered = |(start, end): &(f64, f64)| before < start.max(0.1) && at >= *start && at < *end;
+    let end = recap.into_iter().chain(intro).find(is_entered)?.1;
+    let opening = intro.filter(|(start, own)| *start <= end + BESIDE && end < *own);
+    Some(opening.map_or(end, |(_, own)| own))
+}
+
 /// `timing` is how long before the end the next episode is offered, or nothing for as the credits begin.
 fn offer(segments: &Segments, length: f64, has_next: bool, timing: Option<f64>, at: f64) -> Option<Offer> {
     let within = |part: Option<(f64, f64)>| part.filter(|(start, end)| (*start..*end - 1.0).contains(&at));
@@ -3714,8 +3762,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_opening_behind_a_recap_is_left_out_as_well() {
+        let (recap, intro) = (Some((0.0, 60.0)), Some((60.0, 150.0)));
+        assert_eq!(past(recap, intro, 0.0, 0.2), Some(150.0));
+        assert_eq!(past(recap, None, 0.0, 0.2), Some(60.0), "the user wants to see openings");
+        assert_eq!(past(None, intro, 59.9, 60.1), Some(150.0));
+        assert_eq!(past(recap, intro, 70.0, 70.3), None, "somebody went into it on purpose");
+        assert_eq!(past(recap, Some((200.0, 290.0)), 0.0, 0.2), Some(60.0), "there is a scene between them");
+        assert_eq!(past(Some((0.0, 86.0)), Some((73.0, 163.0)), 0.0, 0.2), Some(163.0), "one reaches into the other");
+    }
+
+    #[test]
     fn a_button_offers_what_makes_sense_at_a_time() {
-        let segments = Segments { recap: Some((0.0, 40.0)), intro: Some((60.0, 150.0)), outro: Some((1300.0, 1380.0)) };
+        let segments = Segments {
+            recap: Some((0.0, 40.0)),
+            intro: Some((60.0, 150.0)),
+            outro: Some((1300.0, 1380.0)),
+            ..Segments::default()
+        };
         let at = |time: f64| offer(&segments, 1400.0, true, None, time);
         assert_eq!(at(10.0), Some(Offer::Skip { words: "Skip Recap", from: 0.0, to: 40.0 }));
         assert_eq!(at(50.0), None);

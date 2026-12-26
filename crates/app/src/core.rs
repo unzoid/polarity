@@ -990,23 +990,9 @@ impl AppCore {
 
     pub async fn skip_segments(&self, video_id: &str) -> Result<Segments, AppError> {
         let (intro_res, mal_ep) = tokio::join!(self.introdb.segments(video_id), self.resolve_mal_episode(video_id));
-        let mut base = intro_res.unwrap_or_default();
-        if base.intro.is_some() && base.outro.is_some() && base.recap.is_some() {
-            return Ok(base);
-        }
-        if let Some((mal_id, episode)) = mal_ep {
-            let ani = self.aniskip.segments(mal_id, episode).await;
-            if base.intro.is_none() {
-                base.intro = ani.intro.map(|s| crate::introdb::Span { start: s.start, end: s.end });
-            }
-            if base.recap.is_none() {
-                base.recap = ani.recap.map(|s| crate::introdb::Span { start: s.start, end: s.end });
-            }
-            if base.outro.is_none() {
-                base.outro = ani.outro.map(|s| crate::introdb::Span { start: s.start, end: s.end });
-            }
-        }
-        Ok(base)
+        let base = intro_res.unwrap_or_default();
+        let Some((mal_id, episode)) = mal_ep else { return Ok(base) };
+        Ok(base.with_anime(self.aniskip.segments(mal_id, episode).await))
     }
 
     pub async fn seek_previews(&self, video_id: &str, duration_ms: u64) -> Result<Option<PreviewTrack>, AppError> {

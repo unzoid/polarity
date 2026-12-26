@@ -785,6 +785,7 @@ impl Sources {
         let (accent, focus_ring) = (color(tint, window, cx), crate::design::focus(window, cx));
         let warning = [
             (source.is_other_episode, t("May be another episode")),
+            (source.is_other_title, t("May be another title")),
             (source.is_filmed, t("Filmed in a cinema")),
             (source.is_too_large, t("Larger than your free disk space")),
         ];

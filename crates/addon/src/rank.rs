@@ -820,7 +820,11 @@ fn parse_quality_from_text(stream: &Stream, text: &str) -> StreamQuality {
                 if let Some(end_audio) = followed_by_audio(text, end) {
                     push_lang("multi");
                     i = end_audio;
-                } else if !is_multi_subs_after(&text[end..]) {
+                } else if is_multi_subs_after(&text[end..]) {
+                    if !subtitles.contains(&"multi") {
+                        subtitles.push("multi");
+                    }
+                } else {
                     push_lang("multi");
                 }
             }
@@ -834,6 +838,11 @@ fn parse_quality_from_text(stream: &Stream, text: &str) -> StreamQuality {
             other => {
                 if let Some(l) = word_language_ci(other) {
                     push_lang(l);
+                }
+                for l in subtitle_word(other) {
+                    if !subtitles.contains(l) {
+                        subtitles.push(l);
+                    }
                 }
             }
         }
@@ -979,7 +988,7 @@ fn word_language_ci(lower: &str) -> Option<&'static str> {
     Some(match lower {
         "eng" => "en",
         "ita" => "it",
-        "fre" | "fra" | "truefrench" | "vff" | "vfq" => "fr",
+        "fre" | "fra" | "truefrench" | "vff" | "vfq" | "vfi" => "fr",
         "ger" | "deu" => "de",
         "spa" | "esp" | "castellano" | "latino" => "es",
         "rus" => "ru",
@@ -993,7 +1002,7 @@ fn word_language_ci(lower: &str) -> Option<&'static str> {
         "ara" => "ar",
         "heb" => "he",
         "por" | "dublado" => "pt",
-        "pol" => "pl",
+        "pol" | "lektor" => "pl",
         "tur" => "tr",
         "swe" => "sv",
         "ukr" => "uk",
@@ -1024,8 +1033,40 @@ fn upper_language_name(word: &str) -> Option<&'static str> {
         "ARABIC" => "ar",
         "HUNGARIAN" => "hu",
         "CZECH" => "cs",
+        "FLEMISH" => "nl",
+        "DANISH" => "da",
+        "NORWEGIAN" => "no",
+        "FINNISH" => "fi",
+        "GREEK" => "el",
+        "ROMANIAN" => "ro",
+        "BULGARIAN" => "bg",
+        "CROATIAN" => "hr",
+        "SERBIAN" => "sr",
+        "SLOVAK" => "sk",
+        "HEBREW" => "he",
+        "PERSIAN" => "fa",
+        "THAI" => "th",
+        "VIETNAMESE" => "vi",
+        "INDONESIAN" => "id",
         _ => return None,
     })
+}
+
+/// Languages of the subtitles a single word tells of, such as `VOSTFR`. What is spoken there is another one.
+fn subtitle_word(lower: &str) -> &'static [&'static str] {
+    match lower {
+        "vostfr" | "subfrench" => &["fr"],
+        "engsub" | "engsubs" | "esub" | "esubs" => &["en"],
+        "nlsub" | "nlsubs" => &["nl"],
+        "swesub" | "swesubs" => &["sv"],
+        "korsub" | "korsubs" => &["ko"],
+        "vose" => &["es"],
+        "legendado" => &["pt"],
+        "napisy" => &["pl"],
+        "nordic" => &["da", "no", "sv", "fi"],
+        "msub" | "msubs" | "multisub" | "multisubs" => &["multi"],
+        _ => &[],
+    }
 }
 
 /// Flag emoji (a pair of regional indicators) → the country's main language.
@@ -1816,6 +1857,17 @@ mod tests {
         let tracks = parse_quality(&stream("Addon", "Audio: Japanese | Subs: EN, NL"));
         assert_eq!(tracks.languages, ["ja"]);
         assert_eq!(tracks.subtitle_languages, ["en", "nl"]);
+        for (title, spoken, read) in [
+            ("Show.S01E01.VOSTFR.1080p.WEB", vec![], vec!["fr"]),
+            ("Film.2024.NORDiC.1080p.BluRay", vec![], vec!["da", "no", "sv", "fi"]),
+            ("Show.S01E01.1080p.WEB.MSubs", vec![], vec!["multi"]),
+            ("[Group] Show - 01 (1080p) [Multi-Subs]", vec![], vec!["multi"]),
+            ("Film.2024.DANISH.1080p.BluRay.NLSubs", vec!["da"], vec!["nl"]),
+            ("Film.2024.PL.Lektor.1080p", vec!["pl"], vec![]),
+        ] {
+            let tracks = parse_quality(&stream("Addon", title));
+            assert_eq!((tracks.languages, tracks.subtitle_languages), (spoken, read), "{title}");
+        }
         let langs = |title: &str| parse_quality(&stream("Addon\n1080p", title)).languages;
         let q = parse_quality(&stream(
             "Addon 4k",

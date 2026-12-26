@@ -151,6 +151,8 @@ export interface MetaDetails {
   originalLanguage?: string;
   /** The title in its original language, when the source says. */
   originalTitle?: string;
+  /** What it is called in other countries and languages, when the source says. */
+  otherTitles?: string[];
   /** Networks for a show, studios for a movie. */
   studios?: string[];
   writers?: string[];

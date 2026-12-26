@@ -315,6 +315,25 @@ impl Title {
     }
 }
 
+/// Reads `142 min`, `2h 22min` and the like.
+pub fn minutes(text: &str) -> Option<f64> {
+    let mut all = 0.0;
+    let mut number = String::new();
+    for letter in text.chars() {
+        if letter.is_ascii_digit() {
+            number.push(letter);
+        } else if !number.is_empty() && !letter.is_whitespace() {
+            let value: f64 = number.parse().ok()?;
+            all += if letter == 'h' { 60.0 * value } else { value };
+            number.clear();
+        }
+    }
+    if let Ok(value) = number.parse::<f64>() {
+        all += value;
+    }
+    (all > 0.0).then_some(all)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

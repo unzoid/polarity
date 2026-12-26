@@ -89,7 +89,7 @@ impl Due {
 }
 
 /// The day a date begins with, and its moment if it is more than that.
-fn moment(released: &str) -> Option<(NaiveDate, Option<DateTime<Utc>>)> {
+pub(crate) fn moment(released: &str) -> Option<(NaiveDate, Option<DateTime<Utc>>)> {
     let day = released.get(..10)?.parse().ok()?;
     let at = DateTime::parse_from_rfc3339(released).ok().map(|at| at.to_utc());
     // Midnight is what a day without a time is written as.

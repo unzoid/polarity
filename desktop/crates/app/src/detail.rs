@@ -44,7 +44,7 @@ use polarity_backend::memory::{Chart, Look, Ratings};
 use polarity_backend::say;
 use polarity_backend::scores::{Judge, Scores};
 use polarity_backend::sources::Source;
-use polarity_backend::title::{Kind, Meta, Person, Title, Video};
+use polarity_backend::title::{Kind, Meta, Person, Title, Video, minutes};
 use polarity_backend::words::{self, t};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -1365,25 +1365,6 @@ struct Place {
     episode: Option<(u32, u32)>,
     title: Option<String>,
     from: Option<f64>,
-}
-
-/// Reads `142 min`, `2h 22min` and the like.
-fn minutes(text: &str) -> Option<f64> {
-    let mut all = 0.0;
-    let mut number = String::new();
-    for letter in text.chars() {
-        if letter.is_ascii_digit() {
-            number.push(letter);
-        } else if !number.is_empty() && !letter.is_whitespace() {
-            let value: f64 = number.parse().ok()?;
-            all += if letter == 'h' { 60.0 * value } else { value };
-            number.clear();
-        }
-    }
-    if let Ok(value) = number.parse::<f64>() {
-        all += value;
-    }
-    (all > 0.0).then_some(all)
 }
 
 /// What is on the button that plays it.

@@ -4,7 +4,13 @@ use crate::player::IpcData;
 use serde_json::Value;
 
 /// What of it mpv is asked for beside everything else.
-pub const WATCHED: &[&str] = &["hwdec-current", "video-format", "decoder-frame-drop-count"];
+pub const WATCHED: &[&str] =
+    &["hwdec-current", "video-format", "decoder-frame-drop-count", "cache-speed", "demuxer-cache-idle"];
+
+/// So many times is it looked at how fast a film comes. mpv tells about once a second.
+const MOST_SPEEDS: usize = 30;
+/// Fewer say nothing.
+const LEAST_SPEEDS: usize = 3;
 
 /// What mpv says about the picture.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -18,11 +24,27 @@ pub struct Numbers {
     pub decoder: Option<String>,
     /// How many pictures were left out: by the decoder, and because their time was over.
     dropped: [u64; 2],
+    /// How many bytes came in a second, each time mpv fetched as much as it could.
+    speeds: Vec<u64>,
+    /// Enough of the film is there. From then on it comes no faster than it plays.
+    is_full: bool,
 }
 
 impl Numbers {
     pub fn dropped(&self) -> u64 {
         self.dropped.iter().sum()
+    }
+
+    /// How many megabits come in a second when nothing holds them up, if that was seen often enough.
+    pub fn mbps(&self) -> Option<f64> {
+        let mut speeds = self.speeds.clone();
+        speeds.sort_unstable();
+        (speeds.len() >= LEAST_SPEEDS).then(|| speeds[speeds.len() * 3 / 4] as f64 * 8.0 / 1e6)
+    }
+
+    /// Another film begins.
+    pub(crate) fn begin(&mut self) {
+        (self.speeds, self.is_full) = (Vec::new(), false);
     }
 
     /// Hears of a property.
@@ -40,6 +62,10 @@ impl Numbers {
             "hwdec-current" => self.decoder = text().filter(|decoder| decoder != "no"),
             "decoder-frame-drop-count" => self.dropped[0] = count(),
             "frame-drop-count" => self.dropped[1] = count(),
+            "demuxer-cache-idle" => self.is_full |= !self.speeds.is_empty() && data.as_bool() == Some(true),
+            "cache-speed" if !self.is_full && self.speeds.len() < MOST_SPEEDS && count() > 0 => {
+                self.speeds.push(count())
+            }
             _ => {}
         }
     }
@@ -110,6 +136,24 @@ mod tests {
         numbers.hear("hwdec-current", &text("no"));
         numbers.hear("video-params", &IpcData::Null);
         assert_eq!((numbers.size, numbers.is_hdr, numbers.decoder), (None, false, None));
+    }
+
+    #[test]
+    fn a_film_tells_how_fast_it_comes() {
+        let mut numbers = Numbers::default();
+        let mut hear = |speeds: &[i64]| {
+            speeds.iter().for_each(|speed| numbers.hear("cache-speed", &IpcData::Int(*speed)));
+            numbers.mbps()
+        };
+        assert_eq!(hear(&[0, 5_000_000, 12_500_000]), None, "that is too little to say");
+        assert_eq!(hear(&[12_500_000, 10_000_000]), Some(100.0));
+        numbers.hear("demuxer-cache-idle", &IpcData::Bool(true));
+        numbers.hear("cache-speed", &IpcData::Int(1_000));
+        numbers.hear("demuxer-cache-idle", &IpcData::Bool(false));
+        numbers.hear("cache-speed", &IpcData::Int(1_000));
+        assert_eq!(numbers.mbps(), Some(100.0), "it is only filled up once enough is there");
+        numbers.begin();
+        assert_eq!(numbers.mbps(), None);
     }
 
     #[test]

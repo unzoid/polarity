@@ -25,8 +25,8 @@ pub mod smart_search;
 
 pub use person::{PersonHit, PersonPage, Role};
 pub use smart_search::{
-    cert_bucket_label, should_lead_with_smart, SmartHit, SmartIntent, SmartPivot, SmartRelaxation, SmartSearch,
-    SmartSearchIndex, SmartSearchOutput, SmartSearchRequest, SmartSignal, CANONICAL_GENRES, TONE_AXES,
+    cert_bucket_label, fold_latin_to_ascii, should_lead_with_smart, SmartHit, SmartIntent, SmartPivot, SmartRelaxation,
+    SmartSearch, SmartSearchIndex, SmartSearchOutput, SmartSearchRequest, SmartSignal, CANONICAL_GENRES, TONE_AXES,
 };
 pub use tmdb::TmdbArt;
 
@@ -1021,6 +1021,7 @@ fn apply_tmdb_modules(mut meta: Meta, fallback: Option<Meta>, m: &TmdbModules) -
         meta.details = polar_addon::MetaDetails {
             original_language: meta.details.original_language,
             original_title: meta.details.original_title,
+            other_titles: meta.details.other_titles,
             studios: meta.details.studios,
             writers: meta.details.writers,
             awards: meta.details.awards,

@@ -239,12 +239,14 @@ pub struct Segments {
     pub recap: Option<(f64, f64)>,
     pub intro: Option<(f64, f64)>,
     pub outro: Option<(f64, f64)>,
+    /// The intro is only a chapter called that, which can also be what comes before the opening.
+    pub is_guess: bool,
 }
 
 impl From<polar_app::introdb::Segments> for Segments {
     fn from(found: polar_app::introdb::Segments) -> Self {
         let part = |span: Option<polar_app::introdb::Span>| span.map(|span| (span.start, span.end));
-        Self { recap: part(found.recap), intro: part(found.intro), outro: part(found.outro) }
+        Self { recap: part(found.recap), intro: part(found.intro), outro: part(found.outro), is_guess: false }
     }
 }
 
@@ -253,12 +255,16 @@ impl Segments {
     /// first chapter may be called `Intro` as well.
     pub fn of_chapters(chapters: &[Chapter], length: f64) -> Self {
         let mut found = Self::default();
+        let mut guess = None;
         let ends = chapters.iter().skip(1).map(|next| next.at).chain([length]);
         for (chapter, end) in chapters.iter().zip(ends) {
             let Some(name) = chapter.name.as_ref().map(|name| name.to_lowercase()) else { continue };
+            // `OP2` is an opening, `Opera` is none.
             let is_one_of = |names: &[&str]| {
                 names.iter().any(|own| {
-                    name.strip_prefix(own).is_some_and(|rest| !rest.starts_with(|next: char| next.is_alphanumeric()))
+                    let rest =
+                        name.strip_prefix(own).map(|rest| rest.trim_start_matches(|next: char| next.is_ascii_digit()));
+                    rest.is_some_and(|rest| !rest.starts_with(|next: char| next.is_alphanumeric()))
                 })
             };
             let (part, long) = (Some((chapter.at, end)), end - chapter.at);
@@ -267,16 +273,32 @@ impl Segments {
                 found.outro = found.outro.or(part.filter(|_| chapter.at > 0.75 * length));
             } else if is_one_of(&["recap", "previously"]) {
                 found.recap = found.recap.or(part.filter(|_| is_early && (10.0..300.0).contains(&long)));
-            } else if is_one_of(&["intro", "opening", "op", "main title", "main titles", "title sequence"]) {
+            } else if is_one_of(&["opening", "op", "main title", "main titles", "title sequence"]) {
                 found.intro = found.intro.or(part.filter(|_| is_early && (15.0..160.0).contains(&long)));
+            } else if is_one_of(&["intro"]) {
+                guess = guess.or(part.filter(|_| is_early && (15.0..160.0).contains(&long)));
             }
+        }
+        if found.intro.is_none() {
+            (found.intro, found.is_guess) = (guess, guess.is_some());
         }
         found
     }
 
     /// These, and what is missing from others.
     pub fn or(self, other: Self) -> Self {
-        Self { recap: self.recap.or(other.recap), intro: self.intro.or(other.intro), outro: self.outro.or(other.outro) }
+        // A guess gives way to an opening that others timed somewhere else.
+        let is_elsewhere =
+            |(start, end): (f64, f64), (from, to): (f64, f64)| end.min(to) - start.max(from) < 0.5 * (to - from);
+        let gives_way =
+            self.is_guess && self.intro.zip(other.intro).is_some_and(|(own, timed)| is_elsewhere(own, timed));
+        let intro = if gives_way { other.intro } else { self.intro.or(other.intro) };
+        Self {
+            recap: self.recap.or(other.recap),
+            intro,
+            outro: self.outro.or(other.outro),
+            is_guess: self.is_guess && !gives_way,
+        }
     }
 }
 
@@ -1123,7 +1145,7 @@ impl IpcData {
         }
     }
 
-    fn as_bool(&self) -> Option<bool> {
+    pub(crate) fn as_bool(&self) -> Option<bool> {
         match *self {
             Self::Bool(v) => Some(v),
             _ => None,
@@ -1316,8 +1338,12 @@ async fn serve(
                         placing.orders().into_iter().for_each(|order| drop(answers.unbounded_send(order.into())));
                     }
                 }
-                if let (Some("property-change"), Some(name)) = (event, name) {
-                    numbers.lock().unwrap_or_else(PoisonError::into_inner).hear(name, &message.data);
+                match (event, name) {
+                    (Some("start-file"), _) => numbers.lock().unwrap_or_else(PoisonError::into_inner).begin(),
+                    (Some("property-change"), Some(name)) => {
+                        numbers.lock().unwrap_or_else(PoisonError::into_inner).hear(name, &message.data);
+                    }
+                    _ => {}
                 }
                 let news = listener.hear_ipc(&message);
                 if let Some(back_bytes) = listener.take_adaptive_back_buffer(is_local.load(Ordering::Acquire)) {
@@ -1616,13 +1642,40 @@ mod tests {
         };
         let episode = chapters(&[(0.0, "Recap"), (60.0, "OP"), (150.0, "Part A"), (1290.0, "End Credits")]);
         let found = Segments::of_chapters(&episode, 1420.0);
-        let all = Segments { recap: Some((0.0, 60.0)), intro: Some((60.0, 150.0)), outro: Some((1290.0, 1420.0)) };
+        let all = Segments {
+            recap: Some((0.0, 60.0)),
+            intro: Some((60.0, 150.0)),
+            outro: Some((1290.0, 1420.0)),
+            ..Segments::default()
+        };
         assert_eq!(found, all);
         let film = chapters(&[(0.0, "Intro"), (700.0, "Opera"), (900.0, "Credits Where Due"), (6000.0, "Edinburgh")]);
         assert_eq!(Segments::of_chapters(&film, 7000.0), Segments::default(), "these are scenes");
         let other = Segments { intro: Some((5.0, 95.0)), outro: Some((1300.0, 1400.0)), ..Segments::default() };
         let own = Segments { intro: Some((60.0, 150.0)), ..Segments::default() };
         assert_eq!(own.or(other), Segments { outro: other.outro, ..own }, "the film knows itself best");
+    }
+
+    #[test]
+    fn the_opening_is_skipped_and_not_what_comes_before_it() {
+        let chapters = |all: &[(f64, &str)]| -> Vec<Chapter> {
+            all.iter().map(|(at, name)| Chapter { at: *at, name: Some((*name).to_owned()) }).collect()
+        };
+        for opening in ["OP", "Opening", "OP1", "Opening Credits", "Opening 2"] {
+            let episode = chapters(&[(0.0, "Intro"), (121.9, opening), (212.1, "Part A"), (1310.0, "ED")]);
+            let found = Segments::of_chapters(&episode, 1430.0);
+            assert_eq!(found.intro, Some((121.9, 212.1)), "{opening}");
+            assert_eq!(found.recap, None, "nobody said that the first part is a recap");
+        }
+        let only = Segments::of_chapters(&chapters(&[(0.0, "Intro"), (90.0, "Part A")]), 1430.0);
+        assert_eq!(only.intro, Some((0.0, 90.0)), "without an opening it is the best guess");
+
+        let online = Segments { recap: Some((0.0, 85.0)), intro: Some((121.9, 212.1)), ..Segments::default() };
+        assert_eq!(only.or(online), online, "a chapter called Intro does not hide the opening others timed");
+        let shifted = Segments { intro: Some((8.0, 98.0)), ..Segments::default() };
+        assert_eq!(only.or(shifted).intro, only.intro, "the same part of another cut is where the chapter says");
+        let named = Segments::of_chapters(&chapters(&[(0.0, "Part A"), (300.0, "OP"), (390.0, "Part B")]), 1430.0);
+        assert_eq!(named.or(online).intro, Some((300.0, 390.0)), "an opening by that name is sure");
     }
 
     #[test]
