@@ -430,6 +430,7 @@ pub struct Words {
     text: Paragraph,
     pub height: f32,
     color: DynamicColor,
+    is_centered: bool,
 }
 
 impl Words {
@@ -443,16 +444,27 @@ impl Words {
     ) -> Self {
         let text = paragraph(text, style, width.into(), lines, window);
         let height = text.line_count() as f32 * style.line_height as f32;
-        Self { text, height, color }
+        Self { text, height, color, is_centered: false }
+    }
+
+    /// Each line in the middle.
+    pub fn centered(self) -> Self {
+        Self { is_centered: true, ..self }
     }
 
     pub fn element(self) -> impl IntoElement {
-        let Self { text, height, color } = self;
+        let Self { text, height, color, is_centered } = self;
         canvas(
             |_, _, _| {},
             move |bounds, (), window, cx| {
                 let color = color.resolve(appearance(window, cx));
-                let layer = text_in(&text, bounds, color, window);
+                let layer = if is_centered {
+                    let x = snap((f64::from(f32::from(bounds.size.width)) - text.width()) / 2.0, window);
+                    let baseline = snap(text.baseline_in_line(), window);
+                    text_layer(text.glyphs(x, baseline, text.width(), Alignment::Center), color)
+                } else {
+                    text_in(&text, bounds, color, window)
+                };
                 uiui::paint(&layer, bounds.origin, window.content_mask().bounds, window);
             },
         )

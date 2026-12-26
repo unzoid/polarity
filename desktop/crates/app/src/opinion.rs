@@ -1,9 +1,9 @@
 //! What the user thinks of a title, and how it stands with it: stars, a status and how many episodes were seen.
 //! It is on a popover of the title's sheet, or on a small sheet of its own.
 
-use crate::design::{HEADLINE, SHEET_INSET, TITLE, Words, button, color, glide};
+use crate::design::{HEADLINE, SHEET_INSET, TITLE, Words, button, color, glide, paragraph};
 use crate::form::small;
-use crate::quiet::{HEIGHT, TOOL, chip, tool};
+use crate::quiet::{TOOL, chip, tool};
 use crate::steer::{reach, spot, step};
 use crate::store::Store;
 use crate::symbols;
@@ -24,24 +24,38 @@ use uiui::animation::Spring;
 use uiui::colors::DynamicColor;
 use uiui::flow::flow;
 use uiui::letters::morph;
+use uiui::text::TextStyle;
 use uiui::{
     GlassButton, Popover, PopoverAlign, PopoverSide, Sheet, Slider, Symbol, TextField, TextFieldEvent, ValueChanged,
 };
 
-const WIDTH: f32 = 344.0;
+const WIDTH: f32 = 360.0;
 const INSET: f32 = 20.0;
 const GAP: f32 = 18.0;
 /// A star with half of the room on each side of it.
-const STAR: f32 = 38.0;
-const STAR_SIZE: f32 = 27.0;
+const STAR: f32 = 44.0;
+const STAR_SIZE: f32 = 30.0;
 /// The size of letters whose icons are as large as 1.
 const LETTERS: f32 = 17.0 / 24.0;
 const STARS: f32 = 40.0;
 const LINE: f32 = 18.0;
+/// The stars, and in words what they say.
+const RATING: f32 = STARS + 4.0 + LINE;
 /// The number of episodes, and what changes it.
 const EPISODES: f32 = LINE + 6.0 + TOOL;
 const DONE: f32 = 44.0;
 const NOTES: f32 = 36.0;
+/// The buttons beside the name of a part are higher than it, so they reach into the gap above.
+const PART: f32 = TOOL - 10.0;
+/// What a title can be, as high and as round as the notes below.
+const STATUS: f32 = NOTES;
+const STATUS_GAP: f32 = 8.0;
+const STATUS_INSET: f32 = 8.0;
+const STATUS_WORDS: TextStyle = TextStyle::new(13.0, 17.0).weight(FontWeight::MEDIUM);
+/// In each of the two rows.
+const STATUS_COLUMNS: usize = 3;
+/// A sheet is this much higher than it was asked to be.
+const SHEET_EXTRA: f32 = 20.0;
 /// How long the notes wait for the next letter.
 const WRITING: Duration = Duration::from_millis(700);
 
@@ -273,16 +287,16 @@ impl Opinion {
             Some((question, _)) => (question, TITLE, 3),
             None => (&self.title_name, HEADLINE, 2),
         };
-        Words::new(words, style, DynamicColor::LABEL, WIDTH - 2.0 * INSET, lines, window)
+        Words::new(words, style, DynamicColor::LABEL, WIDTH - 2.0 * INSET, lines, window).centered()
     }
 
     fn height(&self, window: &Window) -> f32 {
         let is_asking = self.question.is_some();
-        let score = if self.scale.is_some() { EPISODES } else { STARS };
-        let mut total = self.top(window).height + score + (2.0 * HEIGHT + 7.0) + NOTES;
+        let score = if self.scale.is_some() { EPISODES } else { RATING };
+        let mut total = self.top(window).height + score + (2.0 * STATUS + STATUS_GAP) + NOTES;
         let mut count = 4usize;
         if self.parts.len() > 1 {
-            total += TOOL;
+            total += PART;
             count += 1;
         }
         if self.has_episodes() {
@@ -320,7 +334,7 @@ impl Opinion {
     pub fn sheet(view: Entity<Self>, question: SharedString, window: &mut Window, cx: &mut App) -> Sheet {
         view.update(cx, |opinion, cx| {
             let done = button(
-                |cx| GlassButton::title(t("Done"), cx).prominent(),
+                |cx| GlassButton::title(t("Done"), cx).prominent().wide(),
                 window,
                 cx,
                 |_: &mut Self, _, cx| cx.emit(Done),
@@ -328,7 +342,7 @@ impl Opinion {
             opinion.question = Some((question.clone(), done));
         });
         let opinion = view.read(cx);
-        let size = gpui::size(px(opinion.width()), px(opinion.height(window)));
+        let size = gpui::size(px(opinion.width()), px(opinion.height(window) - SHEET_EXTRA));
         Sheet::new(view.clone(), question).size(size).focus(opinion.focus.clone())
     }
 
@@ -394,8 +408,9 @@ impl Opinion {
             shown => told(shown * 10, false).unwrap_or_default().into(),
         };
         div()
-            .h(px(STARS))
+            .h(px(RATING))
             .flex()
+            .flex_col()
             .items_center()
             .justify_between()
             .child(
@@ -406,7 +421,6 @@ impl Opinion {
                     .track_focus(&focus)
                     .relative()
                     .flex()
-                    .ml(px(-(STAR - STAR_SIZE) / 2.0))
                     .rounded(px(10.0))
                     .focus_visible(move |style| style.border_2().border_color(focus_ring))
                     .child(place)
@@ -447,7 +461,45 @@ impl Opinion {
                         opinion.wish(Wish::Score(halves * 10), cx);
                     })),
             )
-            .child(small("", window, cx).font_weight(FontWeight::MEDIUM).child(morph("rating", words).ends()))
+            .child(small("", window, cx).font_weight(FontWeight::MEDIUM).child(morph("rating", words).centered()))
+    }
+
+    /// What the title is to the user, in columns that only differ where a word needs more room.
+    fn statuses(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let own = self.mark.status;
+        // Only what was seen can be seen again.
+        let can_repeat = matches!(own, Some(Status::Completed | Status::Again)) || self.mark.again > 0;
+        let rows: Vec<_> = Status::ALL
+            .chunks(STATUS_COLUMNS)
+            .map(|row| {
+                let cells: Vec<_> = row
+                    .iter()
+                    .map(|&offered| {
+                        let is_chosen = own == Some(offered);
+                        let wished = (!is_chosen).then_some(offered);
+                        let is_open = offered != Status::Again || can_repeat;
+                        let name = SharedString::from(offered.name());
+                        let words = paragraph(&name, STATUS_WORDS, 1e6, 1, window).width().ceil() as f32;
+                        chip(name.clone(), name, None, is_chosen, window, cx)
+                            .flex_1()
+                            .min_w(px(words + 2.0 * STATUS_INSET))
+                            .h(px(STATUS))
+                            .px(px(STATUS_INSET))
+                            .justify_center()
+                            .rounded_full()
+                            .aria_disabled(!is_open)
+                            .when(!is_open, |cell| cell.opacity(0.3))
+                            .when(is_open, |cell| {
+                                cell.on_click(
+                                    cx.listener(move |opinion, _, _, cx| opinion.wish(Wish::Status(wished), cx)),
+                                )
+                            })
+                    })
+                    .collect();
+                div().flex().gap(px(STATUS_GAP)).children(cells)
+            })
+            .collect();
+        div().flex().flex_col().gap(px(STATUS_GAP)).children(rows)
     }
 
     /// The same from 0.1 to 10, with a slider in place of the stars.
@@ -517,23 +569,6 @@ fn jump(time: f64) -> f64 {
 
 impl Render for Opinion {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let status = self.mark.status;
-        // Only what was seen can be seen again.
-        let can_repeat = matches!(status, Some(Status::Completed | Status::Again)) || self.mark.again > 0;
-        let offered: Vec<_> =
-            Status::ALL.into_iter().filter(|offered| *offered != Status::Again || can_repeat).collect();
-        let chips: Vec<_> = offered
-            .into_iter()
-            .map(|offered| {
-                let is_chosen = status == Some(offered);
-                let status = (!is_chosen).then_some(offered);
-                let chip = chip(offered.name(), offered.name(), None, is_chosen, window, cx);
-                (
-                    offered.name(),
-                    chip.on_click(cx.listener(move |opinion, _, _, cx| opinion.wish(Wish::Status(status), cx))),
-                )
-            })
-            .collect();
         let is_asking = self.question.is_some();
         let top = self.top(window).element();
         let has_parts = self.parts.len() > 1;
@@ -543,6 +578,7 @@ impl Render for Opinion {
             let (is_first, is_last) = (self.part == 0, self.part + 1 == self.parts.len());
             div()
                 .h(px(TOOL))
+                .mt(px(PART - TOOL))
                 .mx(px(-8.0))
                 .flex()
                 .items_center()
@@ -568,12 +604,10 @@ impl Render for Opinion {
             Some(scale) => self.numbers(&scale, window, cx).into_any_element(),
             None => gpui::left_to_right(self.stars(window, cx)).into_any_element(),
         };
+        let statuses = self.statuses(window, cx);
         let episodes = self.has_episodes().then(|| self.episodes(window, cx));
-        let hearing = self.hearing.clone().map(|words| small(words, window, cx).h(px(LINE)).truncate());
-        let done = self
-            .question
-            .as_ref()
-            .map(|(_, done)| div().mt_auto().h(px(DONE)).flex().justify_end().child(reach(done, window, cx)));
+        let hearing = self.hearing.clone().map(|words| small(words, window, cx).h(px(LINE)).text_center().truncate());
+        let done = self.question.as_ref().map(|(_, done)| reach(done, window, cx).h(px(DONE)));
         // Glass alone is too clear for this many words.
         let ground = color(DynamicColor::ELEVATED_SYSTEM_BACKGROUND, window, cx).opacity(0.82);
         div()
@@ -596,16 +630,7 @@ impl Render for Opinion {
             .child(top)
             .children(part)
             .child(score)
-            .child(
-                flow("status")
-                    .keeps_size()
-                    .h(px(2.0 * HEIGHT + 7.0))
-                    .flex_row()
-                    .flex_wrap()
-                    .content_start()
-                    .gap(px(7.0))
-                    .items(chips),
-            )
+            .child(statuses)
             .children(episodes)
             .child(reach(&self.notes, window, cx).w_full())
             .children(hearing)
