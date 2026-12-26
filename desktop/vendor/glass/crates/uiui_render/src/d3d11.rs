@@ -18,6 +18,9 @@ use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::core::{Interface as _, s};
 
+/// What the pixel shader of a [`Quad`] reads is in the registers below this one, where those of a frame begin.
+const QUAD_REGISTERS: usize = 20;
+
 /// Draws frames into the window, the first at the bottom. Pixels outside of the area that comes with a
 /// frame keep what they show.
 pub(crate) fn run(context: &D3D11RenderPassContext, frames: &[(&Frame, Area)]) -> Result<()> {
@@ -883,14 +886,16 @@ impl Backend {
                 pass.ps = Some(ps_key);
             }
             self.context.VSSetShaderResources(3, Some(&[Some(slot_views[quad.place as usize].clone())]));
+            // All at once, so that nothing of an earlier quad stays where this one has nothing. A buffer in the
+            // place of a texture crashes the driver Windows has for computers without a graphics card.
+            let mut views: [Option<ID3D11ShaderResourceView>; QUAD_REGISTERS] = Default::default();
             for (register, surface) in quad.textures.iter() {
-                let view = self.pooled(frame, *surface)?.all.clone();
-                self.context.PSSetShaderResources(*register, Some(&[Some(view)]));
+                views[*register as usize] = Some(self.pooled(frame, *surface)?.all.clone());
             }
             for (register, slot) in quad.slots.iter() {
-                let view = slot_views[*slot as usize].clone();
-                self.context.PSSetShaderResources(*register, Some(&[Some(view)]));
+                views[*register as usize] = Some(slot_views[*slot as usize].clone());
             }
+            self.context.PSSetShaderResources(0, Some(&views));
             self.context.Draw(4, 0);
         }
         Ok(())
