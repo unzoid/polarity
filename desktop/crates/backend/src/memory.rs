@@ -121,6 +121,8 @@ pub struct Memory {
     pub hold_speed: u32,
     /// The pictures the settings hide are out of focus instead of gone.
     pub blurs_stills: bool,
+    /// The dark theme has darker grays, for OLED screens. The other apps only know that it is dark.
+    pub deepens_dark: bool,
     pub home: Vec<HomeRow>,
     /// The window goes to the tray when it is closed.
     pub stays_open: bool,
@@ -341,6 +343,7 @@ impl Default for Memory {
             keeps_release: true,
             hold_speed: 20,
             blurs_stills: false,
+            deepens_dark: false,
             home: Vec::new(),
             stays_open: false,
             shows_costs: false,

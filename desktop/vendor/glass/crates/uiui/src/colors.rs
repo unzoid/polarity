@@ -79,6 +79,7 @@ impl DynamicColor {
     pub fn resolve(self, appearance: Appearance) -> Color {
         match appearance {
             Appearance::Light => self.light,
+            Appearance::Dark if crate::is_deep() => deepened(self.dark),
             Appearance::Dark => self.dark,
         }
     }
@@ -104,6 +105,25 @@ impl DynamicColor {
     }
 }
 
+/// A gray to lie on is half as bright, and one that lets something through covers less of it. Words are brighter
+/// than those, and stay.
+fn deepened(color: Color) -> Color {
+    const GROUND: f32 = 0.33;
+    const FILL: f32 = 0.51;
+    let parts = [color.red, color.green, color.blue];
+    let (least, most) =
+        parts.into_iter().fold((1.0_f32, 0.0_f32), |(least, most), part| (least.min(part), most.max(part)));
+    if most - least > 0.05 {
+        color
+    } else if most <= GROUND {
+        Color { red: color.red / 2.0, green: color.green / 2.0, blue: color.blue / 2.0, ..color }
+    } else if most <= FILL && color.alpha < 1.0 {
+        color.with_alpha(color.alpha * 0.6)
+    } else {
+        color
+    }
+}
+
 /// The gray as bright as `color`: its luminance under D50 light, encoded as sRGB.
 fn gray_level(color: Color) -> f32 {
     let linear = |value: f32| {
@@ -118,6 +138,34 @@ fn gray_level(color: Color) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deep_grays_are_darker_and_all_else_stays() {
+        let of = |color: DynamicColor| [Appearance::Light, Appearance::Dark].map(|look| color.resolve(look));
+        let grounds = [DynamicColor::ELEVATED_SYSTEM_BACKGROUND, DynamicColor::TERTIARY_SYSTEM_BACKGROUND];
+        let fills = [DynamicColor::SYSTEM_FILL, DynamicColor::QUATERNARY_SYSTEM_FILL];
+        let others = [
+            DynamicColor::SYSTEM_BACKGROUND,
+            DynamicColor::LABEL,
+            DynamicColor::SECONDARY_LABEL,
+            DynamicColor::QUATERNARY_LABEL,
+            DynamicColor::GRAY,
+            DynamicColor::BLUE,
+        ];
+        let before = (grounds.map(of), others.map(of), fills.map(of));
+        crate::set_deep(true);
+        let after = (grounds.map(of), others.map(of), fills.map(of));
+        crate::set_deep(false);
+        assert_eq!(before.1, after.1);
+        for ([light, dark], [light_after, dark_after]) in before.0.into_iter().zip(after.0) {
+            assert_eq!(light, light_after);
+            assert!(dark_after.red < dark.red && dark_after.red > 0.0);
+        }
+        for ([light, dark], [light_after, dark_after]) in before.2.into_iter().zip(after.2) {
+            assert_eq!(light, light_after);
+            assert!(dark_after.alpha < dark.alpha && dark_after.alpha > 0.0);
+        }
+    }
 
     #[test]
     fn a_disabled_colour_keeps_its_brightness_in_gray() {

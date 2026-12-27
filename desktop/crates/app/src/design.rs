@@ -239,6 +239,7 @@ pub fn dress(settings: &Settings, memory: &Memory, wanted: Option<Appearance>, c
         "system" => None,
         _ => Some(Appearance::Dark),
     });
+    uiui::set_deep(memory.deepens_dark);
     let theme = Theme { appearance, ..cx.try_global::<Theme>().copied().unwrap_or_default() };
     cx.set_global(theme);
     match settings.reduce_motion.as_str() {

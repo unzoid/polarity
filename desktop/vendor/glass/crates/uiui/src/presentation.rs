@@ -14,6 +14,7 @@ mod tray;
 mod zoom;
 
 use crate::animation::{Animated, Spring};
+use crate::colors::DynamicColor;
 use crate::control::Environment;
 use crate::glass::Appearance;
 use crate::glass_button::GlassButton;
@@ -376,7 +377,7 @@ fn dimming(appearance: Appearance) -> Color {
 
 /// About the colour regular glass has over a plain window.
 fn glass_ground(appearance: Appearance) -> Color {
-    if appearance == Appearance::Dark { Color::hex(0x202022) } else { Color::hex(0xf7f7f9) }
+    DynamicColor { light: Color::hex(0xf7f7f9), dark: Color::hex(0x202022) }.resolve(appearance)
 }
 
 enum Stage {

@@ -81,6 +81,7 @@ thread_local! {
     static OWN: Cell<Option<&'static str>> = const { Cell::new(None) };
     static FONT: RefCell<gpui::Font> = RefCell::new(gpui::font(INTER));
     static TURN: Cell<u32> = const { Cell::new(0) };
+    static DEEP: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The fonts for letters Inter lacks, the best one first. Without them the system chooses, and what it
@@ -96,6 +97,16 @@ pub fn set_font(family: Option<&'static str>) {
     if OWN.replace(family) != family {
         choose_font();
     }
+}
+
+/// Makes the grays that things lie on darker in the dark appearance, for displays that turn black pixels off. The
+/// windows have to be drawn again after that.
+pub fn set_deep(is_deep: bool) {
+    DEEP.set(is_deep);
+}
+
+pub(crate) fn is_deep() -> bool {
+    DEEP.get()
 }
 
 fn choose_font() {

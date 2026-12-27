@@ -328,6 +328,7 @@ mod tests {
             appearance: Appearance::Light,
             display_scale: 1.0,
             tint: DynamicColor::BLUE,
+            is_deep: false,
             is_lit: false,
             right_to_left: false,
         });

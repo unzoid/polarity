@@ -46,6 +46,8 @@ pub(crate) struct Environment {
     pub appearance: Appearance,
     pub display_scale: f64,
     pub tint: DynamicColor,
+    /// As `set_deep` has it. It is here so that what was drawn before is drawn again.
+    pub is_deep: bool,
     /// The control has the keyboard's focus, and the theme wants that filled with light.
     pub is_lit: bool,
     /// What is in a row begins at the right.
@@ -77,6 +79,7 @@ impl Environment {
             appearance: theme.appearance.unwrap_or(system),
             display_scale: window.scale_factor().into(),
             tint: theme.tint,
+            is_deep: crate::is_deep(),
             is_lit: false,
             right_to_left: window.is_right_to_left(),
         }

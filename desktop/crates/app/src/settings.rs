@@ -115,6 +115,16 @@ pub enum Part {
     About,
 }
 
+/// The themes there are to choose from.
+#[derive(Clone, Copy, PartialEq)]
+enum Shade {
+    Dark,
+    /// Dark, with darker grays.
+    Oled,
+    Light,
+    System,
+}
+
 /// The choice to do as the rest of the computer.
 fn as_system() -> &'static str {
     if cfg!(windows) { t("Match Windows") } else { t("Match System") }
@@ -762,6 +772,13 @@ impl Maker<'_, '_> {
     fn general(&mut self) -> [Group; 7] {
         // In every language.
         const STILLS: &[(Stills, &str)] = &[(Stills::Shown, "Show"), (Stills::Dim, "Blur"), (Stills::Hidden, "Hide")];
+        // In every language.
+        const THEMES: &[(Shade, &str)] = &[
+            (Shade::Dark, "Dark"),
+            (Shade::Oled, "OLED"),
+            (Shade::Light, "Light"),
+            (Shade::System, if cfg!(windows) { "Match Windows" } else { "Match System" }),
+        ];
         let look = Group {
             counts: always,
             note: None,
@@ -769,12 +786,27 @@ impl Maker<'_, '_> {
             heading: "",
             lines: vec![
                 self.language(),
-                self.choice(
+                self.both_choice(
                     t("Theme"),
                     None,
-                    [("dark", t("Dark")), ("light", t("Light")), ("system", as_system())],
-                    |values| values.color_scheme.clone(),
-                    |values, id| values.color_scheme = id.to_owned(),
+                    THEMES,
+                    |values, memory| match values.color_scheme.as_str() {
+                        "light" => Shade::Light,
+                        "system" => Shade::System,
+                        _ if memory.deepens_dark => Shade::Oled,
+                        _ => Shade::Dark,
+                    },
+                    (
+                        |values, shade| {
+                            values.color_scheme = match shade {
+                                Shade::Dark | Shade::Oled => "dark",
+                                Shade::Light => "light",
+                                Shade::System => "system",
+                            }
+                            .to_owned();
+                        },
+                        |memory, shade| memory.deepens_dark = shade == Shade::Oled,
+                    ),
                 ),
                 self.choice(
                     t("Font"),
