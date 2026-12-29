@@ -75,6 +75,7 @@ impl Player {
             Some(cast) => item.subtitle(cast.device.name.clone()),
             // In a party everybody sees it where they are.
             None if self.stage != Stage::Playing || self.seat.is_some() => item.disabled(),
+            None if !self.ready.as_ref().is_some_and(Ready::can_be_cast) => item.disabled(),
             None => item,
         }
     }
@@ -199,9 +200,10 @@ impl Player {
     }
 
     fn begin_casting(&mut self, device: Device, sound: Sound, window: &mut Window, cx: &mut Context<Self>) {
-        if self.stage != Stage::Playing || self.seat.is_some() {
+        if self.stage != Stage::Playing || self.seat.is_some() || self.ready.is_none() {
             return;
         }
+        self.end_again(cx);
         let Some(ready) = &self.ready else { return };
         let (title, line) = self.names();
         let picture = self.watch.title.wide.iter().find(|url| url.starts_with("https://")).cloned();

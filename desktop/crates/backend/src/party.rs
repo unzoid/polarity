@@ -85,14 +85,15 @@ impl Media {
         Self { kind: Kind::Movie, id: meta_id, video: video_id, label, url }
     }
 
-    /// A page of YouTube is not a film, and this app opens none.
-    pub fn is_page(&self) -> bool {
+    /// The app needs help to play these (`youtube.rs`).
+    pub fn is_of_youtube(&self) -> bool {
         self.url.as_deref().is_some_and(|url| youtube_id(url).is_some())
     }
 
     fn told(&self) -> PartyMedia {
         if let Some(url) = &self.url {
-            return link_media(url);
+            let link = link_media(url);
+            return if self.is_of_youtube() { PartyMedia { label: self.label.clone(), ..link } } else { link };
         }
         // Other apps write S1:E2, this one S1 E2.
         let label = self
@@ -188,6 +189,10 @@ pub struct Party {
     /// Who put that on, unless it was the user.
     pub giver: Option<String>,
     pub is_paused: bool,
+    /// Who everybody waits for, by name, if the film only stands still for them.
+    pub waits_for: Vec<String>,
+    /// How many seconds later than for the others the same moment comes in the version that plays here.
+    pub offset: f64,
     pub rules: Vec<Rule>,
     pub chat: Vec<Said>,
     pub notes: Vec<Note>,
@@ -247,6 +252,17 @@ pub enum Do {
     Pause,
     Seek(f64),
     Rate(f64),
+}
+
+/// What a player wants from the party with what it shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Lead {
+    /// To see it with the others, if they do.
+    Follows,
+    /// To put it on for everybody, from this moment on, in seconds.
+    Leads(f64),
+    /// To be left alone with it.
+    Apart,
 }
 
 /// The place of a player in the party.
@@ -335,14 +351,16 @@ fn has_resume_buffer(now: Moment) -> bool {
     now.cache_duration.is_some_and(|ahead| ahead.is_finite() && ahead >= RESUME_BUFFER)
 }
 
-fn guest(member: &Member, state: &PartyState, behind: Option<f64>) -> Guest {
+fn guest(member: &Member, state: &PartyState, behind: Option<f64>, is_other_version: bool) -> Guest {
     let presence = &member.presence;
     let status = member_status(member, state.playback.as_ref());
     let is_there = !matches!(status, MemberStatus::Disconnected | MemberStatus::Reconnecting | MemberStatus::Away);
     let behind = behind.filter(|gap| is_there && *gap > BEHIND).map(|gap| gap.round() as u32);
     let does = match (behind, status) {
         (Some(behind), _) => Some(say!("{} s behind", behind)),
-        (None, MemberStatus::Paused | MemberStatus::Watching) => None,
+        (None, MemberStatus::Paused | MemberStatus::Watching) => {
+            is_other_version.then(|| t("Different version").to_owned())
+        }
         (None, status) => Some(t(status.as_str()).to_owned()),
     };
     Guest {
@@ -645,7 +663,10 @@ impl Backend {
     pub fn party(&self) -> Option<Party> {
         let shot = self.core.party_snapshot_data()?;
         let state = &shot.state;
-        let shown = |member: &Member| guest(member, state, shot.behind_seconds.get(member.id()).copied());
+        let shown = |member: &Member| {
+            let id = member.id();
+            guest(member, state, shot.behind_seconds.get(id).copied(), shot.length_gaps.contains_key(id))
+        };
         let who = |member: &Option<Member>| {
             member.as_ref().map(|member| (member.presence.name.clone(), member.presence.avatar.clone()))
         };
@@ -683,7 +704,10 @@ impl Backend {
             knockers: state.knockers.iter().map(shown).collect(),
             media: media.map(|media| {
                 if let Some(url) = &media.url {
-                    return Media::of_link(url);
+                    // The label of any other link is made here, so that it says where that leads.
+                    let link = Media::of_link(url);
+                    let label = media.label.clone().filter(|_| link.is_of_youtube()).or(link.label);
+                    return Media { label, ..link };
                 }
                 let kind = Kind::of(&media.kind);
                 Media {
@@ -704,6 +728,8 @@ impl Backend {
                 .playback
                 .as_ref()
                 .is_none_or(|playback| playback.timeline.paused || playback.timeline.held),
+            waits_for: shot.waits_for.iter().map(|member| member.presence.name.clone()).collect(),
+            offset: shot.offset,
             rules: rules.collect(),
             chat: state
                 .chat
@@ -812,6 +838,47 @@ impl Backend {
         })
     }
 
+    /// Whether `video` only stands still because somebody still loads.
+    pub fn party_is_held_on(&self, video: &str) -> bool {
+        self.core.party_state().and_then(|state| state.playback).is_some_and(|playback| {
+            playback.timeline.media.video_id == video && playback.timeline.held && !playback.timeline.paused
+        })
+    }
+
+    /// Pauses for everybody, also what does not play yet.
+    pub fn pause_party(&self) {
+        self.pass_if(self.core.party_act(ActPatch { paused: Some(true), ..ActPatch::default() }));
+    }
+
+    /// Goes on without whoever still loads.
+    pub fn start_anyway(&self) {
+        self.pass(self.core.party_start_now());
+    }
+
+    /// Whether the user may choose what everybody sees.
+    pub fn may_lead(&self) -> bool {
+        self.core.party_state().is_some_and(|state| {
+            state.rules.control == RoomControl::Everyone || state.host_id.as_ref() == Some(&state.me)
+        })
+    }
+
+    pub fn is_party_host(&self) -> bool {
+        self.core.party_state().is_some_and(|state| !state.knocking && state.host_id.as_ref() == Some(&state.me))
+    }
+
+    /// The version of `video` that plays here shows the same moment `by` seconds later than it did. `None` if it
+    /// is the one the others have.
+    pub fn line_up(&self, video: &str, by: Option<f64>) {
+        let now = self.core.party_snapshot_data().map_or(0.0, |shot| shot.offset);
+        self.core.party_set_offset(video, by.map_or(0.0, |by| now + by));
+    }
+
+    /// The others wait for this window, which opens what they see.
+    pub fn come_along(&self) {
+        self.pass(self.core.party_set_away(false));
+        self.pass(self.core.party_set_waiting(true));
+    }
+
     /// Brings this player to the others, or as the host all others to this one.
     pub fn come_together(&self, position: Option<f64>) {
         let is_host =
@@ -825,20 +892,20 @@ impl Backend {
         self.core.party_sync_now();
     }
 
-    /// Takes part with a player that is to show `media`. The others go along if they have to.
-    pub fn take_seat(&self, media: Media) -> Option<Seat> {
+    /// Takes part with a player that is to show `media`. The others go along if it leads.
+    pub fn take_seat(&self, media: Media, lead: Lead) -> Option<Seat> {
         let state = self.core.party_state()?;
         let is_same = state.playback.as_ref().is_some_and(|playback| playback.timeline.media.video_id == media.video);
         let is_own = crate::files::path_of(&media.id).is_some();
-        let goes = || {
+        let goes = |position: f64| {
             self.pass_if(self.core.party_act(ActPatch {
                 media: Some(media.told()),
-                position: Some(0.0),
+                position: Some(position),
                 paused: Some(false),
                 ..ActPatch::default()
             }))
         };
-        let is_alone = !is_same && (is_own || !goes());
+        let is_alone = !is_same && (is_own || !matches!(lead, Lead::Leads(at) if goes(at)));
         self.core.party_follower_attach(&media.video);
         Some(Seat {
             media,
@@ -856,10 +923,10 @@ impl Backend {
     }
 
     /// Switches an active seat to `media` without bouncing `away = true` in between.
-    pub fn replace_seat(&self, before: Seat, media: Media) -> Option<Seat> {
+    pub fn replace_seat(&self, before: Seat, media: Media, lead: Lead) -> Option<Seat> {
         self.core.party_follower_detach();
         drop(before);
-        self.take_seat(media)
+        self.take_seat(media, lead)
     }
 
     /// What the player at `seat` has to do. Is asked every [`PACE`]. `None` if there is no party any more.
@@ -967,8 +1034,13 @@ impl Backend {
     }
 
     /// The player is gone, but whoever sat there stays in the party.
-    pub fn leave_seat(&self, _: Seat) {
+    pub fn leave_seat(&self, seat: Seat) {
         self.core.party_follower_detach();
+        let shown = self.core.party_state().and_then(|state| state.playback).map(|now| now.timeline.media.video_id);
+        // Whoever goes along to something else opens that in a moment.
+        if !seat.is_alone && shown.is_some_and(|shown| shown != seat.media.video) {
+            return self.pass(self.core.party_set_waiting(true));
+        }
         self.pass(self.core.party_set_away(true));
     }
 
@@ -993,8 +1065,9 @@ impl Backend {
             LinkCheck::Err(words) => return Err(t(&words).into()),
         };
         let media = Media::of_link(&url);
-        if media.is_page() {
-            return Err(t("Videos of YouTube can't be played here.").into());
+        if let Some(id) = youtube_id(&url) {
+            let title = self.look_at_youtube(&id).await?;
+            return Ok(Media { label: Some(title).filter(|title| !title.is_empty()).or(media.label), ..media });
         }
         match self.core.stream_ready(&url, &HashMap::new()).await {
             Readiness::NotReady { reason } if !(reason.contains("page") && is_stream_link(&url)) => {
@@ -1737,7 +1810,7 @@ mod tests {
         one.backend.start_party(&film("tt1:1:1"), 100.0, false);
         let mut first = Screen {
             backend: &one.backend,
-            seat: one.backend.take_seat(film("tt1:1:1")).unwrap(),
+            seat: one.backend.take_seat(film("tt1:1:1"), Lead::Leads(0.0)).unwrap(),
             now: playing(100.0),
         };
         let code = one.until("the host is there", |party| party.stands == Stands::Live && party.is_host).code;
@@ -1757,7 +1830,7 @@ mod tests {
         // Whoever is behind is brought to the others.
         let mut second = Screen {
             backend: &other.backend,
-            seat: other.backend.take_seat(film("tt1:1:1")).unwrap(),
+            seat: other.backend.take_seat(film("tt1:1:1"), Lead::Leads(0.0)).unwrap(),
             now: playing(0.0),
         };
         for _ in 0..14 {
@@ -1786,35 +1859,42 @@ mod tests {
         // Only the host leads if they want that. A file of somebody is nobody else's business.
         one.backend.set_rule(Rule::HostOnly, true);
         other.until("the other one knows the rule", |party| party.rules.contains(&Rule::HostOnly));
-        assert!(other.backend.take_seat(film("tt1:1:2")).unwrap().is_alone);
+        assert!(other.backend.take_seat(film("tt1:1:2"), Lead::Leads(0.0)).unwrap().is_alone);
         assert!(
             one.backend
-                .take_seat(Media {
-                    id: "file:C:\\Films\\a.mkv".into(),
-                    video: "file:C:\\Films\\a.mkv".into(),
-                    ..film("")
-                })
+                .take_seat(
+                    Media { id: "file:C:\\Films\\a.mkv".into(), video: "file:C:\\Films\\a.mkv".into(), ..film("") },
+                    Lead::Leads(0.0)
+                )
                 .unwrap()
                 .is_alone
         );
-        one.backend.take_seat(film("tt1:1:2")).unwrap();
+        one.backend.take_seat(film("tt1:1:2"), Lead::Leads(0.0)).unwrap();
         other.until("the next episode is there", |party| {
             party.media.as_ref().is_some_and(|media| media.video == "tt1:1:2")
         });
 
-        // An address goes to the others as it is, and nobody opens a page.
+        // An address goes to the others as it is.
         let ask = |text: String| one.backend.runtime.block_on(one.backend.clone().look_at_link(text));
         let link = Media::of_link("https://media.example.com/open.mkv");
-        one.backend.take_seat(link.clone()).unwrap();
+        one.backend.take_seat(link.clone(), Lead::Leads(0.0)).unwrap();
         let party =
             other.until("the link is there", |party| party.media.as_ref().is_some_and(|media| media.url.is_some()));
         assert_eq!((party.media.as_ref(), party.giver.is_some()), (Some(&link), true));
         assert_eq!(link.label.as_deref(), Some("media.example.com · open.mkv"));
-        assert!(
-            ask("https://youtu.be/aaaaaaaaaaa".into()).is_err()
-                && ask("file:///C:/a.mkv".into()).is_err()
-                && ask("hello".into()).is_err()
-        );
+        assert!(ask("file:///C:/a.mkv".into()).is_err() && ask("hello".into()).is_err());
+        // A video of YouTube has its title, and no other link can claim to be something else.
+        let named = |url: &str| Media { label: Some("A film".into()), ..Media::of_link(url) };
+        for (url, label) in [
+            ("https://www.youtube.com/watch?v=aaaaaaaaaaa", "A film"),
+            ("https://media.example.com/b.mkv", "media.example.com · b.mkv"),
+        ] {
+            one.backend.take_seat(named(url), Lead::Leads(0.0)).unwrap();
+            let party = other.until("the other link is there", |party| {
+                party.media.as_ref().is_some_and(|media| media.url.as_deref() == Some(url))
+            });
+            assert_eq!(party.media.and_then(|media| media.label).as_deref(), Some(label));
+        }
         let film = ask(format!("http://127.0.0.1:{port}/open.mkv")).unwrap();
         assert!(film.url.is_some() && ask(format!("http://127.0.0.1:{port}/page")).is_err());
 
@@ -1836,6 +1916,55 @@ mod tests {
         let log = other.backend.core.party_log(&[]);
         assert!(other.backend.party_over().is_some(), "{:?}\n{log}", other.backend.party());
         assert!(other.backend.party_over().is_none(), "it is said once");
+    }
+
+    #[test]
+    fn the_room_changes_only_for_who_leads_and_waits_for_who_comes_along() {
+        let (_tokio, port, _hall) = start_hall();
+        let (host, guest) = std::thread::scope(|scope| {
+            let guest = scope.spawn(|| Viewer::new("lead-guest", port));
+            (Viewer::new("lead-host", port), guest.join().unwrap())
+        });
+        host.backend.start_party(&film("tt3:1:1"), 0.0, false);
+        let code = host.until("host live", |party| party.stands == Stands::Live && party.is_host).code;
+        guest.backend.join_party(&code).unwrap();
+        guest.until("guest live", |party| all_connected(party, 2) && party.rules.contains(&Rule::Stall));
+        let shows = |viewer: &Viewer| viewer.backend.party().unwrap().media.unwrap().video;
+
+        // What somebody has open, or wants for themselves, is not for the others.
+        assert!(guest.backend.take_seat(film("tt3:1:9"), Lead::Follows).unwrap().is_alone());
+        assert!(guest.backend.take_seat(film("tt3:1:9"), Lead::Apart).unwrap().is_alone());
+        assert_eq!(shows(&guest), "tt3:1:1");
+        assert!(guest.backend.may_lead());
+
+        let seat = guest.backend.take_seat(film("tt3:1:1"), Lead::Follows).unwrap();
+        assert!(!seat.is_alone());
+        let mut screen = Screen { backend: &guest.backend, seat, now: playing(0.0) };
+        screen.step();
+        host.until("the guest is there", |party| party.guests.iter().all(|guest| guest.does.is_none()));
+
+        // The host goes to another film where they left it, and the guest has to close theirs for that.
+        let _own = host.backend.take_seat(film("tt4:1:1"), Lead::Leads(600.0)).unwrap();
+        guest.until("the other film", |party| party.media.as_ref().is_some_and(|media| media.video == "tt4:1:1"));
+        guest.backend.leave_seat(screen.seat);
+        let party = host.until("the room waits", |party| !party.waits_for.is_empty());
+        let name = party.guests.iter().find(|guest| !guest.is_me).unwrap().name.clone();
+        assert_eq!(party.waits_for, [name]);
+        assert_eq!(host.backend.party_is_at("tt4:1:1"), Some(600.0));
+        assert!(host.backend.party_is_held_on("tt4:1:1"));
+
+        host.backend.start_anyway();
+        assert!(!host.backend.party_is_held_on("tt4:1:1"));
+        host.backend.line_up("tt4:1:1", Some(10.0));
+        assert!(host.backend.party_is_at("tt4:1:1").unwrap() >= 610.0);
+        assert_eq!(host.backend.party().unwrap().offset, 10.0);
+        host.backend.line_up("tt4:1:1", None);
+        assert_eq!(host.backend.party().unwrap().offset, 0.0);
+
+        // Whoever just closes a film is away.
+        let own = host.backend.take_seat(film("tt4:1:1"), Lead::Follows).unwrap();
+        host.backend.leave_seat(own);
+        guest.until("the host is away", |party| party.guests.iter().any(|guest| !guest.is_me && guest.does.is_some()));
     }
 
     #[test]
@@ -1863,7 +1992,7 @@ mod tests {
             .enumerate()
             .map(|(i, viewer)| Screen {
                 backend: &viewer.backend,
-                seat: viewer.backend.take_seat(media.clone()).unwrap(),
+                seat: viewer.backend.take_seat(media.clone(), Lead::Leads(0.0)).unwrap(),
                 now: playing(if i == 0 { 120.0 } else { (i as f64) * 15.0 }),
             })
             .collect();
@@ -1978,12 +2107,12 @@ mod tests {
 
         let mut host_screen = Screen {
             backend: &host.backend,
-            seat: host.backend.take_seat(media.clone()).unwrap(),
+            seat: host.backend.take_seat(media.clone(), Lead::Leads(0.0)).unwrap(),
             now: playing(100.0),
         };
         let mut guest_screen = Screen {
             backend: &guest.backend,
-            seat: guest.backend.take_seat(media.clone()).unwrap(),
+            seat: guest.backend.take_seat(media.clone(), Lead::Leads(0.0)).unwrap(),
             now: playing(100.0),
         };
         // Settle past START_GRACE_MS (2s) and wait for Host to receive Guest's `waiting = false` presence.
@@ -2171,7 +2300,7 @@ mod tests {
 
         let mut guest_screen = Screen {
             backend: &guest.backend,
-            seat: guest.backend.take_seat(media.clone()).unwrap(),
+            seat: guest.backend.take_seat(media.clone(), Lead::Leads(0.0)).unwrap(),
             now: Moment { is_paused: true, ..playing(100.0) },
         };
         guest_screen.step();
@@ -2216,12 +2345,12 @@ mod tests {
 
         let mut host_screen = Screen {
             backend: &host.backend,
-            seat: host.backend.take_seat(media.clone()).unwrap(),
+            seat: host.backend.take_seat(media.clone(), Lead::Leads(0.0)).unwrap(),
             now: Moment { is_paused: true, ..playing(100.0) },
         };
         let mut guest_screen = Screen {
             backend: &guest.backend,
-            seat: guest.backend.take_seat(media.clone()).unwrap(),
+            seat: guest.backend.take_seat(media.clone(), Lead::Leads(0.0)).unwrap(),
             now: Moment { is_paused: true, ..playing(100.0) },
         };
         host_screen.step();
@@ -2353,7 +2482,7 @@ mod tests {
         guest.until("guest live", |party| all_connected(party, 2) && party.rules.contains(&Rule::Wait));
         host.until("host sees guest", |party| all_connected(party, 2));
 
-        let mut guest_seat = guest.backend.take_seat(media.clone()).unwrap();
+        let mut guest_seat = guest.backend.take_seat(media.clone(), Lead::Leads(0.0)).unwrap();
         // Stage::Opening (`is_loading = true, has_begun = false`) reports waiting = true.
         let opening = Moment { has_begun: false, is_loading: true, ..playing(50.0) };
         guest.backend.sit(&mut guest_seat, opening);
@@ -2372,7 +2501,7 @@ mod tests {
         });
 
         // Steady-state `Playing` ticks must not spam presence updates.
-        let mut host_seat = host.backend.take_seat(media).unwrap();
+        let mut host_seat = host.backend.take_seat(media, Lead::Leads(0.0)).unwrap();
         let steady = playing(50.0);
         host.backend.sit(&mut host_seat, steady);
         guest.backend.sit(&mut guest_seat, steady);
@@ -2593,7 +2722,7 @@ mod tests {
         let backend = Backend::open(Folders::under(root.clone()), ArcSecretStore::unavailable()).unwrap();
         let media = film("tt-restart");
         let _ = backend.core.party_start(media.told(), 100.0, false);
-        let mut seat = backend.take_seat(media).unwrap();
+        let mut seat = backend.take_seat(media, Lead::Leads(0.0)).unwrap();
         seat.hold_stalled = Some(Instant::now());
         // Sync follower first via tick, then restart_seat resets follower to unsynced & clears hold_stalled.
         let _ = backend.sit(&mut seat, playing(100.0));

@@ -272,3 +272,10 @@ pub const MAIL: Symbol = Symbol::new(
     "M6.2 5.2h11.6a3.2 3.2 0 0 1 3.2 3.2v7.2a3.2 3.2 0 0 1-3.2 3.2H6.2A3.2 3.2 0 0 1 3 15.6V8.4a3.2 3.2 0 0 1 3.2-3.2zM4.2 7.6l6.7 4.6a1.9 1.9 0 0 0 2.2 0l6.7-4.6",
     "",
 );
+/// Back to what was just said.
+pub const AGAIN: Symbol = Symbol::new("M5.07 8A8 8 0 1 1 4.58 15M5.07 3.4V8h4.6", "");
+/// The same part over and over.
+pub const LOOP: Symbol = Symbol::new(
+    "M4.4 11V9.6a3.2 3.2 0 0 1 3.2-3.2h11M15.6 3.4l3 3-3 3M19.6 13v1.4a3.2 3.2 0 0 1-3.2 3.2h-11M8.4 20.6l-3-3 3-3",
+    "",
+);

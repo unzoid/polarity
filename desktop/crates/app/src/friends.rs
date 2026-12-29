@@ -11,7 +11,7 @@ use crate::store::Store;
 use crate::symbols;
 use gpui::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
-    Role, ScrollHandle, SharedString, Task, Window, div, prelude::*, px,
+    Role, ScrollHandle, SharedString, Stateful, Task, Window, div, prelude::*, px,
 };
 use polarity_backend::friends::{Bond, Circle, Friend, Invite, LETTERS, Sees, There, Watching, code_of};
 use polarity_backend::many;
@@ -99,6 +99,10 @@ impl People {
             .map_or(0, |circle| circle.friends.iter().filter(|friend| friend.bond == Bond::Asks).count())
     }
 
+    pub fn is_asked(&self) -> bool {
+        self.fresh.is_some()
+    }
+
     /// Who asks into a party, over the page or a film. The sheet has the same.
     pub fn invite(people: &Entity<Self>, window: &mut Window, cx: &mut App) -> AnyElement {
         let invite = people
@@ -119,60 +123,67 @@ impl People {
     }
 
     fn question(people: &Entity<Self>, invite: Invite, window: &mut Window, cx: &mut App) -> Div {
-        let act = |id: &'static str, words: &'static str, ink: gpui::Hsla, window: &mut Window, cx: &mut App| {
-            let (focus, place) = spot(&id.into(), window, cx);
-            div()
-                .id(id)
-                .role(Role::Button)
-                .aria_label(words)
-                .track_focus(&focus)
-                .relative()
-                .flex_none()
-                .px(px(9.0))
-                .py(px(4.0))
-                .rounded_full()
-                .border_2()
-                .focus_visible(|style| style.border_color(gpui::white()))
-                .hover(|style| style.bg(gpui::white().opacity(0.14)))
-                .text_color(ink)
-                .font_weight(FontWeight::MEDIUM)
-                .child(place)
-                .child(words)
-        };
         let (party, own) = (invite.party.clone(), people.clone());
-        let no =
-            act("not to the party", t("Not Now"), gpui::white().opacity(0.7), window, cx).on_click(move |_, _, cx| {
+        let no = answer("not to the party".into(), t("Not Now"), gpui::white().opacity(0.7), window, cx).on_click(
+            move |_, _, cx| {
                 own.update(cx, |own, cx| own.store.read(cx).backend.drop_invite(&party));
-            });
+            },
+        );
         let (party, own) = (invite.party.clone(), people.clone());
-        let yes = act("to the party", t("Join"), gpui::white(), window, cx).on_click(move |_, _, cx| {
+        let yes = answer("to the party".into(), t("Join"), gpui::white(), window, cx).on_click(move |_, _, cx| {
             own.update(cx, |_, cx| cx.emit(Joins(party.clone())));
         });
-        div()
-            .occlude()
-            .max_w(px(460.0))
-            .py(px(7.0))
-            .pl(px(9.0))
-            .pr(px(7.0))
-            .rounded(px(24.0))
-            .bg(gpui::black().opacity(0.8))
-            .flex()
-            .items_center()
-            .gap(px(4.0))
-            .text_color(gpui::white())
-            .text_size(px(14.0))
-            .line_height(px(19.0))
-            .child(avatar(invite.avatar, 28.0))
-            .child(
-                div()
-                    .min_w_0()
-                    .px(px(8.0))
-                    .line_clamp(2)
-                    .child(say!("{name} asks you into a watch party"; name = invite.name)),
-            )
-            .child(no)
-            .child(yes)
+        asked(Some(invite.avatar), say!("{name} asks you into a watch party"; name = invite.name), [no, yes])
     }
+}
+
+/// Words over a film that answer a question.
+pub fn answer(
+    id: SharedString,
+    words: &'static str,
+    ink: gpui::Hsla,
+    window: &mut Window,
+    cx: &mut App,
+) -> Stateful<Div> {
+    let (focus, place) = spot(&id, window, cx);
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(words)
+        .track_focus(&focus)
+        .relative()
+        .flex_none()
+        .px(px(9.0))
+        .py(px(4.0))
+        .rounded_full()
+        .border_2()
+        .focus_visible(|style| style.border_color(gpui::white()))
+        .hover(|style| style.bg(gpui::white().opacity(0.14)))
+        .text_color(ink)
+        .font_weight(FontWeight::MEDIUM)
+        .child(place)
+        .child(words)
+}
+
+/// A question over a film, with who it is about.
+pub fn asked(face: Option<&str>, words: String, answers: impl IntoIterator<Item = Stateful<Div>>) -> Div {
+    div()
+        .occlude()
+        .max_w(px(460.0))
+        .py(px(7.0))
+        .pl(px(9.0))
+        .pr(px(7.0))
+        .rounded(px(24.0))
+        .bg(gpui::black().opacity(0.8))
+        .flex()
+        .items_center()
+        .gap(px(4.0))
+        .text_color(gpui::white())
+        .text_size(px(14.0))
+        .line_height(px(19.0))
+        .children(face.map(|face| avatar(face, 28.0)))
+        .child(div().min_w_0().px(px(8.0)).line_clamp(2).child(words))
+        .children(answers)
 }
 
 /// The sheet is done.

@@ -4,6 +4,7 @@
 use crate::avatar::avatar;
 use crate::card;
 use crate::design::{HEADLINE, button, color, glass, plate, rounded};
+use crate::downloads::Percent;
 use crate::form::{small, telling};
 use crate::friends;
 use crate::go::{Go, Watch};
@@ -12,14 +13,16 @@ use crate::quiet::chip;
 use crate::steer::{reach, spot, walk};
 use crate::store::Store;
 use crate::symbols;
+use futures::StreamExt as _;
 use gpui::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
     Role, ScrollHandle, SharedString, Stateful, Task, WeakEntity, Window, canvas, div, prelude::*, px,
 };
 use polarity_backend::friends::{Bond, Circle};
-use polarity_backend::party::{FACES, Guest, LETTERS, Media, Party, Rule, Said, Stands};
+use polarity_backend::party::{FACES, Guest, LETTERS, Lead, Media, Party, Rule, Said, Stands};
 use polarity_backend::say;
 use polarity_backend::words::t;
+use polarity_backend::youtube;
 use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -48,6 +51,10 @@ const REST: f32 = 330.0;
 /// How often is looked whether this player is behind the others, and how many seconds are worth telling.
 const LOOKS: Duration = Duration::from_secs(1);
 const BEHIND: f64 = 2.0;
+/// A film that stands still for less than this goes on before anybody asks why.
+const WAITS: Duration = Duration::from_millis(1500);
+/// How far a version can be moved to be where the others are, in seconds.
+const SHIFTS: [f64; 4] = [-10.0, -1.0, 1.0, 10.0];
 /// How long somebody's words stay beside a film.
 const STAY: Duration = Duration::from_secs(6);
 /// The letters of the app have a heart as well, but not in colour.
@@ -126,6 +133,12 @@ pub struct Together {
     heard: Option<String>,
     /// The video this window went to last because of the party.
     followed: Option<String>,
+    /// The user sees something else on their own, and does not go along with the others.
+    pub is_apart: bool,
+    /// The video to put on for everybody, and where it begins if not where the user is in it.
+    wish: Option<(String, Option<f64>)>,
+    /// Since when everybody waits for somebody.
+    waits_since: Option<Instant>,
     /// Why it is over, until somebody read that.
     pub over: Option<SharedString>,
     _hearing: Task<()>,
@@ -143,7 +156,36 @@ impl Together {
                 }
             }
         });
-        Self { store, party: None, fresh: Vec::new(), heard: None, followed: None, over: None, _hearing: hearing }
+        Self {
+            store,
+            party: None,
+            fresh: Vec::new(),
+            heard: None,
+            followed: None,
+            is_apart: false,
+            wish: None,
+            waits_since: None,
+            over: None,
+            _hearing: hearing,
+        }
+    }
+
+    /// The player is to put `video` on for everybody, from `at` or else from where the user is in it.
+    pub fn lead_to(&mut self, video: String, at: Option<f64>) {
+        (self.wish, self.is_apart) = (Some((video, at)), false);
+    }
+
+    pub fn leads_to(&self, video: &str) -> bool {
+        self.wish.as_ref().is_some_and(|(wish, _)| wish == video)
+    }
+
+    /// What a player that shows `video` and is at `now` wants from the party.
+    pub fn lead(&mut self, video: &str, now: f64) -> Lead {
+        match self.wish.take_if(|(wish, _)| wish == video) {
+            Some((_, at)) => Lead::Leads(at.unwrap_or(now)),
+            None if self.is_apart => Lead::Apart,
+            None => Lead::Follows,
+        }
     }
 
     fn hear(&mut self, party: Option<Party>, over: Option<String>, cx: &mut Context<Self>) {
@@ -156,8 +198,19 @@ impl Together {
         self.over = over.map(Into::into).or(self.over.take());
         let Some(party) = &self.party else {
             (self.fresh, self.heard, self.followed) = (Vec::new(), None, None);
+            (self.is_apart, self.wish, self.waits_since) = (false, None, None);
             return cx.notify();
         };
+        if party.waits_for.is_empty() {
+            self.waits_since = None;
+        } else if self.waits_since.is_none() {
+            self.waits_since = Some(Instant::now());
+            cx.spawn(async move |own, cx| {
+                cx.background_executor().timer(WAITS).await;
+                own.update(cx, |_, cx| cx.notify()).ok();
+            })
+            .detach();
+        }
         let (incoming, next_heard) = new_chat_messages(&party.chat, self.heard.as_deref(), is_new);
         self.heard = next_heard;
         let incoming: Vec<Said> = incoming
@@ -181,7 +234,9 @@ impl Together {
         let media = party.media.clone().filter(|_| party.stands != Stands::Knocking);
         if let Some(media) = media.filter(|media| self.followed.as_ref() != Some(&media.video)) {
             self.followed = Some(media.video.clone());
-            self.store.update(cx, |_, cx| cx.emit(Go::Together(media)));
+            if !self.is_apart {
+                self.store.update(cx, |_, cx| cx.emit(Go::Together(media)));
+            }
         }
         cx.notify();
     }
@@ -197,6 +252,46 @@ impl Together {
         self.store.read(cx).backend.start_party(media, position, is_paused);
         let party = self.store.read(cx).backend.party();
         self.hear(party, None, cx);
+    }
+
+    /// What the user can do something about without opening the sheet: who wants to come in, and who is waited for.
+    pub fn asks(together: &Entity<Self>, below: f32, window: &mut Window, cx: &mut App) -> AnyElement {
+        let own = together.read(cx);
+        let backend = own.store.read(cx).backend.clone();
+        let party = own.party.clone();
+        let is_long = own.waits_since.is_some_and(|since| since.elapsed() >= WAITS);
+        let mut rows: Vec<(SharedString, Div)> = Vec::new();
+        if let Some(party) = party {
+            for guest in party.knockers.iter().filter(|_| party.is_host).take(3) {
+                let mut act = |words: &'static str, is_welcome: bool| {
+                    let ink = gpui::white().opacity(if is_welcome { 1.0 } else { 0.7 });
+                    let (id, backend) = (guest.id.clone(), backend.clone());
+                    friends::answer(format!("{words} {id}").into(), words, ink, window, cx)
+                        .on_click(move |_, _, _| backend.let_in(&id, is_welcome))
+                };
+                let answers = [act(t("Not Now"), false), act(t("Let In"), true)];
+                let words = say!("{} wants to join", guest.name);
+                rows.push((guest.id.clone().into(), friends::asked(Some(&guest.avatar), words, answers)));
+            }
+            if is_long && !party.waits_for.is_empty() {
+                let go = party.is_host.then(|| {
+                    friends::answer("start anyway".into(), t("Start Anyway"), gpui::white(), window, cx)
+                        .on_click(move |_, _, _| backend.start_anyway())
+                });
+                let words = say!("Waiting for {}", party.waits_for.join(", "));
+                rows.push(("waits".into(), friends::asked(None, words, go)));
+            }
+        }
+        flow("asks")
+            .absolute()
+            .top(px(crate::design::BAR + 12.0 + below))
+            .left_0()
+            .w_full()
+            .items_center()
+            .gap(px(8.0))
+            .comes_from(0.0, -28.0)
+            .items(rows)
+            .into_any_element()
     }
 
     /// What is to be seen for a moment. `is_open` is whether the sheet is, where the words are anyway.
@@ -326,6 +421,8 @@ pub struct Room {
     watch: Entity<GlassButton>,
     /// An address that is looked at.
     looking: Option<Task<()>>,
+    /// The app has to fetch something first, and asks for that.
+    offers: bool,
     leave: Entity<GlassButton>,
     sign_in: Entity<GlassButton>,
     back: Entity<GlassButton>,
@@ -405,7 +502,7 @@ impl Room {
             TextFieldEvent::Submitted => room.join(window, cx),
             TextFieldEvent::Cancelled => cx.emit(Leave::Close),
             TextFieldEvent::Changed => {
-                room.told = None;
+                (room.told, room.offers) = (None, false);
                 cx.notify();
             }
         })
@@ -415,7 +512,7 @@ impl Room {
             TextFieldEvent::Submitted => room.watch_link(cx),
             TextFieldEvent::Cancelled => room.go_to(None, window, cx),
             TextFieldEvent::Changed => {
-                room.told = None;
+                (room.told, room.offers) = (None, false);
                 cx.notify();
             }
         })
@@ -465,6 +562,7 @@ impl Room {
             step: (is_open && given.is_some()).then_some(Step::Link),
             way: 0.0,
             looking: None,
+            offers: false,
             told: None,
             was_open: is_open,
             is_done: false,
@@ -566,7 +664,7 @@ impl Room {
 
     fn go_to(&mut self, step: Option<Step>, window: &mut Window, cx: &mut Context<Self>) {
         self.way = if step.is_some() { 24.0 } else { -24.0 };
-        (self.step, self.told, self.looking) = (step, None, None);
+        (self.step, self.told, self.looking, self.offers) = (step, None, None, false);
         let focus = match step {
             Some(Step::Link) => self.link.focus_handle(cx),
             Some(Step::Invite) => self.focus.clone(),
@@ -615,14 +713,47 @@ impl Room {
     fn look_at(&mut self, text: String, cx: &mut Context<Self>) {
         let backend = self.store.read(cx).backend.clone();
         let at = self.given.as_ref().filter(|given| given.address == text.trim()).map_or(0, |given| given.at);
-        let asking = backend.spawn(backend.clone().look_at_link(text));
+        let needs = youtube::is_link(&text) && !backend.plays_youtube();
+        let size = backend.youtube_needs();
+        if needs && !std::mem::take(&mut self.offers) {
+            (self.offers, self.told) = (true, Some(youtube::offer(size).into()));
+            return cx.notify();
+        }
         self.told = None;
+        let (tell, mut heard) = futures::channel::mpsc::unbounded();
+        let asking = backend.spawn({
+            let backend = backend.clone();
+            async move {
+                if needs {
+                    backend.fetch_for_youtube(move |more| drop(tell.unbounded_send(more))).await?;
+                }
+                backend.look_at_link(text).await
+            }
+        });
         self.looking = Some(cx.spawn(async move |room, cx| {
+            let (mut got, mut shown) = (0, None);
+            while let Some(more) = heard.next().await {
+                got += more;
+                let part = (got / (size * 10_000)).min(99);
+                if shown.replace(part) != Some(part) {
+                    let words = say!("Downloading {}", Percent(part as f64));
+                    let told = room.update(cx, |room, cx| {
+                        room.told = Some(words.into());
+                        cx.notify();
+                    });
+                    if told.is_err() {
+                        return;
+                    }
+                }
+            }
             let Ok(found) = asking.await else { return };
             room.update(cx, |room, cx| {
                 room.looking = None;
                 match found {
-                    Ok(media) => room.give(&media, at.into(), cx),
+                    Ok(media) => {
+                        room.told = None;
+                        room.give(&media, at.into(), cx)
+                    }
                     Err(words) => room.told = Some(words.into()),
                 }
                 cx.notify();
@@ -639,6 +770,7 @@ impl Room {
         if self.together.read(cx).party.is_none() {
             self.together.update(cx, |together, cx| together.begin(media, at, false, cx));
         }
+        self.together.update(cx, |together, _| together.lead_to(media.video.clone(), Some(at)));
         cx.emit(Leave::Close);
         self.store.update(cx, |_, cx| cx.emit(Go::Watch(Rc::new(watch))));
     }
@@ -667,6 +799,7 @@ impl Room {
         {
             self.store.read(cx).backend.come_together(Some(shown.position));
         } else if let Some(media) = party.media {
+            self.together.update(cx, |together, _| together.is_apart = false);
             cx.emit(Leave::Close);
             self.store.update(cx, |_, cx| cx.emit(Go::Together(media)));
         }
@@ -685,7 +818,15 @@ impl Room {
         });
         let end = (party.is_host && party.guests.len() > 1)
             .then(|| MenuItem::new("party end", t("End for Everyone")).destructive());
-        let first: Vec<_> = link.into_iter().chain(rules).collect();
+        let shifts = SHIFTS.map(|by| MenuItem::new(format!("line up {by}"), shift(by)).keeps_open());
+        let reset = MenuItem::new("line up", t("Reset")).keeps_open();
+        let lines_up = self.is_there(party, cx).then(|| {
+            let menu =
+                Menu::new().section(shifts).section([if party.offset == 0.0 { reset.disabled() } else { reset }]);
+            let item = MenuItem::new("lines up", t("Line Up My Version")).symbol(symbols::SPEED);
+            if party.offset == 0.0 { item } else { item.subtitle(shift(party.offset)) }.submenu(menu)
+        });
+        let first: Vec<_> = link.into_iter().chain(rules).chain(lines_up).collect();
         let last = std::iter::once(MenuItem::new("party leave", t("Leave"))).chain(end);
         let menu = Menu::new();
         if first.is_empty() { menu } else { menu.section(first) }.section(last)
@@ -696,6 +837,13 @@ impl Room {
         if let Some(rule) = Rule::ALL.into_iter().find(|rule| id == format!("rule {rule:?}")) {
             let is_on = self.together.read(cx).party.as_ref().is_some_and(|party| party.rules.contains(&rule));
             backend.set_rule(rule, !is_on);
+            let party = backend.party();
+            self.together.update(cx, |together, cx| together.hear(party, None, cx));
+            let menu = self.menu(cx);
+            self.host.update(cx, |host, cx| host.update_menu(menu, cx));
+        } else if let Some(by) = id.strip_prefix("line up") {
+            let Some(shown) = self.shown(cx) else { return };
+            backend.line_up(&shown.media.video, by.trim().parse().ok());
             let party = backend.party();
             self.together.update(cx, |together, cx| together.hear(party, None, cx));
             let menu = self.menu(cx);
@@ -864,13 +1012,12 @@ impl Room {
             Some((part, name)) => (Some(part.to_owned()), name.to_owned()),
             None => (None, label),
         };
-        let (is_there, is_page) = (self.is_there(party, cx), media.is_page());
+        let is_there = self.is_there(party, cx);
         let last = party.guests.iter().filter(|guest| !guest.is_me && guest.behind.is_some());
         let last = last.max_by_key(|guest| guest.behind).filter(|_| party.is_host);
         let (state, press) = match &party.stands {
             Stands::Lost(Some(words)) => (words.clone(), None),
             Stands::Lost(None) => (t("Connecting again…").into(), None),
-            _ if is_page => (t("This app does not open YouTube").into(), None),
             _ if !is_there => (if party.is_paused { t("Paused") } else { t("Playing") }.into(), Some(t("Watch"))),
             _ => match (last, self.behind.filter(|_| !party.is_host)) {
                 (Some(guest), _) => {
@@ -1000,6 +1147,7 @@ impl Room {
         self.watch.update(cx, |watch, cx| {
             watch.set_busy(is_busy, cx);
             watch.set_enabled(has_text && !is_busy, cx);
+            watch.set_title(if self.offers { t("Download") } else { t("Watch") }, cx);
         });
         div()
             .w_full()
@@ -1173,7 +1321,11 @@ impl Room {
         let is_link = is_link(self.code.read(cx).text());
         let is_busy = self.looking.is_some();
         let is_ready = !is_busy && (is_link || letters == LETTERS);
-        let join_title = if is_link { t("Watch") } else { t("Join") };
+        let join_title = match (is_link, self.offers) {
+            (true, true) => t("Download"),
+            (true, false) => t("Watch"),
+            (false, _) => t("Join"),
+        };
         let next_join = (join_title, is_ready, is_busy);
         if self.join_state != next_join {
             let (was_title, was_ready, was_busy) = std::mem::replace(&mut self.join_state, next_join);
@@ -1273,6 +1425,12 @@ impl Render for Room {
     }
 }
 
+/// How far a version is moved, in words.
+fn shift(by: f64) -> String {
+    let much = by.abs().round() as u32;
+    if by < 0.0 { say!("{} s earlier", much) } else { say!("{} s later", much) }
+}
+
 /// In the menu of who watches, and in that of a film.
 pub fn item() -> MenuItem {
     MenuItem::new("party", t("Watch Party…")).symbol(symbols::PEOPLE)
@@ -1296,6 +1454,8 @@ mod tests {
             media,
             giver: None,
             is_paused: true,
+            waits_for: Vec::new(),
+            offset: 0.0,
             rules: Vec::new(),
             chat: Vec::new(),
             notes: Vec::new(),

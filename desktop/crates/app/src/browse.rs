@@ -43,13 +43,16 @@ pub struct Browse {
 impl EventEmitter<Leave> for Browse {}
 
 // In every language.
-const ORDERS: [(Listed, &str); 6] = [
+const ORDERS: [(Listed, &str); 9] = [
     (Listed::Trending, "Trending"),
     (Listed::Popular, "Popular"),
     (Listed::New, "New"),
     (Listed::TopRated, "Top rated"),
     (Listed::Gems, "Hidden gems"),
     (Listed::Classics, "Classics"),
+    (Listed::Short, "Short picks"),
+    (Listed::Crossovers, "Genre blends"),
+    (Listed::TimeCapsule, "Across the decades"),
 ];
 
 const ANIME_ORDERS: [(AnimeShelf, &str); 5] = [
@@ -102,7 +105,20 @@ impl Browse {
         };
         match &list {
             List::Titles { kind, shelf, genre: chosen } => {
-                let options = ORDERS.iter().map(|(_, name)| SelectOption::new(*name, t(name))).collect();
+                let hosted = store.read(cx).backend.core.indexer().hosted_cache_key().is_some();
+                let options = ORDERS
+                    .iter()
+                    .filter(|(order, _)| hosted || !order.hosted_only())
+                    .map(|(order, name)| {
+                        let label = if *order == Listed::Short {
+                            let minutes = if kind.name() == "movie" { 100 } else { 30 };
+                            format!("{} · ≤ {}", t(name), polarity_backend::say!("{} min", minutes))
+                        } else {
+                            t(name).to_owned()
+                        };
+                        SelectOption::new(*name, label)
+                    })
+                    .collect();
                 let now = ORDERS.iter().find(|(order, _)| order == shelf).map_or("Popular", |(_, name)| *name);
                 order = Some(select(t("Order"), options, now.into(), cx));
                 let names = polarity_backend::catalog::genres(*kind).to_vec();

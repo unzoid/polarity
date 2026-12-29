@@ -9,9 +9,9 @@ use crate::memory::{self, AnimeNames};
 use crate::title::{Art, ArtKey, Kind, Title};
 use crate::tmdb::{Shelf, Tmdb};
 use crate::words::t;
-use futures::StreamExt as _;
+use futures::{FutureExt as _, StreamExt as _};
 use polar_addon::{Meta, MetaPreview};
-use polar_anime::{AnimeBrowseQuery, AnimeHome};
+use polar_anime::{AnimeBrowseQuery, AnimeHome, AnimeKey};
 use polar_app::AppCore;
 use polar_app::episode_ratings::{self, EpisodeRating};
 use polar_index::{MetaMask, PersonPage};
@@ -19,9 +19,9 @@ use serde::{Deserialize, Serialize};
 use std::borrow::{Borrow, Cow};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AnimeShelf {
@@ -91,6 +91,36 @@ pub struct Page {
     pub next: Option<u32>,
 }
 
+/// Keep the reason beside the card when following a connection. Reading these
+/// facts from the page avoids a separate title lookup for each visible card.
+fn index_titles(mut page: polar_addon::IndexPage, shelf: Option<Shelf>) -> Vec<Title> {
+    page.metas
+        .into_iter()
+        .map(|preview| {
+            let mut title = Title::from_preview(preview);
+            title.note = match page.reasons.get(&title.id) {
+                Some(reason) => {
+                    let label = match reason.kind.as_str() {
+                        "cast" => t("Cast"),
+                        "director" if title.kind == Kind::Series => t("Created by"),
+                        "director" => t("Directed by"),
+                        "studio" => t("Studio"),
+                        "genre" => t("Genre"),
+                        _ => "",
+                    };
+                    Some(if label.is_empty() { reason.value.clone() } else { format!("{label} · {}", reason.value) })
+                }
+                None if shelf == Some(Shelf::Crossovers) => {
+                    Some(title.genres.iter().take(3).map(|g| t(g)).collect::<Vec<_>>().join(" × "))
+                }
+                None if shelf == Some(Shelf::TimeCapsule) => title.year.map(|year| year.to_string()),
+                None => page.runtimes.remove(&title.id),
+            };
+            title
+        })
+        .collect()
+}
+
 /// What makes a shelf of anime out of all there is.
 fn narrowed(shelf: AnimeShelf) -> AnimeBrowseQuery {
     let sorted = |sort: &str| AnimeBrowseQuery { sort: sort.to_owned(), ..Default::default() };
@@ -129,7 +159,12 @@ const PERSON_LASTS: u64 = 7 * 24 * 60 * 60;
 /// Bounded in-memory LRU capacities for recently read disk cache entries.
 const MEM_LISTS: usize = if cfg!(target_os = "macos") { 24 } else { 48 };
 const MEM_METAS: usize = if cfg!(target_os = "macos") { 12 } else { 24 };
+/// Hard cap on speculative Preheat entries inside `metas_mem` so user-opened titles are never evicted.
+const SPECULATIVE_MEM_METAS: usize = 4;
 const MEM_PEOPLE: usize = if cfg!(target_os = "macos") { 8 } else { 16 };
+/// Cooldown after an upstream HTTP 429 / rate-limit error during which speculative Preheat pauses.
+const RATE_LIMIT_COOLDOWN_MS: u64 = 30_000;
+const KNOWN_DISK_METAS_CAP: usize = 512;
 /// Disk cache limits applied lazily in the background.
 const LISTS_DISK_LIMIT: u64 = 16 << 20;
 const METAS_DISK_LIMIT: u64 = 32 << 20;
@@ -143,10 +178,11 @@ struct ListFlightKey {
 }
 
 /// Tiny bounded LRU cache holding `Arc<V>` so reads never copy values under lock.
+/// Tracks speculative entries separately so Preheat never evicts user-opened titles.
 struct MemCache<K, V> {
     cap: usize,
     tick: u64,
-    entries: HashMap<K, (u64, u64, Arc<V>)>,
+    entries: HashMap<K, (u64, u64, bool, Arc<V>)>,
 }
 
 impl<K: Eq + std::hash::Hash + Clone, V> MemCache<K, V> {
@@ -159,6 +195,14 @@ impl<K: Eq + std::hash::Hash + Clone, V> MemCache<K, V> {
         self.tick
     }
 
+    fn contains_key<Q>(&self, key: &Q) -> bool
+    where
+        K: Borrow<Q>,
+        Q: Eq + std::hash::Hash + ?Sized,
+    {
+        self.entries.contains_key(key)
+    }
+
     fn get<Q>(&mut self, key: &Q) -> Option<(u64, Arc<V>)>
     where
         K: Borrow<Q>,
@@ -167,7 +211,8 @@ impl<K: Eq + std::hash::Hash + Clone, V> MemCache<K, V> {
         let next = self.next_tick();
         let entry = self.entries.get_mut(key)?;
         entry.0 = next;
-        Some((entry.1, entry.2.clone()))
+        entry.2 = false;
+        Some((entry.1, entry.3.clone()))
     }
 
     fn insert(&mut self, key: K, saved: u64, value: Arc<V>) {
@@ -177,11 +222,63 @@ impl<K: Eq + std::hash::Hash + Clone, V> MemCache<K, V> {
         let next = self.next_tick();
         if !self.entries.contains_key(&key)
             && self.entries.len() >= self.cap
-            && let Some(oldest) = self.entries.iter().min_by_key(|(_, (seen, _, _))| *seen).map(|(k, _)| k.clone())
+            && let Some(oldest) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, (seen, _, speculative, _))| (!*speculative, *seen))
+                .map(|(k, _)| k.clone())
         {
             self.entries.remove(&oldest);
         }
-        self.entries.insert(key, (next, saved, value));
+        self.entries.insert(key, (next, saved, false, value));
+    }
+
+    /// Inserts a speculative entry bounded to `max_speculative` slots without evicting user-opened entries.
+    fn insert_speculative(&mut self, key: K, saved: u64, value: Arc<V>, max_speculative: usize) -> bool {
+        if self.cap == 0 || max_speculative == 0 {
+            return false;
+        }
+        let next = self.next_tick();
+        if let Some(existing) = self.entries.get_mut(&key) {
+            existing.0 = next;
+            existing.1 = saved;
+            existing.3 = value;
+            return true;
+        }
+        let spec_count = self.entries.values().filter(|(_, _, speculative, _)| *speculative).count();
+        if spec_count >= max_speculative {
+            if let Some(oldest_spec) = self
+                .entries
+                .iter()
+                .filter(|(_, (_, _, speculative, _))| *speculative)
+                .min_by_key(|(_, (seen, ..))| *seen)
+                .map(|(k, _)| k.clone())
+            {
+                self.entries.remove(&oldest_spec);
+            } else {
+                return false;
+            }
+        }
+        if self.entries.len() >= self.cap {
+            // Never evict a user-opened entry for speculative Preheat.
+            let Some(oldest_spec) = self
+                .entries
+                .iter()
+                .filter(|(_, (_, _, speculative, _))| *speculative)
+                .min_by_key(|(_, (seen, ..))| *seen)
+                .map(|(k, _)| k.clone())
+            else {
+                return false;
+            };
+            self.entries.remove(&oldest_spec);
+        }
+        self.entries.insert(key, (next, saved, true, value));
+        true
+    }
+
+    #[cfg(test)]
+    fn speculative_count(&self) -> usize {
+        self.entries.values().filter(|(_, _, speculative, _)| *speculative).count()
     }
 }
 
@@ -246,6 +343,7 @@ pub struct Catalog {
     lists_mem: Mutex<MemCache<String, Page>>,
     metas_mem: Mutex<MemCache<String, Meta>>,
     people_mem: Mutex<MemCache<String, PersonPage>>,
+    known_disk_metas: Mutex<HashSet<String>>,
     list_flight: Flight<ListFlightKey, Arc<Page>>,
     meta_flight: Flight<String, Arc<Meta>>,
     person_flight: Flight<String, Arc<PersonPage>>,
@@ -255,6 +353,8 @@ pub struct Catalog {
     art_write: Mutex<()>,
     art_changed: AtomicBool,
     tidied: AtomicBool,
+    epoch: Instant,
+    rate_limited_until_ms: AtomicU64,
     /// Descriptions can be looked for, or could not be learned this time.
     pub(crate) learned: tokio::sync::OnceCell<()>,
 }
@@ -280,6 +380,7 @@ impl Catalog {
             lists_mem: Mutex::new(MemCache::new(MEM_LISTS)),
             metas_mem: Mutex::new(MemCache::new(MEM_METAS)),
             people_mem: Mutex::new(MemCache::new(MEM_PEOPLE)),
+            known_disk_metas: Mutex::new(HashSet::new()),
             list_flight: Flight::new(),
             meta_flight: Flight::new(),
             person_flight: Flight::new(),
@@ -290,8 +391,126 @@ impl Catalog {
             art_write: Mutex::new(()),
             art_changed: AtomicBool::new(false),
             tidied: AtomicBool::new(false),
+            epoch: Instant::now(),
+            rate_limited_until_ms: AtomicU64::new(0),
             learned: tokio::sync::OnceCell::new(),
         }
+    }
+
+    fn now_ms(&self) -> u64 {
+        self.epoch.elapsed().as_millis() as u64
+    }
+
+    fn note_rate_limit_error(&self, error: &anyhow::Error) {
+        let text = format!("{error:#}").to_ascii_lowercase();
+        if text.contains("429") || text.contains("too many") || text.contains("rate limit") {
+            let target = self.now_ms().saturating_add(RATE_LIMIT_COOLDOWN_MS);
+            self.rate_limited_until_ms.fetch_max(target, Ordering::AcqRel);
+        }
+    }
+
+    fn note_disk_meta(&self, key: &str) {
+        let mut known = self.known_disk_metas.lock().unwrap_or_else(PoisonError::into_inner);
+        if known.len() >= KNOWN_DISK_METAS_CAP && !known.contains(key) {
+            known.clear();
+        }
+        known.insert(key.to_owned());
+    }
+
+    /// Whether upstream catalog requests recently hit HTTP 429 / rate-limiting so Preheat should pause.
+    pub fn is_rate_limited(&self) -> bool {
+        self.rate_limited_until_ms.load(Ordering::Acquire) > self.now_ms()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mark_rate_limited(&self, duration: Duration) {
+        let target = self.now_ms().saturating_add(duration.as_millis() as u64);
+        self.rate_limited_until_ms.fetch_max(target, Ordering::AcqRel);
+    }
+
+    /// Synchronous, zero-network IMDb ID lookup from the title itself, cached `art`, or local Fribb `anime-lists`.
+    pub fn resolved_imdb(&self, title: &Title) -> Option<String> {
+        if let Some(imdb) = title.imdb.as_deref().filter(|id| id.starts_with("tt")) {
+            return Some(imdb.to_owned());
+        }
+        if title.id.starts_with("tt") {
+            return Some(title.id.clone());
+        }
+        if let Some(key) = title.art_key_compact()
+            && let Some(known) = self.art.lock().unwrap_or_else(PoisonError::into_inner).get(&key)
+            && let Some(imdb) = known.value.imdb.as_deref().filter(|id| id.starts_with("tt"))
+        {
+            return Some(imdb.to_owned());
+        }
+        let anime_key = parse_anime_key(&title.id)?;
+        let looked = self.core.anime_lists.with_local_lookup(|index| {
+            index.and_then(|idx| idx.find(&anime_key)).and_then(|m| m.imdb_id).filter(|id| id.starts_with("tt"))
+        });
+        looked.now_or_never().flatten()
+    }
+
+    /// Returns `true` if resolving this title would require hitting AniList GraphQL (strictly forbidden for Preheat).
+    pub fn is_anilist_only(&self, title: &Title) -> bool {
+        if title.is_file() {
+            return false;
+        }
+        if self.resolved_imdb(title).is_some() {
+            return false;
+        }
+        if title.tmdb.is_some() && self.core.indexer().has_tmdb() {
+            return false;
+        }
+        parse_anime_key(&title.id).is_some() || title.anime
+    }
+
+    /// Zero-IO sync check for whether metadata (full or overview) is already warm in memory or known on disk.
+    pub fn has_remembered_title(&self, title: &Title) -> bool {
+        if title.is_file() {
+            return false;
+        }
+        let Some(id) = self.resolved_imdb(title) else { return false };
+        let key = format!("{} {} {id}", self.source(), title.kind.name());
+        if self.metas_mem.lock().unwrap_or_else(PoisonError::into_inner).contains_key(&key)
+            || self.known_disk_metas.lock().unwrap_or_else(PoisonError::into_inner).contains(&key)
+        {
+            return true;
+        }
+        self.core.indexer().cached_meta(title.kind.name(), &id).is_some()
+    }
+
+    /// Zero-IO sync check specifically for whether full `Meta` (including episodes) is already cached.
+    pub fn has_full_remembered_title(&self, title: &Title) -> bool {
+        if title.is_file() {
+            return false;
+        }
+        let Some(id) = self.resolved_imdb(title) else { return false };
+        let key = format!("{} {} {id}", self.source(), title.kind.name());
+        self.metas_mem.lock().unwrap_or_else(PoisonError::into_inner).contains_key(&key)
+            || self.known_disk_metas.lock().unwrap_or_else(PoisonError::into_inner).contains(&key)
+    }
+
+    /// Strictly local-only Tier-0 warm: loads a remembered title from disk into `metas_mem` (capped at 4 speculative slots).
+    pub fn warm_remembered_title(&self, title: &Title) -> bool {
+        if title.is_file() {
+            return false;
+        }
+        let Some(id) = self.resolved_imdb(title) else { return false };
+        let key = format!("{} {} {id}", self.source(), title.kind.name());
+        if self.metas_mem.lock().unwrap_or_else(PoisonError::into_inner).contains_key(&key) {
+            return true;
+        }
+        let Some(kept): Option<Kept<Meta>> = self.metas.load(&key) else {
+            return self.core.indexer().cached_meta(title.kind.name(), &id).is_some();
+        };
+        let arc = Arc::new(kept.value);
+        self.note_disk_meta(&key);
+        self.metas_mem.lock().unwrap_or_else(PoisonError::into_inner).insert_speculative(
+            key,
+            kept.saved,
+            arc,
+            SPECULATIVE_MEM_METAS,
+        );
+        true
     }
 
     fn save_arc<T: Serialize + Send + Sync + 'static>(&self, folder: keep::Folder, key: String, value: Arc<T>) {
@@ -335,6 +554,7 @@ impl Catalog {
             return Some((saved, (*arc).clone()));
         }
         let kept: Kept<Meta> = self.metas.load(key)?;
+        self.note_disk_meta(key);
         let arc = Arc::new(kept.value);
         self.metas_mem.lock().unwrap_or_else(PoisonError::into_inner).insert(key.to_owned(), kept.saved, arc.clone());
         Some((kept.saved, Arc::unwrap_or_clone(arc)))
@@ -368,6 +588,9 @@ impl Catalog {
         let config = self.core.settings().index_config();
         let has_key = config.tmdb_key.as_deref().is_some_and(|key| !key.trim().is_empty());
         if !has_key {
+            if let Some(key) = self.core.indexer().hosted_cache_key() {
+                return Cow::Owned(key);
+            }
             return Cow::Borrowed("cinemeta");
         }
         let parts = config.tmdb_modules;
@@ -647,15 +870,16 @@ impl Catalog {
                     let (titles, more) = tmdb.list(*kind, *shelf, genre.as_deref(), number).await?;
                     return Ok(Page { titles, next: more.then_some(number + 1) });
                 }
-                // Cinemeta counts titles, not pages.
+                // Add-on catalogs count titles, not pages.
                 let skip = cursor.unwrap_or(0);
-                let titles = previews(index.catalog(kind.name(), shelf.id(), skip, genre.as_deref()).await?);
+                let page = index.catalog_page(kind.name(), shelf.id(), skip, genre.as_deref()).await?;
+                let titles = index_titles(page, Some(*shelf));
                 let next = (!titles.is_empty()).then_some(skip + titles.len() as u32);
                 Page { titles, next }
             }
             List::Described(words) => Page { titles: self.described(words).await, next: None },
             List::Similar { kind, imdb } => {
-                Page { titles: previews(index.recommend(kind.name(), imdb).await?), next: None }
+                Page { titles: index_titles(index.recommendation_page(kind.name(), imdb).await?, None), next: None }
             }
             List::Search { kind, words } => {
                 let titles = match self.tmdb() {
@@ -850,6 +1074,97 @@ impl Catalog {
         Ok(self.core.indexer().meta_with(kind.name(), id, MetaMask::Overview).await?)
     }
 
+    /// Cancelable Tier-1 metadata preheat (`MetaMask::Overview`, 1 request, non-AniList IMDb IDs only).
+    /// Skips immediately when rate-limited or already cached.
+    pub async fn preheat_overview(&self, kind: Kind, id: &str) -> anyhow::Result<bool> {
+        if !id.starts_with("tt") || self.is_rate_limited() {
+            return Ok(false);
+        }
+        if self.core.indexer().cached_meta(kind.name(), id).is_some() {
+            return Ok(true);
+        }
+        match self.core.indexer().meta_with(kind.name(), id, MetaMask::Overview).await {
+            Ok(_) => Ok(true),
+            Err(error) => {
+                let error = anyhow::Error::from(error);
+                self.note_rate_limit_error(&error);
+                Err(error)
+            }
+        }
+    }
+
+    /// Resolves `title` to an IMDb ID locally (including local Smart Search crosswalk, zero AniList calls)
+    /// and preheats `MetaMask::Overview`.
+    pub async fn preheat_overview_for_title(self: &Arc<Self>, title: &Title) -> anyhow::Result<bool> {
+        if title.is_file() || self.is_anilist_only(title) || self.is_rate_limited() {
+            return Ok(false);
+        }
+        let imdb = match self.resolved_imdb(title) {
+            Some(id) => id,
+            None => match title.tmdb {
+                Some(tmdb_id) => match self.core.smart_search.imdb_id_for_tmdb(title.kind.name(), tmdb_id).await {
+                    Some(id) => id,
+                    None => return Ok(false),
+                },
+                None => return Ok(false),
+            },
+        };
+        self.preheat_overview(title.kind, &imdb).await
+    }
+
+    /// Cancelable Tier-2 full-`Meta` preheat (non-AniList IMDb IDs only), sharing `meta_flight` singleflight
+    /// with `Catalog::title` while capping speculative RAM slots to `SPECULATIVE_MEM_METAS` (4).
+    pub async fn preheat_title(&self, kind: Kind, id: &str) -> anyhow::Result<bool> {
+        if !id.starts_with("tt") || self.is_rate_limited() {
+            return Ok(false);
+        }
+        let key = format!("{} {} {id}", self.source(), kind.name());
+        if self.metas_mem.lock().unwrap_or_else(PoisonError::into_inner).contains_key(&key) {
+            return Ok(true);
+        }
+        let fetched = self
+            .meta_flight
+            .run(key.clone(), || async move {
+                let meta = Arc::new(self.core.indexer().meta(kind.name(), id).await?);
+                self.metas_mem.lock().unwrap_or_else(PoisonError::into_inner).insert_speculative(
+                    key.clone(),
+                    now(),
+                    meta.clone(),
+                    SPECULATIVE_MEM_METAS,
+                );
+                self.note_disk_meta(&key);
+                self.save_arc(self.metas.clone(), key, meta.clone());
+                Ok(meta)
+            })
+            .await;
+        match fetched {
+            Ok(_) => Ok(true),
+            Err(error) => {
+                self.note_rate_limit_error(&error);
+                Err(error)
+            }
+        }
+    }
+
+    /// Resolves `title` to an IMDb ID locally (including Smart Search crosswalk, zero AniList calls)
+    /// and preheats full `Meta` into the bounded speculative cache.
+    pub async fn preheat_title_for_title(self: &Arc<Self>, title: &Title) -> anyhow::Result<bool> {
+        if title.is_file() || self.is_anilist_only(title) || self.is_rate_limited() {
+            return Ok(false);
+        }
+        let imdb = match self.resolved_imdb(title) {
+            Some(id) => id,
+            None => match title.tmdb {
+                Some(tmdb_id) => match self.core.smart_search.imdb_id_for_tmdb(title.kind.name(), tmdb_id).await {
+                    Some(id) => id,
+                    None => return Ok(false),
+                },
+                None => return Ok(false),
+            },
+        };
+        self.preheat_title(title.kind, &imdb).await
+    }
+
     pub async fn title(&self, kind: Kind, id: &str) -> anyhow::Result<Meta> {
         let key = format!("{} {} {id}", self.source(), kind.name());
         let fetched = self
@@ -857,17 +1172,25 @@ impl Catalog {
             .run(key.clone(), || async move {
                 let meta = Arc::new(self.core.meta(kind.name(), id).await?);
                 self.metas_mem.lock().unwrap_or_else(PoisonError::into_inner).insert(key.clone(), now(), meta.clone());
+                self.note_disk_meta(&key);
                 self.save_arc(self.metas.clone(), key, meta.clone());
                 Ok(meta)
             })
-            .await?;
-        Ok(Arc::unwrap_or_clone(fetched))
+            .await;
+        match fetched {
+            Ok(meta) => Ok(Arc::unwrap_or_clone(meta)),
+            Err(error) => {
+                self.note_rate_limit_error(&error);
+                Err(error)
+            }
+        }
     }
 
     pub(crate) fn keep_title(&self, kind: Kind, id: &str, meta: &Meta) {
         let key = format!("{} {} {id}", self.source(), kind.name());
         let arc = Arc::new(meta.clone());
         self.metas_mem.lock().unwrap_or_else(PoisonError::into_inner).insert(key.clone(), now(), arc.clone());
+        self.note_disk_meta(&key);
         self.save_arc(self.metas.clone(), key, arc);
     }
 
@@ -960,6 +1283,17 @@ fn is_preview_within(art: &HashMap<ArtKey, Kept<Art>>, preview: &MetaPreview, li
     limit.allows(known.value.certification.as_deref().or(preview.certification.as_deref()))
 }
 
+fn parse_anime_key(id: &str) -> Option<AnimeKey> {
+    let (prefix, rest) = id.split_once(':')?;
+    let value = rest.parse::<u32>().ok()?;
+    match prefix {
+        "anilist" => Some(AnimeKey::Anilist(value)),
+        "mal" => Some(AnimeKey::Mal(value)),
+        "kitsu" => Some(AnimeKey::Kitsu(value)),
+        _ => None,
+    }
+}
+
 fn works_of(person: &mut PersonPage) -> [&mut Vec<MetaPreview>; 3] {
     [&mut person.acting, &mut person.directing, &mut person.writing]
 }
@@ -1017,6 +1351,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn hosted_cards_keep_their_context_by_title_id() {
+        let page = || {
+            serde_json::from_value(serde_json::json!({
+            "metas": [
+                {"id": "tt10", "type": "movie", "name": "Paper Tides", "genres": ["Drama", "Romance"], "releaseInfo": "1987"},
+                {"id": "tt11", "type": "movie", "name": "Wind & Willow"}
+            ],
+            "runtimes": {"tt10": "88 min", "tt11": "80 min"},
+            "reasons": {"tt11": {"kind": "cast", "value": "Sana Bell"}}
+        })).unwrap()
+        };
+        let cards = index_titles(page(), Some(Shelf::Short));
+        assert_eq!(cards[0].note.as_deref(), Some("88 min"));
+        assert!(cards[1].note.as_ref().unwrap().ends_with("Sana Bell"));
+        let blends = index_titles(page(), Some(Shelf::Crossovers));
+        assert!(blends[0].note.as_ref().unwrap().contains('×'));
+        let decades = index_titles(page(), Some(Shelf::TimeCapsule));
+        assert_eq!(decades[0].note.as_deref(), Some("1987"));
+    }
+
+    #[test]
     fn ratings_go_to_their_episodes() {
         let mut meta: Meta = serde_json::from_value(serde_json::json!({
             "id": "tt1", "type": "series", "name": "A show",
@@ -1049,5 +1404,76 @@ mod tests {
         assert_eq!(works[0].1[0].1.as_deref(), Some("Director"));
         assert_eq!(works[0].1[1].1, None);
         assert_eq!(works[1].1[0].1.as_deref(), Some("A guest"));
+    }
+
+    #[test]
+    fn speculative_mem_cache_respects_cap_and_protects_user_entries() {
+        let mut cache: MemCache<String, u32> = MemCache::new(6);
+        // Fill 4 user-opened entries.
+        for i in 0..4 {
+            cache.insert(format!("user-{i}"), 1, Arc::new(i));
+        }
+        // Insert 6 speculative entries with max_speculative = 4; only 2 slots remain under cap=6,
+        // and user entries must never be evicted.
+        for i in 0..6 {
+            cache.insert_speculative(format!("spec-{i}"), 1, Arc::new(100 + i), SPECULATIVE_MEM_METAS);
+        }
+        for i in 0..4 {
+            assert!(cache.contains_key(&format!("user-{i}")), "user-{i} must survive speculative inserts");
+        }
+        assert!(cache.speculative_count() <= 2);
+
+        // Fresh cache with plenty of room enforces max_speculative = 4 strictly.
+        let mut wide: MemCache<String, u32> = MemCache::new(12);
+        for i in 0..8 {
+            assert!(wide.insert_speculative(format!("s-{i}"), 1, Arc::new(i), SPECULATIVE_MEM_METAS));
+        }
+        assert_eq!(wide.speculative_count(), SPECULATIVE_MEM_METAS);
+        // Accessing a speculative entry promotes it to non-speculative.
+        assert!(wide.get("s-7").is_some());
+        assert_eq!(wide.speculative_count(), SPECULATIVE_MEM_METAS - 1);
+    }
+
+    #[test]
+    fn preheat_guards_reject_anilist_only_and_rate_limited_titles() {
+        let root = std::env::temp_dir().join(format!("polarity-catalog-preheat-{}", std::process::id()));
+        let folders = crate::folders::Folders::under(root.clone());
+        let backend = crate::backend::Backend::open(folders, polar_app::ArcSecretStore::unavailable()).unwrap();
+        let catalog = &backend.catalog;
+
+        let anilist_only = Title {
+            kind: Kind::Series,
+            id: "anilist:9999999".into(),
+            imdb: None,
+            tmdb: None,
+            name: "Unmapped Anime".into(),
+            year: None,
+            rating: None,
+            genres: Vec::new(),
+            overview: None,
+            certification: None,
+            wide: Vec::new(),
+            logo: None,
+            anime: true,
+            note: None,
+            airs: None,
+            is_written: false,
+            season: None,
+        };
+        assert!(catalog.is_anilist_only(&anilist_only));
+        assert!(!backend.runtime.block_on(catalog.preheat_overview_for_title(&anilist_only)).unwrap());
+        assert!(!backend.runtime.block_on(catalog.preheat_title_for_title(&anilist_only)).unwrap());
+
+        let imdb_movie = Title { id: "tt0111161".into(), imdb: Some("tt0111161".into()), anime: false, ..anilist_only };
+        assert!(!catalog.is_anilist_only(&imdb_movie));
+        assert!(!catalog.has_remembered_title(&imdb_movie));
+
+        catalog.mark_rate_limited(Duration::from_secs(30));
+        assert!(catalog.is_rate_limited());
+        assert!(!backend.runtime.block_on(catalog.preheat_overview(Kind::Movie, "tt0111161")).unwrap());
+        assert!(!backend.runtime.block_on(catalog.preheat_title(Kind::Movie, "tt0111161")).unwrap());
+
+        drop(backend);
+        let _ = std::fs::remove_dir_all(root);
     }
 }

@@ -5383,6 +5383,7 @@ dependencies = [
  "mimalloc",
  "polarity-backend",
  "polarity-film",
+ "polarity-preheat",
  "qrcodegen",
  "raw-window-handle",
  "serde_json",
@@ -5449,6 +5450,10 @@ dependencies = [
  "libloading",
  "windows",
 ]
+
+[[package]]
+name = "polarity-preheat"
+version = "0.27.0"
 
 [[package]]
 name = "polling"

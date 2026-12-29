@@ -1,9 +1,11 @@
 //! A film, and what steers it on top of the picture.
 
+mod again;
 mod ahead;
 mod cast;
 mod crown;
 mod deck;
+mod find;
 mod hint;
 mod next;
 mod place;
@@ -18,6 +20,7 @@ use crate::costs;
 use crate::curtain::{self, Curtain, Light, Near, Scene};
 use crate::design::{BAR, SHEET_EDGE, button, sheet};
 use crate::downloads;
+use crate::downloads::Percent;
 use crate::episodes::{Episodes, EpisodesEvent};
 use crate::go::{Go, Watch};
 use crate::keys::{self, Act, Group};
@@ -29,10 +32,12 @@ use crate::spinner::LARGE;
 use crate::store::{Shown, Store};
 use crate::video::{self, Sight, Video};
 use crate::{symbols, title_bar, tv};
+use again::{Again, Deed};
 use ahead::{Ahead, Coming};
 use cast::{Cast, Televisions};
 use crown::Crown;
 use deck::{DIGITS, Deck, Glass, Look, Part};
+use find::{Find, FindEvent, Reach};
 use futures::StreamExt as _;
 use futures::channel::mpsc::unbounded;
 use gpui::{
@@ -50,7 +55,7 @@ use polarity_backend::fillers::{Extras, next_of_story};
 use polarity_backend::languages;
 use polarity_backend::library::{self, Progress};
 use polarity_backend::memory::Memory;
-use polarity_backend::party::{Do, Media, Moment, PACE as FOLLOWING, Seat};
+use polarity_backend::party::{Do, Lead, Media, Moment, PACE as FOLLOWING, Seat};
 use polarity_backend::pictures::Fit;
 use polarity_backend::player::{Chapter, News, Player as Mpv, Ready, Segments, Track, TrackKind, missing};
 use polarity_backend::presence::Playing;
@@ -65,6 +70,7 @@ use polarity_backend::written::{Choice, Wishes, choose};
 use small::{Small, Then};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use stills::Own;
 use told::{Told, What};
@@ -125,6 +131,8 @@ const SAVED_EVERY: f64 = 10.0;
 /// How often a connection that broke is taken up again before the user has to know.
 const RETRIES: u32 = 3;
 /// The film may stand still for this long before it says so.
+/// How long the end of an episode stays in a watch party, where not everybody is there in the same moment.
+const CREDITS: Duration = Duration::from_secs(3);
 const STALL: Duration = Duration::from_millis(250);
 /// The picture is over the film by then (`veil`).
 const COVERS: Duration = Duration::from_millis(200);
@@ -880,11 +888,14 @@ pub struct Player {
     next_glass: GlassPanel,
     next: Option<Next>,
     tracks_view: Option<WeakEntity<Tracks>>,
+    find_view: Option<WeakEntity<Find>>,
     folds: tracks::Folds,
     /// Which subtitles of the add-ons are on their way.
     fetching: Option<usize>,
     others: Entity<GlassButton>,
-    again: Entity<GlassButton>,
+    retry: Entity<GlassButton>,
+    again: Again,
+    again_waits: Option<Task<()>>,
 
     televisions: Option<Televisions>,
     cast: Option<Cast>,
@@ -896,6 +907,10 @@ pub struct Player {
     together: Entity<Together>,
     /// Its place in the watch party.
     seat: Option<Seat>,
+    /// The film only stands still because the party waits for somebody.
+    is_held: bool,
+    /// What comes next for everybody, in a moment.
+    going_on: Option<Task<()>>,
     sitting: Option<Task<()>>,
 
     opening: Option<Task<()>>,
@@ -1113,7 +1128,7 @@ impl Player {
             cx,
             Self::seek_others,
         );
-        let again = button(
+        let retry = button(
             |cx| GlassButton::title(t("Try Again"), cx).appearance(Appearance::Dark),
             window,
             cx,
@@ -1140,6 +1155,14 @@ impl Player {
                 // The keys are for the film again, and not for the button the menu came from.
                 window.focus(&player.focus, cx);
                 player.stop_casting(!player.paused, cx);
+            }
+            PresentationResult::Action(id) if id == "again" => {
+                window.focus(&player.focus, cx);
+                player.say_again(again::Way::Once, cx);
+            }
+            PresentationResult::Action(id) if id == "find" => {
+                window.focus(&player.focus, cx);
+                player.show_find(window, cx);
             }
             PresentationResult::Action(id) if id == cast::ANYWAY => player.cast_anyway(window, cx),
             PresentationResult::Action(id) if id == cast::ELSE => {
@@ -1309,16 +1332,21 @@ impl Player {
             next_glass: GlassPanel::rounded(next::RADIUS.into()).over_film(),
             next: None,
             tracks_view: None,
+            find_view: None,
             folds: tracks::Folds::default(),
             fetching: None,
             others,
-            again,
+            retry,
+            again: Again::default(),
+            again_waits: None,
             televisions: None,
             cast: None,
             casts_to: None,
             silent: None,
             together,
             seat: None,
+            is_held: false,
+            going_on: None,
             sitting: None,
             opening: None,
             hearing: None,
@@ -1495,19 +1523,33 @@ impl Player {
         if needs_switch {
             if let Some(before) = self.seat.take() {
                 match media {
-                    Some(media) => self.seat = backend.replace_seat(before, media),
+                    Some(media) => {
+                        let lead = self.lead(&media, cx);
+                        self.seat = backend.replace_seat(before, media, lead);
+                    }
                     None => backend.leave_seat(before),
                 }
             }
         } else if self.seat.is_none() {
-            self.seat = media.and_then(|media| backend.take_seat(media));
+            self.seat = media.and_then(|media| {
+                let lead = self.lead(&media, cx);
+                backend.take_seat(media, lead)
+            });
         }
-        self.sync_party_speed();
+        self.sync_party_speed(cx);
         true
     }
 
-    fn sync_party_speed(&mut self) {
+    fn lead(&self, media: &Media, cx: &mut Context<Self>) -> Lead {
+        let now = self.position;
+        self.together.update(cx, |together, _| together.lead(&media.video, now))
+    }
+
+    fn sync_party_speed(&mut self, cx: &mut Context<Self>) {
         let in_party = self.is_in_party();
+        if in_party {
+            self.end_again(cx);
+        }
         if in_party && matches!(self.rush, Rush::Soon(..) | Rush::Now) {
             self.told_now.leave();
             self.rush = Rush::No;
@@ -1553,7 +1595,11 @@ impl Player {
             return false;
         };
         // `backend.sit` may clear `seat.is_alone` when the room switches onto our video.
-        self.sync_party_speed();
+        self.sync_party_speed(cx);
+        let is_held = self.is_in_party() && backend.party_is_held_on(&self.watch.video);
+        if std::mem::replace(&mut self.is_held, is_held) != is_held {
+            self.turn_button(cx);
+        }
         for one in commands {
             match one {
                 Do::Play | Do::Pause => self.apply_remote_pause(one == Do::Pause, cx),
@@ -1827,6 +1873,10 @@ impl Player {
         let words = match step {
             Step::Searching { .. } => t("Connecting").into(),
             Step::Metadata { .. } => t("Connected").into(),
+            // A link is no torrent. This is what the app needs to open it.
+            Step::Peers { have, size, .. } if self.watch.is_link => {
+                say!("Downloading {}", Percent((have * 100 / size.max(1)).min(99) as f64)).into()
+            }
             Step::Peers { down_bps, .. } => speed(down_bps).into(),
         };
         self.speed = Some(words);
@@ -1981,6 +2031,16 @@ impl Player {
                 if self.stage == Stage::Playing {
                     self.look_ahead(window, cx);
                 }
+                if self.again.is_on()
+                    && !self.again.is_over()
+                    && self.going.is_none()
+                    && !self.seek.is_pending()
+                    && self.cast.is_none()
+                {
+                    let scene = self.again_scene();
+                    let deeds = self.again.moved(&scene);
+                    self.do_again(deeds, cx);
+                }
                 if self.pass(before, window, cx) {
                     return;
                 }
@@ -2106,7 +2166,10 @@ impl Player {
                 }
             }
             News::Tracks(tracks) => {
+                let before_sub = self.on_subtitle_id();
                 self.tracks = tracks;
+                let now_sub = self.on_subtitle_id();
+                self.again.tracks(now_sub);
                 self.chose_second &= !self.tracks.is_empty();
                 self.fetching = None;
                 self.choose_subtitles(cx);
@@ -2115,6 +2178,22 @@ impl Player {
                 self.fit_tracks(window, cx);
                 let symbol = if self.shows_subtitles() { symbols::CAPTIONS_ON } else { symbols::CAPTIONS };
                 self.tracks_button.update(cx, |button, cx| button.set_symbol(Some(symbol), cx));
+                if before_sub != now_sub {
+                    self.refresh_find(cx);
+                }
+            }
+            News::Lines(cues) => {
+                if self.again.is_on() {
+                    let scene = self.again_scene();
+                    let deeds = self.again.lines(&cues, &scene);
+                    self.do_again(deeds, cx);
+                }
+                if let Some(find) = self.find_view.as_ref().and_then(WeakEntity::upgrade) {
+                    let reach = self.find_reach();
+                    let cues = if matches!(reach, Reach::Whole | Reach::SoFar) { cues } else { Arc::from([]) };
+                    find.update(cx, |find, cx| find.set_lines(cues, reach, cx));
+                }
+                return;
             }
             News::Chapters(chapters) => {
                 if self.chapters == chapters {
@@ -2126,19 +2205,35 @@ impl Player {
             News::Rate(pace) => self.pace = Some(pace),
             News::Shape(shape) => self.reshape(shape, window, cx),
             News::Ended => {
+                self.end_again(cx);
                 self.finish(cx);
                 if self.is_in_party() {
                     self.set_paused_state(true, false, cx);
                     self.wake(cx);
-                    return;
+                    return self.go_on_together(window, cx);
                 }
                 if self.settings.autoplay_next && self.goes_on {
                     return self.go_on(window, cx);
                 }
                 return self.close(window, cx);
             }
+            News::Dropped | News::Failed(_)
+                if self.stage == Stage::Playing && self.ready.as_ref().is_some_and(Ready::has_aged) =>
+            {
+                tracing::info!("new addresses are asked for: {news:?}");
+                self.save(cx);
+                let at = self.position;
+                self.leave(cx);
+                if let Some(seat) = &mut self.seat {
+                    self.store.read(cx).backend.restart_seat(seat);
+                }
+                self.position = at;
+                self.refresh_next();
+                return self.open(window, cx);
+            }
             News::Dropped | News::Failed(_) if self.retries < RETRIES && self.stage == Stage::Playing => {
                 tracing::info!("once more: {news:?}");
+                self.end_again(cx);
                 self.retries += 1;
                 self.waiting = true;
                 self.mpv_paused_for_cache = false;
@@ -2257,6 +2352,24 @@ impl Player {
         self.save(cx);
     }
 
+    /// The host goes to what comes next, once everybody had the time to see the end. The others come along.
+    fn go_on_together(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !(self.settings.autoplay_next && self.goes_on) {
+            return;
+        }
+        self.going_on = Some(cx.spawn_in(window, async move |player, cx| {
+            cx.background_executor().timer(CREDITS).await;
+            player
+                .update_in(cx, |player, window, cx| {
+                    let is_host = player.store.read(cx).backend.is_party_host();
+                    if player.ended && player.is_in_party() && is_host && !player.is_closing() {
+                        player.go_on(window, cx);
+                    }
+                })
+                .ok();
+        }));
+    }
+
     /// To what comes next, by itself.
     fn go_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let most = self.settings.still_watching_after;
@@ -2370,7 +2483,7 @@ impl Player {
 
     fn go(&mut self, way: Way, window: &mut Window, cx: &mut Context<Self>) {
         match self.beside(way) {
-            Some(Beside::Episode(video)) => self.go_to(&video, window, cx),
+            Some(Beside::Episode(video)) => self.choose(&video, window, cx),
             Some(Beside::File(file)) => {
                 self.save(cx);
                 self.leave(cx);
@@ -2388,8 +2501,21 @@ impl Player {
         }
     }
 
+    /// Plays an episode the user chose. The others in the party go along.
+    fn choose(&mut self, video: &title::Video, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_in_party() {
+            if !self.store.read(cx).backend.may_lead() {
+                let words = t("Only the host controls playback in this party.");
+                return self.show_told(What::Words(symbols::PEOPLE, words.into()), cx);
+            }
+            self.together.update(cx, |together, _| together.lead_to(video.id.clone(), Some(0.0)));
+        }
+        self.go_to(video, window, cx);
+    }
+
     /// Plays another episode, from a source like this one if there is one.
     fn go_to(&mut self, video: &title::Video, window: &mut Window, cx: &mut Context<Self>) {
+        self.going_on = None;
         self.save(cx);
         self.asked_at = Some(Instant::now());
         let last = self.watch.source.clone();
@@ -2533,7 +2659,7 @@ impl Player {
         cx.subscribe_in(&episodes, window, |player, _, event: &EpisodesEvent, window, cx| {
             player.host.update(cx, |host, cx| host.dismiss(cx));
             match event {
-                EpisodesEvent::Chosen(video) if video.id != player.watch.video => player.go_to(video, window, cx),
+                EpisodesEvent::Chosen(video) if video.id != player.watch.video => player.choose(video, window, cx),
                 EpisodesEvent::Chosen(_) | EpisodesEvent::Close => {}
             }
         })
@@ -2606,6 +2732,9 @@ impl Player {
             .symbol(symbols::SPEED)
             .subtitle(rate_name(if self.is_in_party() { 1.0 } else { preferred }));
         let speed = if self.is_in_party() { speed.disabled() } else { speed.submenu(Menu::new().section(rates)) };
+        let again = MenuItem::new("again", t("Say Again")).symbol(symbols::AGAIN);
+        let again = if self.is_in_party() { again.disabled() } else { again };
+        let find = MenuItem::new("find", t("Find a Line…")).symbol(Symbol::MAGNIFYING_GLASS);
         let fill = MenuItem::new("fill", t("Fill the Window")).symbol(symbols::FULLSCREEN).checked(self.fills);
         let bars = MenuItem::new("bars", t("Crop Black Bars")).symbol(symbols::CROP).checked(self.cuts_bars);
         let sources = MenuItem::new("sources", t("Change Source")).symbol(symbols::STACK);
@@ -2620,7 +2749,7 @@ impl Player {
             MenuItem::new("chapters", t("Chapters")).symbol(symbols::LIST).submenu(Menu::new().section(parts))
         });
         // These are about the film here, which stands still while it is on a TV.
-        let here = [speed, fill, bars].into_iter().filter(|_| self.cast.is_none());
+        let here = [again, find, speed, fill, bars].into_iter().filter(|_| self.cast.is_none());
         let menu = Menu::new().section(chapters.into_iter().chain(here));
         let cast = self.cast_item();
         match self.watch.is_link {
@@ -2710,6 +2839,7 @@ impl Player {
 
     /// Forgets all that belongs to one file.
     fn reset(&mut self, cx: &mut Context<Self>) {
+        self.end_again(cx);
         if self.placement.take().is_some()
             && let Some(mpv) = &self.mpv
         {
@@ -2760,7 +2890,7 @@ impl Player {
     /// shows what is nearest to that.
     fn choose_subtitles(&mut self, cx: &mut Context<Self>) {
         let first = self.settings.subtitle_language.as_str();
-        if self.chose_subtitles || self.tracks.is_empty() || first.is_empty() {
+        if self.again.lends() || self.chose_subtitles || self.tracks.is_empty() || first.is_empty() {
             return;
         }
         let shows = self.tracks.iter().find(|track| track.kind == TrackKind::Subtitles && track.is_on);
@@ -2796,7 +2926,11 @@ impl Player {
     /// Shows a second language above the picture, if the user wanted that with the film before.
     fn choose_second(&mut self, cx: &App) {
         // It is never there alone.
-        if self.chose_second || !self.shows_subtitles() || self.tracks.iter().any(|track| track.is_second) {
+        if self.again.lends()
+            || self.chose_second
+            || !self.shows_subtitles()
+            || self.tracks.iter().any(|track| track.is_second)
+        {
             return;
         }
         let Some(wanted) = self.store.read(cx).backend.memory().second_subtitles else { return };
@@ -2813,8 +2947,8 @@ impl Player {
     /// Makes voices louder, and all of it about as loud, if the user wants that and as it suits the sound that is on.
     fn shape_sound(&mut self) {
         let sound = self.tracks.iter().find(|track| track.kind == TrackKind::Sound && track.is_on);
-        let channels =
-            sound.filter(|_| self.lifts_voices && !self.passes_sound).map(|sound| sound.channels.unwrap_or(2));
+        let lifts = self.lifts_voices || self.again.lifts();
+        let channels = sound.filter(|_| lifts && !self.passes_sound).map(|sound| sound.channels.unwrap_or(2));
         let shaped = (channels, self.evens_sound && !self.passes_sound);
         if let Some(mpv) = self.mpv.as_ref().filter(|_| self.shaped != shaped) {
             mpv.shape_sound(shaped.0, shaped.1);
@@ -3015,8 +3149,9 @@ impl Player {
         }
         (self.cast, self.casts_to, self.televisions) = (None, None, None);
         self.store.read(cx).backend.show(None);
-        self.sitting = None;
+        (self.sitting, self.going_on) = (None, None);
         (self.seek_coalesce, self.seek_settle) = (None, None);
+        (self.again, self.again_waits) = Default::default();
         self.speed_state.set_in_party(false);
         if let Some(seat) = self.seat.take() {
             self.store.read(cx).backend.leave_seat(seat);
@@ -3051,6 +3186,12 @@ impl Player {
     /// The button turns at once, and not only when mpv says so.
     fn toggle(&mut self, cx: &mut Context<Self>) {
         self.wake(cx);
+        if self.is_held {
+            let backend = self.store.read(cx).backend.clone();
+            backend.pause_party();
+            self.is_held = backend.party_is_held_on(&self.watch.video);
+            return self.turn_button(cx);
+        }
         if let Some(mpv) = self.mpv.as_ref().filter(|_| self.stage == Stage::Playing) {
             self.remote_pause.clear();
             match &self.cast {
@@ -3099,11 +3240,7 @@ impl Player {
                 self.store.read(cx).backend.turned(seat, now);
             }
         }
-        let (symbol, name) = if paused { (symbols::PLAY, t("Play")) } else { (symbols::PAUSE, t("Pause")) };
-        self.play.update(cx, |play, cx| {
-            play.set_symbol(Some(symbol), cx);
-            play.set_accessibility_label(name, cx);
-        });
+        self.turn_button(cx);
         if self.stage == Stage::Playing {
             if paused {
                 self.save(cx);
@@ -3121,6 +3258,16 @@ impl Player {
             }
             cx.notify();
         }
+    }
+
+    /// A film that waits for somebody goes on by itself, so all that is left to do is to pause it.
+    fn turn_button(&self, cx: &mut Context<Self>) {
+        let is_paused = self.paused && !self.is_held;
+        let (symbol, name) = if is_paused { (symbols::PLAY, t("Play")) } else { (symbols::PAUSE, t("Pause")) };
+        self.play.update(cx, |play, cx| {
+            play.set_symbol(Some(symbol), cx);
+            play.set_accessibility_label(name, cx);
+        });
     }
 
     fn toggle_fullscreen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3165,6 +3312,10 @@ impl Player {
     }
 
     fn dispatch_seek_to_mpv(&mut self, to: f64, is_exact: bool, cx: &mut Context<Self>) -> DispatchedSeek {
+        if self.mpv.is_none() || self.stage != Stage::Playing {
+            return DispatchedSeek::NotPlaying;
+        }
+        self.end_again(cx);
         let Some(mpv) = self.mpv.as_ref().filter(|_| self.stage == Stage::Playing) else {
             return DispatchedSeek::NotPlaying;
         };
@@ -3294,6 +3445,7 @@ impl Player {
         if self.mpv.is_none() || self.stage != Stage::Playing {
             return;
         }
+        self.end_again(cx);
         let from = self.going.unwrap_or_else(|| self.extrapolated_position(Instant::now()));
         let target = clamp_seek(from + by, self.length);
         let now = Instant::now();
@@ -3418,7 +3570,7 @@ impl Player {
     }
 
     fn show_told_for(&mut self, what: What, time: Duration, cx: &mut Context<Self>) {
-        if self.stage != Stage::Playing || self.stand != Stand::Fills {
+        if self.stage != Stage::Playing || self.stand != Stand::Fills || self.is_small() {
             return;
         }
         self.told_now.tell(what);
@@ -3426,17 +3578,194 @@ impl Player {
             cx.background_executor().timer(time).await;
             player
                 .update(cx, |player, cx| {
-                    player.told_now.leave();
-                    cx.notify();
+                    player.telling = None;
+                    match player.again.tell() {
+                        Some(deed) => player.do_again(vec![deed], cx),
+                        None => {
+                            player.told_now.leave();
+                            cx.notify();
+                        }
+                    }
                 })
                 .ok();
         }));
         cx.notify();
     }
 
+    fn on_subtitle_id(&self) -> Option<i64> {
+        self.tracks.iter().find(|track| track.kind == TrackKind::Subtitles && track.is_on).map(|track| track.id)
+    }
+
+    fn find_reach(&self) -> Reach {
+        find_reach(&self.tracks)
+    }
+
+    /// Opens the search over what is said, above the Tracks button.
+    fn show_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.stage != Stage::Playing || self.cast.is_some() || self.is_small() {
+            return;
+        }
+        self.wake(cx);
+        cx.on_next_frame(window, |player, window, cx| player.present_find(3, window, cx));
+    }
+
+    /// Presents Find once the bar has painted its Tracks button, so the popover keeps its anchor.
+    fn present_find(&mut self, tries: u8, window: &mut Window, cx: &mut Context<Self>) {
+        if self.stage != Stage::Playing || self.cast.is_some() || self.is_small() {
+            return;
+        }
+        if self.seen.value <= 0.0 && tries > 0 {
+            cx.on_next_frame(window, move |player, window, cx| player.present_find(tries - 1, window, cx));
+            return;
+        }
+        let now = self.going.unwrap_or_else(|| self.extrapolated_position(Instant::now()));
+        let delay = self.delay;
+        let view = cx.new(|cx| Find::new(now, delay, window, cx));
+        cx.subscribe_in(&view, window, |player, _, event: &FindEvent, window, cx| {
+            player.host.update(cx, |host, cx| host.dismiss(cx));
+            window.focus(&player.focus, cx);
+            match *event {
+                FindEvent::Chosen(at) => {
+                    let from = player.going.unwrap_or_else(|| player.extrapolated_position(Instant::now()));
+                    player.travel(from, (at - 0.3).max(0.0), cx);
+                }
+                FindEvent::Closed => {}
+            }
+        })
+        .detach();
+        let popover = Find::popover(view.clone(), window);
+        self.find_view = Some(view.downgrade());
+        let button = self.button(Part::Tracks).clone();
+        self.host.update(cx, |host, cx| host.present_popover(popover, button, window, cx));
+        self.refresh_find(cx);
+    }
+
+    fn refresh_find(&self, cx: &mut Context<Self>) {
+        let Some(view) = self.find_view.as_ref().and_then(WeakEntity::upgrade) else { return };
+        let reach = self.find_reach();
+        if matches!(reach, Reach::Off | Reach::Nothing) {
+            view.update(cx, |find, cx| find.set_lines(Arc::from([]), reach, cx));
+        } else if let Some(mpv) = &self.mpv {
+            mpv.ask_lines();
+        }
+    }
+
+    fn again_scene(&self) -> again::Scene {
+        let at = self.going.unwrap_or_else(|| self.extrapolated_position(Instant::now()));
+        // The same two as in `pass`.
+        let skips_recaps = self.settings.auto_skip_recaps.unwrap_or(self.settings.auto_skip);
+        let recap = self.segments.recap.filter(|_| skips_recaps);
+        let intro = self.segments.intro.filter(|_| self.settings.auto_skip);
+        let floor =
+            [recap, intro].into_iter().flatten().map(|(_, end)| end).filter(|end| *end <= at).fold(0.0, f64::max);
+        let wanted = [self.settings.subtitle_language.as_str(), &self.memory.fallback_subtitles];
+        again::Scene {
+            at,
+            length: self.length,
+            floor,
+            delay: self.delay,
+            rate: self.speed_state.preferred(),
+            is_passed: self.passes_sound,
+            is_paused: self.paused,
+            lends: again::lend(&self.tracks, &wanted, self.memory.hides_sounds),
+        }
+    }
+
+    fn say_again(&mut self, way: again::Way, cx: &mut Context<Self>) {
+        match say_again_action(&self.stage, self.mpv.is_some(), self.is_in_party(), self.cast.is_some()) {
+            SayAgainAction::Ignore => {}
+            SayAgainAction::InParty => {
+                self.show_told(What::Words(symbols::AGAIN, t("Not in a watch party").into()), cx);
+            }
+            SayAgainAction::CastHop(by) => self.hop(by, cx),
+            SayAgainAction::Run => {
+                self.slow_down(cx);
+                let deeds = self.again.press(way, &self.again_scene());
+                self.do_again(deeds, cx);
+            }
+        }
+    }
+
+    /// All is as it was before somebody wanted to hear something again.
+    pub(super) fn end_again(&mut self, cx: &mut Context<Self>) {
+        self.again_waits = None;
+        let deeds = self.again.end();
+        self.do_again(deeds, cx);
+    }
+
+    fn do_again(&mut self, deeds: Vec<Deed>, cx: &mut Context<Self>) {
+        if deeds.is_empty() {
+            return;
+        }
+        for deed in deeds {
+            tracing::debug!("again: {deed:?}");
+            let Some(mpv) = &self.mpv else { return };
+            match deed {
+                Deed::Ask => mpv.ask_lines(),
+                Deed::Lend(id) => mpv.lend_subtitles(id),
+                Deed::TakeBack(before) => mpv.take_subtitles_back(before),
+                Deed::Repeat(part) => mpv.repeat(part),
+                Deed::Sound => self.shape_sound(),
+                Deed::Speed(rate) => {
+                    let changed = match rate {
+                        Some(rate) => self.speed_state.set_hold_speed(rate),
+                        None => self.speed_state.end_hold_speed(),
+                    };
+                    if let Some(rate) = changed {
+                        self.apply_speed(rate);
+                    }
+                }
+                Deed::Go(to) => {
+                    // Every other way to move the film ends this.
+                    let again = std::mem::take(&mut self.again);
+                    self.move_to(to, true, cx);
+                    self.again = again;
+                }
+                Deed::Play if self.paused && self.stage == Stage::Playing => {
+                    self.remote_pause.clear();
+                    mpv.set("pause", false);
+                    self.set_paused_state(false, false, cx);
+                    let now = self.moment();
+                    if let Some(seat) = &mut self.seat {
+                        self.store.read(cx).backend.turned(seat, now);
+                    }
+                }
+                Deed::Play => {}
+                Deed::Wait(time) => {
+                    self.again_waits = Some(cx.spawn(async move |player, cx| {
+                        cx.background_executor().timer(time).await;
+                        player
+                            .update(cx, |player, cx| {
+                                if matches!(player.stand, Stand::Ends | Stand::Goes) {
+                                    return;
+                                }
+                                player.again_waits = None;
+                                let scene = player.again_scene();
+                                let deeds = player.again.waited(&scene);
+                                player.do_again(deeds, cx);
+                            })
+                            .ok();
+                    }));
+                }
+                Deed::Tell(way, pace) => {
+                    self.show_told_for(again_told(way, pace), TOLD, cx);
+                    self.telling = None;
+                }
+                // Something else may be told there now, and leaves by itself.
+                Deed::Hush if self.telling.is_none() => self.told_now.leave(),
+                Deed::Hush => {}
+            }
+        }
+        cx.notify();
+    }
+
     fn chosen(&mut self, id: &str, cx: &mut Context<Self>) {
+        let part = id.split_once(' ').unwrap_or((id, ""));
+        if matches!(part.0, "sound" | "subtitles" | "second" | "add" | "open" | "rate") {
+            self.end_again(cx);
+        }
         let Some(mpv) = &self.mpv else { return };
-        match id.split_once(' ').unwrap_or((id, "")) {
+        match part {
             ("sound", track) => mpv.choose(TrackKind::Sound, track.parse().ok()),
             ("subtitles", track) => {
                 let track = track.parse().ok();
@@ -3795,6 +4124,7 @@ impl Player {
                         player.rush = Rush::No;
                         return;
                     }
+                    player.end_again(cx);
                     player.rush = Rush::Now;
                     if let Some(rate) = player.speed_state.set_hold_speed(speed) {
                         player.apply_speed(rate);
@@ -3980,7 +4310,7 @@ impl Player {
         let step = f64::from(self.settings.seek_step);
         match act {
             // There is no room for them.
-            Act::Episodes | Act::Sources | Act::Subtitles | Act::Audio | Act::Tv if self.is_small() => {}
+            Act::Episodes | Act::Sources | Act::Subtitles | Act::Audio | Act::Find | Act::Tv if self.is_small() => {}
             Act::Small => self.turn_small(window, cx),
             Act::Play => self.toggle(cx),
             Act::Back => self.hop(-step, cx),
@@ -3997,7 +4327,9 @@ impl Player {
             Act::Sources if self.watch.has_sources() => self.show_sources(None, window, cx),
             Act::Subtitles | Act::Audio => self.show_tracks(window, cx),
             Act::Slower | Act::Faster => {
-                if !self.is_in_party() {
+                if let Some(deeds) = self.again.turn(act == Act::Faster, &self.again_scene()) {
+                    self.do_again(deeds, cx);
+                } else if !self.is_in_party() {
                     let next = next_rate(self.speed_state.preferred(), act == Act::Faster);
                     self.set_rate(next, cx);
                     self.show_told(What::Words(symbols::SPEED, rate_name(self.speed_state.preferred()).into()), cx);
@@ -4008,6 +4340,9 @@ impl Player {
                 let now = if self.cuts_bars { t("On") } else { t("Off") };
                 self.show_told(What::Words(symbols::CROP, format!("{} · {now}", t("Crop Black Bars")).into()), cx);
             }
+            Act::Again => self.say_again(again::Way::Once, cx),
+            Act::Repeat => self.say_again(again::Way::Over, cx),
+            Act::Find => self.show_find(window, cx),
             Act::Tv => tv::set(!tv::is_on(cx), window, cx),
             _ => {}
         }
@@ -4063,6 +4398,56 @@ impl Player {
             title.name.clone().into(),
             line.or((self.watch.is_fleeting && !self.watch.is_link).then(|| t("Trailer").into())),
         )
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum SayAgainAction {
+    Ignore,
+    InParty,
+    CastHop(f64),
+    Run,
+}
+
+fn say_again_action(stage: &Stage, has_mpv: bool, is_in_party: bool, is_casting: bool) -> SayAgainAction {
+    if *stage != Stage::Playing || !has_mpv {
+        return SayAgainAction::Ignore;
+    }
+    if is_in_party {
+        return SayAgainAction::InParty;
+    }
+    if is_casting {
+        return SayAgainAction::CastHop(-6.0);
+    }
+    SayAgainAction::Run
+}
+
+fn again_told(way: again::Way, pace: Option<f64>) -> What {
+    let (symbol, name) = match way {
+        again::Way::Once => (symbols::AGAIN, t("Say again")),
+        again::Way::Over => (symbols::LOOP, t("Repeat the line")),
+    };
+    let words = match pace {
+        Some(pace) => polarity_backend::words::joined(&[name, &rate_name(pace)], " · "),
+        None => name.to_owned(),
+    };
+    What::Words(symbol, words.into())
+}
+
+fn find_reach(tracks: &[Track]) -> Reach {
+    let mut subtitles = tracks.iter().filter(|track| track.kind == TrackKind::Subtitles);
+    if let Some(track) = subtitles.clone().find(|track| track.is_on) {
+        if again::is_picture(track) {
+            Reach::Nothing
+        } else if track.is_added {
+            Reach::Whole
+        } else {
+            Reach::SoFar
+        }
+    } else if subtitles.any(|track| !again::is_picture(track)) {
+        Reach::Off
+    } else {
+        Reach::Nothing
     }
 }
 
@@ -4384,7 +4769,7 @@ impl Player {
         let skips = skips * (1.0 - veil) * above(SKIP_WIDE, 44.0, false);
         let goes_on = goes_on * (1.0 - veil) * above(next::WIDE.into(), next::HIGH.into(), false);
         let returns = returns * steered * above(200.0, 44.0, true);
-        let told_now = self.told_now.drawn(window);
+        let told_now = (!is_small).then(|| self.told_now.drawn(window)).flatten();
         let names = self.cached_names.take().unwrap_or_else(|| self.names());
         let left = Self::left(window);
         // What is told in the middle needs its place.
@@ -4504,7 +4889,7 @@ impl Player {
         let card = card.map(|next| self.next_card(&next, credits, begins, goes_on, window, cx));
         self.skip.update(cx, |skip, cx| skip.set_opacity(skips, cx));
         self.returns.update(cx, |button, cx| button.set_opacity(returns, cx));
-        for button in [&self.others, &self.again] {
+        for button in [&self.others, &self.retry] {
             button.update(cx, |button, cx| button.set_opacity(failed, cx));
         }
         let is_front = self.stand != Stand::Goes;
@@ -4669,7 +5054,7 @@ impl Player {
                         .justify_center()
                         .gap(px(12.0))
                         .children(self.watch.has_sources().then(|| self.others.clone()))
-                        .children(self.mpv.is_some().then(|| self.again.clone())),
+                        .children(self.mpv.is_some().then(|| self.retry.clone())),
                 )
             })
             .when(is_windowed && self.stand != Stand::Comes && framed > 0.0, |view| {
@@ -4740,6 +5125,7 @@ impl Player {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use polarity_backend::cues::Cue;
 
     #[test]
     fn an_opening_behind_a_recap_is_left_out_as_well() {
@@ -5059,5 +5445,91 @@ mod tests {
         // When duration is known, clamp cleanly to `[0.0, length - 1.0]`.
         assert_eq!(clamp_seek(145.5, 300.0), 145.5);
         assert_eq!(clamp_seek(350.0, 300.0), 299.0);
+    }
+
+    #[test]
+    fn say_again_on_tv_hops_back_and_casting_ends_it_without_seeking() {
+        // Row 32: While casting on a TV, Say Again hops back 6s and does not start `Again`.
+        assert_eq!(say_again_action(&Stage::Playing, true, false, true), SayAgainAction::CastHop(-6.0));
+        // Row 30: In a watch party with others it shows the notice; alone in a seat it runs.
+        assert_eq!(say_again_action(&Stage::Playing, true, true, false), SayAgainAction::InParty);
+        assert_eq!(say_again_action(&Stage::Playing, true, false, false), SayAgainAction::Run);
+        assert_eq!(say_again_action(&Stage::Opening("Opening".into()), true, false, false), SayAgainAction::Ignore);
+        assert_eq!(say_again_action(&Stage::Playing, false, false, false), SayAgainAction::Ignore);
+
+        // Row 33: When casting begins while a line is being said again, `end()` returns every loan
+        // and restores speed without moving the film before the TV gets the position.
+        let mut again = Again::default();
+        let mut speed = SpeedState::new(1.5);
+        let scene = again::Scene {
+            at: 20.0,
+            length: 100.0,
+            floor: 0.0,
+            delay: 0.0,
+            rate: speed.preferred(),
+            is_passed: false,
+            is_paused: false,
+            lends: Some((2, None)),
+        };
+        let cues = [Cue { from: 15.0, to: 18.0, text: "At the harbour.".into() }];
+        let _ = again.press(again::Way::Over, &scene);
+        for deed in again.lines(&cues, &scene) {
+            if let Deed::Speed(Some(rate)) = deed {
+                speed.set_hold_speed(rate);
+            }
+        }
+        assert!(again.is_on() && again.is_over() && again.lifts() && again.lends());
+        assert_eq!(speed.active(), 1.0);
+
+        let end_deeds = again.end();
+        assert!(!end_deeds.iter().any(|deed| matches!(deed, Deed::Go(_))), "ending never seeks");
+        assert!(end_deeds.contains(&Deed::Repeat(None)));
+        assert!(end_deeds.contains(&Deed::Speed(None)));
+        assert!(end_deeds.contains(&Deed::Sound));
+        assert!(end_deeds.contains(&Deed::TakeBack(None)));
+        assert!(end_deeds.contains(&Deed::Hush));
+        if end_deeds.contains(&Deed::Speed(None)) {
+            speed.end_hold_speed();
+        }
+        assert!(!again.is_on() && !again.lifts() && !again.lends());
+        assert_eq!(speed.active(), 1.5);
+    }
+
+    #[test]
+    fn say_again_pill_and_find_reach_match_state() {
+        assert_eq!(again_told(again::Way::Once, Some(0.88)), What::Words(symbols::AGAIN, "Say again · 0.88×".into()));
+        assert_eq!(
+            again_told(again::Way::Over, Some(0.76)),
+            What::Words(symbols::LOOP, "Repeat the line · 0.76×".into())
+        );
+        assert_eq!(again_told(again::Way::Once, None), What::Words(symbols::AGAIN, "Say again".into()));
+        assert_eq!(again_told(again::Way::Over, None), What::Words(symbols::LOOP, "Repeat the line".into()));
+
+        let sub = |id, is_on, is_added, codec: &str| Track {
+            id,
+            kind: TrackKind::Subtitles,
+            language: Some("en".into()),
+            name: String::new(),
+            about: None,
+            is_on,
+            is_second: false,
+            channels: None,
+            is_added,
+            is_forced: false,
+            tells_sounds: false,
+            number: None,
+            codec: Some(codec.into()),
+            is_default: false,
+            is_aside: false,
+        };
+        assert_eq!(find_reach(&[]), Reach::Nothing);
+        assert_eq!(find_reach(&[sub(1, false, false, "hdmv_pgs_subtitle")]), Reach::Nothing);
+        assert_eq!(
+            find_reach(&[sub(1, true, false, "hdmv_pgs_subtitle"), sub(2, false, false, "subrip")]),
+            Reach::Nothing
+        );
+        assert_eq!(find_reach(&[sub(1, false, false, "subrip")]), Reach::Off);
+        assert_eq!(find_reach(&[sub(1, true, true, "subrip")]), Reach::Whole);
+        assert_eq!(find_reach(&[sub(1, true, false, "subrip")]), Reach::SoFar);
     }
 }

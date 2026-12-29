@@ -12,6 +12,7 @@ pub mod cast;
 pub mod catalog;
 pub mod channel;
 pub mod choice;
+pub mod cues;
 mod dev_database;
 mod diary;
 pub mod downloads;
@@ -65,6 +66,7 @@ pub mod whole;
 pub mod words;
 pub mod written;
 pub mod year;
+pub mod youtube;
 
 /// Returns unused Rust (`mimalloc`) and system malloc pages back to macOS (`MADV_FREE_REUSABLE`).
 /// No-op on other platforms.

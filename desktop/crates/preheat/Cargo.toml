@@ -1,0 +1,13 @@
+[package]
+name = "polarity-preheat"
+description = "Predictive pointer-intent engine for Polarity preheating"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints.clippy]
+too_many_arguments = "allow"
+type_complexity = "allow"
+
+[dependencies]

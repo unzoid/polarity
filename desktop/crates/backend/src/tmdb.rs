@@ -96,6 +96,9 @@ pub enum Shelf {
     TopRated,
     Gems,
     Classics,
+    Short,
+    Crossovers,
+    TimeCapsule,
 }
 
 impl Shelf {
@@ -108,7 +111,14 @@ impl Shelf {
             Self::TopRated => "top_rated",
             Self::Gems => "gems",
             Self::Classics => "classics",
+            Self::Short => "short",
+            Self::Crossovers => "crossovers",
+            Self::TimeCapsule => "timecapsule",
         }
+    }
+
+    pub fn hosted_only(self) -> bool {
+        matches!(self, Self::Short | Self::Crossovers | Self::TimeCapsule)
     }
 }
 

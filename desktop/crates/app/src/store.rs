@@ -19,7 +19,9 @@ use polarity_backend::library;
 use polarity_backend::link::Link;
 use polarity_backend::many;
 use polarity_backend::marks::{Marked, Status};
-use polarity_backend::pictures::{Fit, Opening, Picture, Prepared, sizes};
+use polarity_backend::pictures::{
+    Fit, Opening, Picture, Prepared, SPECULATIVE_MAX_WIDTH, capped_fit, capped_size_url, sizes,
+};
 use polarity_backend::title::Title;
 use polarity_backend::updates::{self, Fetched, Release, Update};
 use polarity_backend::words::t;
@@ -61,6 +63,16 @@ const PICTURE_COALESCE: Duration = Duration::from_millis(16);
 const RESIZE_PAUSE: Duration = Duration::from_millis(90);
 /// A download that nobody waits for any more is given up after this long.
 const PATIENCE: Duration = Duration::from_millis(400);
+/// Active Preheat slots stay alive while touched; untouched stale Preheat slots expire after this long.
+const PREHEAT_STALE_PATIENCE: Duration = Duration::from_millis(2500);
+/// Cap on speculative preheated BGRA pixels held in RAM (separate from `MOST_BYTES`).
+const PREHEAT_MAX_BYTES: usize = if cfg!(target_os = "macos") { 12 << 20 } else { 24 << 20 };
+/// Concurrency limits for speculative Preheat work so visible cards always win.
+const PREHEAT_MAX_WARM: usize = 2;
+const PREHEAT_MAX_META: usize = 1;
+const PREHEAT_MAX_DECODE: usize = 1;
+/// Pause speculative network/decode work when more than this many visible pictures are loading.
+const PREHEAT_VISIBLE_PAUSE: usize = 2;
 /// How often it is told how much of an update is here.
 const PROGRESS_PACE: Duration = Duration::from_millis(60);
 /// After this long there may be something else to tell about a title.
@@ -151,22 +163,56 @@ impl Slot {
     }
 }
 
+/// Lifecycle state of a single Preheat target key, exposed for scheduler feedback and the overlay HUD.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PreheatSlotStatus {
+    #[default]
+    Idle,
+    Fetching,
+    Ready,
+}
+
+#[derive(Default)]
+struct PreheatEntry {
+    warm_tasks: HashMap<String, Task<()>>,
+    lookup_task: Option<Task<()>>,
+    meta_task: Option<(u8, Task<()>)>,
+    decode_targets: Vec<(Rc<str>, Fit)>,
+    completed_any: bool,
+}
+
 struct Held {
     slot: Slot,
     used: Instant,
     /// Since when another size is shown in place of this one. It takes over then, and does not fade in from nothing.
     stand_in: Option<Instant>,
+    /// Active Preheat key keeping this loading slot from being reaped by `PATIENCE` while hot.
+    preheat_key: Option<u64>,
+    /// Counted against `preheat_bytes` until promoted to a real visible view via `show()`.
+    speculative: bool,
 }
 
 impl Held {
-    fn show(&mut self, now: Instant) -> Shown {
+    /// Returns `(shown, promoted_visible_loading, promoted_speculative_bytes)`.
+    fn show(&mut self, now: Instant) -> (Shown, bool, usize) {
         self.used = now;
+        self.preheat_key = None;
+        let promoted_bytes = if self.speculative {
+            self.speculative = false;
+            match &self.slot {
+                Slot::Ready { data, .. } => data.byte_len(),
+                _ => 0,
+            }
+        } else {
+            0
+        };
         match &mut self.slot {
-            Slot::Ready { data, since } => Shown::Ready { data: data.clone(), since: *since },
-            Slot::Failed => Shown::Missing,
+            Slot::Ready { data, since } => (Shown::Ready { data: data.clone(), since: *since }, false, promoted_bytes),
+            Slot::Failed => (Shown::Missing, false, 0),
             Slot::Loading { visible, .. } => {
+                let became_visible = !*visible;
                 *visible = true;
-                Shown::Waiting
+                (Shown::Waiting, became_visible, 0)
             }
         }
     }
@@ -243,8 +289,11 @@ pub struct Store {
     addresses: Addresses,
     opening: Option<Opening>,
     cached_bytes: usize,
+    preheat_bytes: usize,
     failed_count: usize,
     loading_count: usize,
+    visible_loading_count: usize,
+    preheat: HashMap<u64, PreheatEntry>,
     last_tidy: Option<Instant>,
     picture_notify_pending: bool,
     viewport: Option<(gpui::Size<gpui::Pixels>, f32)>,
@@ -313,8 +362,11 @@ impl Store {
             addresses: Addresses::default(),
             opening,
             cached_bytes: 0,
+            preheat_bytes: 0,
             failed_count: 0,
             loading_count: 0,
+            visible_loading_count: 0,
+            preheat: HashMap::new(),
             last_tidy: None,
             picture_notify_pending: false,
             viewport: None,
@@ -450,6 +502,7 @@ impl Store {
                     }
                     if is_other {
                         store.choices.clear();
+                        store.clear_preheat();
                         store.turns += 1;
                         store.forget(|_| true, cx);
                         store.refresh_own(cx);
@@ -1057,42 +1110,124 @@ impl Store {
         let _ = cx;
     }
 
-    fn account_removed(&mut self, slot: &Slot) {
+    fn account_removed(&mut self, slot: &Slot, speculative: bool) {
         match slot {
-            Slot::Ready { data, .. } => self.cached_bytes = self.cached_bytes.saturating_sub(data.byte_len()),
+            Slot::Ready { data, .. } => {
+                let len = data.byte_len();
+                self.cached_bytes = self.cached_bytes.saturating_sub(len);
+                if speculative {
+                    self.preheat_bytes = self.preheat_bytes.saturating_sub(len);
+                }
+            }
             Slot::Failed => self.failed_count = self.failed_count.saturating_sub(1),
-            Slot::Loading { .. } => self.loading_count = self.loading_count.saturating_sub(1),
+            Slot::Loading { visible, .. } => {
+                self.loading_count = self.loading_count.saturating_sub(1);
+                if *visible {
+                    self.visible_loading_count = self.visible_loading_count.saturating_sub(1);
+                }
+            }
         }
     }
 
+    fn show_held(&mut self, url: &str, fit: Fit, now: Instant) -> Option<Shown> {
+        let held = self.held(url, fit)?;
+        let (shown, became_visible, promoted_bytes) = held.show(now);
+        if became_visible {
+            self.visible_loading_count = self.visible_loading_count.saturating_add(1);
+        }
+        if promoted_bytes > 0 {
+            self.preheat_bytes = self.preheat_bytes.saturating_sub(promoted_bytes);
+        }
+        Some(shown)
+    }
+
     /// Returns whether a visible picture was waiting for this result.
-    fn store_picture_slot(&mut self, url: Rc<str>, fit: Fit, mut slot: Slot, now: Instant) -> bool {
-        match &slot {
-            Slot::Ready { data, .. } => {
-                self.cached_bytes = self.cached_bytes.saturating_add(data.byte_len());
-                if !matches!(fit, Fit::Wash { .. } | Fit::Blurred) {
-                    self.latest.insert(url.clone(), fit);
+    fn store_picture_slot(
+        &mut self,
+        url: Rc<str>,
+        fit: Fit,
+        mut slot: Slot,
+        now: Instant,
+        preheat_key: Option<u64>,
+        speculative: bool,
+    ) -> bool {
+        let entries = self.pictures.entry(url.clone()).or_default();
+        if let Some((_, existing)) = entries.iter_mut().find(|(f, _)| *f == fit) {
+            let was_speculative = existing.speculative;
+            let keep_speculative = match &slot {
+                Slot::Ready { .. } => {
+                    speculative && was_speculative && !matches!(existing.slot, Slot::Loading { visible: true, .. })
+                }
+                Slot::Loading { visible: false, .. } => speculative,
+                _ => false,
+            };
+            let keep_preheat = match &slot {
+                Slot::Loading { visible: false, .. } => preheat_key.or(existing.preheat_key),
+                _ => None,
+            };
+            match &slot {
+                Slot::Ready { data, .. } => {
+                    let len = data.byte_len();
+                    self.cached_bytes = self.cached_bytes.saturating_add(len);
+                    if keep_speculative {
+                        self.preheat_bytes = self.preheat_bytes.saturating_add(len);
+                    }
+                    if !matches!(fit, Fit::Wash { .. } | Fit::Blurred) {
+                        self.latest.insert(url, fit);
+                    }
+                }
+                Slot::Failed => self.failed_count = self.failed_count.saturating_add(1),
+                Slot::Loading { visible, .. } => {
+                    self.loading_count = self.loading_count.saturating_add(1);
+                    if *visible {
+                        self.visible_loading_count = self.visible_loading_count.saturating_add(1);
+                    }
                 }
             }
-            Slot::Failed => self.failed_count = self.failed_count.saturating_add(1),
-            Slot::Loading { .. } => self.loading_count = self.loading_count.saturating_add(1),
-        }
-        let entries = self.pictures.entry(url).or_default();
-        if let Some((_, existing)) = entries.iter_mut().find(|(f, _)| *f == fit) {
             if let (Slot::Ready { since, .. }, Some(shown)) = (&mut slot, existing.stand_in.take()) {
                 *since = shown;
             }
             let old = std::mem::replace(&mut existing.slot, slot);
             existing.used = now;
-            self.account_removed(&old);
+            existing.preheat_key = keep_preheat;
+            existing.speculative = keep_speculative;
+            self.account_removed(&old, was_speculative);
             matches!(old, Slot::Loading { visible: true, .. })
         } else {
-            entries.push((fit, Held { slot, used: now, stand_in: None }));
+            let is_speculative = speculative && !matches!(slot, Slot::Failed | Slot::Loading { visible: true, .. });
+            match &slot {
+                Slot::Ready { data, .. } => {
+                    let len = data.byte_len();
+                    self.cached_bytes = self.cached_bytes.saturating_add(len);
+                    if is_speculative {
+                        self.preheat_bytes = self.preheat_bytes.saturating_add(len);
+                    }
+                    if !matches!(fit, Fit::Wash { .. } | Fit::Blurred) {
+                        self.latest.insert(url, fit);
+                    }
+                }
+                Slot::Failed => self.failed_count = self.failed_count.saturating_add(1),
+                Slot::Loading { visible, .. } => {
+                    self.loading_count = self.loading_count.saturating_add(1);
+                    if *visible {
+                        self.visible_loading_count = self.visible_loading_count.saturating_add(1);
+                    }
+                }
+            }
+            let preheat_key = matches!(slot, Slot::Loading { visible: false, .. }).then_some(preheat_key).flatten();
+            entries.push((fit, Held { slot, used: now, stand_in: None, preheat_key, speculative: is_speculative }));
             false
         }
     }
 
-    fn start_picture(&mut self, url: &str, fit: Fit, visible: bool, cx: &mut Context<Self>) -> Option<Shown> {
+    fn start_picture(
+        &mut self,
+        url: &str,
+        fit: Fit,
+        visible: bool,
+        preheat_key: Option<u64>,
+        cx: &mut Context<Self>,
+    ) -> Option<Shown> {
         let now = cx.background_executor().now();
         let url_rc: Rc<str> = match self.pictures.get_key_value(url) {
             Some((existing, _)) => existing.clone(),
@@ -1102,8 +1237,8 @@ impl Store {
         if let Some(Prepared::Ready(picture)) = prepared {
             // Already here before the first paint. Only art that arrives later needs to fade in.
             let since = now.checked_sub(Duration::from_secs(1)).unwrap_or(now);
-            self.store_picture_slot(url_rc, fit, Slot::ready(picture, since), now);
-            return self.held(url, fit).map(|held| held.show(now));
+            self.store_picture_slot(url_rc, fit, Slot::ready(picture, since), now, None, false);
+            return self.show_held(url, fit, now);
         }
 
         let (pictures, owned_url, own_rc) = (self.backend.pictures.clone(), url.to_owned(), url_rc.clone());
@@ -1115,8 +1250,10 @@ impl Store {
             }
             pictures.load(&owned_url, fit).await
         };
+        let is_speculative = preheat_key.is_some();
         let task = self.fetch_if(load, cx, move |store, picture, cx| {
             let now = cx.background_executor().now();
+            let ok = picture.is_ok();
             let slot = match picture {
                 Ok(picture) => Slot::ready(picture, now),
                 Err(error) => {
@@ -1124,8 +1261,17 @@ impl Store {
                     Slot::Failed
                 }
             };
-            let visible = store.store_picture_slot(own_rc, fit, slot, now);
-            if store.cached_bytes > MOST_BYTES || store.failed_count > MOST_FAILED {
+            let visible = store.store_picture_slot(own_rc, fit, slot, now, None, is_speculative);
+            if ok
+                && let Some(key) = preheat_key
+                && let Some(entry) = store.preheat.get_mut(&key)
+            {
+                entry.completed_any = true;
+            }
+            if store.cached_bytes > MOST_BYTES
+                || store.preheat_bytes > PREHEAT_MAX_BYTES
+                || store.failed_count > MOST_FAILED
+            {
                 store.evict_pictures(now);
             }
             store.schedule_heap_purge(cx);
@@ -1134,12 +1280,400 @@ impl Store {
             }
             false
         });
-        self.store_picture_slot(url_rc, fit, Slot::Loading { _task: task, visible }, now);
+        self.store_picture_slot(url_rc, fit, Slot::Loading { _task: task, visible }, now, preheat_key, is_speculative);
         None
     }
 
     fn held(&mut self, url: &str, fit: Fit) -> Option<&mut Held> {
         self.pictures.get_mut(url)?.iter_mut().find(|(own, _)| *own == fit).map(|(_, held)| held)
+    }
+
+    fn held_ref(&self, url: &str, fit: Fit) -> Option<&Held> {
+        self.pictures.get(url)?.iter().find(|(own, _)| *own == fit).map(|(_, held)| held)
+    }
+
+    fn preheat_warm_in_flight(&self) -> usize {
+        self.preheat.values().map(|entry| entry.warm_tasks.len()).sum()
+    }
+
+    fn preheat_meta_in_flight(&self) -> usize {
+        self.preheat
+            .values()
+            .map(|entry| usize::from(entry.lookup_task.is_some()) + usize::from(entry.meta_task.is_some()))
+            .sum()
+    }
+
+    fn preheat_decode_in_flight(&self) -> usize {
+        self.preheat
+            .values()
+            .flat_map(|entry| entry.decode_targets.iter())
+            .filter(|(url, fit)| {
+                self.held_ref(url, *fit).is_some_and(|held| matches!(held.slot, Slot::Loading { visible: false, .. }))
+            })
+            .count()
+    }
+
+    fn clear_preheat(&mut self) {
+        let keys: Vec<u64> = self.preheat.keys().copied().collect();
+        for key in keys {
+            self.preheat_cancel(key);
+        }
+    }
+
+    /// Tier-0 Preheat: strictly local-only (warms remembered disk metadata into RAM + URL size variants; zero network).
+    pub fn preheat_t0(&mut self, title: &Rc<Title>, _cx: &mut Context<Self>) {
+        if title.is_file() {
+            return;
+        }
+        for url in &title.wide {
+            let _ = self.addresses.variants(url);
+        }
+        let _ = self.backend.catalog.warm_remembered_title(title);
+    }
+
+    /// Tier-1 Preheat: cancelable raw-byte warm (`w1280`-capped art + logo, zero decode RAM) + art lookup + overview meta.
+    /// Never calls `store.badge()`, AniList GraphQL, MDBList/OMDb, IMDb GraphQL, `List::Similar`, fillers, add-ons, or P2P.
+    pub fn preheat_t1(
+        &mut self,
+        key: u64,
+        title: &Rc<Title>,
+        art: &[String],
+        logo: Option<&str>,
+        header_extent: [u32; 2],
+        cx: &mut Context<Self>,
+    ) {
+        if title.is_file() || self.is_resizing() || self.visible_loading_count > PREHEAT_VISIBLE_PAUSE {
+            return;
+        }
+        let wanted_w = header_extent[0].clamp(1, SPECULATIVE_MAX_WIDTH);
+        let mut urls_to_warm: Vec<String> = Vec::with_capacity(2);
+        for url in art {
+            let variants = self.addresses.variants(url);
+            let Some(best) = pick_size_url(&variants, wanted_w) else { continue };
+            let failed = self
+                .pictures
+                .get(best)
+                .is_some_and(|entries| entries.iter().any(|(_, held)| matches!(held.slot, Slot::Failed)));
+            if failed {
+                continue;
+            }
+            urls_to_warm.push(best.to_owned());
+            break;
+        }
+        if let Some(logo) = logo {
+            urls_to_warm.push(logo.to_owned());
+        }
+
+        self.preheat.entry(key).or_default();
+        for url in urls_to_warm {
+            if self.backend.pictures.is_cached_on_disk(&url) {
+                if let Some(entry) = self.preheat.get_mut(&key) {
+                    entry.completed_any = true;
+                }
+                continue;
+            }
+            if self.preheat.get(&key).is_some_and(|entry| entry.warm_tasks.contains_key(&url)) {
+                continue;
+            }
+            if self.preheat_warm_in_flight() >= PREHEAT_MAX_WARM {
+                break;
+            }
+            let (pictures, owned_url, remove_url) = (self.backend.pictures.clone(), url.clone(), url.clone());
+            let task = self.fetch_if(async move { pictures.warm_bytes(&owned_url).await }, cx, move |store, res, _| {
+                if let Some(entry) = store.preheat.get_mut(&key) {
+                    entry.warm_tasks.remove(&remove_url);
+                    if matches!(res, Ok(true)) {
+                        entry.completed_any = true;
+                    }
+                }
+                false
+            });
+            if let Some(entry) = self.preheat.get_mut(&key) {
+                entry.warm_tasks.insert(url, task);
+            }
+        }
+
+        let catalog = &self.backend.catalog;
+        if catalog.is_anilist_only(title) || catalog.is_rate_limited() {
+            return;
+        }
+
+        // Art/ID lookup if missing and within the speculative metadata concurrency cap.
+        if catalog.is_worth_a_look(title)
+            && self.preheat.get(&key).is_some_and(|entry| entry.lookup_task.is_none())
+            && self.preheat_meta_in_flight() < PREHEAT_MAX_META
+            && let Some(art_key) = title.art_key()
+            && !self.looking.contains(&art_key)
+        {
+            if self.looking.len() >= MOST_LOOKING {
+                self.looking.clear();
+            }
+            self.looking.insert(art_key.clone());
+            let (catalog, own_title) = (self.backend.catalog.clone(), Title::clone(title));
+            let task = self.fetch_if(async move { catalog.look_up(&own_title).await }, cx, move |store, art, _| {
+                if let Some(entry) = store.preheat.get_mut(&key) {
+                    entry.lookup_task = None;
+                    if art.is_some() {
+                        entry.completed_any = true;
+                    }
+                }
+                let Some(art) = art else { return false };
+                let mut changed = false;
+                for listing in store.lists.values_mut() {
+                    for at in 0..listing.titles.len() {
+                        if listing.titles[at].art_key().as_deref() == Some(art_key.as_str()) {
+                            Rc::make_mut(&mut Rc::make_mut(&mut listing.titles)[at]).learn(&art);
+                            changed = true;
+                        }
+                    }
+                }
+                changed
+            });
+            if let Some(entry) = self.preheat.get_mut(&key) {
+                entry.lookup_task = Some(task);
+            }
+        }
+
+        // Overview metadata (MetaMask::Overview — 1 req, non-AniList only).
+        if !self.backend.catalog.has_remembered_title(title)
+            && self.preheat.get(&key).is_some_and(|entry| entry.meta_task.is_none())
+            && self.preheat_meta_in_flight() < PREHEAT_MAX_META
+        {
+            let (catalog, own_title) = (self.backend.catalog.clone(), Title::clone(title));
+            let task = self.fetch_if(
+                async move { catalog.preheat_overview_for_title(&own_title).await },
+                cx,
+                move |store, res, _| {
+                    if let Some(entry) = store.preheat.get_mut(&key) {
+                        if entry.meta_task.as_ref().is_some_and(|(tier, _)| *tier == 1) {
+                            entry.meta_task = None;
+                        }
+                        if matches!(res, Ok(true)) {
+                            entry.completed_any = true;
+                        }
+                    }
+                    false
+                },
+            );
+            if let Some(entry) = self.preheat.get_mut(&key) {
+                entry.meta_task = Some((1, task));
+            }
+        }
+    }
+
+    /// Tier-2 Preheat: cancelable `w1280`-capped header backdrop + header logo decode (gated by decoder headroom
+    /// and 12/24 MiB speculative RAM budget) + full `Catalog::preheat_title` (non-AniList only).
+    #[allow(clippy::too_many_arguments)]
+    pub fn preheat_t2(
+        &mut self,
+        key: u64,
+        title: &Rc<Title>,
+        art: &[String],
+        logo: Option<&str>,
+        header_extent: [u32; 2],
+        logo_extent: [u32; 2],
+        cx: &mut Context<Self>,
+    ) {
+        if title.is_file() || self.is_resizing() || self.visible_loading_count > PREHEAT_VISIBLE_PAUSE {
+            return;
+        }
+        let now = cx.background_executor().now();
+        self.preheat.entry(key).or_default();
+
+        // 1. Capped header backdrop decode (`w1280` max width on ALL platforms).
+        let header_fit = capped_fit(
+            Fit::Cover { width: header_extent[0].max(1), height: header_extent[1].max(1) },
+            SPECULATIVE_MAX_WIDTH,
+        );
+        let wanted_w = match header_fit {
+            Fit::Cover { width, .. } => width,
+            _ => SPECULATIVE_MAX_WIDTH,
+        };
+        let mut header_url: Option<String> = None;
+        for url in art {
+            let variants = self.addresses.variants(url);
+            let Some(best) = pick_size_url(&variants, wanted_w) else { continue };
+            if self.held_ref(best, header_fit).is_some_and(|held| matches!(held.slot, Slot::Failed)) {
+                continue;
+            }
+            header_url = Some(best.to_owned());
+            break;
+        }
+        let logo_fit = Fit::Logo { width: logo_extent[0].max(1), height: logo_extent[1].max(1) };
+
+        let decode_candidates = [header_url.map(|url| (url, header_fit)), logo.map(|url| (url.to_owned(), logo_fit))];
+        for (url, fit) in decode_candidates.into_iter().flatten() {
+            if let Some(held) = self.held(&url, fit) {
+                held.used = now;
+                if matches!(held.slot, Slot::Loading { visible: false, .. }) {
+                    held.preheat_key = Some(key);
+                } else if matches!(held.slot, Slot::Ready { .. })
+                    && let Some(entry) = self.preheat.get_mut(&key)
+                {
+                    entry.completed_any = true;
+                }
+                continue;
+            }
+            if self.backend.pictures.decoder_headroom() <= 1
+                || self.preheat_bytes >= PREHEAT_MAX_BYTES
+                || self.preheat_decode_in_flight() >= PREHEAT_MAX_DECODE
+            {
+                break;
+            }
+            self.start_picture(&url, fit, false, Some(key), cx);
+            let url_rc: Rc<str> = match self.pictures.get_key_value(url.as_str()) {
+                Some((existing, _)) => existing.clone(),
+                None => Rc::from(url.as_str()),
+            };
+            if let Some(entry) = self.preheat.get_mut(&key)
+                && !entry.decode_targets.iter().any(|(u, f)| u.as_ref() == url_rc.as_ref() && *f == fit)
+            {
+                entry.decode_targets.push((url_rc, fit));
+            }
+        }
+
+        // 2. Full `Catalog::preheat_title` (<= 1 concurrent, non-AniList only, capped at 4 speculative MEM_METAS).
+        let catalog = &self.backend.catalog;
+        if catalog.is_anilist_only(title) || catalog.is_rate_limited() || catalog.has_full_remembered_title(title) {
+            return;
+        }
+        // Upgrade an in-flight T1 overview task on the same key to T2 full meta without double-counting.
+        let upgrading_own = self.preheat.get(&key).is_some_and(|e| e.meta_task.as_ref().is_some_and(|(t, _)| *t == 1));
+        let already_t2 = self.preheat.get(&key).is_some_and(|e| e.meta_task.as_ref().is_some_and(|(t, _)| *t >= 2));
+        if already_t2 {
+            return;
+        }
+        if !upgrading_own && self.preheat_meta_in_flight() >= PREHEAT_MAX_META {
+            return;
+        }
+        if upgrading_own && let Some(entry) = self.preheat.get_mut(&key) {
+            entry.meta_task = None;
+        }
+        let (catalog, own_title) = (self.backend.catalog.clone(), Title::clone(title));
+        let task = self.fetch_if(
+            async move { catalog.preheat_title_for_title(&own_title).await },
+            cx,
+            move |store, res, _| {
+                if let Some(entry) = store.preheat.get_mut(&key) {
+                    if entry.meta_task.as_ref().is_some_and(|(tier, _)| *tier == 2) {
+                        entry.meta_task = None;
+                    }
+                    if matches!(res, Ok(true)) {
+                        entry.completed_any = true;
+                    }
+                }
+                false
+            },
+        );
+        if let Some(entry) = self.preheat.get_mut(&key) {
+            entry.meta_task = Some((2, task));
+        }
+    }
+
+    /// Refreshes active timestamps on an in-flight Preheat target so `Store::tidy()` does not reap it at `PATIENCE`.
+    pub fn preheat_touch(&mut self, key: u64) {
+        let now = Instant::now();
+        let Some(targets) = self.preheat.get(&key).map(|entry| entry.decode_targets.clone()) else { return };
+        for (url, fit) in targets {
+            if let Some(held) = self.held(&url, fit) {
+                held.used = now;
+                if matches!(held.slot, Slot::Loading { visible: false, .. }) {
+                    held.preheat_key = Some(key);
+                }
+            }
+        }
+    }
+
+    /// Cancels all in-flight speculative tasks for `key` cleanly on posterior collapse.
+    pub fn preheat_cancel(&mut self, key: u64) {
+        let Some(entry) = self.preheat.remove(&key) else { return };
+        // Dropping `warm_tasks`, `lookup_task`, and `meta_task` aborts their underlying Tokio tasks via `Fetch::drop`.
+        drop(entry.warm_tasks);
+        drop(entry.lookup_task);
+        drop(entry.meta_task);
+        for (url, fit) in entry.decode_targets {
+            let mut removed_slot = None;
+            if let Some(entries) = self.pictures.get_mut(url.as_ref()) {
+                if let Some(pos) = entries.iter().position(|(f, _)| *f == fit) {
+                    let (_, held) = &mut entries[pos];
+                    if held.preheat_key == Some(key) {
+                        held.preheat_key = None;
+                    }
+                    if matches!(held.slot, Slot::Loading { visible: false, .. }) {
+                        let (_, removed) = entries.swap_remove(pos);
+                        removed_slot = Some((removed.slot, removed.speculative));
+                    }
+                }
+                if entries.is_empty() {
+                    self.pictures.remove(url.as_ref());
+                }
+            }
+            if let Some((slot, speculative)) = removed_slot {
+                self.account_removed(&slot, speculative);
+            }
+        }
+    }
+
+    /// Current status of a Preheat target key (`Idle | Fetching | Ready`).
+    pub fn preheat_status(&self, key: u64) -> PreheatSlotStatus {
+        let Some(entry) = self.preheat.get(&key) else {
+            return PreheatSlotStatus::Idle;
+        };
+        let decode_loading = entry
+            .decode_targets
+            .iter()
+            .any(|(url, fit)| self.held_ref(url, *fit).is_some_and(|held| matches!(held.slot, Slot::Loading { .. })));
+        if !entry.warm_tasks.is_empty() || entry.lookup_task.is_some() || entry.meta_task.is_some() || decode_loading {
+            return PreheatSlotStatus::Fetching;
+        }
+        let decode_ready = entry
+            .decode_targets
+            .iter()
+            .any(|(url, fit)| self.held_ref(url, *fit).is_some_and(|held| matches!(held.slot, Slot::Ready { .. })));
+        if entry.completed_any || decode_ready { PreheatSlotStatus::Ready } else { PreheatSlotStatus::Idle }
+    }
+
+    /// Total decoded BGRA bytes currently held speculatively by Preheat (excludes promoted visible pictures).
+    pub fn preheat_held_bytes(&self) -> usize {
+        self.preheat_bytes
+    }
+
+    /// Fast sync check returning `(is_cached_t1, is_cached_t2)` for `Target` metadata & HUD reporting.
+    pub fn preheat_is_cached(&self, title: &Title, art: &[String]) -> (bool, bool) {
+        let mut t1_art = art.is_empty();
+        let mut t2_art = art.is_empty();
+        for url in art {
+            let best_owned: Option<String>;
+            let best: &str = if let Some(variants) = self.addresses.0.get(url) {
+                match pick_size_url(variants, SPECULATIVE_MAX_WIDTH) {
+                    Some(chosen) => chosen,
+                    None => continue,
+                }
+            } else {
+                best_owned = Some(capped_size_url(url, SPECULATIVE_MAX_WIDTH, Some(SPECULATIVE_MAX_WIDTH)));
+                best_owned.as_deref().unwrap_or(url.as_str())
+            };
+            if self.backend.pictures.is_cached_on_disk(best) {
+                t1_art = true;
+            }
+            if let Some(entries) = self.pictures.get(best) {
+                for (fit, held) in entries {
+                    if matches!(held.slot, Slot::Ready { .. }) {
+                        t1_art = true;
+                        if matches!(fit, Fit::Cover { width, .. } if *width >= 680) {
+                            t2_art = true;
+                        }
+                    }
+                }
+            }
+            if t1_art && t2_art {
+                break;
+            }
+        }
+        let meta_exempt = title.is_file() || self.backend.catalog.is_anilist_only(title);
+        let t1_meta = meta_exempt || self.backend.catalog.has_remembered_title(title);
+        let t2_meta = meta_exempt || self.backend.catalog.has_full_remembered_title(title);
+        (t1_art && t1_meta, t2_art && t2_meta)
     }
 
     /// Start offscreen cards after all visible rows have had a chance to request their pictures.
@@ -1169,7 +1703,7 @@ impl Store {
             store
                 .update(cx, |store, cx| {
                     if store.held(&url, fit).is_none() {
-                        store.start_picture(&url, fit, false, cx);
+                        store.start_picture(&url, fit, false, None, cx);
                     }
                 })
                 .ok();
@@ -1185,12 +1719,12 @@ impl Store {
             fit
         };
         let now = cx.background_executor().now();
-        if let Some(held) = self.held(url, fit) {
-            match held.show(now) {
+        if let Some(shown) = self.show_held(url, fit, now) {
+            match shown {
                 Shown::Waiting => {}
                 shown => return shown,
             }
-        } else if let Some(shown) = self.start_picture(url, fit, true, cx) {
+        } else if let Some(shown) = self.start_picture(url, fit, true, None, cx) {
             return shown;
         }
         let other = self.latest.get(url).filter(|other| same_shape(**other, fit)).copied();
@@ -1249,40 +1783,75 @@ impl Store {
         self.last_tidy = Some(now);
         if self.loading_count > 0 {
             let mut dropped_loading = 0usize;
+            let mut dropped_visible = 0usize;
             self.pictures.retain(|_, entries| {
                 entries.retain(|(_, held)| {
-                    let drop = matches!(held.slot, Slot::Loading { .. })
-                        && now.saturating_duration_since(held.used) >= PATIENCE;
+                    let drop = should_drop_loading(held, now);
                     if drop {
                         dropped_loading += 1;
+                        if matches!(held.slot, Slot::Loading { visible: true, .. }) {
+                            dropped_visible += 1;
+                        }
                     }
                     !drop
                 });
                 !entries.is_empty()
             });
             self.loading_count = self.loading_count.saturating_sub(dropped_loading);
+            self.visible_loading_count = self.visible_loading_count.saturating_sub(dropped_visible);
         }
-        if self.cached_bytes > MOST_BYTES || self.failed_count > MOST_FAILED {
+        if self.cached_bytes > MOST_BYTES || self.preheat_bytes > PREHEAT_MAX_BYTES || self.failed_count > MOST_FAILED {
             self.evict_pictures(now);
         }
     }
 
-    /// Evicts oldest unused picture entries (and capped failed entries) until under budget.
+    /// Evicts oldest unused picture entries (and capped speculative / failed entries) until under budget.
     pub fn evict_pictures(&mut self, now: Instant) {
-        if self.cached_bytes > MOST_BYTES {
-            let target = MOST_BYTES * 3 / 4;
-            let mut unseen: Vec<(Instant, Rc<str>, Fit, usize)> = Vec::new();
+        if self.preheat_bytes > PREHEAT_MAX_BYTES {
+            let target = PREHEAT_MAX_BYTES * 3 / 4;
+            let mut spec: Vec<(Instant, Rc<str>, Fit, usize)> = Vec::new();
             for (url, entries) in &self.pictures {
                 for (fit, held) in entries {
-                    if let Slot::Ready { data, .. } = &held.slot
-                        && now.saturating_duration_since(held.used) > PATIENCE
+                    if held.speculative
+                        && let Slot::Ready { data, .. } = &held.slot
                     {
-                        unseen.push((held.used, url.clone(), *fit, data.byte_len()));
+                        spec.push((held.used, url.clone(), *fit, data.byte_len()));
                     }
                 }
             }
-            unseen.sort_by_key(|(used, ..)| *used);
-            for (_, url, fit, bytes) in unseen {
+            spec.sort_by_key(|(used, ..)| *used);
+            for (_, url, fit, bytes) in spec {
+                if self.preheat_bytes <= target {
+                    break;
+                }
+                if self.latest.get(url.as_ref()) == Some(&fit) {
+                    self.latest.remove(url.as_ref());
+                }
+                if let Some(entries) = self.pictures.get_mut(url.as_ref()) {
+                    entries.retain(|(f, _)| *f != fit);
+                    if entries.is_empty() {
+                        self.pictures.remove(url.as_ref());
+                    }
+                }
+                self.cached_bytes = self.cached_bytes.saturating_sub(bytes);
+                self.preheat_bytes = self.preheat_bytes.saturating_sub(bytes);
+            }
+        }
+        if self.cached_bytes > MOST_BYTES {
+            let target = MOST_BYTES * 3 / 4;
+            let mut unseen: Vec<(bool, Instant, Rc<str>, Fit, usize)> = Vec::new();
+            for (url, entries) in &self.pictures {
+                for (fit, held) in entries {
+                    if let Slot::Ready { data, .. } = &held.slot
+                        && (held.speculative || now.saturating_duration_since(held.used) > PATIENCE)
+                    {
+                        unseen.push((held.speculative, held.used, url.clone(), *fit, data.byte_len()));
+                    }
+                }
+            }
+            // Evict speculative entries ahead of user-viewed entries.
+            unseen.sort_by_key(|(speculative, used, ..)| (!*speculative, *used));
+            for (speculative, _, url, fit, bytes) in unseen {
                 if self.cached_bytes <= target {
                     break;
                 }
@@ -1296,6 +1865,9 @@ impl Store {
                     }
                 }
                 self.cached_bytes = self.cached_bytes.saturating_sub(bytes);
+                if speculative {
+                    self.preheat_bytes = self.preheat_bytes.saturating_sub(bytes);
+                }
             }
         }
         if self.failed_count > MOST_FAILED {
@@ -1323,6 +1895,16 @@ impl Store {
             }
         }
     }
+}
+
+/// Whether a `Slot::Loading` entry has gone untouched long enough to be reaped by `Store::tidy`.
+/// Active Preheat slots stay alive while touched (up to `PREHEAT_STALE_PATIENCE`).
+fn should_drop_loading(held: &Held, now: Instant) -> bool {
+    if !matches!(held.slot, Slot::Loading { .. }) {
+        return false;
+    }
+    let limit = if held.preheat_key.is_some() { PREHEAT_STALE_PATIENCE } else { PATIENCE };
+    now.saturating_duration_since(held.used) >= limit
 }
 
 /// How fast a download comes, as it was lately.
@@ -1469,7 +2051,7 @@ mod picture_tests {
     use super::*;
 
     fn held(slot: Slot) -> Held {
-        Held { slot, used: Instant::now(), stand_in: None }
+        Held { slot, used: Instant::now(), stand_in: None, preheat_key: None, speculative: false }
     }
 
     fn pending() -> Held {
@@ -1480,9 +2062,44 @@ mod picture_tests {
     fn a_card_becoming_visible_promotes_its_pending_preload() {
         let mut card = pending();
         let now = card.used + PATIENCE;
-        assert!(matches!(card.show(now), Shown::Waiting));
+        let (shown, became_visible, promoted_bytes) = card.show(now);
+        assert!(matches!(shown, Shown::Waiting));
+        assert!(became_visible);
+        assert_eq!(promoted_bytes, 0);
         assert!(matches!(card.slot, Slot::Loading { visible: true, .. }));
         assert_eq!(card.used, now);
+    }
+
+    #[test]
+    fn active_preheat_loading_survives_normal_patience_until_canceled_or_stale() {
+        let mut slot = pending();
+        slot.preheat_key = Some(42);
+        slot.speculative = true;
+        // Normal PATIENCE (400ms) must NOT reap an active Preheat slot.
+        assert!(!should_drop_loading(&slot, slot.used + PATIENCE + Duration::from_millis(100)));
+        // Once untouched beyond PREHEAT_STALE_PATIENCE (2.5s), it expires safely.
+        assert!(should_drop_loading(&slot, slot.used + PREHEAT_STALE_PATIENCE));
+        // Once canceled (`preheat_key` cleared), normal PATIENCE applies immediately.
+        slot.preheat_key = None;
+        assert!(should_drop_loading(&slot, slot.used + PATIENCE));
+    }
+
+    #[test]
+    fn showing_speculative_ready_picture_promotes_it_out_of_preheat_budget() {
+        let data = Rc::new(ImageData::new(10, 10, vec![255; 400]));
+        let mut slot = Held {
+            slot: Slot::Ready { data, since: Instant::now() },
+            used: Instant::now(),
+            stand_in: None,
+            preheat_key: Some(7),
+            speculative: true,
+        };
+        let (shown, became_visible, promoted_bytes) = slot.show(Instant::now());
+        assert!(matches!(shown, Shown::Ready { .. }));
+        assert!(!became_visible);
+        assert_eq!(promoted_bytes, 400);
+        assert!(!slot.speculative);
+        assert_eq!(slot.preheat_key, None);
     }
 
     #[test]

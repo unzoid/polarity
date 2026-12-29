@@ -27,6 +27,7 @@ use crate::pen::{self, Pen, Put};
 use crate::person::{self, Portrait};
 use crate::player::{Arrived, Closed, Gone, Player};
 use crate::playlists::{self, Name, Named, Naming};
+use crate::preheat::{self, ActiveLayer, FrameContext, PreheatOverlay};
 use crate::quiet::{TOOL, is_lit, tool_bare, tool_with};
 use crate::search::{Again, Search, Wrote};
 use crate::settings::{self, Settings};
@@ -55,6 +56,7 @@ use polarity_backend::say;
 use polarity_backend::title::{Kind, Person, Title};
 use polarity_backend::updates::Then;
 use polarity_backend::words::t;
+use polarity_backend::youtube;
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -92,6 +94,10 @@ const DEEPEST: usize = 4;
 /// What becomes of what was here before somebody signed in.
 const TAKE_IT: &str = "take it along";
 const WATCH_IT: &str = "watch the link";
+const BROWSE_IT: &str = "browse the link";
+const GET_IT: &str = "get yt-dlp";
+const FOR_ALL: &str = "watch it with all";
+const JUST_ME: &str = "watch it alone";
 const ADD_IT: &str = "add the add-on";
 
 /// The face of whoever was chosen, on its way into the bar.
@@ -155,6 +161,8 @@ pub struct Shell {
     categories: Option<Entity<Categories>>,
     /// The address from a watch party that is asked about.
     offered: Option<Media>,
+    /// What the user wants to watch while the party sees something else, and the card it comes from.
+    wanted: Option<(Rc<Watch>, Option<SharedString>)>,
     /// What another program asked for, until somebody can see it.
     waiting: Option<Link>,
     /// The add-on from a link that is asked about.
@@ -197,6 +205,8 @@ pub struct Shell {
     dims: Dims,
     /// What all this costs, if somebody wants to see it.
     costs: Option<Entity<Costs>>,
+    /// Toggleable predictive preheat visual overlay HUD (`Ctrl+Alt+P` / `Cmd+Alt+P`).
+    preheat_overlay: Option<Entity<PreheatOverlay>>,
     /// The profile and the search in the bar of a television, which the arrows go to.
     beside_tabs: [FocusHandle; 2],
 }
@@ -270,9 +280,26 @@ impl Shell {
                     })
                     .detach();
                 }
-                (PresentationResult::Action(id), None) if id == WATCH_IT => {
+                (PresentationResult::Action(id), None) if id == WATCH_IT || id == GET_IT => {
+                    if id == GET_IT {
+                        youtube::agree();
+                    }
                     if let Some(watch) = shell.offered.take().and_then(|media| Watch::link(&media)) {
                         shell.play(Rc::new(watch), None, window, cx);
+                    }
+                }
+                (PresentationResult::Action(id), None) if id == BROWSE_IT => {
+                    if let Some(url) = shell.offered.take().and_then(|media| media.url) {
+                        cx.open_url(&url);
+                    }
+                }
+                (PresentationResult::Action(id), None) if id == FOR_ALL || id == JUST_ME => {
+                    if let Some((watch, card)) = shell.wanted.take() {
+                        let video = watch.video.clone();
+                        shell.together.update(cx, |together, _| {
+                            if id == FOR_ALL { together.lead_to(video, None) } else { together.is_apart = true }
+                        });
+                        shell.launch(watch, card, window, cx);
                     }
                 }
                 (PresentationResult::Action(id), None) if id == ADD_IT => shell.add_addon(window, cx),
@@ -423,6 +450,7 @@ impl Shell {
             bin: None,
             categories: None,
             offered: None,
+            wanted: None,
             waiting: None,
             adding: None,
             settings: None,
@@ -449,6 +477,7 @@ impl Shell {
             epoch: cx.background_executor().now(),
             dims: Dims::default(),
             costs: None,
+            preheat_overlay: None,
             beside_tabs: [cx.focus_handle().tab_stop(true), cx.focus_handle().tab_stop(true)],
         };
         shell.dressed = shell.now(cx);
@@ -787,6 +816,16 @@ impl Shell {
         Some(costs)
     }
 
+    fn match_preheat_overlay(&mut self, cx: &mut Context<Self>) -> Option<Entity<PreheatOverlay>> {
+        if !preheat::is_overlay_enabled(cx) {
+            if self.preheat_overlay.take().is_some() {
+                preheat::set_overlay_view(None, cx);
+            }
+            return None;
+        }
+        Some(self.preheat_overlay.get_or_insert_with(|| cx.new(PreheatOverlay::new)).clone())
+    }
+
     fn place_of_tab(&self, tab: Tab) -> Option<usize> {
         self.shown_tabs.iter().position(|own| *own == tab)
     }
@@ -891,6 +930,7 @@ impl Shell {
             self.party_pending_video = None;
             return self.ask_about_link(media, window, cx);
         }
+        backend.come_along();
         let (kind, id, video) = (media.kind, media.id.clone(), media.video.clone());
         let asking = backend.spawn({
             let backend = backend.clone();
@@ -968,16 +1008,32 @@ impl Shell {
         if self.is_room_open_on(&self.host, cx) {
             return;
         }
-        let Some(giver) =
-            self.together.read(cx).party.as_ref().and_then(|party| party.giver.clone()).filter(|_| !media.is_page())
-        else {
+        let Some(giver) = self.together.read(cx).party.as_ref().and_then(|party| party.giver.clone()) else {
             return;
         };
         let label = media.label.clone().unwrap_or_default();
         self.offered = Some(media.clone());
+        if media.is_of_youtube() && !store.backend.plays_youtube() {
+            let size = store.backend.youtube_needs();
+            let dialog = Dialog {
+                title: t("Download yt-dlp?").into(),
+                message: format!("{label}\n\n{}", youtube::offer(size)).into(),
+                actions: vec![
+                    DialogAction::new("not now", t("Not Now")).cancels(),
+                    DialogAction::new(BROWSE_IT, t("Open in Browser")),
+                    DialogAction::new(GET_IT, t("Download")).preferred(),
+                ],
+                ..Dialog::default()
+            };
+            return self.host.update(cx, |host, cx| host.present_dialog(dialog, window, cx));
+        }
         let dialog = Dialog {
             title: say!("Watch a link from {name}?"; name = giver).into(),
-            message: say!("{}\n\nWhoever runs that server can see your IP address.", label).into(),
+            message: if media.is_of_youtube() {
+                label.into()
+            } else {
+                say!("{}\n\nWhoever runs that server can see your IP address.", label).into()
+            },
             actions: vec![
                 DialogAction::new("not now", t("Not Now")).cancels(),
                 DialogAction::new(WATCH_IT, t("Watch")).preferred(),
@@ -1276,10 +1332,16 @@ impl Shell {
                 library.update(cx, |library, cx| library.show(*part, cx));
                 self.show_tab(Tab::Library, window, cx);
             }
-            Go::Title(title, zoom) => self.open_title(title, Wish::Look, zoom.clone(), window, cx),
+            Go::Title(title, zoom) => {
+                preheat::on_click_title(title, &self.store, window, cx);
+                self.open_title(title, Wish::Look, zoom.clone(), window, cx);
+            }
             Go::Person(person) => self.open_person(person, window, cx),
             Go::Menu(entry, at) => self.show_menu(entry, *at, window, cx),
-            Go::Play(title) => self.open_title(title, Wish::Play, Zoom::in_place(), window, cx),
+            Go::Play(title) => {
+                preheat::on_click_title(title, &self.store, window, cx);
+                self.open_title(title, Wish::Play, Zoom::in_place(), window, cx);
+            }
             Go::Downloaded(title, download) => {
                 match Watch::downloaded(title.clone(), download, &self.store.read(cx).backend) {
                     Some(watch) => self.play(Rc::new(watch), Some(download.id.clone().into()), window, cx),
@@ -1291,10 +1353,13 @@ impl Shell {
                 let dialog = downloads::about_dropping(download);
                 self.host.update(cx, |host, cx| host.present_dialog(dialog, window, cx));
             }
-            Go::Resume(title, progress) => match Watch::resume(title.clone(), progress, &self.store.read(cx).backend) {
-                Some(watch) => self.play(Rc::new(watch), Some(title.id.clone().into()), window, cx),
-                None => self.open_title(title, Wish::Play, Zoom::in_place(), window, cx),
-            },
+            Go::Resume(title, progress) => {
+                preheat::on_click_title(title, &self.store, window, cx);
+                match Watch::resume(title.clone(), progress, &self.store.read(cx).backend) {
+                    Some(watch) => self.play(Rc::new(watch), Some(title.id.clone().into()), window, cx),
+                    None => self.open_title(title, Wish::Play, Zoom::in_place(), window, cx),
+                }
+            }
             Go::Watch(watch) => self.play(watch.clone(), None, window, cx),
             Go::Name(naming) => self.ask_for_name(naming.clone(), window, cx),
             Go::Throw(throw) => self.ask_to_throw(throw.clone(), window, cx),
@@ -1705,6 +1770,7 @@ impl Shell {
     }
 
     fn refuse_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.together.update(cx, |together, _| together.is_apart = false);
         if std::mem::take(&mut self.party_starting) || self.party_pending_video.take().is_some() {
             self.store.read(cx).backend.stay_out();
         }
@@ -1719,6 +1785,44 @@ impl Shell {
 
     /// Plays something. If there is a card with this key, the film comes out of that.
     fn play(&mut self, watch: Rc<Watch>, card: Option<SharedString>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.asks_for_all(&watch, cx) {
+            self.wanted = Some((watch, card));
+            let dialog = Dialog {
+                title: t("Put This On for Everyone?").into(),
+                message: t("The others are watching something else.").into(),
+                actions: vec![
+                    DialogAction::new("not now", t("Not Now")).cancels(),
+                    DialogAction::new(JUST_ME, t("Just Me")),
+                    DialogAction::new(FOR_ALL, t("For Everyone")).preferred(),
+                ],
+                ..Dialog::default()
+            };
+            return self.host.update(cx, |host, cx| host.present_dialog(dialog, window, cx));
+        }
+        self.launch(watch, card, window, cx);
+    }
+
+    /// Whether it is for the user to say who sees `watch`. If not, the party knows it by now.
+    fn asks_for_all(&self, watch: &Watch, cx: &mut Context<Self>) -> bool {
+        let may_lead = self.store.read(cx).backend.may_lead();
+        self.together.update(cx, |together, _| {
+            let party = together.party.as_ref().filter(|_| together.is_open());
+            let Some(party) = party.filter(|_| !together.leads_to(&watch.video)) else { return false };
+            let is_same = party.media.as_ref().is_some_and(|media| media.video == watch.video);
+            let is_shared = watch.has_sources() || watch.is_link;
+            if is_same || !is_shared || !may_lead {
+                together.is_apart = !is_same;
+                return false;
+            }
+            if party.guests.len() < 2 {
+                together.lead_to(watch.video.clone(), None);
+                return false;
+            }
+            true
+        })
+    }
+
+    fn launch(&mut self, watch: Rc<Watch>, card: Option<SharedString>, window: &mut Window, cx: &mut Context<Self>) {
         if self.party_pending_video.as_deref() == Some(watch.video.as_str()) {
             self.party_starting = true;
         }
@@ -1749,6 +1853,7 @@ impl Shell {
                 shell.ask_after(title, id, video, window, cx);
             }
             shell.leaving = shell.player.take();
+            shell.together.update(cx, |together, _| together.is_apart = false);
             if !shell.is_room_open_on(&shell.host, cx) {
                 shell.room = None;
             }
@@ -2011,11 +2116,21 @@ impl Shell {
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let (key, modifiers) = (event.keystroke.key.as_str(), event.keystroke.modifiers);
+        if key.eq_ignore_ascii_case("p")
+            && modifiers.alt
+            && (modifiers.control || modifiers.platform)
+            && !modifiers.shift
+        {
+            preheat::toggle_overlay(window, cx);
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         // Whatever is open has the keys. Those that become text there still come by.
         if self.host.read(cx).current().is_some() || self.bin.is_some() || self.categories.is_some() {
             return;
         }
-        let (key, modifiers) = (event.keystroke.key.as_str(), event.keystroke.modifiers);
         let plain = !modifiers.modified();
         if self.who.is_some() || self.login.is_some() {
             let is_done = match key {
@@ -2574,6 +2689,39 @@ impl Render for Shell {
         // A menu can be read also where they are.
         let host = self.host.read(cx);
         let is_below = !is_film && (host.current().is_some() || host.is_animating());
+        let active_layer = if is_film
+            || is_shut
+            || self.settings.is_some()
+            || self.bin.is_some()
+            || self.categories.is_some()
+            || self.pen.is_some()
+            || host.is_animating()
+        {
+            ActiveLayer::Suppressed
+        } else {
+            match host.current() {
+                None => ActiveLayer::Page,
+                Some(Presentation::Sheet(sheet)) => {
+                    let is_detail_cards = sheet
+                        .content
+                        .clone()
+                        .downcast::<Detail>()
+                        .ok()
+                        .is_some_and(|detail| !detail.read(cx).is_picking_sources());
+                    let is_portrait = sheet.content.clone().downcast::<Portrait>().is_ok();
+                    if is_detail_cards || is_portrait { ActiveLayer::Sheet } else { ActiveLayer::Suppressed }
+                }
+                Some(_) => ActiveLayer::Suppressed,
+            }
+        };
+        let preheat_ctx = FrameContext {
+            active_layer,
+            is_resizing: self.store.read(cx).is_resizing(),
+            is_focused: window.is_window_active(),
+            viewport: window.viewport_size(),
+        };
+        preheat::update_frame_context(preheat_ctx, cx);
+        let preheat_overlay = (!is_film && !is_small).then(|| self.match_preheat_overlay(cx)).flatten();
         let (below, costs) = if is_below { (costs, None) } else { (None, costs) };
         // What is open over the page goes and comes with it.
         let content = div()
@@ -2581,7 +2729,7 @@ impl Render for Shell {
             .relative()
             .child(content)
             .children(below)
-            .when(!is_film, |view| view.child(self.host.clone()));
+            .when(!is_film, |view| view.child(preheat::sheet_barrier_canvas()).child(self.host.clone()));
         // Other colors come over the old ones, as another page does.
         let look = match (appearance(window, cx), tv::is_on(cx)) {
             (Appearance::Dark, false) => "dark",
@@ -2603,6 +2751,9 @@ impl Render for Shell {
         });
         let over = |id: &'static str| flow(id).absolute().inset_0().keeps_size();
         let notes = (!is_shut && !is_small).then(|| self.together.read(cx).notes(self.is_room_open(cx)));
+        let has_invite = self.people.as_ref().is_some_and(|people| people.read(cx).is_asked());
+        let asks = (!is_shut && !is_small && !self.is_room_open(cx))
+            .then(|| Together::asks(&self.together, if has_invite { 52.0 } else { 0.0 }, window, cx));
         let invite =
             self.people.as_ref().filter(|_| !is_shut && !is_small).map(|people| People::invite(people, window, cx));
         let pen = self.pen.clone().map(|pen| (("pen", pen.entity_id()), div().size_full().child(pen)));
@@ -2638,6 +2789,7 @@ impl Render for Shell {
                     }),
                 )
             })
+            .child(preheat::capture_canvas(self.store.clone()))
             .children(film.as_ref().filter(|_| is_film).and_then(|film| film.read(cx).backdrop()))
             .children(content)
             // It is one and the same below the pages, over them and without them.
@@ -2645,6 +2797,7 @@ impl Render for Shell {
             .children(self.bin.clone().filter(|_| !is_film).map(|bin| div().absolute().inset_0().child(bin)))
             .children(self.categories.clone().filter(|_| !is_film).map(|all| div().absolute().inset_0().child(all)))
             .children(notes)
+            .children(asks)
             .children(invite)
             .child(over("pen over all").items(pen))
             .children(strip)
@@ -2652,6 +2805,7 @@ impl Render for Shell {
             .child(over("drop").items(drop.map(|drop| ("drop", drop))))
             .children(flown)
             .children(costs)
+            .children(preheat_overlay)
             .children(title_bar::edges(window))
     }
 }

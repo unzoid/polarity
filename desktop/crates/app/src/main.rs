@@ -60,6 +60,7 @@ mod picture;
 mod placer;
 mod player;
 mod playlists;
+mod preheat;
 mod qr;
 mod quiet;
 mod ratings;

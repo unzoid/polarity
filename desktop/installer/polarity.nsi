@@ -537,6 +537,7 @@ Section "un.${NAME}"
   DeleteRegKey /ifempty HKCU "Software\${MAKER}"
   ; What can be fetched again.
   RMDir /r "$LOCALAPPDATA\${FOLDER}\cache"
+  RMDir /r "$LOCALAPPDATA\${FOLDER}\tools"
   RMDir /r "$LOCALAPPDATA\${FOLDER}\logs"
   RMDir "$LOCALAPPDATA\${FOLDER}"
 SectionEnd

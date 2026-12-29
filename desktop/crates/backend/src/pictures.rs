@@ -58,6 +58,10 @@ const DISK_LIMIT: u64 = 768 << 20;
 const AT_ONCE: usize = 16;
 const STALE_TEMP_AGE: Duration = Duration::from_secs(60);
 const MAX_DECODE_ALLOC: u64 = if cfg!(target_os = "macos") { 64 << 20 } else { 192 << 20 };
+/// Cap on speculative Preheat backdrop width on all platforms (`w1280`, <= 3.7 MiB BGRA).
+pub const SPECULATIVE_MAX_WIDTH: u32 = 1280;
+/// Bounded in-memory disk-presence cache so hot-path `is_cached_on_disk` avoids repeated `stat()` syscalls.
+const DISK_PRESENCE_CAP: usize = 4096;
 
 // Keep the allocation from the file or response when sharing it with the decoder and disk cache.
 type InFlight = Mutex<HashMap<String, broadcast::Sender<Result<Bytes, String>>>>;
@@ -106,6 +110,7 @@ pub struct Pictures {
     film_jobs: Semaphore,
     in_flight_http: InFlight,
     in_flight_films: InFlight,
+    disk_presence: Mutex<HashMap<u64, bool>>,
     written_since_tidy: AtomicU64,
     tidying: Arc<AtomicBool>,
 }
@@ -125,6 +130,41 @@ pub fn sizes(url: &str) -> Vec<(u32, String)> {
     vec![(u32::MAX, url.to_owned())]
 }
 
+/// Caps `Cover` / `Veiled` target dimensions proportionally so width never exceeds `max_width`.
+pub fn capped_fit(fit: Fit, max_width: u32) -> Fit {
+    let max_width = max_width.max(1);
+    let scale_pair = |width: u32, height: u32| {
+        if width <= max_width {
+            (width.max(1), height.max(1))
+        } else {
+            let scaled_h = (f64::from(height.max(1)) * f64::from(max_width) / f64::from(width)).round().max(1.0) as u32;
+            (max_width, scaled_h)
+        }
+    };
+    match fit {
+        Fit::Cover { width, height } => {
+            let (width, height) = scale_pair(width, height);
+            Fit::Cover { width, height }
+        }
+        Fit::Veiled { width, height } => {
+            let (width, height) = scale_pair(width, height);
+            Fit::Veiled { width, height }
+        }
+        other => other,
+    }
+}
+
+/// Picks the smallest available server variant covering `wanted_width` (capped by `max_width`).
+pub fn capped_size_url(url: &str, wanted_width: u32, max_width: Option<u32>) -> String {
+    let wanted = max_width.map_or(wanted_width, |cap| wanted_width.min(cap));
+    let variants = sizes(url);
+    variants
+        .iter()
+        .find(|(width, _)| f64::from(*width) >= 0.86 * f64::from(wanted))
+        .or_else(|| variants.last())
+        .map_or_else(|| url.to_owned(), |(_, chosen)| chosen.clone())
+}
+
 impl Pictures {
     pub fn new(http: reqwest::Client, folder: PathBuf) -> Self {
         let cores = std::thread::available_parallelism().map_or(4, usize::from);
@@ -137,15 +177,80 @@ impl Pictures {
             film_jobs: Semaphore::new((cores / 2).clamp(1, 3)),
             in_flight_http: Mutex::default(),
             in_flight_films: Mutex::default(),
+            disk_presence: Mutex::default(),
             written_since_tidy: AtomicU64::new(0),
             tidying: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// Number of currently available CPU decode permits, used to keep speculative decodes below visible work.
+    pub fn decoder_headroom(&self) -> usize {
+        self.decoders.available_permits()
+    }
+
+    fn note_disk_present(&self, url: &str) {
+        let id = keep::file_id(url);
+        let mut cache = self.disk_presence.lock().unwrap_or_else(PoisonError::into_inner);
+        if cache.len() >= DISK_PRESENCE_CAP && !cache.contains_key(&id) {
+            cache.clear();
+        }
+        cache.insert(id, true);
+    }
+
+    /// Fast cached check for whether an HTTP image's raw bytes are already stored in `cache/pictures/`.
+    pub fn is_cached_on_disk(&self, url: &str) -> bool {
+        if !url.starts_with("https://") && !url.starts_with("http://") {
+            return false;
+        }
+        let id = keep::file_id(url);
+        if let Some(&present) = self.disk_presence.lock().unwrap_or_else(PoisonError::into_inner).get(&id) {
+            return present;
+        }
+        let present = self.folder.join(format!("{id:016x}")).is_file();
+        let mut cache = self.disk_presence.lock().unwrap_or_else(PoisonError::into_inner);
+        if cache.len() >= DISK_PRESENCE_CAP && !cache.contains_key(&id) {
+            cache.clear();
+        }
+        cache.insert(id, present);
+        present
+    }
+
+    /// Downloads and disk-caches raw image bytes with zero CPU decode and zero BGRA RAM allocation.
+    /// Aborting the returned future cancels any in-flight HTTP download cleanly.
+    pub async fn warm_bytes(&self, url: &str) -> anyhow::Result<bool> {
+        if url.starts_with(FILM) || url.starts_with("file:") || matches!(url, CLOUDS | ICON) {
+            return Ok(false);
+        }
+        if !url.starts_with("https://") && !url.starts_with("http://") {
+            return Ok(false);
+        }
+        let key = keep::file_name(url);
+        let path = self.folder.join(&key);
+        if tokio::fs::try_exists(&path).await.unwrap_or(false) {
+            self.note_disk_present(url);
+            return Ok(true);
+        }
+        self.bytes(url).await?;
+        self.note_disk_present(url);
+        Ok(true)
+    }
+
+    /// Fetches and decodes `url` with width capped at `max_width` (e.g. `SPECULATIVE_MAX_WIDTH = 1280`).
+    pub async fn fetch_capped(&self, url: &str, fit: Fit, max_width: u32) -> anyhow::Result<Picture> {
+        let fit = capped_fit(fit, max_width);
+        let wanted = match fit {
+            Fit::Cover { width, .. } | Fit::Veiled { width, .. } => width,
+            _ => 0,
+        };
+        let target = capped_size_url(url, wanted, Some(max_width));
+        self.load(&target, fit).await
     }
 
     /// Makes room for new files and removes stale temporary extraction folders.
     pub fn tidy(&self) {
         clean_stale_dirs(&self.folder);
         keep::shrink(&self.folder, DISK_LIMIT);
+        self.disk_presence.lock().unwrap_or_else(PoisonError::into_inner).clear();
         self.written_since_tidy.store(0, Ordering::Relaxed);
     }
 
@@ -298,6 +403,7 @@ impl Pictures {
         let key = keep::file_name(url);
         let path = self.folder.join(&key);
         if let Ok(bytes) = tokio::fs::read(&path).await {
+            self.note_disk_present(url);
             return Ok(Bytes::from(bytes));
         }
 
@@ -314,6 +420,7 @@ impl Pictures {
             let fetched = self.download(url).await;
             match fetched {
                 Ok(bytes) => {
+                    self.note_disk_present(url);
                     self.save_bg(path, bytes.clone());
                     guard.finish();
                     let _ = tx.send(Ok(bytes.clone()));
@@ -1160,5 +1267,40 @@ mod tests {
         assert_eq!(sizes_of("https://images.metahub.space/background/large/tt1/img"), [480, 1920]);
         assert_eq!(sizes_of("https://image.tmdb.org/t/p/w342/a.jpg"), [u32::MAX]);
         assert_eq!(sizes_of("https://example.org/a.jpg"), [u32::MAX]);
+    }
+
+    #[test]
+    fn speculative_capping_bounds_width_and_url_on_all_platforms() {
+        assert_eq!(
+            capped_fit(Fit::Cover { width: 1920, height: 1080 }, SPECULATIVE_MAX_WIDTH),
+            Fit::Cover { width: 1280, height: 720 }
+        );
+        assert_eq!(
+            capped_fit(Fit::Cover { width: 960, height: 540 }, SPECULATIVE_MAX_WIDTH),
+            Fit::Cover { width: 960, height: 540 }
+        );
+        let url = "https://image.tmdb.org/t/p/w780/hero.jpg";
+        assert!(capped_size_url(url, 1920, Some(SPECULATIVE_MAX_WIDTH)).contains("/w1280/"));
+        assert!(capped_size_url(url, 2400, Some(SPECULATIVE_MAX_WIDTH)).contains("/w1280/"));
+        assert!(capped_size_url(url, 570, Some(SPECULATIVE_MAX_WIDTH)).contains("/w780/"));
+    }
+
+    #[tokio::test]
+    async fn warm_bytes_and_disk_presence_skip_non_http_and_hit_disk_cache() {
+        let dir = std::env::temp_dir().join(format!("polarity-pictures-warm-{}", std::process::id()));
+        let pictures = Pictures::new(reqwest::Client::new(), dir.clone());
+        assert!(pictures.decoder_headroom() >= 2);
+        assert!(!pictures.warm_bytes(CLOUDS).await.unwrap());
+        assert!(!pictures.warm_bytes("film:/tmp/a.mkv").await.unwrap());
+        assert!(!pictures.is_cached_on_disk("file:/tmp/a.jpg"));
+
+        let url = "https://example.invalid/preheat-hero.jpg";
+        assert!(!pictures.is_cached_on_disk(url));
+        keep::write(&dir.join(keep::file_name(url)), include_bytes!("../art/clouds.jpg")).unwrap();
+        assert!(pictures.warm_bytes(url).await.unwrap());
+        assert!(pictures.is_cached_on_disk(url));
+        pictures.tidy();
+        assert!(pictures.is_cached_on_disk(url));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

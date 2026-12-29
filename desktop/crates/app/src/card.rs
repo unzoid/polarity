@@ -101,7 +101,7 @@ pub struct Face {
 impl Face {
     pub fn of(title: &Rc<Title>, store: &Entity<Store>, cx: &mut App) -> Self {
         let logo_may_come = store.update(cx, |store, cx| store.look_up(title, cx));
-        // Only what airs these days has a note of its own.
+        // A catalog note can also explain why this title was suggested.
         let airs = title.airs.filter(|_| store.read(cx).backend.with_memory(|memory| memory.shows_countdowns));
         let line = match (&title.note, airs.and_then(until_second)) {
             (Some(note), Some(until)) => Some(joined(&[note.as_str(), &until], " · ").into()),
@@ -663,14 +663,20 @@ pub fn card(
         feel.prefetch_ready && !feel.prefetched
     };
     if do_prefetch && !store.read(cx).is_resizing() {
-        if let Some(url) = face.logo.as_ref() {
-            // Somebody may open it next, and then it is seen much larger.
-            let header_extent = header(window);
-            store.update(cx, |store, cx| {
+        // Somebody may open it next, and then it is seen much larger.
+        let header_extent = header(window);
+        let skip_art = face.title.as_ref().is_some_and(|title| {
+            store.read(cx).preheat_status(crate::preheat::title_target_id(&title.id))
+                != crate::store::PreheatSlotStatus::Idle
+        });
+        store.update(cx, |store, cx| {
+            if !skip_art && !face.art.is_empty() {
                 store.preload(&face.art, pixels(header_extent, scale), cx);
+            }
+            if let Some(url) = face.logo.as_ref() {
                 store.preload_url(url, logo_pixels(HEADER_LOGO, scale), cx);
-            });
-        }
+            }
+        });
         feel.update(cx, |feel, _| feel.prefetched = true);
     }
     let waits = matches!(logo, Shown::Waiting) || (face.logo.is_none() && face.logo_may_come);
@@ -759,6 +765,15 @@ pub fn card(
             .then(|| ShapedText::get_or_shape(&mut feel.name_text, &face.name, words, room, name_lines, window));
         (line_shaped, name_shaped)
     });
+    let preheat_store = store.clone();
+    if focus.is_focused(window)
+        && window.is_focus_visible()
+        && !face.is_ahead
+        && face.pick.is_none()
+        && let Some(title) = face.title.as_ref().filter(|title| !title.is_file())
+    {
+        crate::preheat::on_focus_card(title, &face.art, face.logo.as_deref(), store, window, cx);
+    }
     let (label, is_ahead, pick) = (face.name.clone(), face.is_ahead, face.pick);
     let small = face.small.unwrap_or(Small { part: 1.0, radius: CARD_RADIUS, quiet: 0.0, reach: extent.width as f32 });
     let [wide, high] = [extent.width, extent.height].map(|side| px((side * small.part) as f32));
@@ -833,6 +848,20 @@ pub fn card(
                     });
                     if lent {
                         return;
+                    }
+                    if !picture.face.is_ahead
+                        && picture.face.pick.is_none()
+                        && let Some(title) = picture.face.title.as_ref().filter(|title| !title.is_file())
+                    {
+                        crate::preheat::register_painted_card(
+                            bounds,
+                            window.content_mask().bounds,
+                            title,
+                            &picture.face.art,
+                            picture.face.logo.as_deref(),
+                            &preheat_store,
+                            cx,
+                        );
                     }
                     let mut layer = draw(&picture, growth, small.radius / small.part, small.quiet, window, cx).layer;
                     if small.part != 1.0 {

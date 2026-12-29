@@ -67,6 +67,9 @@ acts! {
     Slower: Player, "slower", t("Slower"), ["["];
     Faster: Player, "faster", t("Faster"), ["]"];
     Crop: Player, "crop", t("Crop black bars"), ["z"];
+    Again: Player, "again", t("Say again"), ["r"];
+    Repeat: Player, "repeat", t("Repeat the line"), ["shift-r"];
+    Find: Player, "find", t("Find a line"), ["/", "ctrl-f"];
     Tv: App, "tv", t("TV mode"), ["f10"];
     Search: App, "search", t("Search"), ["/", "ctrl-f"];
     Open: App, "open", t("Open a file"), ["ctrl-o"];
@@ -233,6 +236,10 @@ mod tests {
 
     #[test]
     fn no_two_things_come_with_the_same_key() {
+        assert_eq!(act("r", Group::Player, &Changed::new()), Some(Act::Again));
+        assert_eq!(act("shift-r", Group::Player, &Changed::new()), Some(Act::Repeat));
+        assert_eq!(act("/", Group::Player, &Changed::new()), Some(Act::Find));
+        assert_eq!(act("ctrl-f", Group::Player, &Changed::new()), Some(Act::Find));
         for one in Act::ALL {
             for key in one.first() {
                 assert_eq!(act(key, one.group(), &Changed::new()), Some(*one), "{key}");

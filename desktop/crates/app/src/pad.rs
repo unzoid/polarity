@@ -235,7 +235,7 @@ pub const WORK: [(Button, [&str; 2]); 8] = [
     (Button::B, ["Back", "End the Film"]),
     (Button::X, ["More Options", "Subtitles"]),
     (Button::Y, ["Search", "Episodes"]),
-    (Button::Lb, ["Previous Page", "Audio"]),
+    (Button::Lb, ["Previous Page", "Say Again"]),
     (Button::Rb, ["Next Page", "Skip or Next Episode"]),
     (Button::View, ["Settings", "Change Source"]),
     (Button::Menu, ["TV Mode or Profile", "TV Mode"]),
@@ -312,7 +312,7 @@ pub fn does(button: Button, place: Place) -> Option<Does> {
         (Place::Controls, Up | Down | B) => Does::Controls { on: false },
         (Place::Film { .. } | Place::Controls, X) => Does::Act(Act::Subtitles),
         (Place::Film { .. } | Place::Controls, Y) => Does::Act(Act::Episodes),
-        (Place::Film { .. } | Place::Controls, Lb) => Does::Act(Act::Audio),
+        (Place::Film { .. } | Place::Controls, Lb) => Does::Act(Act::Again),
         (Place::Film { .. } | Place::Controls, Rb) => Does::SkipOrNext,
         (Place::Film { .. } | Place::Controls, View) => Does::Act(Act::Sources),
         (Place::Film { .. } | Place::Controls | Place::Over, Menu) => return None,
@@ -731,6 +731,10 @@ mod tests {
         let film = Place::Film { is_tv: true };
         assert_eq!(does(Button::A, film), Some(Does::Act(Act::Play)));
         assert_eq!(does(Button::A, Place::Controls), Some(Does::Key("enter")));
+        assert_eq!(
+            (does(Button::Lb, film), does(Button::Lb, Place::Controls)),
+            (Some(Does::Act(Act::Again)), Some(Does::Act(Act::Again)))
+        );
         assert_eq!(
             (does(Button::B, film), does(Button::B, Place::Controls)),
             (Some(Does::Leave), Some(Does::Controls { on: false }))

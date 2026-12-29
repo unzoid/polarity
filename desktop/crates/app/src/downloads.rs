@@ -30,7 +30,7 @@ impl std::fmt::Display for Size {
     }
 }
 
-struct Percent(f64);
+pub struct Percent(pub f64);
 
 impl std::fmt::Display for Percent {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

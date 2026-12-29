@@ -4,6 +4,7 @@
 
 use crate::backend::Backend;
 use crate::bars::{self, Bars};
+use crate::cues::{self, Cue, Heard};
 use crate::keep;
 use crate::languages;
 use crate::line;
@@ -15,10 +16,12 @@ use crate::spots::{self, Placing};
 use crate::timing::{Fetched, Film};
 use crate::torrents::{EpisodeHint, Playing, Step};
 use crate::words::t;
+use crate::youtube;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use futures::{Stream, StreamExt as _};
 use polar_app::store::Settings;
 pub use polar_app::store::SubtitleStyle;
+use polar_party::links::youtube_id;
 use polar_player::headers::{mpv_fields, playback_headers};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
@@ -342,6 +345,8 @@ pub enum News {
     SeekAck(u64),
     Tracks(Vec<Track>),
     Chapters(Vec<Chapter>),
+    /// All lines of the subtitles that are on, as far as mpv knows them. Their times are those of their file.
+    Lines(Arc<[Cue]>),
     /// How many pictures it has in a second.
     Rate(f64),
     /// How many times as wide as high it is.
@@ -378,6 +383,16 @@ impl Ready {
     pub fn is_file(&self) -> bool {
         self.film.is_file
     }
+
+    /// Whether a TV could fetch it. What only mpv puts together stays here.
+    pub fn can_be_cast(&self) -> bool {
+        self.film.in_pieces.is_none()
+    }
+
+    /// Whether its addresses may have ended by now, so that new ones are worth a try.
+    pub fn has_aged(&self) -> bool {
+        self.film.in_pieces.is_some_and(|since| since.elapsed() > youtube::FRESH)
+    }
 }
 
 impl Backend {
@@ -402,6 +417,15 @@ impl Backend {
                 return Ok(Ready { film: Film::new(playing.url.clone(), Vec::new(), false), torrent: Some(playing) });
             }
             let url = stream.url.as_deref().ok_or(t("This source can't be played here."))?;
+            if let Some(id) = youtube_id(url) {
+                // What it takes for that may have to come first.
+                let (got, size) = (AtomicU64::new(0), backend.youtube_needs() * 1_000_000);
+                let heard = |more| {
+                    let have = got.fetch_add(more, Ordering::Relaxed) + more;
+                    tell(Step::Peers { connected: 0, connecting: 0, down_bps: 0, have, size });
+                };
+                return Ok(backend.film_of_youtube(&id, heard).await?.into());
+            }
             let asked = asked_headers(&stream);
             let url = backend.core.probe_stream(url, &asked, None, false).await.map_err(|error| error.to_string())?;
             if !polar_player::allow::is_web_url(&url) {
@@ -668,6 +692,8 @@ pub const INSIDE: isize = 0;
 /// Base offset for seek command IPC `request_id` values so they never collide with `loadfile` ids
 /// while staying well below 2^53 (exact in both JSON floats and 64-bit signed integers).
 const SEEK_REQUEST_BASE: u64 = 1 << 32;
+/// The answer to [`Player::ask_lines`] has this number, below all those of skips.
+const LINES_REQUEST: u64 = SEEK_REQUEST_BASE - 1;
 
 /// Something mpv is to do. A `loadfile` or `seek` carries a `request_id` that mpv echoes in its reply.
 struct Order {
@@ -730,6 +756,7 @@ pub struct Player {
     placing: Arc<Mutex<Placing>>,
     numbers: Arc<Mutex<Numbers>>,
     is_local: Arc<AtomicBool>,
+    has_chosen: AtomicBool,
     #[cfg(any(not(windows), feature = "inside"))]
     core: Option<Arc<polarity_film::inside::Core>>,
 }
@@ -934,6 +961,7 @@ impl Player {
             placing,
             numbers,
             is_local,
+            has_chosen: AtomicBool::new(settings.subtitle_language.is_empty()),
             #[cfg(any(not(windows), feature = "inside"))]
             core,
         };
@@ -955,7 +983,10 @@ impl Player {
         let number = self.films.fetch_add(1, Ordering::Relaxed) + 1;
         // Subtitles with the name of a file lie beside it.
         let beside = if film.is_file { "exact" } else { "no" };
-        let options = json!({ "start": start, "sub-auto": beside });
+        let mut options = json!({ "start": start, "sub-auto": beside });
+        if film.in_pieces.is_some() {
+            options["stream-lavf-o"] = format!("{RECONNECT},request_size={}", youtube::PIECE).into();
+        }
         let command = json!({ "name": "loadfile", "url": film.url, "flags": flags, "options": options });
         self.orders.unbounded_send(Order { command, request_id: Some(number) }).ok();
         number
@@ -1051,9 +1082,47 @@ impl Player {
     pub fn choose(&self, kind: TrackKind, id: Option<i64>) {
         let property = match kind {
             TrackKind::Sound => "aid",
-            TrackKind::Subtitles => "sid",
+            TrackKind::Subtitles => {
+                self.has_chosen.store(true, Ordering::Release);
+                "sid"
+            }
         };
         self.set(property, id.map_or(json!("no"), Value::from));
+    }
+
+    /// Asks for the lines of the subtitles that are on. There is always one answer, [`News::Lines`].
+    pub fn ask_lines(&self) {
+        let command = json!(["get_property", "sub-lines"]);
+        self.orders.unbounded_send(Order { command, request_id: Some(LINES_REQUEST) }).ok();
+    }
+
+    /// Shows subtitles for a moment. This is no choice of the user.
+    pub fn lend_subtitles(&self, id: i64) {
+        self.set("sid", id);
+    }
+
+    /// Shows what was on `before` that.
+    pub fn take_subtitles_back(&self, before: Option<i64>) {
+        let value = if self.has_chosen.load(Ordering::Acquire) {
+            before.map_or(json!("no"), Value::from)
+        } else {
+            json!("auto")
+        };
+        self.set("sid", value);
+    }
+
+    /// Repeats what is between two times, or nothing.
+    pub fn repeat(&self, part: Option<(f64, f64)>) {
+        match part {
+            Some((from, to)) => {
+                self.set("ab-loop-a", from);
+                self.set("ab-loop-b", to);
+            }
+            None => {
+                self.set("ab-loop-a", "no");
+                self.set("ab-loop-b", "no");
+            }
+        }
     }
 
     /// Shows other subtitles above the picture as well, or none.
@@ -1103,11 +1172,13 @@ impl Player {
 
     /// Adds those that were fetched for the film.
     pub fn add_subtitles(&self, fetched: &Fetched, language: &str) {
+        self.has_chosen.store(true, Ordering::Release);
         let name = if fetched.is_timed { t("Timed to this film").into() } else { languages::name_of(language) };
         self.order(json!(["sub-add", fetched.path.to_string_lossy(), "select", name, language]));
     }
 
     pub fn add_subtitle_file(&self, path: &Path) {
+        self.has_chosen.store(true, Ordering::Release);
         self.order(json!(["sub-add", path.to_string_lossy(), "select"]));
     }
 }
@@ -1278,7 +1349,7 @@ impl Spoken {
     /// `asked` is the film that is wanted now, for a version of mpv that says no numbers.
     fn hear(&mut self, message: &IpcMessage<'_>, asked: u64) {
         match (message.event.as_deref(), message.request_id) {
-            (None, Some(film)) if (1..SEEK_REQUEST_BASE).contains(&film) => {
+            (None, Some(film)) if (1..LINES_REQUEST).contains(&film) => {
                 let entry = message.data.as_value().get("playlist_entry_id").and_then(Value::as_i64);
                 self.known.extend(entry.map(|entry| (entry, film)));
             }
@@ -1303,7 +1374,10 @@ async fn serve(
     answers: UnboundedSender<Order>,
 ) {
     let (reader, mut writer) = tokio::io::split(connection);
-    let watched = || (1..).zip(bars::WATCHED.iter().chain(WATCHED).chain(spots::WATCHED).chain(numbers::WATCHED));
+    let watched = || {
+        (1..)
+            .zip(bars::WATCHED.iter().chain(WATCHED).chain(spots::WATCHED).chain(cues::WATCHED).chain(numbers::WATCHED))
+    };
     let write = async {
         let mut buf = Vec::with_capacity(1024);
         for (index, name) in watched() {
@@ -1412,6 +1486,7 @@ struct Listener {
     sent_loaded: Option<f64>,
     sent_cache_duration: Option<Option<f64>>,
     last_tracks: Option<Vec<Track>>,
+    heard: Heard,
     /// How many pictures were left out at some moment of the film.
     dropped: Option<(f64, i64)>,
     /// When they begin to count.
@@ -1425,6 +1500,9 @@ impl Listener {
                 message.error.as_deref().filter(|error| *error != "success" && *error != "property unavailable")
             {
                 tracing::debug!("mpv refused an order: {error}");
+            }
+            if message.request_id == Some(LINES_REQUEST) {
+                return Some(News::Lines(self.heard.with(lines(message.data.as_value())).into()));
             }
             if let Some(req_id) = message.request_id.filter(|&id| id >= SEEK_REQUEST_BASE) {
                 return Some(News::SeekAck(req_id - SEEK_REQUEST_BASE));
@@ -1544,8 +1622,26 @@ impl Listener {
                 if self.last_tracks.as_deref() == Some(tracks.as_slice()) {
                     return None;
                 }
+                let on = |tracks: &[Track]| {
+                    tracks.iter().find(|track| track.kind == TrackKind::Subtitles && track.is_on).map(|track| track.id)
+                };
+                if self.last_tracks.as_deref().is_some_and(|before| on(before) != on(&tracks)) {
+                    self.heard.forget();
+                }
                 self.last_tracks = Some(tracks.clone());
                 Some(News::Tracks(tracks))
+            }
+            "sub-text" => {
+                self.heard.text(data.as_text());
+                None
+            }
+            "sub-start" => {
+                self.heard.from(data.as_f64());
+                None
+            }
+            "sub-end" => {
+                self.heard.to(data.as_f64());
+                None
             }
             "chapter-list" => Some(News::Chapters(
                 data.as_value()
@@ -1585,6 +1681,18 @@ impl Listener {
         let ipc = IpcData::deserialize(data).ok()?;
         self.property_ipc(name, &ipc)
     }
+}
+
+fn lines(data: &Value) -> Vec<Cue> {
+    let Some(all) = data.as_array() else { return Vec::new() };
+    all.iter()
+        .filter_map(|one| {
+            let from = one.get("start")?.as_f64()?;
+            let to = one.get("end")?.as_f64()?;
+            let text = one.get("text").and_then(Value::as_str).unwrap_or_default().to_owned();
+            Some(Cue { from, to, text })
+        })
+        .collect()
 }
 
 /// What a kind of sound is called on boxes and TVs.
@@ -1909,6 +2017,96 @@ mod tests {
         assert_eq!(hear(r#"{"event":"start-file","playlist_entry_id":2}"#, 2), 2);
         assert_eq!(hear(r#"{"event":"start-file","playlist_entry_id":2}"#, 2), 2, "once more from its beginning");
         assert_eq!(hear(r#"{"event":"start-file"}"#, 7), 7, "an old mpv says no numbers");
+        // Requests for lines or skips never count as a loaded film.
+        assert_eq!(
+            hear(
+                &format!(r#"{{"data":{{"playlist_entry_id":99}},"request_id":{LINES_REQUEST},"error":"success"}}"#),
+                7
+            ),
+            7
+        );
+        assert_eq!(hear(r#"{"event":"start-file","playlist_entry_id":99}"#, 8), 8);
+    }
+
+    #[test]
+    fn lines_are_read_and_heard_is_remembered() {
+        let valid = json!([
+            { "start": 2.0, "end": 3.5, "text": "At the harbour." },
+            { "start": 1, "end": 1.8, "text": "Where were you?" },
+            { "start": "bad", "end": 4.0, "text": "skipped" },
+            { "start": 4.0, "text": "no end" },
+            { "end": 5.0, "text": "no start" },
+            { "start": null, "end": 5.0, "text": "null start" },
+            42
+        ]);
+        assert_eq!(
+            lines(&valid),
+            vec![
+                Cue { from: 2.0, to: 3.5, text: "At the harbour.".into() },
+                Cue { from: 1.0, to: 1.8, text: "Where were you?".into() },
+            ]
+        );
+        assert!(lines(&json!(null)).is_empty());
+        assert!(lines(&json!({ "error": "property not found" })).is_empty());
+
+        let mut listener = Listener::default();
+        assert_eq!(
+            listener.hear(&json!({ "request_id": LINES_REQUEST, "data": valid, "error": "success" })),
+            Some(News::Lines(Arc::from([
+                Cue { from: 1.0, to: 1.8, text: "Where were you?".into() },
+                Cue { from: 2.0, to: 3.5, text: "At the harbour.".into() },
+            ])))
+        );
+        assert_eq!(
+            listener.hear(&json!({ "request_id": LINES_REQUEST, "data": null, "error": "success" })),
+            Some(News::Lines(Arc::from([])))
+        );
+        assert_eq!(
+            listener.hear(&json!({ "request_id": LINES_REQUEST, "error": "property not found" })),
+            Some(News::Lines(Arc::from([])))
+        );
+
+        // What was seen via sub-text/sub-start/sub-end fills in when sub-lines is unavailable.
+        assert_eq!(listener.property("sub-text", &json!("{\\i1}Good morning.{\\i0}")), None);
+        assert_eq!(listener.property("sub-start", &json!(10.0)), None);
+        assert_eq!(listener.property("sub-end", &json!(12.0)), None);
+        assert_eq!(
+            listener.hear(&json!({ "request_id": LINES_REQUEST, "error": "property not found" })),
+            Some(News::Lines(Arc::from([Cue { from: 10.0, to: 12.0, text: "Good morning.".into() }])))
+        );
+        // Changing audio leaves heard lines intact; changing the active subtitle track forgets them.
+        listener.property(
+            "track-list",
+            &json!([
+                { "id": 1, "type": "audio", "lang": "eng", "selected": true },
+                { "id": 1, "type": "sub", "lang": "eng", "selected": true },
+                { "id": 2, "type": "sub", "lang": "dut", "selected": false },
+            ]),
+        );
+        listener.property(
+            "track-list",
+            &json!([
+                { "id": 1, "type": "audio", "lang": "eng", "selected": false },
+                { "id": 2, "type": "audio", "lang": "jpn", "selected": true },
+                { "id": 1, "type": "sub", "lang": "eng", "selected": true },
+                { "id": 2, "type": "sub", "lang": "dut", "selected": false },
+            ]),
+        );
+        assert_eq!(
+            listener.hear(&json!({ "request_id": LINES_REQUEST, "data": null, "error": "success" })),
+            Some(News::Lines(Arc::from([Cue { from: 10.0, to: 12.0, text: "Good morning.".into() }])))
+        );
+        listener.property(
+            "track-list",
+            &json!([
+                { "id": 1, "type": "sub", "lang": "eng", "selected": false },
+                { "id": 2, "type": "sub", "lang": "dut", "selected": true },
+            ]),
+        );
+        assert_eq!(
+            listener.hear(&json!({ "request_id": LINES_REQUEST, "data": null, "error": "success" })),
+            Some(News::Lines(Arc::from([])))
+        );
     }
 
     #[test]
@@ -1976,6 +2174,359 @@ mod tests {
                 _ => {}
             }
         }
+        drop(player);
+        drop(backend);
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    const FOUR_LINES_SRT: &str = "\
+1
+00:00:00,500 --> 00:00:01,500
+Where were you?
+
+2
+00:00:02,000 --> 00:00:03,000
+I was at the harbour,
+
+3
+00:00:03,200 --> 00:00:04,500
+waiting for the boat.
+
+4
+00:00:05,000 --> 00:00:06,500
+It never came.
+";
+
+    fn wait_news<T>(
+        runtime: &tokio::runtime::Handle,
+        news: &mut AllNews,
+        mut take: impl FnMut(News) -> Option<T>,
+    ) -> T {
+        let begun = Instant::now();
+        loop {
+            let left = Duration::from_secs(25).checked_sub(begun.elapsed()).expect("mpv says nothing of the kind");
+            let next = runtime
+                .block_on(async { tokio::time::timeout(left, news.next()).await })
+                .expect("mpv says nothing of the kind")
+                .expect("mpv goes on");
+            assert!(!matches!(next, News::Gone | News::Failed(_)), "{next:?}");
+            if let Some(found) = take(next) {
+                return found;
+            }
+        }
+    }
+
+    fn sub_on(tracks: &[Track]) -> Option<i64> {
+        tracks.iter().find(|track| track.kind == TrackKind::Subtitles && track.is_on).map(|track| track.id)
+    }
+
+    /// Needs mpv. Covers 8.2 items 1, 2, 3 and 6: empty lines without subtitles, lending and reading
+    /// lines (including with sub-delay and on older mpv via `Heard`), and A-B loop repeat.
+    #[test]
+    fn mpv_lends_subtitles_reads_lines_and_repeats() {
+        if program().is_none() {
+            return eprintln!("skipped, there is no mpv here");
+        }
+        let root = std::env::temp_dir().join(format!("polarity-player-lines-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let srt = root.join("talk.srt");
+        std::fs::write(&srt, FOUR_LINES_SRT).unwrap();
+
+        let backend = Backend::open(Folders::under(root.clone()), polar_app::ArcSecretStore::unavailable()).unwrap();
+        let rt = backend.runtime.handle().clone();
+        let (player, mut news) = Player::start(&backend, None, None, false).unwrap();
+        player.set("mute", true);
+        let ready = Ready::from(Film::new("av://lavfi:color=c=black:s=160x90:d=15:r=10".into(), Vec::new(), false));
+        player.play(&ready, None);
+        wait_news(&rt, &mut news, |next| (next == News::Shown).then_some(()));
+
+        // 2. Without subtitles, ask_lines still answers with an empty list.
+        player.ask_lines();
+        let empty = wait_news(&rt, &mut news, |next| match next {
+            News::Lines(cues) => Some(cues),
+            _ => None,
+        });
+        assert!(empty.is_empty(), "{empty:?}");
+
+        // 1 & 6. Add subtitles, turn them off, lend track 1, and read all lines (raw times, also with sub-delay).
+        player.add_subtitle_file(&srt);
+        wait_news(&rt, &mut news, |next| match next {
+            News::Tracks(tracks) if sub_on(&tracks) == Some(1) => Some(()),
+            _ => None,
+        });
+        player.choose(TrackKind::Subtitles, None);
+        wait_news(&rt, &mut news, |next| match next {
+            News::Tracks(tracks) if sub_on(&tracks).is_none() => Some(()),
+            _ => None,
+        });
+        player.lend_subtitles(1);
+        wait_news(&rt, &mut news, |next| match next {
+            News::Tracks(tracks) if sub_on(&tracks) == Some(1) => Some(()),
+            _ => None,
+        });
+        player.ask_lines();
+        let cues = wait_news(&rt, &mut news, |next| match next {
+            News::Lines(cues) => Some(cues),
+            _ => None,
+        });
+        let expected = [
+            Cue { from: 0.5, to: 1.5, text: "Where were you?".into() },
+            Cue { from: 2.0, to: 3.0, text: "I was at the harbour,".into() },
+            Cue { from: 3.2, to: 4.5, text: "waiting for the boat.".into() },
+            Cue { from: 5.0, to: 6.5, text: "It never came.".into() },
+        ];
+        if cues.len() == expected.len() {
+            assert_eq!(cues.as_ref(), &expected);
+            player.set("sub-delay", 1.5);
+            player.ask_lines();
+            let delayed = wait_news(&rt, &mut news, |next| match next {
+                News::Lines(cues) => Some(cues),
+                _ => None,
+            });
+            assert_eq!(delayed.as_ref(), &expected, "raw times are not shifted by sub-delay");
+            player.set("sub-delay", 0.0);
+        } else {
+            // Older mpv without sub-lines: play through the first lines and expect what Heard kept.
+            player.seek(0.0, true);
+            wait_news(&rt, &mut news, |next| matches!(next, News::Position(at) if at >= 3.3).then_some(()));
+            player.ask_lines();
+            let heard = wait_news(&rt, &mut news, |next| match next {
+                News::Lines(cues) => Some(cues),
+                _ => None,
+            });
+            assert!(heard.len() >= 2 && heard[0] == expected[0] && heard[1] == expected[1], "{heard:?}");
+        }
+
+        // 3. Repeat loops at least twice between 2.0 and 3.0, then passes 3.5 when cleared.
+        player.seek(1.8, true);
+        wait_news(&rt, &mut news, |next| matches!(next, News::Position(at) if (1.6..2.5).contains(&at)).then_some(()));
+        player.repeat(Some((2.0, 3.0)));
+        let (mut prev, mut rewinds) = (0.0_f64, 0_u32);
+        wait_news(&rt, &mut news, |next| {
+            if let News::Position(at) = next {
+                if prev - at > 0.3 {
+                    rewinds += 1;
+                }
+                prev = at;
+                return (rewinds >= 2).then_some(());
+            }
+            None
+        });
+        player.repeat(None);
+        wait_news(&rt, &mut news, |next| matches!(next, News::Position(at) if at > 3.5).then_some(()));
+
+        drop(player);
+        drop(backend);
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// Needs mpv. Covers 8.2 items 4 and 5: `take_subtitles_back` restores `auto` before a user choice
+    /// and `no` after one, and returning everything before the next file leaks no speed, loop or subtitles.
+    #[test]
+    fn mpv_takes_subtitles_back_and_clears_before_next_file() {
+        if program().is_none() {
+            return eprintln!("skipped, there is no mpv here");
+        }
+        let root = std::env::temp_dir().join(format!("polarity-player-back-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let srt = root.join("talk.srt");
+        std::fs::write(&srt, FOUR_LINES_SRT).unwrap();
+
+        let backend = Backend::open(Folders::under(root.clone()), polar_app::ArcSecretStore::unavailable()).unwrap();
+        let rt = backend.runtime.handle().clone();
+        backend
+            .change_settings(|settings| {
+                settings.subtitle_language = "en".into();
+                settings.subtitle_mode = "always".into();
+            })
+            .unwrap();
+        let (player, mut news) = Player::start(&backend, None, None, false).unwrap();
+        assert!(!player.has_chosen.load(Ordering::Acquire));
+        player.set("mute", true);
+        let first = Ready::from(Film::new("av://lavfi:color=c=black:s=160x90:d=15:r=10".into(), Vec::new(), false));
+        player.play(&first, None);
+        wait_news(&rt, &mut news, |next| (next == News::Shown).then_some(()));
+
+        // 4a. Nobody has chosen: lending and taking back leaves sid=auto, so a track in the next file is auto-selected.
+        player.order(json!(["sub-add", srt.to_string_lossy(), "auto", "French", "fr"]));
+        let added = wait_news(&rt, &mut news, |next| match next {
+            News::Tracks(tracks) if tracks.iter().any(|t| t.kind == TrackKind::Subtitles && t.id == 1) => Some(tracks),
+            _ => None,
+        });
+        assert_eq!(sub_on(&added), None);
+        player.lend_subtitles(1);
+        wait_news(&rt, &mut news, |next| match next {
+            News::Tracks(tracks) if sub_on(&tracks) == Some(1) => Some(()),
+            _ => None,
+        });
+        assert!(!player.has_chosen.load(Ordering::Acquire));
+        player.take_subtitles_back(None);
+        player.set("sub-files", json!([srt.to_string_lossy()]));
+        let mid = Ready::from(Film::new("av://lavfi:color=c=red:s=160x90:d=15:r=10".into(), Vec::new(), false));
+        player.play(&mid, None);
+        let auto_tracks = wait_news(&rt, &mut news, |next| match next {
+            News::Tracks(tracks) if tracks.iter().any(|t| t.kind == TrackKind::Subtitles) => Some(tracks),
+            _ => None,
+        });
+        assert_eq!(sub_on(&auto_tracks), Some(1), "sid is auto, so the next file chooses its subtitles");
+
+        // 4b. After choosing None, lending and taking back gives sid=no, so the next file keeps subtitles off.
+        player.choose(TrackKind::Subtitles, None);
+        assert!(player.has_chosen.load(Ordering::Acquire));
+        wait_news(&rt, &mut news, |next| match next {
+            News::Tracks(tracks) if sub_on(&tracks).is_none() => Some(()),
+            _ => None,
+        });
+        player.lend_subtitles(1);
+        wait_news(&rt, &mut news, |next| match next {
+            News::Tracks(tracks) if sub_on(&tracks) == Some(1) => Some(()),
+            _ => None,
+        });
+        player.take_subtitles_back(None);
+        wait_news(&rt, &mut news, |next| match next {
+            News::Tracks(tracks) if sub_on(&tracks).is_none() => Some(()),
+            _ => None,
+        });
+        let third = Ready::from(Film::new("av://lavfi:color=c=green:s=160x90:d=15:r=10".into(), Vec::new(), false));
+        player.play(&third, None);
+        let after = wait_news(&rt, &mut news, |next| match next {
+            News::Tracks(tracks) if tracks.iter().any(|t| t.kind == TrackKind::Subtitles) => Some(tracks),
+            _ => None,
+        });
+        assert_eq!(sub_on(&after), None, "sid is no, not auto");
+
+        // 5. Lend subtitles, slow speed, and loop; give all back before the next file.
+        player.lend_subtitles(1);
+        wait_news(&rt, &mut news, |next| match next {
+            News::Tracks(tracks) if sub_on(&tracks) == Some(1) => Some(()),
+            _ => None,
+        });
+        player.set("speed", 0.5);
+        player.repeat(Some((1.0, 2.0)));
+        player.repeat(None);
+        player.set("speed", 1.0);
+        player.take_subtitles_back(None);
+
+        let second = Ready::from(Film::new("av://lavfi:color=c=blue:s=160x90:d=15:r=10".into(), Vec::new(), false));
+        player.play(&second, None);
+        let tracks = wait_news(&rt, &mut news, |next| match next {
+            News::Tracks(tracks) if tracks.iter().any(|t| t.kind == TrackKind::Subtitles) => Some(tracks),
+            _ => None,
+        });
+        assert_eq!(sub_on(&tracks), None, "no subtitles in the second file");
+        let start = wait_news(&rt, &mut news, |next| match next {
+            News::Position(at) => Some(at),
+            _ => None,
+        });
+        let begun = Instant::now();
+        let target = (start + 2.0).max(2.6);
+        let mut prev = start;
+        wait_news(&rt, &mut news, |next| {
+            if let News::Position(at) = next {
+                assert!(prev - at < 0.3, "second file looped back from {prev} to {at}");
+                prev = at;
+                return (at >= target).then_some(());
+            }
+            None
+        });
+        // At 1x, advancing ~2s takes ~2s; at leaked 0.5x it would take >= 4s.
+        assert!(
+            begun.elapsed() < Duration::from_secs_f64((target - start) * 1.6),
+            "speed leaked: {:?}",
+            begun.elapsed()
+        );
+
+        drop(player);
+        drop(backend);
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// Needs mpv and ffmpeg. Covers 8.2 item 7: a signs-only (forced) subtitle track chosen by mpv itself
+    /// is selected again after lending a full track and giving it back with `take_subtitles_back`.
+    #[test]
+    fn mpv_restores_signs_track_it_chose_itself() {
+        if program().is_none() {
+            return eprintln!("skipped, there is no mpv here");
+        }
+        if Command::new("ffmpeg").arg("-version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_err() {
+            return eprintln!("skipped, there is no ffmpeg here");
+        }
+        let root = std::env::temp_dir().join(format!("polarity-player-signs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let full_srt = root.join("full.srt");
+        let forced_srt = root.join("forced.srt");
+        let mkv = root.join("signs.mkv");
+        std::fs::write(&full_srt, FOUR_LINES_SRT).unwrap();
+        std::fs::write(&forced_srt, "1\n00:00:01,000 --> 00:00:03,000\nSIGN: HARBOUR\n").unwrap();
+        let status = Command::new("ffmpeg")
+            .args(["-y", "-loglevel", "error"])
+            .args(["-f", "lavfi", "-i", "color=c=black:s=160x90:d=10:r=10"])
+            .args(["-f", "lavfi", "-i", "sine=f=440:d=10"])
+            .arg("-i")
+            .arg(&full_srt)
+            .arg("-i")
+            .arg(&forced_srt)
+            .args(["-map", "0:v", "-map", "1:a", "-map", "2:s", "-map", "3:s"])
+            .args(["-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-c:s", "srt"])
+            .args(["-metadata:s:a:0", "language=eng"])
+            .args([
+                "-metadata:s:s:0",
+                "language=eng",
+                "-metadata:s:s:0",
+                "title=English Full",
+                "-disposition:s:0",
+                "default",
+            ])
+            .args([
+                "-metadata:s:s:1",
+                "language=eng",
+                "-metadata:s:s:1",
+                "title=Forced Signs",
+                "-disposition:s:1",
+                "forced",
+            ])
+            .arg(&mkv)
+            .status()
+            .unwrap();
+        assert!(status.success(), "ffmpeg failed to mux synthetic signs.mkv");
+
+        let backend = Backend::open(Folders::under(root.clone()), polar_app::ArcSecretStore::unavailable()).unwrap();
+        let rt = backend.runtime.handle().clone();
+        backend
+            .change_settings(|settings| {
+                settings.audio_language = "en".into();
+                settings.subtitle_language = "en".into();
+                settings.subtitle_mode = "foreign".into();
+            })
+            .unwrap();
+        let (player, mut news) = Player::start(&backend, None, None, false).unwrap();
+        player.set("mute", true);
+        let ready = Ready::from(Film::new(mkv.to_string_lossy().into_owned(), Vec::new(), true));
+        player.play(&ready, None);
+
+        let initial = wait_news(&rt, &mut news, |next| match next {
+            News::Tracks(tracks) if tracks.iter().any(|t| t.kind == TrackKind::Sound && t.is_on) => Some(tracks),
+            _ => None,
+        });
+        assert_eq!(sub_on(&initial), Some(2), "mpv chooses the forced signs track itself: {initial:?}");
+        assert!(initial.iter().any(|t| t.kind == TrackKind::Subtitles && t.id == 2 && t.is_forced));
+
+        player.lend_subtitles(1);
+        wait_news(&rt, &mut news, |next| match next {
+            News::Tracks(tracks) if sub_on(&tracks) == Some(1) => Some(()),
+            _ => None,
+        });
+        assert!(!player.has_chosen.load(Ordering::Acquire));
+
+        player.take_subtitles_back(Some(2));
+        wait_news(&rt, &mut news, |next| match next {
+            News::Tracks(tracks) if sub_on(&tracks) == Some(2) => Some(()),
+            _ => None,
+        });
+
         drop(player);
         drop(backend);
         std::fs::remove_dir_all(root).ok();

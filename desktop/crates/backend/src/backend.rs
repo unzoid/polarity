@@ -114,7 +114,7 @@ pub fn open_core(
 /// The core makes itself a new index when settings change. This is that index on `http`.
 pub(crate) fn connect_index(core: &AppCore, http: &reqwest::Client) {
     let index =
-        Indexer::with_client(core.settings().index_config(), http.clone()).with_smart_search(core.smart_search.clone());
+        Indexer::for_app(core.settings().index_config(), http.clone()).with_smart_search(core.smart_search.clone());
     *core.indexer.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(index);
 }
 

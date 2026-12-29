@@ -32,12 +32,18 @@ pub struct Film {
     /// As `Name: value`.
     pub(crate) headers: Vec<String>,
     pub(crate) is_file: bool,
+    /// Since when its parts are known (`youtube.rs`), if it has some. mpv asks for each a piece at a time.
+    pub(crate) in_pieces: Option<std::time::Instant>,
     lines: Arc<OnceCell<Arc<[Line]>>>,
 }
 
 impl Film {
     pub fn new(url: String, headers: Vec<String>, is_file: bool) -> Self {
-        Self { url, headers, is_file, lines: Arc::default() }
+        Self { url, headers, is_file, in_pieces: None, lines: Arc::default() }
+    }
+
+    pub(crate) fn in_pieces(url: String) -> Self {
+        Self { in_pieces: Some(std::time::Instant::now()), ..Self::new(url, Vec::new(), false) }
     }
 
     async fn read(&self, http: &reqwest::Client, at: u64, length: u64) -> anyhow::Result<Vec<u8>> {

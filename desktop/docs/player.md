@@ -88,6 +88,65 @@ are no numbers to set.
 - Styled subtitles keep their own places until somebody moves them. Songs and signs always do (`spots.rs`).
 - Words that would be behind the title or the bar move aside while those are shown.
 
+## Saying a line again
+
+Pressing `R` goes back to where the missed sentence began and says it once more at normal speed, with voices lifted
+and with words below it (`again.rs`, `cues.rs`). Everything it borrows is given back once the film passes where the key
+went down, without moving or stopping the film.
+
+- **Where it goes back to.** It takes the latest line that began at least 0.8 s earlier, and joins up to three cues of
+  one sentence when the gap is at most 0.6 s and the punctuation or case continues. It begins 0.3 s early (at least
+  0.08 s, never into the line before), falls back to 6 s if no text line began within 12 s or picture subtitles are on,
+  and never goes back before 0 or an automatically skipped recap or opening.
+- **Until when.** Until the end of what was being said when the key went down plus 0.25 s, never into the next line and
+  at most 4 s after the press.
+- **What it borrows.** Speed stays at 1.0× on the first press (faster playback drops down to 1.0× unless sound goes
+  straight to a receiver);
+  voices are lifted as if Dialogue Boost were on, without doubling it; if no readable subtitles are on (signs do not
+  count), a track is lent in the spoken language, else the user's subtitle language, else the fallback, without touching
+  subtitle visibility or delay. `Shift+R` loops the line with `ab-loop` until `R` or `Shift+R` ends the loop.
+- **Pressing again.** `R` within 0.8 s of the start goes to the sentence before it at 1.0×; later in the line, or right
+  after it finishes, replays the same line at 0.76×. `[` and `]` step that pace alone. Pressing `R` many times goes back
+  at most 30 s and plays through to the original end. Any seek, track or speed choice, watch party or cast ends it first.
+
+## In a watch party
+
+`crates/party` decides who is where, `backend/src/party.rs` holds the line, and the player asks four times a second what
+to do.
+
+- **Something new waits at its beginning.** Everybody who was there has up to a minute to open it. Whoever closed their
+  film is not waited for, but whoever closed it to go along is. The host can press Start Anyway.
+- **A film waits for who buffers.** That is on in a new party, for 10 s at a time and 30 s in two minutes. The others
+  hear of a jump at once, and not once it has loaded.
+- **What waits can be paused.** The button says Pause while the film only stands still for somebody.
+- **Only who wants that changes what is on.** A film opened from a page asks whether it is for everyone. For everyone it
+  begins where the user left it. Alone the user stays alone until that film is closed.
+- **The host goes on to the next episode**, 3 s after the end, if that is on in Settings. The others come along.
+- **Who wants to come in is asked about over the film**, and waits for as long as the host is there. Whoever was removed
+  has to ask, also when they join anew. After a no they can ask again in two minutes.
+- **A host without a line gets the room back.** Somebody stands in after half a minute, until the host was back for 5 s.
+- **Versions can be lined up.** Lengths that differ by more than 5 s say "Different version". Line Up My Version in the
+  sheet moves this player by 1 or 10 s, for this video only, and nobody else.
+
+## Videos of YouTube
+
+A link to one plays in the player like any other film, also in a watch party (`backend/src/youtube.rs`).
+
+- **yt-dlp finds the video.** The app uses the one that is installed. If there is none it asks once, fetches the newest
+  release from GitHub, compares its SHA-256 sum and keeps it in its own `tools` folder. Without Deno or Node YouTube
+  refuses some videos, so Deno comes along if both are missing.
+- **Nothing is fetched unasked**, except a newer version of the app's own yt-dlp once the old one fails.
+- **Everybody in a party needs it.** Each computer asks YouTube itself, and only the link goes to the others.
+- **Picture and sound come apart**, so mpv gets both as one `edl://` address, with the subtitles of the uploader. Those are
+  fetched once somebody chooses them.
+- **mpv asks for 10 MB at a time**, as YouTube slows down whoever asks for a whole video. In one try 95 s were there
+  after 8 s, and 15 s without that.
+- **YouTube keeps many videos back for some seconds** and answers 403 until then. The app waits with the same addresses, as
+  new ones would be kept back anew.
+- **The addresses end after some hours.** A film that breaks off later than five minutes gets new ones and goes on there.
+- **The resolution** is the highest one in Settings, or else 2160p.
+- **What does not play:** live videos, those that ask for an account, and none of them on a TV.
+
 ## Why it is built like this
 
 | What people do | What follows |
