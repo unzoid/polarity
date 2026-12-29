@@ -44,6 +44,8 @@ export const isLimit = (e: unknown): e is AccountError =>
 export interface PartyPresence {
   id: string; name: string; avatar: string; joinedAt: number; waiting: boolean;
   away?: boolean; buffering?: boolean; knock?: boolean; seq?: number;
+  /** The same for one account in one room, however often it joins. */
+  who?: string;
 }
 export interface PartyLink {
   send(message: Record<string, unknown>): void;

@@ -119,7 +119,7 @@ export function parseMember(x: unknown, key?: string): PartyPresence | undefined
     id: memberId, name: text(x.name, NAME_MAX) ?? "Guest", avatar: normalizeAvatar(typeof x.avatar === "string" ? x.avatar : ""),
     joinedAt: x.joinedAt, waiting: x.waiting === true,
     ...(x.away === true && { away: true }), ...(x.buffering === true && { buffering: true }),
-    ...(x.knock === true && { knock: true }), ...(seq && { seq }),
+    ...(x.knock === true && { knock: true }), ...(seq && { seq }), ...(id(x.who) && { who: id(x.who) }),
   };
 }
 

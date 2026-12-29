@@ -14,18 +14,35 @@ use crate::messages::{
     RoomRules, Timeline, TimelineRef, OUT_MAX, PARTY_REACTIONS, POSITION_MAX, V_JUMP_MAX,
 };
 
-pub const HOLD_MAX_MS: f64 = 12_000.0;
-const LOADING_BUDGET_MS: f64 = 20_000.0;
+/// How long a guest stays held without hearing from the host that the hold goes on.
+pub const HOLD_LEASE_MS: f64 = 12_000.0;
+/// How often the host says that. Two of them may get lost.
+const HOLD_HEARTBEAT_MS: f64 = 3_500.0;
+/// How long everybody waits for the start of something at most. The host can end it before.
+pub const LOADING_HOLD_MAX_MS: f64 = 60_000.0;
+const LOADING_BUDGET_MS: f64 = 90_000.0;
+/// How long a new video stays at its beginning until the others said whether they have to load it.
+const START_GATE_MS: f64 = 4_000.0;
 const LOADING_COOLDOWN_MS: f64 = 6_000.0;
 pub const STALL_SETTLE_MS: f64 = 500.0;
-pub const STALL_HOLD_MAX_MS: f64 = 12_000.0;
+pub const STALL_HOLD_MAX_MS: f64 = 20_000.0;
 pub const STALL_HOLDS_MAX: usize = 3;
 pub const STALL_WINDOW_MS: f64 = 120_000.0;
 pub const STALL_REWIND_MAX: f64 = 0.35;
 const STALL_FRESH_MS: f64 = 5_000.0;
-const ROOM_HOLD_MS: f64 = 5_000.0;
-const STALL_BUDGET_MS: f64 = 15_000.0;
-const ROOM_COOLDOWN_MS: f64 = 25_000.0;
+const ROOM_HOLD_MS: f64 = 10_000.0;
+const STALL_BUDGET_MS: f64 = 30_000.0;
+const ROOM_COOLDOWN_MS: f64 = 20_000.0;
+/// How long nobody waits for whoever loads after the host went on without them.
+const GO_ON_MS: f64 = 60_000.0;
+/// Two who both take themselves for the host don't answer each other's holds faster than this.
+const HOLD_FLIP_MS: f64 = 1_000.0;
+/// How long somebody who was turned away is turned away again without asking the host.
+const DENIED_MS: f64 = 120_000.0;
+/// A host who lost the line gets the room back after being there for so long.
+const RETURN_MS: f64 = 5_000.0;
+/// Versions whose lengths differ by more than this, in seconds, are not the same.
+pub const SAME_LENGTH: f64 = 5.0;
 pub(crate) const MAX_PEERS: usize = 128;
 pub const HEARTBEAT_MS: f64 = 10_000.0;
 pub const PAUSED_HEARTBEAT_MS: f64 = 30_000.0;
@@ -195,6 +212,7 @@ pub struct MemberPosition {
     pub position: f64,
     pub paused: bool,
     pub stalled: Option<bool>,
+    pub length: Option<f64>,
     pub at_ms: f64,
 }
 
@@ -358,6 +376,21 @@ struct RoomRuntime {
     loading_budget: HoldBudget,
     stall_budget: HoldBudget,
     held_at: Option<(f64, bool)>,
+    /// When the host last said that the hold goes on.
+    hold_heard: f64,
+    /// Who was there when the video began, and did not say yet that it is ready.
+    awaited: HashSet<String>,
+    /// This video was held for its start already.
+    was_gated: bool,
+    /// When this host last began or ended a hold.
+    hold_told: Option<f64>,
+    /// The host does not want to wait for the start of this video.
+    starts_anyway: bool,
+    goes_on_until: Option<f64>,
+    /// The host this one stands in for, and since when they are back.
+    stands_in_for: Option<String>,
+    returned_at: Option<f64>,
+    denied_keys: HashMap<String, f64>,
     local_release: bool,
     hold_cooldown_until: Option<f64>,
     rejected: HashMap<String, u64>,
@@ -600,7 +633,12 @@ impl PartyRoom {
             notes: Vec::new(),
             reactions: Vec::new(),
             chat: Vec::new(),
-            rules: RoomRules { v: u64::from(!knocking), host: (!knocking).then_some(me_id), ..RoomRules::default() },
+            rules: RoomRules {
+                v: u64::from(!knocking),
+                host: (!knocking).then_some(me_id),
+                stall: !knocking,
+                ..RoomRules::default()
+            },
             knocking,
             knockers: Vec::new(),
             positions: HashMap::new(),
@@ -821,6 +859,59 @@ impl PartyRoom {
         (true, effects)
     }
 
+    /// Says which account this is, so that somebody who was removed can't just come back.
+    pub fn identify(&mut self, key: Option<String>) {
+        if let Some(me) = &mut self.self_member {
+            me.who = key;
+            if let Some(own) = self.state.as_mut().and_then(|st| st.members.iter_mut().find(|m| m.id() == me.id)) {
+                own.presence.who.clone_from(&me.who);
+            }
+        }
+    }
+
+    fn was_removed(&self, m: &PartyPresence) -> bool {
+        self.state.as_ref().is_some_and(|st| m.who.as_ref().is_some_and(|who| st.rules.out.contains(who)))
+    }
+
+    /// Only the host can end the wait at the door, however long that takes them.
+    fn awaits_host(&self) -> bool {
+        let Some(st) = self.state.as_ref().filter(|st| st.knocking && st.rules.v > 0 && st.host_id.is_some()) else {
+            return false;
+        };
+        st.rules.approve || self.self_member.as_ref().is_some_and(|me| self.was_removed(me))
+    }
+
+    /// Who the room is held for, other than this one.
+    pub fn waits_for(&self, now_ms: f64) -> Vec<Member> {
+        let Some(st) = &self.state else { return Vec::new() };
+        if !st.playback.as_ref().is_some_and(|p| p.timeline.held && !p.timeline.paused) {
+            return Vec::new();
+        }
+        let is_late = |m: &&Member| {
+            m.id() != st.me && !m.lost && !m.presence.away && (self.is_waiting(m, now_ms) || self.is_stalled(m, now_ms))
+        };
+        st.members.iter().filter(is_late).cloned().collect()
+    }
+
+    /// Goes on without whoever still loads.
+    pub fn start_now(&mut self, now_ms: f64, wall_ms: f64) -> Vec<RoomEffect> {
+        let mut effects = Vec::new();
+        if self.is_host() {
+            self.rt.starts_anyway = true;
+            self.rt.goes_on_until = Some(now_ms + GO_ON_MS);
+            self.host_duty(now_ms, wall_ms, &mut effects);
+        }
+        effects
+    }
+
+    /// How many seconds longer the version of a member is than that of the host, if it is another one.
+    pub fn length_gap(&self, id: &str) -> Option<f64> {
+        let st = self.state.as_ref()?;
+        let length = |id: &str| st.positions.get(id)?.length;
+        let gap = length(id)? - length(st.host_id.as_deref()?)?;
+        (gap.abs() > SAME_LENGTH).then_some(gap)
+    }
+
     fn is_loading_hold(&self, now_ms: f64) -> bool {
         let Some(st) = &self.state else { return false };
         if !st.rules.stall {
@@ -835,7 +926,7 @@ impl PartyRoom {
         if st.members.iter().any(|m| !m.presence.waiting && !m.presence.away && !m.lost && self.is_stalled(m, now_ms)) {
             return false;
         }
-        now_ms - self.rt.media_since < HOLD_MAX_MS
+        now_ms - self.rt.media_since < LOADING_HOLD_MAX_MS
     }
 
     fn resolve_hold_kind(&self, loading: bool) -> bool {
@@ -861,11 +952,13 @@ impl PartyRoom {
     }
 
     fn expire_hold(&mut self, now_ms: f64, effects: &mut Vec<RoomEffect>) {
-        if self.is_host() {
+        // A host without a line can't end the hold for anybody but themselves.
+        if self.is_host() && self.is_live() {
+            self.rt.hold_heard = now_ms;
             return;
         }
         let Some((start, loading)) = self.rt.held_at else { return };
-        if now_ms - start < HOLD_MAX_MS {
+        if now_ms - start.max(self.rt.hold_heard) < HOLD_LEASE_MS {
             return;
         }
         let released = self.state.as_mut().and_then(|st| st.playback.as_mut()).is_some_and(|p| {
@@ -924,6 +1017,11 @@ impl PartyRoom {
             };
             self.rt.held_at = Some((now_ms, loading));
         }
+        if playback.timeline.held {
+            self.rt.hold_heard = now_ms;
+            let soon = now_ms + HOLD_HEARTBEAT_MS;
+            self.rt.next_heartbeat_at = Some(self.rt.next_heartbeat_at.map_or(soon, |at| at.min(soon)));
+        }
         if let Some(st) = &mut self.state {
             st.playback = Some(playback);
         }
@@ -942,8 +1040,22 @@ impl PartyRoom {
         self.rt.stall_since.clear();
         self.rt.loading_budget.end(now_ms);
         self.rt.stall_budget.end(now_ms);
+        (self.rt.was_gated, self.rt.starts_anyway) = (false, false);
         if let Some(st) = &mut self.state {
             st.positions.clear();
+            self.rt.awaited = st
+                .members
+                .iter()
+                .filter(|m| m.id() != st.me && !m.lost && !m.presence.away)
+                .map(|m| m.id().to_owned())
+                .collect();
+        }
+        // Whoever still loaded the last video says so again, or nobody would know that it is about this one.
+        if self.self_member.as_ref().is_some_and(|me| me.waiting && !me.away) {
+            if let Some(me) = &mut self.self_member {
+                me.seq += 1;
+            }
+            self.schedule_entry(SETTLE_MS, now_ms);
         }
     }
 
@@ -983,15 +1095,26 @@ impl PartyRoom {
         })
     }
 
-    pub fn report_position(&self, video_id: &str, position: f64, paused: bool, stalled: bool) -> Vec<RoomEffect> {
+    pub fn report_position(
+        &self,
+        video_id: &str,
+        position: f64,
+        paused: bool,
+        stalled: bool,
+        length: Option<f64>,
+    ) -> Vec<RoomEffect> {
         let Some(me_id) = self.active_me_id() else { return Vec::new() };
         if !position.is_finite() {
             return Vec::new();
         }
-        vec![RoomEffect::Send(json!({
+        let mut msg = json!({
             "t": "at", "from": me_id, "videoId": video_id, "position": position,
             "paused": paused, "lag": self.my_lag(), "stalled": stalled
-        }))]
+        });
+        if let Some(length) = length.filter(|n| n.is_finite() && *n >= 1.0) {
+            msg["length"] = json!(length);
+        }
+        vec![RoomEffect::Send(msg)]
     }
 
     pub fn send_reaction(&mut self, emoji: &str, now_ms: f64) -> (bool, Vec<RoomEffect>) {
@@ -1043,6 +1166,12 @@ impl PartyRoom {
     }
 
     pub fn set_rules(&mut self, patch: RulesPatch, now_ms: f64, wall_ms: f64) -> Vec<RoomEffect> {
+        // Whoever makes the rules is the host for good, and stands in for nobody.
+        self.rt.stands_in_for = None;
+        self.apply_rules(patch, now_ms, wall_ms)
+    }
+
+    fn apply_rules(&mut self, patch: RulesPatch, now_ms: f64, wall_ms: f64) -> Vec<RoomEffect> {
         let Some(me_id) = self.host_me_id() else { return Vec::new() };
         let Some(st) = &mut self.state else { return Vec::new() };
         let mut next = st.rules.clone();
@@ -1089,6 +1218,15 @@ impl PartyRoom {
             .map(|st| st.rules.out.iter().filter(|o| o.as_str() != id).cloned().collect())
             .unwrap_or_default();
         out.push(id.to_owned());
+        // The account has to ask from now on. Others who use the same one stay.
+        let key = who.as_ref().and_then(|m| m.presence.who.clone()).filter(|key| {
+            !out.contains(key)
+                && self
+                    .state
+                    .as_ref()
+                    .is_some_and(|st| !st.members.iter().any(|m| m.id() != id && m.presence.who.as_ref() == Some(key)))
+        });
+        out.extend(key);
         if out.len() > OUT_MAX {
             out = out.split_off(out.len() - OUT_MAX);
         }
@@ -1100,7 +1238,18 @@ impl PartyRoom {
         effects
     }
 
-    pub fn admit(&mut self, id: &str, now_ms: f64) -> Vec<RoomEffect> {
+    /// Lets somebody in, also one who was removed before.
+    pub fn welcome(&mut self, id: &str, now_ms: f64, wall_ms: f64) -> Vec<RoomEffect> {
+        let mut effects = self.admit(id, now_ms);
+        let key = self.rt.known.get(id).filter(|m| self.was_removed(&m.presence)).and_then(|m| m.presence.who.clone());
+        if let (Some(key), Some(st)) = (key, &self.state) {
+            let out = st.rules.out.iter().filter(|o| **o != key).cloned().collect();
+            effects.extend(self.apply_rules(RulesPatch { out: Some(out), ..Default::default() }, now_ms, wall_ms));
+        }
+        effects
+    }
+
+    fn admit(&mut self, id: &str, now_ms: f64) -> Vec<RoomEffect> {
         let Some(me_id) = self.host_me_id() else { return Vec::new() };
         if !self.rt.answered.contains_key(id) && self.rt.answered.len() >= MAX_PEERS {
             return Vec::new();
@@ -1117,6 +1266,9 @@ impl PartyRoom {
             return Vec::new();
         }
         self.rt.answered.insert(id.to_owned(), AnsweredEntry { at: now_ms, refuse: Some(Refusal::Denied) });
+        if let Some(key) = self.rt.known.get(id).and_then(|m| m.presence.who.clone()) {
+            self.rt.denied_keys.insert(key, now_ms);
+        }
         self.say(now_ms, format!("turned {} away", tag(Some(id))));
         self.refresh_members(now_ms);
         vec![RoomEffect::Send(json!({ "t": "refuse", "from": me_id, "to": id, "why": "denied" }))]
@@ -1242,6 +1394,7 @@ impl PartyRoom {
                 self.rt.heard.remove(&from);
                 self.rt.pinged.remove(&from);
                 self.rt.rejected.remove(&from);
+                self.rt.stands_in_for.take_if(|host| *host == from);
                 self.rt.listed.retain(|m| m.id() != from);
                 self.rt.missing.remove(&from);
                 if let Some(w) = who {
@@ -1285,7 +1438,7 @@ impl PartyRoom {
             PartyMessage::End { from } if from != me_id && self.is_host_id(&from) => {
                 self.exit_with(ENDED, now_ms, &mut effects);
             }
-            PartyMessage::At { from, video_id, position, paused, lag, stalled } if self.in_room(&from) => {
+            PartyMessage::At { from, video_id, position, paused, lag, stalled, length } if self.in_room(&from) => {
                 if self
                     .state
                     .as_ref()
@@ -1297,7 +1450,7 @@ impl PartyRoom {
                 let at_ms = now_ms - (lag + self.my_lag()) * 1000.0;
                 let was = self.state.as_ref().and_then(|s| s.positions.get(&from)).and_then(|p| p.stalled);
                 if let Some(st) = &mut self.state {
-                    st.positions.insert(from, MemberPosition { video_id, position, paused, stalled, at_ms });
+                    st.positions.insert(from, MemberPosition { video_id, position, paused, stalled, length, at_ms });
                 }
                 self.bump_rev();
                 if stalled != was {
@@ -1371,6 +1524,9 @@ impl PartyRoom {
         if let Some(st) = &mut self.state {
             st.rules = rules.clone();
         }
+        if self.awaits_host() {
+            self.rt.join_timeout_at = None;
+        }
         self.bump_rev();
         for m in removed {
             self.push_note(Some(m), "was removed by the host", false, now_ms);
@@ -1419,6 +1575,15 @@ impl PartyRoom {
         // Older, reordered replies must never pull the playhead backwards.
         if let Some(c) = cur.as_ref().filter(|c| (c.timeline.v, &c.timeline.by) == (tl.v, &tl.by)) {
             let from_is_host = self.is_host_id(from);
+            if from_is_host && tl.held {
+                self.rt.hold_heard = now_ms;
+                if !c.timeline.held && self.rt.local_release {
+                    // The lease ran out, but the hold did not.
+                    self.rt.local_release = false;
+                    self.install_playback(Playback { at_ms: now_ms, timeline: tl }, now_ms);
+                    return;
+                }
+            }
             if !tl.paused
                 && !tl.held
                 && !c.timeline.paused
@@ -1716,6 +1881,8 @@ impl PartyRoom {
         rt.admitted.retain(|id| rt.known.contains_key(id));
         rt.stall_holds.retain(|id, _| rt.known.contains_key(id));
         rt.rejected.retain(|id, _| rt.known.contains_key(id));
+        rt.awaited.retain(|id| rt.known.contains_key(id));
+        rt.denied_keys.retain(|_, at| now_ms - *at < DENIED_MS);
     }
 
     /// Advances periodic timers (ping, heartbeat, duty, entry settle, join timeout, expirations).
@@ -1818,8 +1985,14 @@ impl PartyRoom {
         }
         let paused_v =
             self.state.as_ref().and_then(|s| s.playback.as_ref()).filter(|p| p.timeline.paused).map(|p| p.timeline.v);
-        let hb_step =
-            if paused_v.is_some() && paused_v == self.rt.paused_hb_sent_v { PAUSED_HEARTBEAT_MS } else { HEARTBEAT_MS };
+        let is_held = self.state.as_ref().and_then(|s| s.playback.as_ref()).is_some_and(|p| p.timeline.held);
+        let hb_step = if is_held {
+            HOLD_HEARTBEAT_MS
+        } else if paused_v.is_some() && paused_v == self.rt.paused_hb_sent_v {
+            PAUSED_HEARTBEAT_MS
+        } else {
+            HEARTBEAT_MS
+        };
         if advance_timer(&mut self.rt.next_heartbeat_at, now_ms, hb_step) && self.is_host() {
             let rules_v = self.state.as_ref().map_or(0, |s| s.rules.v);
             if rules_v > 0
@@ -1902,7 +2075,7 @@ impl PartyRoom {
     }
 
     fn join_timed_out(&mut self, now_ms: f64, effects: &mut Vec<RoomEffect>) {
-        if self.state.as_ref().is_some_and(|s| !s.knocking && s.playback.is_some()) {
+        if self.state.as_ref().is_some_and(|s| !s.knocking && s.playback.is_some()) || self.awaits_host() {
             return;
         }
         if self.rt.room_seen && now_ms - self.rt.join_started < JOIN_GIVE_UP_MS {
@@ -2104,7 +2277,11 @@ impl PartyRoom {
             .collect();
         let knockers: Vec<Member> = others
             .iter()
-            .filter(|m| m.presence.knock && self.rt.answered.get(m.id()).and_then(|a| a.refuse).is_none())
+            .filter(|m| {
+                m.presence.knock
+                    && (st.rules.approve || self.was_removed(&m.presence))
+                    && self.rt.answered.get(m.id()).and_then(|a| a.refuse).is_none()
+            })
             .cloned()
             .collect();
         others.retain(|m| !m.presence.knock);
@@ -2134,10 +2311,11 @@ impl PartyRoom {
         let host_id = named.or_else(|| present.first().copied()).map(|m| m.id().to_owned());
         let before = st.host_id.clone();
         let me_id = me.id.clone();
+        let has_to_ask = st.rules.approve || self.was_removed(me);
 
         let mut changed = false;
         if let Some(st) = &mut self.state {
-            if st.knocking && st.rules.approve && before != host_id && before.is_some() {
+            if st.knocking && has_to_ask && before != host_id && before.is_some() {
                 // A waiting guest cannot approve itself after the last host leaves.
                 // Ask the successor for rules or leave with a bounded timeout.
                 self.rt.join_timeout_at = Some(now_ms + JOIN_TIMEOUT_MS);
@@ -2283,7 +2461,26 @@ impl PartyRoom {
             self.refresh_members(now_ms);
         }
         self.prune_peers(now_ms);
+        self.give_back(now_ms, wall_ms, effects);
         self.host_duty(now_ms, wall_ms, effects);
+    }
+
+    /// Whoever only stood in for a host without a line is not the host any more once that one is back.
+    fn give_back(&mut self, now_ms: f64, wall_ms: f64, effects: &mut Vec<RoomEffect>) {
+        let is_back = |m: &Member| !m.lost && !m.reconnecting && !m.presence.knock;
+        let host = self.rt.stands_in_for.clone().filter(|id| self.state_member(id).is_some_and(|m| is_back(&m)));
+        let Some(host) = host.filter(|_| self.is_host()) else {
+            self.rt.returned_at = None;
+            return;
+        };
+        if now_ms - *self.rt.returned_at.get_or_insert(now_ms) >= RETURN_MS {
+            (self.rt.stands_in_for, self.rt.returned_at) = (None, None);
+            effects.extend(self.apply_rules(
+                RulesPatch { host: Some(Some(host)), ..Default::default() },
+                now_ms,
+                wall_ms,
+            ));
+        }
     }
 
     fn host_duty(&mut self, now_ms: f64, wall_ms: f64, effects: &mut Vec<RoomEffect>) {
@@ -2293,7 +2490,12 @@ impl PartyRoom {
         if st.rules.host.as_deref().is_some_and(|host| host != me_id)
             || (st.rules.host.is_none() && self.rt.rules_by != me_id)
         {
-            effects.extend(self.set_rules(
+            self.rt.stands_in_for = st
+                .rules
+                .host
+                .clone()
+                .filter(|host| *host != me_id && !self.rt.left.contains_key(host) && !self.is_out(host));
+            effects.extend(self.apply_rules(
                 RulesPatch { host: Some(Some(me_id)), ..Default::default() },
                 now_ms,
                 wall_ms,
@@ -2301,35 +2503,42 @@ impl PartyRoom {
             return;
         }
         if st.rules.v == 0 {
-            effects.extend(self.set_rules(RulesPatch::default(), now_ms, wall_ms));
+            effects.extend(self.apply_rules(RulesPatch::default(), now_ms, wall_ms));
             return;
         }
 
+        let goes_on = self.rt.goes_on_until.is_some_and(|until| now_ms < until);
         let (locked, approve, wait_rule, stall_rule) = (
             st.rules.locked,
             st.rules.approve,
-            st.rules.wait && !p.timeline.paused,
-            st.rules.stall && !p.timeline.paused,
+            st.rules.wait && !p.timeline.paused && !self.rt.starts_anyway,
+            st.rules.stall && !p.timeline.paused && !goes_on,
         );
         let members = st.members.clone();
-        let knocking: Vec<String> = self
+        let knocking: Vec<(String, bool, bool)> = self
             .rt
             .listed
             .iter()
             .filter(|m| m.presence.knock && !self.is_out(m.id()))
-            .map(|m| m.id().to_owned())
+            .map(|m| {
+                let is_denied = m.presence.who.as_ref().is_some_and(|who| self.rt.denied_keys.contains_key(who));
+                (m.id().to_owned(), approve || self.was_removed(&m.presence), is_denied)
+            })
             .collect();
-        for id in knocking {
+        for (id, has_to_ask, is_denied) in knocking {
             let prev = self.rt.answered.get(&id);
             if prev.is_some_and(|a| now_ms - a.at < DUTY_MS) {
                 continue;
             }
-            let denied = prev.is_some_and(|a| a.refuse == Some(Refusal::Denied));
+            let denied = match prev {
+                Some(answer) => answer.refuse == Some(Refusal::Denied),
+                None => is_denied,
+            };
             if denied || locked {
                 let why = if denied { Refusal::Denied } else { Refusal::Locked };
                 self.rt.answered.insert(id.clone(), AnsweredEntry { at: now_ms, refuse: Some(why) });
                 effects.push(RoomEffect::Send(json!({ "t": "refuse", "from": me_id, "to": id, "why": why })));
-            } else if prev.is_some_and(|a| a.refuse.is_none()) || !approve {
+            } else if prev.is_some_and(|a| a.refuse.is_none()) || !has_to_ask {
                 effects.extend(self.admit(&id, now_ms));
             }
         }
@@ -2338,7 +2547,7 @@ impl PartyRoom {
         if p.timeline.held && self.rt.loading_budget.active.is_none() && self.rt.stall_budget.active.is_none() {
             if let Some((start, was_loading)) = self.rt.held_at {
                 if self.resolve_hold_kind(was_loading) {
-                    self.rt.loading_budget.adopt(start, now_ms, HOLD_MAX_MS, LOADING_BUDGET_MS);
+                    self.rt.loading_budget.adopt(start, now_ms, LOADING_HOLD_MAX_MS, LOADING_BUDGET_MS);
                 } else {
                     self.rt.stall_budget.adopt(start, now_ms, ROOM_HOLD_MS, STALL_BUDGET_MS);
                 }
@@ -2352,8 +2561,12 @@ impl PartyRoom {
         // the startup grace period, even if a series of guests arrive in turn.
         for m in &members {
             let current = m.id() == me_id || self.rt.presence_at.get(m.id()).is_some_and(|t| *t >= self.rt.media_since);
-            if wait_rule && current && m.presence.waiting && !m.presence.away && !m.lost {
-                if now_ms - self.rt.media_since < JOIN_TIMEOUT_MS {
+            let is_waiting = self.is_waiting(m, now_ms);
+            if current && !is_waiting || m.presence.away || m.lost {
+                self.rt.awaited.remove(m.id());
+            }
+            if wait_rule && current && is_waiting {
+                if now_ms - self.rt.media_since < JOIN_TIMEOUT_MS || self.rt.awaited.contains(m.id()) {
                     self.rt.waiting_since.entry(m.id().to_owned()).or_insert(now_ms);
                 }
             } else {
@@ -2361,17 +2574,23 @@ impl PartyRoom {
             }
         }
         self.rt.waiting_since.retain(|id, _| members.iter().any(|m| m.id() == id));
-        let waiting = self.rt.waiting_since.values().any(|s| now_ms - *s < HOLD_MAX_MS)
-            && now_ms - self.rt.media_since < HOLD_MAX_MS;
+        self.rt.awaited.retain(|id| members.iter().any(|m| m.id() == id));
+        let is_unsaid = |id: &String| self.rt.presence_at.get(id).is_none_or(|t| *t < self.rt.media_since);
+        let gated = wait_rule && now_ms - self.rt.media_since < START_GATE_MS && self.rt.awaited.iter().any(is_unsaid);
+        let waiting =
+            (gated || !self.rt.waiting_since.is_empty()) && now_ms - self.rt.media_since < LOADING_HOLD_MAX_MS;
         let was_loading_active = self.rt.loading_budget.active.is_some();
-        let in_cooldown = self.rt.hold_cooldown_until.is_some_and(|until| now_ms < until);
+        // What ended a moment ago was about another video.
+        let is_first = !self.rt.was_gated;
+        let in_cooldown = !is_first && self.rt.hold_cooldown_until.is_some_and(|until| now_ms < until);
         let loading = self.rt.loading_budget.update(
             now_ms,
             waiting && (was_loading_active || !in_cooldown),
-            HOLD_MAX_MS,
+            LOADING_HOLD_MAX_MS,
             LOADING_BUDGET_MS,
-            LOADING_COOLDOWN_MS,
+            if is_first { 0.0 } else { LOADING_COOLDOWN_MS },
         );
+        self.rt.was_gated |= loading;
         if was_loading_active && !loading {
             self.record_hold_cooldown(now_ms);
         }
@@ -2393,6 +2612,11 @@ impl PartyRoom {
         if !force_publish && hold == p.timeline.held {
             return;
         }
+        if p.timeline.by != me_id && since(self.rt.hold_told, now_ms) < HOLD_FLIP_MS {
+            self.rt.local_release = force_publish;
+            return;
+        }
+        self.rt.hold_told = Some(now_ms);
         let position = (hold && !loading).then(|| self.stall_position(&stalled, &p, now_ms));
         effects
             .extend(self.party_act(ActPatch { held: Some(hold), position, ..Default::default() }, now_ms, wall_ms).1);
@@ -2431,6 +2655,21 @@ impl PartyRoom {
             }
         }
         out
+    }
+
+    /// Whoever says where they are in the film has it, even if their entry is late to say so.
+    fn is_waiting(&self, m: &Member, now_ms: f64) -> bool {
+        let plays = || {
+            self.state.as_ref().is_some_and(|st| {
+                st.positions.get(m.id()).is_some_and(|at| {
+                    st.playback.as_ref().is_some_and(|p| at.video_id == p.timeline.media.video_id)
+                        && at.stalled == Some(false)
+                        && now_ms - at.at_ms < STALL_FRESH_MS
+                        && self.rt.presence_at.get(m.id()).is_none_or(|t| at.at_ms > *t)
+                })
+            })
+        };
+        m.presence.waiting && !m.presence.away && !m.lost && !plays()
     }
 
     fn is_stalled(&self, m: &Member, now_ms: f64) -> bool {
@@ -2547,7 +2786,18 @@ impl PartyRoom {
 }
 
 fn new_presence(id: String, name: String, avatar: String, joined_at: f64, knock: bool) -> PartyPresence {
-    PartyPresence { id, name, avatar, joined_at, waiting: knock, away: false, buffering: false, knock, seq: 1 }
+    PartyPresence {
+        id,
+        name,
+        avatar,
+        joined_at,
+        waiting: knock,
+        away: false,
+        buffering: false,
+        knock,
+        seq: 1,
+        who: None,
+    }
 }
 
 fn push_capped<T>(v: &mut Vec<T>, max: usize, item: T) {
@@ -2850,7 +3100,7 @@ mod tests {
 
     #[test]
     fn non_host_hold_lease_budget_carryover_and_mid_hold_adoption() {
-        // Part 1: Non-host expires a stuck hold at HOLD_MAX_MS, sends hello, clears local_release on newer rev,
+        // Part 1: Non-host expires a stuck hold at HOLD_LEASE_MS, sends hello, clears local_release on newer rev,
         // and carries elapsed hold into HoldBudget on promotion.
         let mut guest = PartyRoom::new();
         guest.join_party("HOLD11", "g1".into(), "G1".into(), String::new(), 0.0, 0.0).unwrap();
@@ -2883,15 +3133,15 @@ mod tests {
         guest.handle_message(&json!({"t": "state", "from": "h", "tl": held_tl}), 1_000.0, 1_000.0);
         assert!(guest.state().unwrap().playback.as_ref().unwrap().timeline.held);
 
-        // Just before HOLD_MAX_MS: still held.
-        guest.tick(1_000.0 + HOLD_MAX_MS - 100.0, 1_000.0 + HOLD_MAX_MS - 100.0);
+        // Just before HOLD_LEASE_MS: still held.
+        guest.tick(1_000.0 + HOLD_LEASE_MS - 100.0, 1_000.0 + HOLD_LEASE_MS - 100.0);
         assert!(guest.state().unwrap().playback.as_ref().unwrap().timeline.held);
 
-        // At HOLD_MAX_MS: locally released, at_ms reset to now, hello emitted, loading_budget recorded.
-        let fx = guest.tick(1_000.0 + HOLD_MAX_MS, 1_000.0 + HOLD_MAX_MS);
+        // At HOLD_LEASE_MS: locally released, at_ms reset to now, hello emitted, loading_budget recorded.
+        let fx = guest.tick(1_000.0 + HOLD_LEASE_MS, 1_000.0 + HOLD_LEASE_MS);
         let pb = guest.state().unwrap().playback.as_ref().unwrap();
         assert!(!pb.timeline.held);
-        assert_eq!(pb.expected_position(1_000.0 + HOLD_MAX_MS), 50.0);
+        assert_eq!(pb.expected_position(1_000.0 + HOLD_LEASE_MS), 50.0);
         assert!(guest.rt.local_release);
         assert!(fx.iter().any(|e| matches!(e, RoomEffect::Send(v) if v["t"] == "hello")));
         assert_eq!(guest.rt.loading_budget.completed.len(), 1);
@@ -2950,11 +3200,12 @@ mod tests {
         mid.handle_message(&json!({"t": "bye", "from": "h"}), 22_000.0, 22_000.0);
         assert_eq!(mid.state().unwrap().host_id.as_deref(), Some("g1"));
         assert!(mid.state().unwrap().playback.as_ref().unwrap().timeline.held);
-        // Adopted allowance = (20_000 - 9_000).min(12_000) = 11_000 from 17_500 -> due at 28_500
-        // (before media_since + HOLD_MAX_MS = 29_000, and well before fresh 22_000 + 12_000 = 34_000).
-        mid.tick(28_400.0, 28_400.0);
+        // The new host goes on with the hold from where it began, so it ends with the video's own limit.
+        let end = 17_000.0 + LOADING_HOLD_MAX_MS;
+        let mut rel_fx = Vec::new();
+        mid.host_duty(end - 100.0, end, &mut rel_fx);
         assert!(mid.state().unwrap().playback.as_ref().unwrap().timeline.held);
-        let rel_fx = mid.tick(28_500.0, 28_500.0);
+        mid.host_duty(end, end, &mut rel_fx);
         assert!(!mid.state().unwrap().playback.as_ref().unwrap().timeline.held);
         assert!(rel_fx
             .iter()

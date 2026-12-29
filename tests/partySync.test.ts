@@ -123,3 +123,51 @@ test("a viewer seek waits for buffering, catch-up clamps to duration, and a host
   expect(mb.paused).toBe(false);
   expect(mb.stats.echoes).toBe(0);
 });
+
+test("a new party waits for whoever buffers", () => {
+  const { a, b } = partyOfTwo();
+  expect([a.room.getParty()!.rules.stall, b.room.getParty()!.rules.stall]).toEqual([true, true]);
+});
+
+test("a hold lasts for as long as the host says so, and ends once nobody does", () => {
+  const { sim, hub, b } = partyOfTwo();
+  sim.run(5000);
+  hub.dropMessages.add("member-1");
+  const { at: _, ...now } = b.room.getParty()!.playback!;
+  const tl = { ...now, v: now.v + 1, by: "member-1", held: true };
+  const isHeld = () => b.room.getParty()!.playback!.held;
+  for (let i = 0; i < 8; i++) {
+    hub["broadcast"]({ t: "state", from: "member-1", tl });
+    sim.run(3500);
+    expect(isHeld()).toBe(true);
+  }
+  sim.run(13_000);
+  expect(isHeld()).toBe(false);
+  hub["broadcast"]({ t: "state", from: "member-1", tl });
+  sim.run(500);
+  expect(isHeld()).toBe(true);
+});
+
+test("whoever was removed has to ask before they are back", () => {
+  const { sim, hub, a, member } = partyOfTwo();
+  sim.run(3000);
+  const entry = (id: string) => ({ id, name: "Bea", avatar: "", joinedAt: sim.wall(), waiting: true, seq: 50, who: "k_bea" });
+  hub["track"]("member-2", entry("member-2"));
+  sim.run(500);
+  a.room.kick("member-2");
+  expect(a.room.getParty()!.rules.out).toEqual(["member-2", "k_bea"]);
+  const c = member();
+  hub.dropTracks.add("member-3");
+  void c.room.joinParty(a.room.getParty()!.code, { name: "Bea", avatar: "" }).catch(() => {});
+  sim.run(500);
+  hub.dropTracks.clear();
+  hub["track"]("member-3", { ...entry("member-3"), knock: true });
+  hub.dropTracks.add("member-3");
+  sim.run(3000);
+  expect(a.room.getParty()!.knockers.map((m) => m.id)).toEqual(["member-3"]);
+  expect(c.room.getParty()!.knocking).toBe(true);
+  a.room.admit("member-3");
+  sim.run(500);
+  expect(c.room.getParty()!.knocking).toBe(false);
+  expect(a.room.getParty()!.rules.out).toEqual(["member-2"]);
+});

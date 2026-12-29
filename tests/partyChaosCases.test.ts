@@ -551,6 +551,7 @@ test("episode switch during buffering rejects old reports and admits a late join
 
 test("a cold catch-up with a 4s GOP never publishes a seek, playback recovers on a cache hit and a new host seek bypasses backoff", () => {
   const p = party(6), [host, guest] = p.ms;
+  host.room.setRules({ stall: false });
   guest.stop!();
   const player = p.watch(guest, host.media!.currentTime, { seekMs: 10_000, cachedSeekMs: 300, gop: 4, download: 0.8 });
   p.sim.run(2000);
@@ -573,6 +574,7 @@ test("a cold catch-up with a 4s GOP never publishes a seek, playback recovers on
 
 test("clearing repeated buffering has priority even at the presence cap", () => {
   const p = party(6), [host, guest] = p.ms;
+  host.room.setRules({ stall: false });
   const check = watchability(p);
   for (let i = 0; i < 8; i++) {
     guest.room.setPartyBuffering(true);

@@ -39,7 +39,7 @@ test("away from room's video: shows current stream, Go to the Current Stream, co
   expect(text).not.toContain("Sync Now");
   expect(container.querySelectorAll(".party-code > span")).toHaveLength(6);
   expect(text).not.toContain("Host controls");
-  expect(container.querySelector(".party-menu-settings")!.textContent).toBe("Party Settings1 on");
+  expect(container.querySelector(".party-menu-settings")!.textContent).toBe("Party Settings2 on");
 
   await settingsPage(container);
   expect(container.textContent).toContain("Host controls");
@@ -65,9 +65,9 @@ test("host switches change room rules, mute is local, and End Party confirms onc
   const { container } = await at({ name: "home" });
   await settingsPage(container);
   for (const label of ["Lock party", "Only I control playback", "Wait for everyone", "Approve joins"]) await click(switchFor(container, label));
-  expect(getParty()!.rules.stall).toBe(false);
+  expect(getParty()!.rules.stall).toBe(true);
   await click(switchFor(container, "Pause when someone is buffering"));
-  expect(getParty()!.rules).toMatchObject({ locked: true, control: "host", wait: false, stall: true, approve: true, v: 6 });
+  expect(getParty()!.rules).toMatchObject({ locked: true, control: "host", wait: false, stall: false, approve: true, v: 6 });
   await click(switchFor(container, "Mute party sounds"));
   expect(getParty()!.quiet).toBe(true);
 

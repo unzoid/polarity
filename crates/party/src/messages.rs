@@ -128,6 +128,9 @@ pub struct PartyPresence {
     pub knock: bool,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub seq: u64,
+    /// The same for one account in one room, however often it joins. Nobody can tell the account from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub who: Option<String>,
 }
 
 fn is_false(v: &bool) -> bool {
@@ -192,6 +195,9 @@ pub enum PartyMessage {
         lag: f64,
         #[serde(skip_serializing_if = "Option::is_none")]
         stalled: Option<bool>,
+        /// How long their version is, in seconds.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        length: Option<f64>,
     },
     React {
         from: String,
@@ -393,6 +399,7 @@ pub fn parse_message(val: &Value) -> Option<PartyMessage> {
             paused: obj.get("paused")?.as_bool()?,
             lag: clamp_lag(obj),
             stalled: obj.get("stalled").and_then(Value::as_bool),
+            length: finite_f64(obj.get("length")).filter(|n| (1.0..=POSITION_MAX).contains(n)),
         },
         "react" => PartyMessage::React {
             from,
@@ -423,6 +430,7 @@ pub fn parse_member(val: &Value, key: Option<&str>) -> Option<PartyPresence> {
         buffering: flag("buffering"),
         knock: flag("knock"),
         seq: safe_pos_int(obj.get("seq")).unwrap_or(0),
+        who: valid_id(obj.get("who")),
     })
 }
 

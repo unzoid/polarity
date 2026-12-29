@@ -97,6 +97,8 @@ pub struct PartyFollower {
     rate_changed_at: Option<f64>,
     last_stall: Option<f64>,
     stopped: bool,
+    /// Tells the room of a seek before the stream is there, because the room waits for whoever loads.
+    is_eager: bool,
 }
 
 fn is_held(p: &Playback) -> bool {
@@ -133,7 +135,11 @@ impl PartyFollower {
     }
 
     pub fn restart(&mut self) {
-        *self = Self::new(std::mem::take(&mut self.video_id));
+        *self = Self { is_eager: self.is_eager, ..Self::new(std::mem::take(&mut self.video_id)) };
+    }
+
+    pub fn set_eager(&mut self, on: bool) {
+        self.is_eager = on;
     }
 
     pub fn stop(&mut self) -> Vec<FollowerCommand> {
@@ -224,7 +230,7 @@ impl PartyFollower {
 
         if let Some(vs) = self.viewer_seek {
             self.push_rate(engine, now_ms, true, &mut cmds);
-            if !engine.buffering && now_ms - vs >= SEEK_SETTLE_MS {
+            if (self.is_eager || !engine.buffering) && now_ms - vs >= SEEK_SETTLE_MS {
                 self.viewer_seek = None;
                 cmds.push(FollowerCommand::Act { paused: None, position: Some(engine.current_time) });
             }
@@ -284,7 +290,9 @@ impl PartyFollower {
             // sub-JUMP alignment seeks that wipe recovering buffers.
             !near_end && (!hold && engine.ended || drift.abs() > threshold)
         };
-        let should_seek = if engine.buffering { moved } else { jump };
+        // A seek of our own comes back as a move of the room to where we are loading already.
+        let is_elsewhere = drift.abs() > if hold { EXACT } else { 1.0 };
+        let should_seek = if engine.buffering { moved && is_elsewhere } else { jump };
         if should_seek && due {
             self.issue_seek(p, engine, now_ms, &mut cmds);
             return cmds;

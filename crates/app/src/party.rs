@@ -9,9 +9,10 @@ use std::time::Instant;
 use polar_party::{
     encode_access_token, encode_broadcast, encode_heartbeat, encode_join, encode_leave, encode_track, party_topic,
     phoenix::decode_frame_with_heartbeat, realtime_ws_url, ActPatch, ConnectionEvent, EngineSnapshot, FollowerCommand,
-    InboundFrame, PartyExit, PartyFollower, PartyMedia, PartyRoom, PartyState, PartyStatus, PresenceTracker,
+    InboundFrame, Member, PartyExit, PartyFollower, PartyMedia, PartyRoom, PartyState, PartyStatus, PresenceTracker,
     RoomEffect, RulesPatch,
 };
+use ring::digest::{digest, SHA256};
 use uuid::Uuid;
 
 use crate::core::{AppCore, AppError};
@@ -53,6 +54,10 @@ struct PartyInner {
     heartbeat_ref: Option<u64>,
     reset_rate: bool,
     last_system_error: String,
+    /// How long the film in the player is.
+    length: Option<f64>,
+    /// How many seconds later the same moment comes in the version of this player, and of which video.
+    offset: (String, f64),
 }
 
 impl Default for PartyService {
@@ -77,6 +82,8 @@ impl PartyService {
                 heartbeat_ref: None,
                 reset_rate: false,
                 last_system_error: String::new(),
+                length: None,
+                offset: Default::default(),
             }),
         }
     }
@@ -90,7 +97,30 @@ impl PartyService {
         inner.ref_seq
     }
 
+    /// The same for one account in one room, and useless anywhere else.
+    fn key_of(user_id: &str, code: &str) -> String {
+        let hash = digest(&SHA256, format!("polarity party {code} {user_id}").as_bytes());
+        hash.as_ref().iter().take(16).fold("k_".to_owned(), |key, byte| format!("{key}{byte:02x}"))
+    }
+
+    fn offset(inner: &PartyInner) -> f64 {
+        let on = inner.room.state().and_then(|s| s.playback.as_ref()).map(|p| &p.timeline.media.video_id);
+        if on == Some(&inner.offset.0) {
+            inner.offset.1
+        } else {
+            0.0
+        }
+    }
+
+    fn act(inner: &mut PartyInner, cmd: FollowerCommand, now: f64, wall: f64) -> PartyOutbound {
+        let FollowerCommand::Act { paused, position } = cmd else { return PartyOutbound::default() };
+        let position = position.map(|at| (at - Self::offset(inner)).max(0.0));
+        let (_, fx) = inner.room.party_act(ActPatch { paused, position, ..Default::default() }, now, wall);
+        Self::translate_effects(inner, fx)
+    }
+
     fn clear_session(inner: &mut PartyInner) {
+        inner.offset = Default::default();
         inner.topic = None;
         inner.join_ref = 0;
         inner.join_sent_ms = None;
@@ -144,6 +174,11 @@ pub struct PartySnapshotData {
     pub state: PartyState,
     pub expected_position: Option<f64>,
     pub behind_seconds: HashMap<String, f64>,
+    /// Whose version is another one than that of the host, and by how many seconds it is longer.
+    pub length_gaps: HashMap<String, f64>,
+    /// Who the room is held for.
+    pub waits_for: Vec<Member>,
+    pub offset: f64,
 }
 
 impl AppCore {
@@ -157,14 +192,25 @@ impl AppCore {
         let inner = self.party.inner.locked();
         let st = inner.room.state()?;
         let now = PartyService::now_ms(&inner);
-        let expected_position = inner.room.expected_position(now);
-        let mut behind_seconds = HashMap::new();
+        let offset = PartyService::offset(&inner);
+        let expected_position = inner.room.expected_position(now).map(|at| at + offset);
+        let (mut behind_seconds, mut length_gaps) = (HashMap::new(), HashMap::new());
         for m in st.members.iter().chain(st.knockers.iter()) {
             if let Some(gap) = inner.room.behind(m.id(), now) {
                 behind_seconds.insert(m.id().to_owned(), gap);
             }
+            if let Some(gap) = inner.room.length_gap(m.id()) {
+                length_gaps.insert(m.id().to_owned(), gap);
+            }
         }
-        Some(PartySnapshotData { state: st.clone(), expected_position, behind_seconds })
+        Some(PartySnapshotData {
+            state: st.clone(),
+            expected_position,
+            behind_seconds,
+            length_gaps,
+            waits_for: inner.room.waits_for(now),
+            offset,
+        })
     }
 
     pub fn party_exit(&self) -> Option<PartyExit> {
@@ -173,7 +219,26 @@ impl AppCore {
 
     pub fn party_expected_position(&self) -> Option<f64> {
         let inner = self.party.inner.locked();
-        inner.room.expected_position(PartyService::now_ms(&inner))
+        inner.room.expected_position(PartyService::now_ms(&inner)).map(|at| at + PartyService::offset(&inner))
+    }
+
+    /// The same moment comes `offset` seconds later in the version of `video_id` in this player than in the room.
+    pub fn party_set_offset(&self, video_id: &str, offset: f64) {
+        if offset.is_finite() {
+            self.party.inner.locked().offset = (video_id.to_owned(), offset);
+            self.events.emit(AppEvent::PartyChanged);
+        }
+    }
+
+    /// Goes on without whoever still loads.
+    pub fn party_start_now(&self) -> PartyOutbound {
+        self.party_fx(|r, now, wall| r.start_now(now, wall))
+    }
+
+    pub fn party_sync_everyone(&self, position: Option<f64>) -> (bool, PartyOutbound) {
+        let offset = PartyService::offset(&self.party.inner.locked());
+        let position = position.map(|at| (at - offset).max(0.0));
+        self.party_bool(false, |r, now, wall| r.sync_everyone(position, now, wall))
     }
 
     pub fn party_behind(&self, member_id: &str) -> Option<f64> {
@@ -235,6 +300,7 @@ impl AppCore {
     pub fn party_start(&self, media: PartyMedia, position: f64, paused: bool) -> (String, PartyOutbound) {
         let (name, avatar) = self.account.active_profile_display();
         let member_id = Uuid::new_v4().to_string();
+        let user_id = self.account.user_id();
         let (code, out, changed) = {
             let mut inner = self.party.inner.locked();
             let now = PartyService::now_ms(&inner);
@@ -243,6 +309,7 @@ impl AppCore {
             // Translate leave_party effects (bye + phx_leave) while inner.topic still addresses the previous room.
             let out = PartyService::translate_effects(&mut inner, fx);
             PartyService::clear_session(&mut inner);
+            inner.room.identify(user_id.map(|id| PartyService::key_of(&id, &code)));
             inner.topic = Some(party_topic(&code));
             let changed = inner.room.state_rev() != rev_before;
             (code, out, changed)
@@ -257,6 +324,7 @@ impl AppCore {
     pub fn party_join(&self, code_input: &str) -> Result<(String, PartyOutbound), AppError> {
         let (name, avatar) = self.account.active_profile_display();
         let member_id = Uuid::new_v4().to_string();
+        let user_id = self.account.user_id();
         let (res, out, changed) = {
             let mut inner = self.party.inner.locked();
             let (now, wall) = (PartyService::now_ms(&inner), now() as f64);
@@ -269,6 +337,7 @@ impl AppCore {
                     let out = PartyService::translate_effects(&mut inner, fx);
                     if transitioned {
                         PartyService::clear_session(&mut inner);
+                        inner.room.identify(user_id.map(|id| PartyService::key_of(&id, &code)));
                         inner.topic = Some(party_topic(&code));
                     }
                     let changed = inner.room.state_rev() != rev_before;
@@ -417,7 +486,11 @@ impl AppCore {
         out
     }
     pub fn party_report_position(&self, video_id: &str, position: f64, paused: bool, stalled: bool) -> PartyOutbound {
-        self.party_run(false, |inner, _, _| ((), inner.room.report_position(video_id, position, paused, stalled))).1
+        self.party_run(false, |inner, _, _| {
+            let position = (position - PartyService::offset(inner)).max(0.0);
+            ((), inner.room.report_position(video_id, position, paused, stalled, inner.length))
+        })
+        .1
     }
 
     pub fn party_send_chat(&self, text: &str) -> (bool, PartyOutbound) {
@@ -438,7 +511,11 @@ impl AppCore {
             let mut inner = self.party.inner.locked();
             let (now, wall) = (PartyService::now_ms(&inner), now() as f64);
             let rev_before = inner.room.state_rev();
-            let pb = inner.room.state().filter(|s| !s.knocking).and_then(|s| s.playback.clone());
+            let offset = PartyService::offset(&inner);
+            let mut pb = inner.room.state().filter(|s| !s.knocking).and_then(|s| s.playback.clone());
+            if let Some(pb) = &mut pb {
+                pb.timeline.position += offset;
+            }
             let res = f(&mut inner, now, wall, pb);
             let changed = inner.room.state_rev() != rev_before;
             (res, changed)
@@ -450,7 +527,9 @@ impl AppCore {
     }
 
     pub fn party_follower_attach(&self, video_id: &str) {
-        self.party.inner.locked().follower = Some(PartyFollower::new(video_id));
+        let mut inner = self.party.inner.locked();
+        inner.length = None;
+        inner.follower = Some(PartyFollower::new(video_id));
     }
 
     pub fn party_follower_detach(&self) -> Vec<FollowerCommand> {
@@ -465,15 +544,19 @@ impl AppCore {
 
     pub fn party_follower_tick(&self, snapshot: EngineSnapshot) -> (Vec<FollowerCommand>, PartyOutbound) {
         self.party_follower_with(|inner, now, wall, pb| {
+            inner.length = snapshot.started.then_some(snapshot.duration);
+            let waits = inner.room.state().is_some_and(|s| s.rules.stall);
+            if let Some(f) = &mut inner.follower {
+                f.set_eager(waits);
+            }
             let cmds = inner.follower.as_mut().map(|f| f.tick(pb.as_ref(), &snapshot, now)).unwrap_or_default();
             let (mut out, mut local_cmds) = (PartyOutbound::default(), Vec::new());
             if std::mem::take(&mut inner.reset_rate) {
                 local_cmds.push(FollowerCommand::SetRate(1.0));
             }
             for cmd in cmds {
-                if let FollowerCommand::Act { paused, position } = cmd {
-                    let (_, fx) = inner.room.party_act(ActPatch { paused, position, ..Default::default() }, now, wall);
-                    let o = PartyService::translate_effects(inner, fx);
+                if matches!(cmd, FollowerCommand::Act { .. }) {
+                    let o = PartyService::act(inner, cmd, now, wall);
                     out.frames.extend(o.frames);
                     out.reconnect |= o.reconnect;
                     out.close |= o.close;
@@ -487,13 +570,8 @@ impl AppCore {
 
     pub fn party_follower_on_play_pause(&self, snapshot: EngineSnapshot) -> PartyOutbound {
         self.party_follower_with(|inner, now, wall, pb| {
-            if let Some(FollowerCommand::Act { paused, position }) =
-                inner.follower.as_mut().and_then(|f| f.on_play_pause(pb.as_ref(), &snapshot, now))
-            {
-                let (_, fx) = inner.room.party_act(ActPatch { paused, position, ..Default::default() }, now, wall);
-                return PartyService::translate_effects(inner, fx);
-            }
-            PartyOutbound::default()
+            let cmd = inner.follower.as_mut().and_then(|f| f.on_play_pause(pb.as_ref(), &snapshot, now));
+            cmd.map(|cmd| PartyService::act(inner, cmd, now, wall)).unwrap_or_default()
         })
     }
 
@@ -553,17 +631,16 @@ party_delegates! {
         party_set_waiting(waiting: bool) => set_waiting;
         party_set_buffering(buffering: bool) => set_buffering;
         party_set_away(away: bool) => set_away;
-        party_admit(member_id: &str) => admit;
         party_deny(member_id: &str) => deny;
     }
     fx_wall {
+        party_admit(member_id: &str) => welcome;
         party_set_rules(patch: RulesPatch) => set_rules;
         party_make_host(member_id: &str) => make_host;
         party_kick(member_id: &str) => kick;
     }
     bool_wall {
         party_act(true, patch: ActPatch) => party_act;
-        party_sync_everyone(false, position: Option<f64>) => sync_everyone;
     }
     mut_emit {
         party_dismiss_exit() => dismiss_exit;

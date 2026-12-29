@@ -49,7 +49,7 @@ const freshRt = () => ({
   rtts: [] as number[], listed: [] as Member[], cancelJoinTimeout: null as (() => void) | null, cancelEntry: null as (() => void) | null,
   cancelReplay: null as (() => void) | null, entryDue: Infinity, positionSeq: 0, cancelRetry: null as (() => void) | null,
   lastTickNow: 0, lastTickWall: 0, resyncAt: -Infinity, sleepGap: 0, lastEdit: 0,
-  heldAt: null as number | null, cancelHoldLease: null as (() => void) | null, localRelease: false,
+  heldAt: null as number | null, holdHeard: -Infinity, cancelHoldLease: null as (() => void) | null, localRelease: false,
   roomHolds: [] as { start: number; end: number; loading: boolean }[],
   hold: null as { start: number; until: number; loading: boolean } | null, cooldownUntil: 0,
   cancelReconnect: null as (() => void) | null, reconnectAttempts: 0, joinedAt: 0,
@@ -83,6 +83,7 @@ export function createPartyRoom(deps: PartyDeps) {
   const inRoom = (id: string) => !!state?.members.some((m) => m.id === id);
   const isListed = (id: string) => rt.listed.some((m) => m.id === id);
   const isOut = (id: string) => !!state?.rules.out.includes(id);
+  const wasRemoved = (m: Member) => !!m.who && isOut(m.who);
   const myLag = () => (rt.rtts.length ? Math.min(...rt.rtts) / 2000 : 0.08);
   const expectedPosition = (p: Playback) => (p.paused || p.held ? p.position : p.position + (clock.now() - p.at) / 1000);
   const clearJoinTimeout = () => { rt.cancelJoinTimeout?.(); rt.cancelJoinTimeout = null; };
@@ -113,7 +114,7 @@ export function createPartyRoom(deps: PartyDeps) {
     rt.cancelHoldLease?.();
     rt.cancelHoldLease = null;
     if (!state || isHost() || !state.playback?.held || rt.heldAt == null) return;
-    const now = clock.now(), leftMs = LIMIT.holdMax - (now - rt.heldAt);
+    const now = clock.now(), leftMs = LIMIT.holdMax - (now - Math.max(rt.heldAt, rt.holdHeard));
     if (leftMs > 0) { rt.cancelHoldLease = later(expireHold, leftMs); return; }
     rt.localRelease = true;
     update({ playback: { ...state.playback, held: false, at: now } });
@@ -202,7 +203,7 @@ export function createPartyRoom(deps: PartyDeps) {
   }
   function startParty(media: PartyMedia, position: number, paused: boolean, me: Pick<Member, "name" | "avatar">) {
     const code = [...deps.randomBytes(CODE_LENGTH)].map((b) => ALPHABET[b % ALPHABET.length]).join("");
-    openSession(code, me, {}, (id) => ({ hostId: id, playback: { v: 1, by: id, media, paused, held: false, position, lag: 0, at: clock.now() }, rules: { ...DEFAULT_RULES, v: 1 } }),
+    openSession(code, me, {}, (id) => ({ hostId: id, playback: { v: 1, by: id, media, paused, held: false, position, lag: 0, at: clock.now() }, rules: { ...DEFAULT_RULES, v: 1, stall: true } }),
       (id, s) => { rt.rulesBy = id; say(`started a party as ${tag(id)}; ${describeTimeline(s.playback!)}`); });
     return code;
   }
@@ -318,7 +319,9 @@ export function createPartyRoom(deps: PartyDeps) {
     if (!isHost() || id === self!.id) return;
     const who = findMember(id);
     send({ t: "kick", from: self!.id, to: id });
-    setRules({ out: [...state!.rules.out.filter((o) => o !== id), id].slice(-OUT_MAX) });
+    // The account has to ask from now on. Others who use the same one stay.
+    const key = who?.who && !state!.members.some((m) => m.id !== id && m.who === who.who) ? [who.who] : [];
+    setRules({ out: [...state!.rules.out.filter((o) => o !== id && !key.includes(o)), id, ...key].slice(-OUT_MAX) });
     if (who) note(who, t("social.party.noteRemoved"));
   }
   function answerKnock(id: string, refuse?: Refusal) {
@@ -477,6 +480,11 @@ export function createPartyRoom(deps: PartyDeps) {
     state(msg, raw) {
       const st = state!, { tl, from } = msg, cur = st.playback, relay = tl.by !== from;
       if (cur && tl.v === cur.v && tl.by === cur.by) {
+        // The host may hold for longer than one lease, and says so again and again.
+        if (tl.held && from === st.hostId) {
+          rt.holdHeard = clock.now();
+          if (!cur.held && rt.localRelease) return void update({ playback: { ...tl, at: clock.now() } });
+        }
         if (cur.paused || cur.held || tl.paused || tl.held || cur.media.videoId !== tl.media.videoId ||
             (relay && from !== st.hostId) || !inRoom(from)) return;
         // Project both samples to the same media position. Only a faster path
@@ -714,7 +722,7 @@ export function createPartyRoom(deps: PartyDeps) {
       const a = answered.get(k.id);
       if (a && now - a.at < LIMIT.duty) continue;
       if (state!.rules.locked) answerKnock(k.id, "locked");
-      else if (admitted.has(k.id) || !state!.rules.approve) answerKnock(k.id);
+      else if (admitted.has(k.id) || !(state!.rules.approve || wasRemoved(k))) answerKnock(k.id);
     }
     for (const m of state!.members) state!.rules.wait && m.waiting && !m.away && !m.lost ? waitingSince.set(m.id, waitingSince.get(m.id) ?? now) : waitingSince.delete(m.id);
     for (const id of waitingSince.keys()) if (!inRoom(id)) waitingSince.delete(id);
@@ -831,7 +839,12 @@ export function createPartyRoom(deps: PartyDeps) {
     syncNow: () => state && update({ resync: state.resync + 1 }),
     setQuiet: (on: boolean) => { if (quiet !== on) { quiet = on; update({ quiet }); } },
     makeHost: (id: string) => state?.members.some((m) => m.id === id && !m.lost) && setRules({ host: id }),
-    admit: (id: string) => { if (isHost()) answerKnock(id); },
+    admit: (id: string) => {
+      if (!isHost()) return;
+      const key = known.get(id)?.who;
+      answerKnock(id);
+      if (key && isOut(key)) setRules({ out: state!.rules.out.filter((o) => o !== key) });
+    },
     deny: (id: string) => { if (isHost()) { answerKnock(id, "denied"); refreshMembers(); } },
     endParty: () => { if (isHost()) { send({ t: "end", from: self!.id }); leaveParty(); } },
   };

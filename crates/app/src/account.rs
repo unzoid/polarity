@@ -139,6 +139,10 @@ impl AccountState {
         self.cache.locked().active_profile_id.clone().unwrap_or_else(|| "local".to_owned())
     }
 
+    pub(crate) fn user_id(&self) -> Option<String> {
+        self.session.locked().as_ref().map(|s| s.user.id.clone())
+    }
+
     pub(crate) fn active_profile_display(&self) -> (String, String) {
         let cache = self.cache.locked();
         if let Some(pid) = &cache.active_profile_id {
