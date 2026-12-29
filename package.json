@@ -17,7 +17,8 @@
     "e2e:app": "bun e2e/app/smoke.ts",
     "tauri": "tauri",
     "app": "tauri dev",
-    "index": "cargo run -p polar-index --features server"
+    "index": "cargo run -p polar-index --features server --bin polar-index",
+    "index:demo": "POLAR_CATALOG_FILE=crates/index/examples/catalog.jsonl bun run index"
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",

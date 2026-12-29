@@ -177,6 +177,9 @@ Every shortcut can be changed in Settings → Shortcuts. <kbd>Ctrl</kbd> is <kbd
 | Audio | <kbd>A</kbd> |
 | Slower / faster | <kbd>[</kbd> <kbd>]</kbd> |
 | Crop black bars | <kbd>Z</kbd> |
+| Say again | <kbd>R</kbd> |
+| Repeat the line | <kbd>Shift</kbd>+<kbd>R</kbd> |
+| Find a line | <kbd>/</kbd>, <kbd>Ctrl</kbd>+<kbd>F</kbd> |
 
 | Anywhere | Keys |
 |---|---|
@@ -331,7 +334,13 @@ The apps for iPhone, iPad and Apple TV are written in Swift, in `apple/` and `ap
 
 Accounts and watch parties need a Supabase project: copy `.env.example` to `.env` and fill it in. Leave it out and the app runs without accounts.
 
-To run the optional catalog add-on locally:
+Try the [self-hosted catalog](docs/catalog.md) with a small fictional collection. Open the root page on port 7000 to explore titles by runtime, genre, decade and shared credits.
+
+```sh
+bun run index:demo
+```
+
+The optional live catalog add-on still runs with the following command.
 
 ```sh
 bun run index

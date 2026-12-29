@@ -526,6 +526,32 @@ impl AddonClient {
         raw.meta.into_meta().ok_or_else(|| AddonError::Decode(format!("meta {id} has no name")))
     }
 
+    /// Keep connection reasons and runtimes beside the standard add-on previews.
+    pub async fn index_page(
+        &self,
+        base: &str,
+        ty: &str,
+        id: &str,
+        extra: &[(&str, &str)],
+    ) -> Result<IndexPage, AddonError> {
+        let url = resource_url(base, "catalog", ty, id, extra);
+        self.get_json(&url, POLICY_CATALOG, DEFAULT_REQUEST_BUDGET).await
+    }
+
+    /// A Polarity index speaks the native shape, including certifications, crew and episode details.
+    pub async fn index_meta(&self, base: &str, ty: &str, id: &str) -> Result<Meta, AddonError> {
+        #[derive(Deserialize)]
+        struct Envelope {
+            meta: Meta,
+        }
+        let url = resource_url(base, "meta", ty, id, &[]);
+        let Envelope { meta } = self.get_json(&url, POLICY_META, DEFAULT_REQUEST_BUDGET).await?;
+        if meta.preview.id != id || meta.preview.ty != ty || meta.preview.name.trim().is_empty() {
+            return Err(AddonError::Decode("index returned a different title".into()));
+        }
+        Ok(meta)
+    }
+
     pub async fn streams(&self, base: &str, ty: &str, id: &str) -> Result<Vec<Stream>, AddonError> {
         self.streams_with_budget(base, ty, id, DEFAULT_REQUEST_BUDGET).await
     }
@@ -1469,6 +1495,7 @@ struct CatalogRawMeta {
     release_info: ScalarString,
     year: ScalarString,
     imdb_rating: ScalarString,
+    certification: ScalarString,
     genres: Option<Vec<Option<String>>>,
     genre: Option<Vec<Option<String>>>,
 }
@@ -1488,7 +1515,7 @@ impl CatalogRawMeta {
             release_info: self.release_info.into_string().or_else(|| self.year.into_string()),
             imdb_rating: self.imdb_rating.into_string(),
             genres: first_non_empty_strings(self.genres, self.genre),
-            certification: None,
+            certification: self.certification.into_string(),
         })
     }
 }

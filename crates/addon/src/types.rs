@@ -177,6 +177,23 @@ pub struct MetaPreview {
     pub certification: Option<String>,
 }
 
+/// Optional context for a result from a self-hosted Polarity catalog.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Connection {
+    pub kind: String,
+    pub value: String,
+}
+
+/// Other add-on clients can read just the standard `metas` part of this page.
+#[derive(Default, Serialize, Deserialize)]
+pub struct IndexPage {
+    pub metas: Vec<MetaPreview>,
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub reasons: std::collections::HashMap<String, Connection>,
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub runtimes: std::collections::HashMap<String, String>,
+}
+
 /// Full detail for one title, including its episodes.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

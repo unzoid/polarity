@@ -690,7 +690,7 @@ impl AppCore {
         let http = polar_addon::shared_http_client();
         let cache = paths.cache_dir.clone();
         let smart_search = SmartSearch::with_client(cache.clone(), http.clone());
-        let indexer = Indexer::with_client(initial_index_cfg, http.clone()).with_smart_search(smart_search.clone());
+        let indexer = Indexer::for_app(initial_index_cfg, http.clone()).with_smart_search(smart_search.clone());
 
         Ok(Arc::new(Self {
             paths,
@@ -1269,7 +1269,7 @@ impl AppCore {
             data.settings = next;
         })?;
         if rebuild_index {
-            let idx = Indexer::with_client(new_cfg, polar_addon::shared_http_client())
+            let idx = Indexer::for_app(new_cfg, polar_addon::shared_http_client())
                 .with_smart_search(self.smart_search.clone());
             *self.indexer.writing() = Arc::new(idx);
         }

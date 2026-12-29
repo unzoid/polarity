@@ -4,9 +4,9 @@
 //! episodes, keyed by IMDb ids (`tt…`, episodes `tt…:season:episode`) so every
 //! Stremio stream addon resolves against it unchanged.
 //!
-//! Data comes from TMDB when an API key is configured. Without one it falls
-//! back to the public Cinemeta API, so a fresh install works immediately.
-//! Both paths normalise into the same [`polar_addon`] types and share one cache.
+//! Data comes from TMDB when an API key is configured. Without one the app
+//! can use a self-hosted Polarity index, defaulting to Cinemeta on fresh installs.
+//! All paths normalise into the same [`polar_addon`] types and share one cache.
 //! Episodes always carry IMDb's numbering: TMDB's are renumbered onto
 //! Cinemeta's by air date ([`polar_addon::numbering`]), since stream addons and
 //! stored progress go by IMDb's `tt…:season:episode`.
@@ -16,12 +16,15 @@ mod cinemeta;
 pub mod curate;
 pub mod delta;
 mod episode_order;
+mod hosted;
 mod tmdb;
 
 pub use episode_order::{EpisodeOrder, EpisodeOrderGroup, EpisodeOrderInfo};
 mod person;
 pub mod similar;
 pub mod smart_search;
+#[cfg(feature = "server")]
+pub mod snapshot;
 
 pub use person::{PersonHit, PersonPage, Role};
 pub use smart_search::{
@@ -36,7 +39,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use tokio::sync::OnceCell;
 
-use polar_addon::{CatalogExtra, Manifest, ManifestCatalog, ManifestResource, Meta, MetaPreview};
+use polar_addon::{CatalogExtra, IndexPage, Manifest, ManifestCatalog, ManifestResource, Meta, MetaPreview};
 
 use cache::{CacheHit, SingleFlight, TtlCache};
 
@@ -157,6 +160,7 @@ pub enum MetaMask {
 
 enum Backend {
     Tmdb(Box<tmdb::Tmdb>),
+    Hosted(hosted::Hosted),
     Cinemeta(cinemeta::Cinemeta),
 }
 
@@ -201,9 +205,19 @@ impl Indexer {
     }
 
     pub fn with_client(config: IndexConfig, http: reqwest::Client) -> Self {
-        let backend = match config.tmdb_key.filter(|k| !k.trim().is_empty()) {
-            Some(key) => Backend::Tmdb(Box::new(tmdb::Tmdb::with_client(key, config.language, http.clone()))),
-            None => Backend::Cinemeta(cinemeta::Cinemeta::with_client(http.clone())),
+        Self::with_catalog(config, http, None)
+    }
+
+    /// Only app processes opt into a hosted index. A server must never proxy itself.
+    pub fn for_app(config: IndexConfig, http: reqwest::Client) -> Self {
+        Self::with_catalog(config, http, std::env::var("POLAR_CATALOG_URL").ok())
+    }
+
+    pub fn with_catalog(config: IndexConfig, http: reqwest::Client, url: Option<String>) -> Self {
+        let backend = match (config.tmdb_key.filter(|k| !k.trim().is_empty()), url.filter(|u| !u.trim().is_empty())) {
+            (Some(key), _) => Backend::Tmdb(Box::new(tmdb::Tmdb::with_client(key, config.language, http.clone()))),
+            (_, Some(url)) => Backend::Hosted(hosted::Hosted::new(&url, http.clone())),
+            _ => Backend::Cinemeta(cinemeta::Cinemeta::with_client(http.clone())),
         };
         Self {
             inner: Arc::new(IndexerInner {
@@ -245,7 +259,16 @@ impl Indexer {
     pub fn source(&self) -> &'static str {
         match self.inner.backend {
             Backend::Tmdb(_) => "TMDB",
+            Backend::Hosted(_) => "Polarity Index",
             Backend::Cinemeta(_) => "Cinemeta (fallback)",
+        }
+    }
+
+    /// Partition persisted desktop lists by catalog without writing the operator's URL to disk.
+    pub fn hosted_cache_key(&self) -> Option<String> {
+        match &self.inner.backend {
+            Backend::Hosted(index) => Some(index.cache_key()),
+            _ => None,
         }
     }
 
@@ -310,6 +333,18 @@ impl Indexer {
         self.catalog_within(ty, id, skip, genre, None).await
     }
 
+    /// Also return the runtimes supplied by a hosted catalog, without fetching each title.
+    pub async fn catalog_page(&self, ty: &str, id: &str, skip: u32, genre: Option<&str>) -> Result<IndexPage> {
+        if let Backend::Hosted(index) = &self.inner.backend {
+            check_type(ty)?;
+            if skip > MAX_SKIP {
+                return Ok(IndexPage::default());
+            }
+            return index.page(ty, id, skip, genre).await;
+        }
+        Ok(IndexPage { metas: self.catalog(ty, id, skip, genre).await?, ..Default::default() })
+    }
+
     /// [`Indexer::catalog`] with an age limit's certification bound (`(country, highest)`), which TMDB's
     /// film `/discover` lists apply ([`tmdb::Tmdb::catalog_within`]); Cinemeta has no ratings and ignores it.
     pub async fn catalog_within(
@@ -328,6 +363,9 @@ impl Indexer {
         if let Backend::Tmdb(t) = &self.inner.backend {
             // Its own cache: one growing list per catalog, sliced by `skip`.
             return t.catalog_within(ty, id, skip, genre, bound).await;
+        }
+        if let Backend::Hosted(index) = &self.inner.backend {
+            return Ok(index.page(ty, id, skip, genre).await?.metas);
         }
         let key = format!("{ty}/{id}/{}/{skip}", genre.unwrap_or(""));
         match self.inner.catalogs.get_with_freshness(&key) {
@@ -355,6 +393,18 @@ impl Indexer {
             },
             Err(e) => Err(e),
         }
+    }
+
+    /// A recommendation with the shared credit, genre or year when the host supplies one.
+    pub async fn recommendation_page(&self, ty: &str, id: &str) -> Result<IndexPage> {
+        if let Backend::Hosted(index) = &self.inner.backend {
+            check_type(ty)?;
+            if !is_valid_imdb_id(id) {
+                return Err(IndexError::UnsupportedId(id.into()));
+            }
+            return index.catalog(ty, "connections", &[("seed", id)]).await;
+        }
+        Ok(IndexPage { metas: self.recommend(ty, id).await?, ..Default::default() })
     }
 
     /// Titles like `id`, for "Because you watched …" shelves. Coalesced via single-flight with SWR + LKG.
@@ -419,6 +469,7 @@ impl Indexer {
                 }
                 let metas = match &self.inner.backend {
                     Backend::Tmdb(t) => t.search(ty, query, year).await?,
+                    Backend::Hosted(index) => index.catalog(ty, "search", &[("search", query)]).await?.metas,
                     Backend::Cinemeta(c) => c.search(ty, query).await?,
                 };
                 // Short TTL for empty search responses so a transient empty upstream answer never
@@ -590,7 +641,7 @@ impl Indexer {
             }
             // Zero-network local Display hydration from the already-loaded 40k Smart Search pack
             // (eliminates `fillUntitled` 1,000+ HTTP call storms on fresh sign-in).
-            if mask == MetaMask::Display {
+            if mask == MetaMask::Display && !matches!(self.inner.backend, Backend::Hosted(_)) {
                 if let Some(ss) = &self.inner.smart_search {
                     if let Some(local) = ss.display_meta_for_imdb(ty, id).await {
                         let arc = Arc::new(local.clone());
@@ -666,7 +717,7 @@ impl Indexer {
                 Err(IndexError::NotFound) => Ok(None),
                 found => found,
             },
-            Backend::Cinemeta(_) => Ok(None),
+            Backend::Hosted(_) | Backend::Cinemeta(_) => Ok(None),
         }
     }
 
@@ -783,10 +834,11 @@ async fn fetch_recommend(inner: &IndexerInner, key: String, ty: &str, id: &str) 
         .catalog_sf
         .run(key.clone(), || async {
             let local_knn = match &inner.smart_search {
-                Some(ss) => ss.knn_previews(ty, id, CURATED_PAGE).await,
-                None => Vec::new(),
+                Some(ss) if !matches!(inner.backend, Backend::Hosted(_)) => ss.knn_previews(ty, id, CURATED_PAGE).await,
+                _ => Vec::new(),
             };
             let metas = match &inner.backend {
+                Backend::Hosted(index) => index.catalog(ty, "connections", &[("seed", id)]).await?.metas,
                 Backend::Tmdb(t) if inner.modules.more_like_this => match t.recommendations(ty, id).await {
                     Ok(v) if !v.is_empty() => v,
                     Ok(_) if !local_knn.is_empty() => local_knn,
@@ -864,15 +916,16 @@ async fn fetch_meta_proj(
         .run(proj_key.clone(), || async {
             let fetched = match &inner.backend {
                 Backend::Tmdb(t) => t.meta_projection(ty, id, mask == MetaMask::Overview).await,
+                Backend::Hosted(index) => index.meta(ty, id).await,
                 Backend::Cinemeta(c) => c.meta(ty, id).await,
             };
             match fetched {
                 Ok(meta) => {
                     let ttl = meta_ttl(&meta, curate::today());
                     let arc = Arc::new(meta);
-                    // Cinemeta already returns full Meta (with episodes): populate `metas` too so
+                    // Add-on indexes return full Meta (with episodes): populate `metas` too so
                     // opening the title right after `fillUntitled` hits cache with 0 network calls!
-                    if matches!(inner.backend, Backend::Cinemeta(_)) {
+                    if !matches!(inner.backend, Backend::Tmdb(_)) {
                         let kept = inner.metas.insert_if_valid(full_key, Some(arc.clone()), ttl, |old, new| {
                             match (old, new) {
                                 (Some(o), Some(n)) => meta_valid(o, n),
@@ -923,6 +976,7 @@ async fn fetch_meta_full(inner: &IndexerInner, ty: &str, id: &str, key: String) 
                     let degraded = ty == "series" && imdb.is_none();
                     Ok((apply_tmdb_modules(meta, imdb, &inner.modules), degraded))
                 }
+                Backend::Hosted(index) => index.meta(ty, id).await.map(|m| (m, false)),
                 Backend::Cinemeta(c) => c.meta(ty, id).await.map(|m| (m, false)),
             };
             match fetched {

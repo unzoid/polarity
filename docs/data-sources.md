@@ -28,6 +28,7 @@ Owner-approved external services Polarity contacts, what each requires, and the 
 | YouTube (`youtube-nocookie.com`) | Trailer fallback when no video file exists; Watch-a-Link YouTube embeds | None | — |
 | OpenSubtitles v3 add-on | Subtitles (installed by default) | None | — |
 | User-installed add-ons | Streams, subtitles, catalogs | Per add-on | Per add-on |
+| [Self-hosted Polarity Index](catalog.md) | Optional catalog add-on serving a local metadata snapshot. The operator supplies the URL. Search terms and requested title IDs go to that host. | No shipped URL or key | Catalog pages cached for 5 minutes, details for 30 minutes at the HTTP layer |
 | Add-on directory | Curated non-infringing list in Settings → Add-ons | None | — |
 | GitHub Releases API | App updates and release notes | None | 60 unauthenticated req/h |
 | Letterboxd export (local file) | Watchlist & watched film import | None | Read locally only; no Letterboxd requests; catalog matched 2 searches at a time |
@@ -36,7 +37,7 @@ Owner-approved external services Polarity contacts, what each requires, and the 
 
 ## 2. Owner policy decisions
 
-- **Catalog & keys:** TMDB when the user supplies a key, Cinemeta otherwise. Polarity ships no third-party metadata keys.
+- **Catalog & keys:** TMDB when the user supplies a key. Without a key, the app uses the operator's Polarity Index when `POLAR_CATALOG_URL` is set and Cinemeta otherwise. Polarity ships no third-party metadata keys.
 - **Trailers & extras:** TMDB first (with key), then IMDb video files, then add-on/AniList YouTube trailers. Title backdrops play video files only, never YouTube embeds.
 - **More like this:** Ranked on-device from TMDB recommendations, keywords, creators, collections, and genres; TMDB `/similar` is intentionally unused.
 - **Fillers:** Public `api.jikan.moe` shut down Oct 2026 and is skipped at runtime; `animefillerlist.com` is queried directly and cached 24 h (up to 30 d fallback).

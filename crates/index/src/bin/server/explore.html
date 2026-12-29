@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Explore · Polarity</title>
+  <link rel="stylesheet" href="./explore.css">
+  <script type="module" src="./explore.js"></script>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <svg width="32" height="32" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true">
+        <ellipse cx="16" cy="16" rx="14" ry="7" transform="rotate(-45 16 16)"/>
+        <ellipse cx="16" cy="16" rx="14" ry="7" transform="rotate(45 16 16)"/>
+      </svg>Polarity
+    </div>
+    <nav id="types" aria-label="Format"></nav>
+    <form role="search" id="search">
+      <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+        <circle cx="8" cy="8" r="6"/><path d="m13 13 5 5"/>
+      </svg>
+      <input id="query" type="search" maxlength="128" placeholder="Search titles" aria-label="Search titles" autocomplete="off">
+    </form>
+  </header>
+  <main>
+    <div id="filters" hidden>
+      <div id="shelves" role="group" aria-label="Choose a collection"></div>
+      <select id="genre" aria-label="Filter by genre"></select>
+    </div>
+    <div id="status" role="status">Loading catalog…</div>
+    <section id="explorer" hidden>
+      <article id="feature" aria-labelledby="name">
+        <div class="orbits" aria-hidden="true"></div>
+        <img id="backdrop" alt="" hidden>
+        <div class="copy">
+          <div class="eyebrow" id="context"></div>
+          <h1 id="name" tabindex="-1"></h1>
+          <div id="facts"></div>
+          <p id="description"></p>
+          <div class="actions">
+            <button type="button" class="primary" id="more">Title details</button>
+            <button type="button" id="next">Another pick <span aria-hidden="true">→</span></button>
+          </div>
+        </div>
+      </article>
+      <aside>
+        <div class="aside-head">
+          <h2>Follow a connection</h2>
+          <button type="button" id="back" hidden>↶ Back</button>
+        </div>
+        <div id="paths"></div>
+        <button type="button" id="rotate" hidden>Other connections ↻</button>
+      </aside>
+    </section>
+    <section id="library" hidden>
+      <h2 id="heading"></h2>
+      <div id="results"></div>
+      <button type="button" id="load">Show more</button>
+    </section>
+  </main>
+  <dialog id="details" aria-labelledby="detail-title">
+    <form method="dialog"><button aria-label="Close details" autofocus>×</button></form>
+    <h2 id="detail-title"></h2>
+    <div id="info"></div>
+  </dialog>
+  <footer>Polarity Index <a href="./manifest.json">Add-on manifest ↗</a></footer>
+</body>
+</html>
