@@ -167,6 +167,8 @@ pub struct Shell {
     waiting: Option<Link>,
     /// The add-on from a link that is asked about.
     adding: Option<String>,
+    /// What fills the window, and in which colors.
+    drawn: Option<(ElementId, &'static str)>,
     /// They take the place of the page, and nothing on it is lost.
     settings: Option<Entity<Settings>>,
     /// What was to be played when somebody went to add an add-on.
@@ -453,6 +455,7 @@ impl Shell {
             wanted: None,
             waiting: None,
             adding: None,
+            drawn: None,
             settings: None,
             interrupted: None,
             player: None,
@@ -2703,6 +2706,17 @@ impl Render for Shell {
         } else {
             (("pages", cx.entity_id()), self.pages(window, cx))
         };
+        // Other colors come over the old ones, as another page does.
+        let look = match (appearance(window, cx), tv::is_on(cx)) {
+            (Appearance::Dark, false) => "dark",
+            (Appearance::Light, false) => "light",
+            (Appearance::Dark, true) => "dark tv",
+            (Appearance::Light, true) => "light tv",
+        };
+        let key = (ElementId::from(key), look);
+        if !is_film && self.drawn.replace(key.clone()).is_some_and(|before| before != key) {
+            self.host.update(cx, |host, cx| host.end_closing(cx));
+        }
         let ground = color(DynamicColor::SYSTEM_BACKGROUND, window, cx);
         // A small window is only for the film.
         let is_small = self.player.as_ref().is_some_and(|player| player.read(cx).is_small());
@@ -2751,16 +2765,8 @@ impl Render for Shell {
             .child(content)
             .children(below)
             .when(!is_film, |view| view.child(preheat::sheet_barrier_canvas()).child(self.host.clone()));
-        // Other colors come over the old ones, as another page does.
-        let look = match (appearance(window, cx), tv::is_on(cx)) {
-            (Appearance::Dark, false) => "dark",
-            (Appearance::Light, false) => "light",
-            (Appearance::Dark, true) => "dark tv",
-            (Appearance::Light, true) => "light tv",
-        };
         // Below a film nothing is drawn, and what was there is there again at once.
-        let content = (!is_film)
-            .then(|| flow("window").size_full().keeps_size().crosses().item((ElementId::from(key), look), content));
+        let content = (!is_film).then(|| flow("window").size_full().keeps_size().crosses().item(key, content));
         // Nothing else is ever dragged in here.
         let drop = cx.has_active_drag().then(|| {
             div().size_full().flex().items_center().justify_center().bg(gpui::black().opacity(0.8)).child(heading(

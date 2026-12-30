@@ -806,6 +806,21 @@ impl PresentationHost {
         self.wake(cx);
     }
 
+    /// Ends what is on its way back into a button at once, for a page that comes over this one. How it looked is part
+    /// of the page that goes, and it would be there a second time on the next one.
+    pub fn end_closing(&mut self, cx: &mut Context<Self>) {
+        for shown in &mut self.shown {
+            if !shown.closing || !matches!(shown.stage, Stage::Menu(_) | Stage::Popover(_)) {
+                continue;
+            }
+            shown.gone = true;
+            if let Some(button) = shown.button.take() {
+                button.update(cx, |button, cx| button.lend(false, cx));
+            }
+        }
+        self.wake(cx);
+    }
+
     /// Closes the sheets that came out of something on the page, for another page that comes. They go where they
     /// are, also when they were on their way back already.
     pub fn let_go_of_sheets(&mut self, cx: &mut Context<Self>) {
