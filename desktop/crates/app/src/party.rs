@@ -413,6 +413,8 @@ pub struct Room {
     behind: Option<u32>,
     /// The last words, and when they came. The list stays at its end while it makes room for them.
     heard: Option<(String, Instant)>,
+    /// Whether the end of what is said stays in sight as more is said.
+    follows: bool,
     list: ScrollHandle,
     /// The same for who is there.
     guests: ScrollHandle,
@@ -574,6 +576,7 @@ impl Room {
             behind: None,
             invited: HashSet::new(),
             heard: None,
+            follows: true,
             list: ScrollHandle::new(),
             guests: ScrollHandle::new(),
             join: button(
@@ -1228,9 +1231,14 @@ impl Room {
     ) -> impl IntoElement + use<> {
         let (now, last) = (cx.background_executor().now(), party.chat.last().map(|said| &said.id));
         if self.heard.as_ref().map(|(heard, _)| heard) != last {
+            // Whoever reads further up stays there, unless they say something.
+            let left = self.list.max_offset().y + self.list.offset().y;
+            let is_own = party.chat.last().is_some_and(|said| said.is_me);
+            self.follows = self.heard.is_none() || is_own || left < px(40.0);
             self.heard = last.map(|last| (last.clone(), now));
         }
-        if self.heard.as_ref().is_some_and(|(_, since)| now.saturating_duration_since(*since) < GROWS) {
+        let is_new = self.heard.as_ref().is_some_and(|(_, since)| now.saturating_duration_since(*since) < GROWS);
+        if self.follows && is_new {
             self.list.scroll_to_bottom();
         }
         let secondary = color(DynamicColor::SECONDARY_LABEL, window, cx);
@@ -1273,6 +1281,7 @@ impl Room {
             .max_h(px(height))
             .overflow_y_scroll()
             .track_scroll(&self.list)
+            .on_scroll(cx.listener(|room, _, _, _| room.follows = false))
             .child(flow("lines").w_full().items(lines))
     }
 
