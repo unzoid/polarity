@@ -3834,7 +3834,12 @@ impl Player {
             }
             ("rate", rate) => {
                 if let Ok(rate) = rate.parse() {
+                    let before = self.speed_state.preferred();
                     self.set_rate(rate, cx);
+                    let now = self.speed_state.preferred();
+                    if now != before {
+                        self.show_told(What::Words(symbols::SPEED, rate_name(now).into()), cx);
+                    }
                 }
             }
             ("fill", _) => {
