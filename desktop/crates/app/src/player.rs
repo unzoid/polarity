@@ -231,13 +231,26 @@ struct Fill {
     at: f64,
     /// From there to where it is seen.
     gap: Animated,
+    is_dragged: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Goes {
+    Along,
+    There,
+    /// Below the mouse, which holds it.
+    Held,
 }
 
 impl Fill {
-    fn go(&mut self, to: f64, jumps: bool) {
-        if jumps {
-            self.gap.value += self.at - to;
+    fn go(&mut self, to: f64, goes: Goes) {
+        match goes {
+            Goes::There => self.gap.value += self.at - to,
+            // A press alone glides, and the mouse has to move for it to be a drag.
+            Goes::Held if (to - self.at).abs() > 0.002 => self.is_dragged = true,
+            Goes::Held | Goes::Along => {}
         }
+        self.is_dragged &= goes == Goes::Held;
         self.at = to;
     }
 
@@ -245,7 +258,8 @@ impl Fill {
         if is_still {
             self.gap = Animated::default();
         }
-        self.gap.advance(travels(), time);
+        // What is left of the way there is soon over once the mouse drags.
+        self.gap.advance(if self.is_dragged { Spring::from_response(0.12, 1.0) } else { travels() }, time);
         self.gap.settle(0.0002, 0.002)
     }
 
@@ -4635,11 +4649,18 @@ impl Player {
         let (time, buffer, level) =
             (part(self.position), part(self.loaded), if self.is_muted { 0.0 } else { self.volume });
         // Whoever drags a bar has it below the mouse, except for the way there.
-        let drags = |held: Held| self.held == Some(held) && self.was_held == Some(held);
-        let (drags_time, drags_sound) = (drags(Held::Time), drags(Held::Volume));
-        self.time.go(time, !drags_time && (time - self.time.at).abs() > 0.002);
-        self.buffer.go(buffer, (buffer - self.buffer.at).abs() > 0.02);
-        self.sound_level.go(level, !drags_sound);
+        let is_held = |held: Held| self.held == Some(held) && self.was_held == Some(held);
+        let drags_time = is_held(Held::Time);
+        let goes = |held: Held, jumps: bool| match () {
+            () if is_held(held) => Goes::Held,
+            () if jumps => Goes::There,
+            () => Goes::Along,
+        };
+        let on_time = goes(Held::Time, (time - self.time.at).abs() > 0.002);
+        let on_sound = goes(Held::Volume, true);
+        self.time.go(time, on_time);
+        self.buffer.go(buffer, if (buffer - self.buffer.at).abs() > 0.02 { Goes::There } else { Goes::Along });
+        self.sound_level.go(level, on_sound);
         self.was_held = self.held;
         let mut moves = false;
         for fill in [&mut self.time, &mut self.buffer, &mut self.sound_level] {
@@ -5184,12 +5205,12 @@ mod tests {
     #[test]
     fn a_bar_goes_to_where_it_jumps_and_is_below_the_mouse_else() {
         let mut fill = Fill::default();
-        fill.go(0.5, true);
+        fill.go(0.5, Goes::There);
         assert_eq!(fill.seen(), 0.0, "it begins where it was");
         fill.advance(0.1, false);
         let on_the_way = fill.seen();
         assert!((0.1..0.45).contains(&on_the_way));
-        fill.go(0.6, false);
+        fill.go(0.6, Goes::Held);
         assert!((fill.seen() - on_the_way - 0.1).abs() < 1e-9, "it goes with the mouse");
         while fill.advance(0.05, false) {}
         assert_eq!(fill.seen(), 0.6);
