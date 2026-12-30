@@ -73,12 +73,29 @@ impl Step {
     }
 }
 
+/// How one step takes the place of another. What was only seen in part goes on from there.
+#[derive(Clone, Copy, Debug)]
+enum Turn {
+    /// The page opens with its first one.
+    Opens,
+    From {
+        step: Step,
+        light: f64,
+        rise: f64,
+    },
+    /// The one that had begun to go comes back.
+    Back {
+        light: f64,
+        rise: f64,
+    },
+}
+
 pub struct Login {
     store: Entity<Store>,
     focus: FocusHandle,
     step: Step,
-    /// The step before, and when it began to go. There is none as the page opens.
-    turned: Option<(Option<Step>, Instant)>,
+    /// What is on its way, and since when.
+    turned: Option<(Turn, Instant)>,
     email: Entity<TextField>,
     code: Entity<Code>,
     /// Where the last code went, and when.
@@ -196,17 +213,19 @@ fn is_address(text: &str) -> bool {
 }
 
 /// Which step is seen `time` after a turn, how much of it, and how far below its place it is.
-fn pose(from: Option<Step>, to: Step, time: f64) -> (Step, f64, f64) {
-    let time = match from {
-        Some(from) if time < GOES => {
-            let gone = time / GOES;
-            return (from, 1.0 - gone, -RISE * 0.6 * gone);
+fn pose(turn: Turn, to: Step, time: f64) -> (Step, f64, f64) {
+    let (time, all, from) = match turn {
+        Turn::From { step, light, rise } if time < GOES * light => {
+            let gone = time / (GOES * light);
+            return (step, light * (1.0 - gone), rise + (-RISE * 0.6 - rise) * gone);
         }
-        Some(_) => time - GOES,
-        None => time,
+        Turn::From { light, .. } => (time - GOES * light, 1.0, RISE),
+        Turn::Opens => (time, 1.0, RISE),
+        Turn::Back { light, rise } => (time, 1.0 - light, rise),
     };
-    let left = (1.0 - (time / COMES).clamp(0.0, 1.0)).powi(3);
-    (to, 1.0 - left, RISE * left)
+    // What is left of the whole way.
+    let left = (f64::cbrt(all) - time / COMES).clamp(0.0, 1.0).powi(3);
+    (to, 1.0 - left, if all > 0.0 { from * left / all } else { 0.0 })
 }
 
 impl Login {
@@ -236,7 +255,7 @@ impl Login {
             store,
             focus: cx.focus_handle(),
             step: Step::Email,
-            turned: Some((None, now)),
+            turned: Some((Turn::Opens, now)),
             email,
             code,
             sent: None,
@@ -311,10 +330,18 @@ impl Login {
 
     fn go(&mut self, step: Step, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
-        self.turned = Some((Some(self.step), now));
+        let (seen, light, rise) = match self.turned {
+            Some((turn, at)) => pose(turn, self.step, now.saturating_duration_since(at).as_secs_f64()),
+            None => (self.step, 1.0, 0.0),
+        };
+        let comes_back = seen == step && self.step != step;
+        let turn = if comes_back { Turn::Back { light, rise } } else { Turn::From { step: seen, light, rise } };
+        self.turned = Some((turn, now));
         (self.step, self.told, self.is_fresh) = (step, None, true);
-        // The badge springs out of a flat one.
-        self.badge = Animated { value: 0.0, velocity: 0.0, target: 1.0 };
+        if !comes_back {
+            // The badge springs out of a flat one.
+            self.badge = Animated { value: 0.0, velocity: 0.0, target: 1.0 };
+        }
         self.sync_tick(cx);
         cx.notify();
     }
@@ -519,7 +546,7 @@ impl Login {
     fn advance(&mut self, writes: bool, still: bool, now: Instant, cx: &App) -> (bool, (Step, f64, f64)) {
         let since = |at: Instant| now.saturating_duration_since(at).as_secs_f64();
         let pose = match self.turned {
-            Some((from, at)) if !still => pose(from, self.step, since(at)),
+            Some((turn, at)) if !still => pose(turn, self.step, since(at)),
             _ => (self.step, 1.0, 0.0),
         };
         self.turned = self.turned.filter(|(_, at)| !still && since(*at) < GOES + COMES);
@@ -575,16 +602,10 @@ impl Login {
     }
 
     /// The name of the app, or in a circle what the step is about.
-    fn badge(&self, step: Step, window: &Window, cx: &App) -> Div {
-        let is_going = step != self.step;
-        let part = match self.turned {
-            Some((Some(_), at)) if is_going => {
-                (cx.background_executor().now().saturating_duration_since(at).as_secs_f64() / GOES).min(1.0)
-            }
-            _ => 0.0,
-        };
+    fn badge(&self, step: Step, light: f64, window: &Window, cx: &App) -> Div {
+        let part = 1.0 - light;
         // It is pressed flat as it goes, and the next one springs up from there.
-        let (wide, high, light) = if is_going {
+        let (wide, high, light) = if step != self.step || matches!(self.turned, Some((Turn::Back { .. }, _))) {
             (1.0 + 0.16 * part, 1.0 - 0.5 * part, 1.0 - part)
         } else {
             let left = 1.0 - self.badge.value;
@@ -986,7 +1007,8 @@ impl Render for Login {
                 (t("One more code"), about)
             }
         };
-        let keeps_cells = matches!(self.turned, Some((Some(from), _)) if from.asks_code() && self.step.asks_code());
+        let keeps_cells =
+            matches!(self.turned, Some((Turn::From { step, .. }, _)) if step.asks_code() && self.step.asks_code());
         let secondary = color(DynamicColor::SECONDARY_LABEL, window, cx);
         let words = div()
             .w_full()
@@ -1025,8 +1047,8 @@ impl Render for Login {
         };
         let body = div().w_full().child(content);
         let body = if keeps_cells { body } else { body.relative().top(px(rise as f32)).opacity(light as f32) };
-        let opening = if self.turned.is_some_and(|(from, _)| from.is_none()) { light as f32 } else { 1.0 };
-        let badge = self.badge(step, window, cx).opacity(opening);
+        let opening = if matches!(self.turned, Some((Turn::Opens, _))) { light as f32 } else { 1.0 };
+        let badge = self.badge(step, light, window, cx).opacity(opening);
         let quiet = |id: &'static str, words: &'static str, window: &mut Window, cx: &mut Context<Self>| {
             who::quiet(id, words, window, cx).text_size(px(13.0))
         };
@@ -1162,10 +1184,21 @@ mod tests {
 
     #[test]
     fn one_step_goes_before_the_next_one_comes() {
-        let seen = |time| pose(Some(Step::Email), Step::Code, time);
+        let seen = |time| pose(Turn::From { step: Step::Email, light: 1.0, rise: 0.0 }, Step::Code, time);
         assert_eq!(seen(0.0), (Step::Email, 1.0, 0.0));
         assert_eq!((seen(GOES * 0.99).0, seen(GOES).0, seen(GOES).1), (Step::Email, Step::Code, 0.0));
         assert_eq!(seen(GOES + COMES), (Step::Code, 1.0, 0.0));
-        assert_eq!(pose(None, Step::Email, 0.0), (Step::Email, 0.0, RISE), "there is nothing before the first one");
+        let first = pose(Turn::Opens, Step::Email, 0.0);
+        assert_eq!(first, (Step::Email, 0.0, RISE), "there is nothing before the first one");
+    }
+
+    #[test]
+    fn a_step_that_only_began_to_go_comes_back_from_there() {
+        let (step, light, rise) =
+            pose(Turn::From { step: Step::Email, light: 1.0, rise: 0.0 }, Step::Device, GOES / 2.0);
+        let (back, again, lower) = pose(Turn::Back { light, rise }, Step::Email, 0.0);
+        assert_eq!((step, back), (Step::Email, Step::Email));
+        assert!((light - again).abs() < 1e-9 && (rise - lower).abs() < 1e-9, "{light} {again}, {rise} {lower}");
+        assert_eq!(pose(Turn::Back { light, rise }, Step::Email, COMES), (Step::Email, 1.0, 0.0));
     }
 }
