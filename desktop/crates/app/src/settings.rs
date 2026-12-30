@@ -646,7 +646,7 @@ impl Maker<'_, '_> {
 
     fn slider(&mut self, label: &'static str, range: [f64; 2], read: Read<f64>, write: fn(&mut Values, f64)) -> Line {
         let now = read(&self.values);
-        let slider = self.cx.new(|cx| Slider::new(0.0, cx).only_sideways());
+        let slider = self.cx.new(|cx| Slider::new(0.0, cx).only_sideways().takes_track());
         slider.update(self.cx, |slider, cx| {
             slider.set_minimum_value(range[0], cx);
             slider.set_maximum_value(range[1], cx);

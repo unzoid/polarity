@@ -69,6 +69,7 @@ pub struct Slider {
     /// Whether that is as it was asked for, and not as in the window.
     is_turned: bool,
     only_sideways: bool,
+    takes_track: bool,
     style: SliderStyle,
     minimum_tint: Option<DynamicColor>,
     maximum_tint: Option<DynamicColor>,
@@ -135,6 +136,7 @@ impl Slider {
             rtl: false,
             is_turned: false,
             only_sideways: false,
+            takes_track: false,
             style: SliderStyle::Default,
             minimum_tint: None,
             maximum_tint: None,
@@ -163,6 +165,20 @@ impl Slider {
     pub fn only_sideways(mut self) -> Self {
         self.only_sideways = true;
         self
+    }
+
+    /// A press beside the knob brings it there, for a slider one sets by the eye.
+    pub fn takes_track(mut self) -> Self {
+        self.takes_track = true;
+        self
+    }
+
+    /// Around the knob, for a finger.
+    fn thumb_area(&self) -> Rect {
+        let lens = self.lens.rect();
+        let w = lens.size.width.max(48.0);
+        let h = lens.size.height.max(48.0);
+        rect(lens.center().x - w / 2.0, lens.center().y - h / 2.0, w, h)
     }
 
     pub fn value(&self) -> f64 {
@@ -501,13 +517,10 @@ impl Control for Slider {
 
     fn touch_area(&self, size: Size) -> Rect {
         let bounds = Rect::from_size(size);
-        if self.style == SliderStyle::Thumbless {
+        if self.style == SliderStyle::Thumbless || self.takes_track {
             return bounds;
         }
-        let lens = self.lens.rect();
-        let w = lens.size.width.max(48.0);
-        let h = lens.size.height.max(48.0);
-        rect(lens.center().x - w / 2.0, lens.center().y - h / 2.0, w, h).intersection(bounds)
+        self.thumb_area().intersection(bounds)
     }
 
     fn touch(&mut self, touch: Touch, cx: &mut Context<Self>) {
@@ -519,7 +532,8 @@ impl Control for Slider {
         let bare = self.style == SliderStyle::Thumbless;
         match touch.phase {
             Phase::Began if width > 0.0 => {
-                let target = if bare {
+                let on_track = self.takes_track && !self.thumb_area().contains(touch.location);
+                let target = if bare || on_track {
                     let t = ((x - self.nominal.min_x()) / width).clamp(0.0, 1.0);
                     if self.rtl { 1.0 - t } else { t }
                 } else {
@@ -540,6 +554,11 @@ impl Control for Slider {
                     self.position.target = if self.max > self.min { target } else { 0.0 };
                     self.input(target, cx);
                 } else {
+                    if on_track {
+                        self.spring = Spring::from_response(0.3, 1.0);
+                        self.position.target = if self.max > self.min { target } else { 0.0 };
+                        self.input(target, cx);
+                    }
                     self.lens.set_lifted(true, touch.time);
                 }
             }
