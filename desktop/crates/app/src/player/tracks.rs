@@ -420,7 +420,7 @@ impl Render for Tracks {
         self.second.update(cx, |button, cx| button.set_title(second, cx));
         self.voices.update(cx, |voices, cx| voices.set_on(lifts, true, cx));
         self.night.update(cx, |night, cx| night.set_on(evens, true, cx));
-        let turned = glide_with("offered", f64::from(is_unfolded), fits(), window, cx);
+        let turned = glide_with("offered", f64::from(is_unfolded), fits(), window, cx).clamp(0.0, 1.0);
         let opened = glide_with("options", f64::from(has_options), fits(), window, cx).clamp(0.0, 1.0);
         // Also those that are folded up, so that no name moves aside.
         self.has_flags =
@@ -432,10 +432,17 @@ impl Render for Tracks {
             let count = Some(elsewhere.len());
             rows.push(self.fold(Fold::Offered, t("From add-ons"), count, turned, window, cx).into_any_element());
         }
-        for (name, index) in elsewhere.into_iter().filter(|_| is_unfolded) {
-            let is = if coming == Some(index) { Is::Coming } else { Is::Elsewhere };
-            let code = codes.get(index).map(String::as_str);
-            rows.push(self.row(format!("add {index}"), name, code, None, is, window, cx).into_any_element());
+        // They come out from under their heading as it makes room for them, and go back there.
+        if turned > 0.0 {
+            let high = px(ROW * elsewhere.len() as f32 * turned as f32);
+            let all = elsewhere.into_iter().map(|(name, index)| {
+                let is = if coming == Some(index) { Is::Coming } else { Is::Elsewhere };
+                let code = codes.get(index).map(String::as_str);
+                self.row(format!("add {index}"), name, code, None, is, window, cx)
+            });
+            let all = div().absolute().bottom_0().left_0().right_0().flex().flex_col().children(all);
+            let fold = div().flex_none().relative().h(high).overflow_hidden().opacity(turned as f32).child(all);
+            rows.push(fold.into_any_element());
         }
         rows.push(self.row("open", t("Open File…"), None, None, Is::Off, window, cx).into_any_element());
         self.has_flags = spoken.iter().filter_map(|track| track.language.as_ref()).any(|code| has_flag(code));
