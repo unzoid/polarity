@@ -38,6 +38,9 @@ pub struct Zoom {
     place: Place,
     lend: Lend,
     follow: Option<Follow>,
+    /// What the sheet has at its top as well.
+    carried: Option<Layer>,
+    has_top: Rc<Cell<bool>>,
     seen: Rc<Cell<bool>>,
     /// What `follow` heard last.
     heard: Rc<Cell<[f64; 3]>>,
@@ -64,6 +67,8 @@ impl Zoom {
             place: Rc::new(place),
             lend: Rc::new(lend),
             follow: None,
+            carried: None,
+            has_top: Rc::new(Cell::new(true)),
             seen: Rc::default(),
             heard: Rc::default(),
         }
@@ -77,6 +82,20 @@ impl Zoom {
         self
     }
 
+    /// A layer of the picture that the sheet has at its top as well, such as a name. It stays seen all the way,
+    /// and only fades with the rest when the sheet shows something else, see [`Self::show_top`].
+    pub fn carrying(mut self, layer: &Layer) -> Self {
+        self.carried = Some(layer.clone());
+        self
+    }
+
+    /// Tells whether the top of the sheet is what it shows now.
+    pub fn show_top(&self, shown: bool) {
+        if self.has_top.replace(shown) != shown {
+            self.tell(self.heard.get());
+        }
+    }
+
     /// Tells how far the view on the sheet is scrolled, in the frame that shows it so.
     pub fn scrolled(&self, by: f64) {
         let [way, shown, before] = self.heard.get();
@@ -87,6 +106,9 @@ impl Zoom {
 
     fn tell(&self, heard: [f64; 3]) {
         self.heard.set(heard);
+        if let Some(carried) = &self.carried {
+            carried.set_opacity(if self.has_top.get() { 1.0 } else { heard[1] });
+        }
         if let Some(follow) = self.follow.as_ref().filter(|_| self.is_seen()) {
             let [way, shown, scrolled] = heard;
             follow(way, shown, scrolled);

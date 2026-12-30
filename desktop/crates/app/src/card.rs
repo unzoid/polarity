@@ -149,6 +149,17 @@ fn find(id: &ElementId, window: &Window, cx: &App) -> Option<Entity<Feel>> {
     feels.filter(|feel| place(feel, cx).is_some_and(|at| is_in(at, window))).max_by_key(|feel| feel.read(cx).used)
 }
 
+/// What a sheet grows out of that is about the card with this id, which was pressed last. The sheet opens in the
+/// middle when the card is not seen any more.
+pub fn zoom_of(id: &ElementId, window: &Window, cx: &App) -> Zoom {
+    let pressed = find(id, window, cx).filter(|feel| feel.read(cx).used.is_some());
+    let grown = pressed.and_then(|feel| {
+        let picture = feel.read(cx).picture.as_ref()?.upgrade()?;
+        Some(zoom(&feel, &picture, window, cx))
+    });
+    grown.unwrap_or_else(Zoom::in_place)
+}
+
 /// A card that is taken off the page.
 pub struct Taken {
     feel: Entity<Feel>,
@@ -484,6 +495,7 @@ fn zoom(feel: &Entity<Feel>, picture: &Picture, window: &Window, cx: &App) -> Zo
             [HEADLINE.size / PAGE_TITLE.size, 1.0 / larger]
         }
     };
+    let carried = name.clone();
     Zoom::new(
         layer,
         CARD_RADIUS,
@@ -505,6 +517,7 @@ fn zoom(feel: &Entity<Feel>, picture: &Picture, window: &Window, cx: &App) -> Zo
             mix(corner.y, to.y - scrolled / larger) - corner.y * part,
         ));
     })
+    .carrying(&carried)
 }
 
 /// How large a logo is that has to fit into some room.
@@ -780,7 +793,7 @@ pub fn card(
     let picture = Rc::new(Picture { extent, named, seen, badge, art, logo, fan, face, line_shaped, name_shaped });
     feel.update(cx, |feel, _| feel.picture = Some(CachedPicture::from_picture(&picture)));
     let (hover, down, up, out) = (feel.clone(), feel.clone(), feel.clone(), feel.clone());
-    let (own, shown) = (feel.clone(), picture.clone());
+    let (own, shown, asked) = (feel.clone(), picture.clone(), feel.clone());
     let press = |feel: Entity<Feel>, pressed: bool| {
         move |cx: &mut App| {
             feel.update(cx, |feel, cx| {
@@ -832,6 +845,10 @@ pub fn card(
                     cx.notify();
                 }
             });
+        })
+        // Also for the button that asks for its menu, which leads to a sheet as well.
+        .capture_any_mouse_down(move |_, _, cx| {
+            asked.update(cx, |feel, cx| feel.used = Some(cx.background_executor().now()));
         })
         .on_mouse_down(MouseButton::Left, move |_, _, cx| down(cx))
         .on_mouse_up(MouseButton::Left, move |_, _, cx| up(cx))

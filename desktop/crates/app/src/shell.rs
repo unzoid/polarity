@@ -5,7 +5,7 @@ use crate::bin::{Bin, Emptied, Throw};
 use crate::board::Letter;
 use crate::brand::WORDMARK;
 use crate::browse::{Browse, Leave};
-use crate::card::Origin;
+use crate::card::{Origin, zoom_of};
 use crate::categories::{self, Categories};
 use crate::costs::Costs;
 use crate::design::{BAR, Grid, PAGE_TITLE, SHEET_EDGE, appearance, color, glide, heading, sheet};
@@ -1345,7 +1345,10 @@ impl Shell {
             Go::Downloaded(title, download) => {
                 match Watch::downloaded(title.clone(), download, &self.store.read(cx).backend) {
                     Some(watch) => self.play(Rc::new(watch), Some(download.id.clone().into()), window, cx),
-                    None => self.open_title(title, Wish::Look, Zoom::in_place(), window, cx),
+                    None => {
+                        let zoom = zoom_of(&SharedString::from(download.id.clone()).into(), window, cx);
+                        self.open_title(title, Wish::Look, zoom, window, cx)
+                    }
                 }
             }
             Go::Drop(download) => {
@@ -1357,7 +1360,10 @@ impl Shell {
                 preheat::on_click_title(title, &self.store, window, cx);
                 match Watch::resume(title.clone(), progress, &self.store.read(cx).backend) {
                     Some(watch) => self.play(Rc::new(watch), Some(title.id.clone().into()), window, cx),
-                    None => self.open_title(title, Wish::Play, Zoom::in_place(), window, cx),
+                    None => {
+                        let zoom = zoom_of(&SharedString::from(title.id.clone()).into(), window, cx);
+                        self.open_title(title, Wish::Play, zoom, window, cx)
+                    }
                 }
             }
             Go::Watch(watch) => self.play(watch.clone(), None, window, cx),
@@ -1683,19 +1689,21 @@ impl Shell {
 
     fn act(&mut self, id: &str, entry: &Entry, window: &mut Window, cx: &mut Context<Self>) {
         let title = &entry.title;
+        // The menu was that of a card.
+        let card = ElementId::from(entry.key.clone());
         match id {
-            "play" => {
-                let go = match (&entry.going, &entry.download) {
-                    (Some(going), _) => Go::Resume(title.clone(), going.clone()),
-                    (_, Some(download)) => Go::Downloaded(title.clone(), download.clone()),
-                    _ => Go::Play(title.clone()),
-                };
-                self.go(&go, window, cx);
-            }
+            "play" => match (&entry.going, &entry.download) {
+                (Some(going), _) => self.go(&Go::Resume(title.clone(), going.clone()), window, cx),
+                (_, Some(download)) => self.go(&Go::Downloaded(title.clone(), download.clone()), window, cx),
+                _ => {
+                    preheat::on_click_title(title, &self.store, window, cx);
+                    self.open_title(title, Wish::Play, zoom_of(&card, window, cx), window, cx)
+                }
+            },
             _ if entry.download.as_ref().is_some_and(|download| downloads::act(id, &download.id, &self.store, cx)) => {}
-            "look" => self.open_title(title, Wish::Look, Zoom::in_place(), window, cx),
-            downloads::CHOOSE => self.open_title(title, Wish::Save, Zoom::in_place(), window, cx),
-            "sources" => self.open_title(title, Wish::Choose, Zoom::in_place(), window, cx),
+            "look" => self.open_title(title, Wish::Look, zoom_of(&card, window, cx), window, cx),
+            downloads::CHOOSE => self.open_title(title, Wish::Save, zoom_of(&card, window, cx), window, cx),
+            "sources" => self.open_title(title, Wish::Choose, zoom_of(&card, window, cx), window, cx),
             "rate" => {
                 self.ask_opinion(title.clone(), entry.going.as_ref().map(|going| going.meta_id.clone()), window, cx)
             }

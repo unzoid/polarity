@@ -1522,6 +1522,7 @@ impl Render for Detail {
             self.sources = None;
         }
         let slide = self.slide.value as f32;
+        self.zoom.show_top(slide <= 0.0);
         let (width, height) = (sheet_width(window), sheet_height(window));
         let scale = window.scale_factor();
         // Rounded down, so that nothing of the details is left at the edge while it comes to rest.
