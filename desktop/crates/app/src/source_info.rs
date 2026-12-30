@@ -4,7 +4,6 @@ use crate::design::{SHEET_INSET, TITLE, button, color, lettering, paragraph, she
 use crate::reading::paint_words;
 use crate::scroll::{Scroll, Scrolls, scroll_bar, ways};
 use crate::steer::{reach, steer};
-use crate::symbols;
 use gpui::{
     ClipboardItem, Context, Entity, EventEmitter, FocusHandle, FontWeight, KeyDownEvent, SharedString, Window, div,
     prelude::*, px,
@@ -16,6 +15,8 @@ use uiui::colors::DynamicColor;
 use uiui::text::{Paragraph, TextStyle};
 use uiui::{GlassButton, GlassButtonSize, Symbol};
 
+/// How far the words above a step are from its sides, where Back and Close are.
+pub const BESIDE: f32 = 16.0 + 36.0 + 14.0;
 /// Where the facts begin, and how wide their names are.
 const TOP: f32 = 88.0;
 const NAMES: f32 = 168.0;
@@ -26,10 +27,8 @@ const PART_GAP: f32 = 26.0;
 /// A description is a few lines, but nobody promises that.
 const MOST_LINES: usize = 24;
 
-pub enum InfoEvent {
-    Back,
-    Close,
-}
+/// Asks to go back to the list.
+pub struct Back;
 
 struct Line {
     /// From the top of all.
@@ -47,12 +46,10 @@ pub struct SourceInfo {
     lines: Option<(u32, u32, Vec<Line>, f32)>,
     scroll: Scroll,
     focus: FocusHandle,
-    back: Entity<GlassButton>,
     copy: Entity<GlassButton>,
-    close: Entity<GlassButton>,
 }
 
-impl EventEmitter<InfoEvent> for SourceInfo {}
+impl EventEmitter<Back> for SourceInfo {}
 
 impl Scrolls for SourceInfo {
     fn scroll(&mut self) -> &mut Scroll {
@@ -90,12 +87,6 @@ fn lay_out(parts: &[Part], room: f32, window: &Window) -> (Vec<Line>, f32) {
 impl SourceInfo {
     pub fn new(short: String, parts: Vec<Part>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let medium = GlassButtonSize::Medium;
-        let back = button(
-            |cx| GlassButton::symbol(symbols::BACK, t("Back"), cx).size(medium),
-            window,
-            cx,
-            |_, _, cx| cx.emit(InfoEvent::Back),
-        );
         let copy = button(
             |cx| GlassButton::title(t("Copy"), cx).with_symbol(Symbol::COPY).size(medium),
             window,
@@ -105,22 +96,7 @@ impl SourceInfo {
                 info.copy.update(cx, |copy, cx| copy.tell(t("Copied"), cx));
             },
         );
-        let close = button(
-            |cx| GlassButton::symbol(Symbol::XMARK, t("Close"), cx).size(medium),
-            window,
-            cx,
-            |_, _, cx| cx.emit(InfoEvent::Close),
-        );
-        Self {
-            short: short.into(),
-            parts,
-            lines: None,
-            scroll: Scroll::default(),
-            focus: cx.focus_handle(),
-            back,
-            copy,
-            close,
-        }
+        Self { short: short.into(), parts, lines: None, scroll: Scroll::default(), focus: cx.focus_handle(), copy }
     }
 
     pub fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -129,7 +105,7 @@ impl SourceInfo {
         }
         if event.keystroke.key == "escape" {
             cx.stop_propagation();
-            cx.emit(InfoEvent::Back);
+            cx.emit(Back);
         } else if steer(&mut self.scroll, &event.keystroke.key, &self.focus, window, cx) {
             cx.stop_propagation();
             cx.notify();
@@ -202,13 +178,13 @@ impl Render for SourceInfo {
                 div()
                     .absolute()
                     .top(px(16.0))
-                    .left(px(16.0))
-                    .right(px(16.0))
+                    // Between the two buttons that stay for both steps.
+                    .left(px(BESIDE))
+                    .right(px(BESIDE))
                     .h(px(46.0))
                     .flex()
                     .items_center()
                     .gap(px(14.0))
-                    .child(reach(&self.back, window, cx))
                     .child(
                         div().flex_1().min_w_0().flex().flex_col().child(heading(TITLE).child(t("Source Info"))).child(
                             heading(TextStyle::FOOTNOTE)
@@ -216,8 +192,7 @@ impl Render for SourceInfo {
                                 .child(self.short.clone()),
                         ),
                     )
-                    .child(reach(&self.copy, window, cx))
-                    .child(reach(&self.close, window, cx)),
+                    .child(reach(&self.copy, window, cx)),
             )
             .child(scroll_bar(&mut self.scroll, [TOP, 24.0], window, cx))
     }

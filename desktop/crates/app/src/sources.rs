@@ -10,7 +10,7 @@ use crate::quiet::{self, chip};
 use crate::reading::paint_words;
 use crate::scroll::{Scroll, Scrolls, scroll_bar, ways};
 use crate::source_filters;
-use crate::source_info::{InfoEvent, SourceInfo};
+use crate::source_info::{BESIDE, Back, SourceInfo};
 use crate::spinner::SMALL;
 use crate::steer::{reach, spot, steer};
 use crate::store::Store;
@@ -201,7 +201,8 @@ pub struct Sources {
     /// The menu of the filters is open.
     is_filtering: bool,
     back: Entity<GlassButton>,
-    close: Entity<GlassButton>,
+    /// Is not there where it stays for the page below as well.
+    close: Option<Entity<GlassButton>>,
     again: Entity<GlassButton>,
     addons: Entity<GlassButton>,
     clear: Entity<GlassButton>,
@@ -256,6 +257,11 @@ impl Places {
     }
 }
 
+/// Where Back or Close is.
+pub fn corner() -> gpui::Div {
+    div().absolute().top(px(16.0)).h(px(46.0)).flex().items_center()
+}
+
 /// What tells it apart from the others.
 fn key(source: &Source) -> SharedString {
     let stream = &source.stream;
@@ -276,7 +282,14 @@ impl Sources {
             |cx| GlassButton::symbol(symbols::BACK, t("Back"), cx).size(medium),
             window,
             cx,
-            |_, _, cx| cx.emit(SourcesEvent::Back),
+            |sources: &mut Self, _, cx| {
+                if sources.is_told {
+                    sources.is_told = false;
+                    cx.notify();
+                } else {
+                    cx.emit(SourcesEvent::Back);
+                }
+            },
         );
         let close = button(
             |cx| GlassButton::symbol(Symbol::XMARK, t("Close"), cx).size(medium),
@@ -390,7 +403,7 @@ impl Sources {
             saving_place: Default::default(),
             mouse: None,
             back,
-            close,
+            close: Some(close),
             again,
             addons,
             clear,
@@ -585,6 +598,12 @@ impl Sources {
         Places { has_best, count: self.left.len() }
     }
 
+    /// For a sheet that has a button to close it already.
+    pub fn without_close(mut self) -> Self {
+        self.close = None;
+        self
+    }
+
     /// Goes on to all that is known about one of them.
     fn tell(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(source) = self.found.sources.get(index) else { return };
@@ -592,12 +611,9 @@ impl Sources {
         let (short, parts) = (source.in_short(), source.provenance(Some(place), self.used == Some(index)));
         self.stop_picking();
         let info = cx.new(|cx| SourceInfo::new(short, parts, window, cx));
-        cx.subscribe(&info, |sources, _, event: &InfoEvent, cx| match event {
-            InfoEvent::Back => {
-                sources.is_told = false;
-                cx.notify();
-            }
-            InfoEvent::Close => cx.emit(SourcesEvent::Close),
+        cx.subscribe(&info, |sources, _, _: &Back, cx| {
+            sources.is_told = false;
+            cx.notify();
         })
         .detach();
         (self.info, self.is_told) = (Some(info), true);
@@ -1293,20 +1309,17 @@ impl Render for Sources {
                 div()
                     .absolute()
                     .top(px(16.0))
-                    .left(px(16.0))
-                    .right(px(16.0))
+                    .left(px(BESIDE))
+                    .right(px(BESIDE))
                     .h(px(46.0))
                     .flex()
                     .items_center()
-                    .gap(px(14.0))
-                    .child(reach(&self.back, window, cx))
                     .child(div().flex_1().min_w_0().flex().flex_col().child(name).child(
                         small().truncate().text_color(secondary).child(morph(
                             "status",
                             if has_any { self.status_text.clone() } else { t("Sources").into() },
                         )),
-                    ))
-                    .child(reach(&self.close, window, cx)),
+                    )),
             )
             .child(scroll_bar(&mut self.scroll, [list_top, FOOTER + 8.0], window, cx));
         div()
@@ -1319,6 +1332,9 @@ impl Render for Sources {
             // Nothing of it is seen, and the keys go to the step above it.
             .children((told < 1.0).then_some(list))
             .children(info)
+            // They stay where they are from one step to the next.
+            .child(corner().left(px(16.0)).child(reach(&self.back, window, cx)))
+            .children(self.close.as_ref().map(|close| corner().right(px(16.0)).child(reach(close, window, cx))))
     }
 }
 

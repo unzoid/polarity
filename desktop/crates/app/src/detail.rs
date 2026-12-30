@@ -63,6 +63,8 @@ use uiui::{
 };
 
 const ALIKE: usize = 12;
+/// How much lower Close is beside the two lines above the sources than over the picture.
+const SETTLES: f32 = 5.0;
 const PORTRAIT: f32 = 72.0;
 /// How high the scores are, and how far what is on them is from their sides.
 const SCORES: f32 = 48.0;
@@ -872,7 +874,7 @@ impl Detail {
             saves: how == Wish::Save,
         };
         let (store, host) = (self.store.clone(), self.host.clone());
-        let sources = cx.new(|cx| Sources::new(wanted, store, host, window, cx));
+        let sources = cx.new(|cx| Sources::new(wanted, store, host, window, cx).without_close());
         cx.subscribe_in(&sources, window, move |detail, sources, event: &SourcesEvent, window, cx| match event {
             SourcesEvent::Back => {
                 detail.host.update(cx, |host, cx| host.let_go(cx));
@@ -1550,18 +1552,18 @@ impl Render for Detail {
                 }
                 None => {
                     let secondary = color(DynamicColor::SECONDARY_LABEL, window, cx);
-                    // Once the title shows beside it, the button is there.
-                    let close = (slide >= 1.0)
-                        .then(|| div().absolute().top(px(16.0)).right(px(16.0)).child(reach(&self.close, window, cx)));
                     let page =
                         div().size_full().relative().bg(color(DynamicColor::ELEVATED_SYSTEM_BACKGROUND, window, cx));
-                    ("waits".into(), page.child(waiting(secondary)).children(close))
+                    ("waits".into(), page.child(waiting(secondary)))
                 }
             };
             let page = flow("sources").size_full().keeps_size().item(page.0, page.1);
             let seen = if is_still { slide.clamp(0.0, 1.0) } else { 1.0 };
             div().absolute().top_0().left(px(edge)).w(px(width)).h_full().opacity(seen).child(page)
         });
+        // One for the title and all that comes over it.
+        let place = div().absolute().right(px(16.0)).top(px(16.0 + SETTLES * slide.clamp(0.0, 1.0)));
+        let close = place.child(reach(&self.close, window, cx));
         // Skip all hidden title-sheet work while Sources covers the entire sheet.
         if slide >= 1.0 && !moves {
             self.drawn = None;
@@ -1578,7 +1580,8 @@ impl Render for Detail {
                         .inset_0()
                         .bg(color(DynamicColor::ELEVATED_SYSTEM_BACKGROUND, window, cx).opacity(0.55)),
                 )
-                .children(sources);
+                .children(sources)
+                .child(close);
             return flow("detail").size_full().keeps_size().item(self.title_id.clone(), sheet);
         }
 
@@ -2207,7 +2210,6 @@ impl Render for Detail {
                     .child(legend)
                     .children(parts)
                     .children(bar)
-                    .child(div().absolute().top(px(16.0)).right(px(16.0)).child(reach(&self.close, window, cx)))
                     .child(scroll_bar),
             )
             .when(slide > 0.0, |view| {
@@ -2219,6 +2221,7 @@ impl Render for Detail {
                 )
             })
             .children(sources)
+            .child(close)
             .children(self.flight.as_ref().map(|flight| flight.element(aside.into(), window, cx)));
         // Another title can take its place.
         flow("detail").size_full().keeps_size().item(self.title_id.clone(), sheet)
