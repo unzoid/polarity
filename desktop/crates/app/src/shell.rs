@@ -2027,11 +2027,17 @@ impl Shell {
     fn start_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.searching {
             self.searching = true;
-            self.field.update(cx, |field, cx| field.set_text("", cx));
             let is_tv = tv::is_on(cx);
             let search = self.ensure_search(cx);
+            // A field that has not closed yet turns around with all that was in it.
+            let begins = self.grown.value <= 0.0;
+            if begins {
+                self.field.update(cx, |field, cx| field.set_text("", cx));
+            }
             search.update(cx, |search, cx| {
-                search.open(cx);
+                if begins {
+                    search.open(cx);
+                }
                 search.show_letters(is_tv, cx);
             });
             self.tabs.update(cx, |tabs, cx| tabs.choose(None, cx));
@@ -2323,6 +2329,13 @@ impl Shell {
             .h(px(TOOL))
             .w(px(width))
             .on_mouse_down(MouseButton::Left, move |_, window, cx| window.focus(&field, cx))
+            // Before the field in it hears of that, which would only take the focus.
+            .capture_any_mouse_down(cx.listener(|shell, event: &gpui::MouseDownEvent, window, cx| {
+                if !shell.searching && event.button == MouseButton::Left {
+                    shell.start_search(window, cx);
+                    cx.stop_propagation();
+                }
+            }))
             .child(self.glass.element())
             .children(self.glow.beam(still, now))
             .child(
