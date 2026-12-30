@@ -2,6 +2,7 @@
 
 use crate::avatar::avatar;
 use crate::design::{button, glass};
+use crate::faces::{Faces, lent_face};
 use crate::form::{Note, Piece, controls, row, section};
 use crate::guard::{self, Guard};
 use crate::settings::{Settings, field};
@@ -26,7 +27,7 @@ pub const RESET: &str = "reset seal";
 pub enum About {
     SignIn,
     New,
-    Known(Viewer),
+    Known(Viewer, Entity<Faces>),
 }
 
 impl EventEmitter<About> for Settings {}
@@ -57,6 +58,8 @@ pub struct Home {
     /// The code of a device that waits, and what it is.
     waiting: Option<(String, String)>,
     words: Entity<TextField>,
+    /// The faces of who watches here.
+    faces: Entity<Faces>,
     seal: Entity<GlassButton>,
     unseal: Entity<GlassButton>,
     /// For who has forgotten the passphrase.
@@ -204,6 +207,7 @@ impl Home {
             add,
             guard: Guard::new(window, cx),
             edit: Vec::new(),
+            faces: cx.new(|_| Faces::default()),
             device,
             look,
             allow,
@@ -459,6 +463,7 @@ pub fn prepare(settings: &mut Settings, window: &mut Window, cx: &mut Context<Se
         (!is_same).then(|| viewers.iter().map(|viewer| viewer.id.clone()).collect::<Vec<_>>())
     };
     if let Some(ids) = rebuild {
+        settings.home.faces.update(cx, |faces, _| faces.retain(|id| ids.iter().any(|known| known == id)));
         let edit = ids.into_iter().map(|id| {
             let own = id.clone();
             let edit = button(
@@ -473,7 +478,7 @@ pub fn prepare(settings: &mut Settings, window: &mut Window, cx: &mut Context<Se
                         .as_ref()
                         .and_then(|household| household.viewers.iter().find(|known| known.id == own).cloned());
                     if let Some(viewer) = viewer {
-                        cx.emit(About::Known(viewer));
+                        cx.emit(About::Known(viewer, settings.home.faces.clone()));
                     }
                 },
             );
@@ -600,7 +605,7 @@ fn signed_in(
                 .pl(px(16.0))
                 .flex()
                 .items_center()
-                .child(avatar(viewer.avatar, 36.0))
+                .child(lent_face(&home.faces, viewer.id.clone().into(), avatar(viewer.avatar, 36.0), cx))
                 .child(words.flex_1().min_w_0().pl(px(12.0)))
         }));
     }

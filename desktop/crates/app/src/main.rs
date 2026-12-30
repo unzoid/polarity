@@ -32,6 +32,7 @@ mod dial;
 mod downloads;
 mod empty;
 mod episodes;
+mod faces;
 mod flags;
 mod form;
 mod found;

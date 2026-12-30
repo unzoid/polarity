@@ -12,6 +12,7 @@ use crate::design::{BAR, Grid, PAGE_TITLE, SHEET_EDGE, appearance, color, glide,
 use crate::detail::{Close, Detail, Wish};
 use crate::dial::{self, Stand};
 use crate::downloads;
+use crate::faces::Carried;
 use crate::friends::{self, Friends, Joins, People};
 use crate::glow::Glow;
 use crate::go::{Go, Watch};
@@ -560,7 +561,10 @@ impl Shell {
                 window.focus(&shell.focus, cx);
                 cx.notify();
             }
-            Said::Add => shell.edit_viewer(None, window, cx),
+            Said::Add => {
+                let carried = shell.who.clone().and_then(|who| who.update(cx, |who, cx| who.carry(window, cx)));
+                shell.edit_viewer(None, carried, window, cx);
+            }
             Said::SignOut => {
                 let backend = shell.store.read(cx).backend.clone();
                 backend.spawn(backend.clone().leave_household());
@@ -1046,8 +1050,15 @@ impl Shell {
         self.host.update(cx, |host, cx| host.present_dialog(dialog, window, cx));
     }
 
-    fn edit_viewer(&mut self, viewer: Option<Viewer>, window: &mut Window, cx: &mut Context<Self>) {
-        let form = cx.new(|cx| Form::new(viewer, self.store.clone(), self.host.clone(), window, cx));
+    /// Opens the sheet about somebody who watches, or about somebody new. It grows out of what is `carried` there.
+    fn edit_viewer(
+        &mut self,
+        viewer: Option<Viewer>,
+        carried: Option<Carried>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let form = cx.new(|cx| Form::new(viewer, carried, self.store.clone(), self.host.clone(), window, cx));
         cx.subscribe(&form, |shell, _, _: &viewer::Done, cx| shell.host.update(cx, |host, cx| host.dismiss(cx)))
             .detach();
         let sheet = Form::sheet(form, cx);
@@ -2117,12 +2128,15 @@ impl Shell {
         })
         .detach();
         cx.subscribe_in(&settings, window, |shell, _, about: &home::About, window, cx| {
-            let viewer = match about {
+            let (viewer, carried) = match about {
                 home::About::SignIn => return shell.sign_in(window, cx),
-                home::About::New => None,
-                home::About::Known(viewer) => Some(viewer.clone()),
+                home::About::New => (None, None),
+                home::About::Known(viewer, faces) => {
+                    let id = viewer.id.clone().into();
+                    (Some(viewer.clone()), Carried::new(faces, id, None, viewer::HEAD, window, cx))
+                }
             };
-            shell.edit_viewer(viewer, window, cx);
+            shell.edit_viewer(viewer, carried, window, cx);
         })
         .detach();
         self.settings = Some(settings);

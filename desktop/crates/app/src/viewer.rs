@@ -2,6 +2,7 @@
 
 use crate::avatar::avatar;
 use crate::design::{TITLE, button, focus as ring, glass, heading};
+use crate::faces::Carried;
 use crate::form::{Note, answers, small, switch, telling};
 use crate::steer::{reach, spot, walk};
 use crate::store::Store;
@@ -25,10 +26,13 @@ use uiui::{
 const DROP: &str = "drop viewer";
 
 const SIZE: [f32; 2] = [472.0, 476.0];
+const INSET: f32 = 24.0;
 /// How much more there is with an age limit.
 const AGES: f32 = 116.0;
 const FACE: f32 = 72.0;
 const COLOR: f32 = 27.0;
+/// How wide the sheet is, how large the face is on it, and how far from its edges.
+pub const HEAD: [f64; 3] = [SIZE[0] as f64, FACE as f64, INSET as f64];
 
 pub struct Done;
 
@@ -38,6 +42,8 @@ pub struct Form {
     /// Who it is about, unless they are new.
     known: Option<Viewer>,
     avatar: &'static str,
+    /// The same on its way from the page and back.
+    carried: Option<Carried>,
     /// The ring around that one.
     chosen: Mark,
     focus: FocusHandle,
@@ -69,6 +75,7 @@ impl Focusable for Form {
 impl Form {
     pub fn new(
         known: Option<Viewer>,
+        carried: Option<Carried>,
         store: Entity<Store>,
         host: Entity<PresentationHost>,
         window: &mut Window,
@@ -129,6 +136,7 @@ impl Form {
         .detach();
         Self {
             ages,
+            carried,
             host,
             chosen: Mark::default(),
             avatar: known.as_ref().map_or(free, |viewer| viewer.avatar),
@@ -168,7 +176,9 @@ impl Form {
     pub fn sheet(view: Entity<Self>, cx: &App) -> Sheet {
         let focus = view.focus_handle(cx);
         let high = SIZE[1] + if view.read(cx).ages.is_some() { AGES } else { 0.0 };
-        Sheet::new(view, t("Profile")).size(gpui::size(px(SIZE[0]), px(high))).focus(focus)
+        let zoom = view.read(cx).carried.as_ref().map(|carried| carried.zoom.clone());
+        let sheet = Sheet::new(view, t("Profile")).size(gpui::size(px(SIZE[0]), px(high))).focus(focus);
+        if let Some(zoom) = zoom { sheet.zoom(zoom) } else { sheet }
     }
 
     /// Closes the sheet if `work` went well, and says why if it did not. `by` is the button for it.
@@ -346,11 +356,17 @@ impl Render for Form {
             self.save.update(cx, |save, cx| save.set_enabled(can_save, cx));
         }
         let title = if self.known.is_some() { t("Edit Profile") } else { t("New Profile") };
+        let mut is_on_its_way = false;
+        if let Some(carried) = &mut self.carried {
+            carried.show(self.avatar, window, cx);
+            is_on_its_way = carried.zoom.is_seen();
+        }
+        let face = flow("face").flex_none().size(px(FACE)).keeps_size().item(self.avatar, avatar(self.avatar, FACE));
         let head = div()
             .flex()
             .items_center()
             .gap(px(18.0))
-            .child(flow("face").flex_none().size(px(FACE)).keeps_size().item(self.avatar, avatar(self.avatar, FACE)))
+            .child(div().when(is_on_its_way, |view| view.invisible()).child(face))
             .child(heading(title, TITLE, DynamicColor::LABEL, window));
         let note = t("Whoever opens this profile is asked for it. It keeps nobody out who can open this account.");
         let pin = div()
@@ -378,7 +394,7 @@ impl Render for Form {
             .track_focus(&self.focus)
             .on_key_down(walk(&self.focus, None))
             .size_full()
-            .p(px(24.0))
+            .p(px(INSET))
             .flex()
             .flex_col()
             .gap(px(18.0))

@@ -3,6 +3,7 @@
 use crate::avatar::face;
 use crate::brand::WORDMARK;
 use crate::design::{DISPLAY, TITLE, appearance, color, focus as ring, heading};
+use crate::faces::{Carried, Faces};
 use crate::scroll::Scroll;
 use crate::spinner::SMALL;
 use crate::steer::{spot, steer, step};
@@ -21,7 +22,7 @@ use uiui::Symbol;
 use uiui::animation::{Animated, Spring, ease};
 use uiui::color::Color;
 use uiui::colors::DynamicColor;
-use uiui::flow::{flow, opens, travels};
+use uiui::flow::{Flow, flow, opens, travels};
 use uiui::geometry::{Affine, point, rect};
 use uiui::layer::{Layer, Shadow, ShadowPlacement};
 
@@ -32,6 +33,8 @@ const ASKED: f32 = 84.0;
 const ABOVE: f32 = 18.0;
 const TILE: f32 = 156.0;
 const GAP: f32 = 22.0;
+/// What is seen around a tile, as the shadow of a face and the ring are.
+const AROUND: f32 = 32.0;
 /// How much larger a face is below the mouse, and while it is pressed.
 const GROWN: f64 = 0.09;
 const PRESSED: f64 = -0.04;
@@ -78,6 +81,8 @@ fn ramp(way: f64, from: f64, to: f64) -> f32 {
 pub struct Who {
     store: Entity<Store>,
     household: Option<Rc<Household>>,
+    /// The sheet for somebody new comes out of one of them.
+    faces: Entity<Faces>,
     focus: FocusHandle,
     step: Step,
     /// Whether somebody is let in already, and only wants to change that.
@@ -181,7 +186,14 @@ impl Who {
                 if who.household.as_deref() == next.as_ref() {
                     false
                 } else {
-                    who.household = next.as_ref().cloned().map(Rc::new);
+                    let before = std::mem::replace(&mut who.household, next.as_ref().cloned().map(Rc::new));
+                    let is_new = |viewer: &&Viewer| {
+                        before.iter().all(|before| before.viewers.iter().all(|known| known.id != viewer.id))
+                    };
+                    let new = who.household.iter().flat_map(|now| &now.viewers).rfind(is_new);
+                    if let Some(new) = new.map(|viewer| tile_of(&viewer.id)) {
+                        who.faces.update(cx, |faces, _| faces.welcome(ADD.into(), new));
+                    }
                     true
                 }
             };
@@ -200,6 +212,7 @@ impl Who {
         Self {
             store,
             household,
+            faces: cx.new(|_| Faces::default()),
             focus: cx.focus_handle(),
             step: Step::Pick,
             is_in,
@@ -323,6 +336,12 @@ impl Who {
         }
     }
 
+    /// Has the plus go along to a sheet, where it is a face.
+    pub fn carry(&self, window: &Window, cx: &mut App) -> Option<Carried> {
+        let looks = [0.0, 1.0].map(|light| add(light, 1.0, window, cx));
+        Carried::new(&self.faces, ADD.into(), Some((looks, FACE.into())), crate::viewer::HEAD, window, cx)
+    }
+
     /// Something round to press, with a ring around it when the arrow keys are at it.
     fn round(
         &mut self,
@@ -375,7 +394,7 @@ impl Who {
             Some(viewer) if viewer.has_pin => say!("{name}, has a PIN"; name = name).into(),
             _ => name.clone(),
         };
-        let (button, is_at) = self.round(id, label, FACE, window, cx);
+        let (button, is_at) = self.round(id.clone(), label, FACE, window, cx);
         let (now, still) = (cx.background_executor().now(), cx.reduce_motion());
         let (grown, light) = feel.update(cx, |feel, _| {
             if feel.advance(is_at, still, now) {
@@ -388,7 +407,8 @@ impl Who {
         let is_asked = self.asked.way.value > 0.0
             && viewer.map(|viewer| &viewer.id) == self.asked.viewer.as_ref().map(|viewer| &viewer.id);
         let is_chosen = viewer.is_some_and(|viewer| self.chosen.as_ref() == Some(&viewer.id));
-        let is_elsewhere = is_asked || is_chosen && self.is_given;
+        let is_elsewhere = is_asked || is_chosen && self.is_given || self.faces.read(cx).hides(&id);
+        let faces = self.faces.clone();
         let places = (is_asked || is_chosen).then(|| self.asked.places.clone());
         let paint = canvas(
             move |bounds, _, _| {
@@ -397,6 +417,8 @@ impl Who {
                 }
             },
             move |bounds, (), window, cx| {
+                let at = bounds.dilate(px((f64::from(FACE) * grown / 2.0) as f32));
+                faces.update(cx, |faces, _| faces.note(&id, at, light, now));
                 if is_elsewhere {
                     return;
                 }
@@ -458,8 +480,9 @@ impl Who {
         div().w(px(TILE)).flex().flex_col().items_center().gap(px(14.0)).child(face).child(words)
     }
 
-    fn faces(&mut self, household: &Household, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let mut row = div().flex().flex_wrap().justify_center().gap(px(GAP)).max_w(px(6.0 * TILE + 5.0 * GAP));
+    fn faces(&mut self, household: &Household, window: &mut Window, cx: &mut Context<Self>) -> Flow {
+        let wide = px(6.0 * TILE + 5.0 * GAP).min(window.viewport_size().width);
+        let mut row = flow("faces").flex_row().flex_wrap().justify_center().gap(px(GAP)).w(wide).draws_beyond(AROUND);
         for viewer in &household.viewers {
             let (own, name) = (viewer.clone(), SharedString::from(viewer.name.clone()));
             let (face, words) = self.tile(tile_of(&viewer.id), name, Some(viewer), window, cx);
@@ -469,11 +492,11 @@ impl Who {
                 tile = tile
                     .child(div().mt(px(-8.0)).child(crate::symbols::LOCK.icon(12.0, DynamicColor::SECONDARY_LABEL)));
             }
-            row = row.child(tile);
+            row = row.item(tile_of(&viewer.id), tile);
         }
         if household.is_open_to_all() {
             let (face, words) = self.tile(ADD.into(), t("Add Profile").into(), None, window, cx);
-            row = row.child(Self::below(face.on_click(cx.listener(|_, _, _, cx| cx.emit(Said::Add))), words));
+            row = row.item(ADD, Self::below(face.on_click(cx.listener(|_, _, _, cx| cx.emit(Said::Add))), words));
         }
         row
     }
