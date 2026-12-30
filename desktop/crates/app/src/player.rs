@@ -3121,6 +3121,7 @@ impl Player {
                 }
                 self.is_awake = false;
                 self.hiding = None;
+                self.told_now.leave();
                 self.stand = Stand::Ends;
                 self.hides_film = true;
                 cx.notify();
@@ -3141,6 +3142,7 @@ impl Player {
         self.is_awake = false;
         self.hiding = None;
         self.seen = Animated::default();
+        self.told_now.leave();
         self.curtain.leave();
         let failed = matches!(self.stage, Stage::Failed(_) | Stage::Asking);
         self.save(cx);
