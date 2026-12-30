@@ -79,6 +79,11 @@ impl Stand {
         }
     }
 
+    /// Whether it is under way and can be paused.
+    fn runs(self) -> bool {
+        matches!(self, Self::Waits | Self::Going(_))
+    }
+
     fn length(self) -> f64 {
         match self {
             Self::Offered | Self::Queued => 0.0,
@@ -104,6 +109,12 @@ struct Look {
     /// How much of the ring there is at all, and of the disc.
     ring: Animated,
     disc: Animated,
+    /// How much each of these is so, which the mark in the middle and the colour go by.
+    queued: Animated,
+    paused: Animated,
+    failed: Animated,
+    /// Whether it can be paused.
+    runs: Animated,
     at: Option<Instant>,
 }
 
@@ -115,6 +126,10 @@ impl Look {
             length: Animated::at(stand.length()),
             ring: yes(stand != Stand::Offered),
             disc: yes(stand == Stand::Done),
+            queued: yes(stand == Stand::Queued),
+            paused: yes(matches!(stand, Stand::Paused(_))),
+            failed: yes(matches!(stand, Stand::Failed(_))),
+            runs: yes(stand.runs()),
             at: None,
         }
     }
@@ -129,6 +144,10 @@ impl Look {
         self.length.target = stand.length();
         self.ring.target = f64::from(u8::from(stand != Stand::Offered));
         self.disc.target = f64::from(u8::from(stand == Stand::Done));
+        self.queued.target = f64::from(u8::from(stand == Stand::Queued));
+        self.paused.target = f64::from(u8::from(matches!(stand, Stand::Paused(_))));
+        self.failed.target = f64::from(u8::from(matches!(stand, Stand::Failed(_))));
+        self.runs.target = f64::from(u8::from(stand.runs()));
         // What comes with each new number is less than a pixel, and not worth a way there.
         if (self.length.target - self.length.value).abs() < 0.006 && self.length.velocity == 0.0 {
             self.length.set(self.length.target);
@@ -150,6 +169,10 @@ impl Look {
             self.disc.advance(Spring::from_response(0.34, 0.62), time);
         }
         let mut moves = stand == Stand::Waits;
+        for mark in [&mut self.queued, &mut self.paused, &mut self.failed, &mut self.runs] {
+            mark.advance(Spring::from_response(0.26, 1.0), time);
+            moves |= mark.settle(0.004, 0.02);
+        }
         for (way, near) in [(&mut self.length, 0.002), (&mut self.ring, 0.004), (&mut self.disc, 0.004)] {
             moves |= way.settle(near, 0.02);
         }
@@ -164,18 +187,15 @@ impl Look {
 }
 
 /// It on a square of `side`, from the upper left corner on.
-fn draw(look: &Look, stand: Stand, side: f64, tint: DynamicColor, light: Appearance, scale: f64) -> Layer {
+fn draw(look: &Look, side: f64, tint: DynamicColor, light: Appearance, scale: f64) -> Layer {
     let whole = Layer::new();
     whole.set_frame(rect(0.0, 0.0, side, side));
     let middle = point(side / 2.0, side / 2.0);
-    let ink = match stand {
-        Stand::Failed(_) => DynamicColor::ORANGE.resolve(light),
-        _ => tint.resolve(light),
-    };
+    let ink = tint.resolve(light).mix(DynamicColor::ORANGE.resolve(light), look.failed.value);
     let line = (side * 0.105).max(2.0);
     let (ring, disc) = (look.ring.value.clamp(0.0, 1.0), look.disc.value.max(0.0));
     if ring > 0.0 && disc < 1.0 {
-        let quiet = if matches!(stand, Stand::Paused(_)) { 0.55 } else { 1.0 };
+        let quiet = 1.0 - 0.45 * look.paused.value;
         for (part, seen, turn) in [(1.0, 0.24, 0.0), (look.length.value, quiet, look.angle.value.fract())] {
             if part <= 0.0 {
                 continue;
@@ -205,19 +225,32 @@ fn draw(look: &Look, stand: Stand, side: f64, tint: DynamicColor, light: Appeara
         whole.add_sublayer(&own);
         put(DOWN, side * 0.46, uiui::color::Color::WHITE, disc * 2.0 - 0.6, disc);
     }
-    match stand {
-        Stand::Queued => put(DOWN, side * 0.42, ink, 0.45 * ring, 1.0),
-        Stand::Paused(_) => put(DOWN, side * 0.42, ink, ring, 1.0),
-        Stand::Failed(_) => put(Symbol::RESET, side * 0.42, ink, ring, 1.0),
-        _ => {}
+    let [queued, paused, failed] = [look.queued, look.paused, look.failed].map(|mark| mark.value.clamp(0.0, 1.0));
+    // One that waited grows no second mark when it is paused.
+    let down = queued.max(paused);
+    for (symbol, seen, there) in [(DOWN, (0.45 * queued).max(paused), down), (Symbol::RESET, failed, failed)] {
+        if there > 0.0 {
+            put(symbol, side * 0.42, ink, seen * ring, swapped(there));
+        }
     }
     whole
 }
 
+/// How large a mark is of which so much is there.
+fn swapped(there: f64) -> f64 {
+    0.6 + 0.4 * there
+}
+
 /// The ring by itself.
 pub fn dial(id: impl Into<ElementId>, stand: Stand, side: f64, window: &mut Window, cx: &mut App) -> Div {
+    let look = look(id.into(), stand, window, cx);
+    shown(look, side, window, cx)
+}
+
+/// How the ring of `id` looks now. It is asked once in each frame.
+fn look(id: ElementId, stand: Stand, window: &mut Window, cx: &mut App) -> Look {
     let (now, is_still) = (cx.background_executor().now(), cx.reduce_motion());
-    let state = window.use_keyed_state((id.into(), "dial"), cx, |_, _| Look::of(stand, now));
+    let state = window.use_keyed_state((id, "dial"), cx, |_, _| Look::of(stand, now));
     let (look, moves) = state.update(cx, |look, _| {
         let moves = look.advance(stand, now, is_still);
         (*look, moves)
@@ -225,12 +258,16 @@ pub fn dial(id: impl Into<ElementId>, stand: Stand, side: f64, window: &mut Wind
     if moves {
         window.request_animation_frame();
     }
+    look
+}
+
+fn shown(look: Look, side: f64, window: &Window, cx: &App) -> Div {
     let (tint, light) = (cx.global::<Theme>().tint, appearance(window, cx));
     div().flex_none().size(px(side as f32)).child(
         canvas(
             |_, _, _| {},
             move |bounds, (), window, _| {
-                let layer = draw(&look, stand, side, tint, light, window.scale_factor().into());
+                let layer = draw(&look, side, tint, light, window.scale_factor().into());
                 uiui::paint(&layer, bounds.origin, window.content_mask().bounds, window);
             },
         )
@@ -259,26 +296,9 @@ pub fn button(id: SharedString, stand: Stand, window: &mut Window, cx: &mut App)
     let own = SharedString::from(format!("{id} dial"));
     let (focus, place) = spot(&own, window, cx);
     let (hover, ring) = (color(DynamicColor::SYSTEM_FILL, window, cx), crate::design::focus(window, cx));
-    let over = |symbol: Symbol, size: f32, tint| {
-        div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .opacity(0.0)
-            .group_hover(own.clone(), |style| style.opacity(1.0))
-            .child(symbol.icon(size, tint))
-    };
-    let offered = || {
-        div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(symbols::TRAY.icon(17.0, DynamicColor::SECONDARY_LABEL))
-    };
+    let look = look(own.clone().into(), stand, window, cx);
+    let over = |seen: f64| div().absolute().inset_0().flex().items_center().justify_center().opacity(seen as f32);
+    let (offered, runs) = (1.0 - look.ring.value, look.runs.value.min(1.0));
     div()
         .id(own.clone())
         .group(own.clone())
@@ -295,10 +315,14 @@ pub fn button(id: SharedString, stand: Stand, window: &mut Window, cx: &mut App)
         .hover(move |style| style.bg(hover))
         .focus_visible(move |style| style.border_2().border_color(ring))
         .child(place)
-        .child(dial(own.clone(), stand, SIDE, window, cx))
-        .when(stand == Stand::Offered, |view| view.child(offered()))
-        .when(matches!(stand, Stand::Waits | Stand::Going(_)), |view| {
-            view.child(over(symbols::PAUSE, 10.0, cx.global::<Theme>().tint))
+        .child(shown(look, SIDE, window, cx))
+        .when(offered > 0.0, |view| {
+            view.child(over(offered).child(symbols::TRAY.icon(17.0, DynamicColor::SECONDARY_LABEL)))
+        })
+        .when(runs > 0.0, |view| {
+            // It is there with the mouse at once, and leaves its place to the next mark in its own time.
+            let pause = div().opacity(0.0).group_hover(own.clone(), |style| style.opacity(1.0));
+            view.child(over(runs).child(pause.child(symbols::PAUSE.icon(10.0, cx.global::<Theme>().tint))))
         })
         // What it lies on may not take it for a press on itself.
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -340,7 +364,7 @@ impl Flight {
         canvas(
             |_, _, _| {},
             move |_, (), window, _| {
-                let ring = draw(&look, Stand::Waits, SIDE, tint, light, window.scale_factor().into());
+                let ring = draw(&look, SIDE, tint, light, window.scale_factor().into());
                 let all = Layer::new();
                 let plate = Layer::new();
                 let side = BUTTON.into();
