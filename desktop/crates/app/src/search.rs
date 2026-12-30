@@ -51,6 +51,8 @@ pub struct Search {
     /// Cached recent searches, refreshed when opening or forgetting.
     known: Vec<String>,
     describes_cache: Cell<Option<(ListStamp, ListStamp, bool)>>,
+    /// What was known last about whether the words describe something.
+    described: Cell<bool>,
     scroll: Scroll,
     focus: FocusHandle,
     /// Around the letters, for those who have no keyboard.
@@ -95,6 +97,7 @@ impl Search {
             liked_keys: Vec::new(),
             known: Vec::new(),
             describes_cache: Cell::new(None),
+            described: Cell::new(false),
             scroll: Scroll::default(),
             focus: cx.focus_handle(),
             letters: cx.focus_handle(),
@@ -220,12 +223,12 @@ impl Search {
         if let Some(result) = cached {
             return result;
         }
-        // Nobody knows yet whether it is a name. Longer ones are rare.
+        // Nobody knows yet whether it is a name, and what is there for the words before stays. Longer ones are rare.
         let result = if (movies_stamp.2 || shows_stamp.2)
             && self.words.split_whitespace().count() < 4
             && !is_like(&self.words)
         {
-            false
+            self.described.get()
         } else {
             self.store.update(cx, |store, cx| {
                 let movies = store.list(&self.lists[1], cx).titles.clone();
@@ -233,6 +236,7 @@ impl Search {
                 describes(&self.words, movies.iter().map(|t| t.name.as_str()), shows.iter().map(|t| t.name.as_str()))
             })
         };
+        self.described.set(result);
         self.describes_cache.set(Some((movies_stamp, shows_stamp, result)));
         result
     }
@@ -244,6 +248,7 @@ impl Search {
             self.told_for = None;
             if self.words.is_empty() || words.is_empty() {
                 (self.scroll, self.had, self.told) = (Scroll::default(), [true; 4], SharedString::default());
+                self.described.set(false);
             } else {
                 self.scroll.go(0.0, cx.background_executor().now());
             }
