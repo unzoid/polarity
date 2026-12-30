@@ -357,6 +357,16 @@ pub struct Catalog {
     rate_limited_until_ms: AtomicU64,
     /// Descriptions can be looked for, or could not be learned this time.
     pub(crate) learned: tokio::sync::OnceCell<()>,
+    /// Where work goes that is asked for by what is drawn, which is outside of the runtime.
+    runtime: Option<tokio::runtime::Handle>,
+    anime: Arc<AnimeAtHand>,
+}
+
+/// Whether the list of all anime is in memory, or on its way there from the disk.
+#[derive(Default)]
+struct AnimeAtHand {
+    is_known: AtomicBool,
+    is_asked: AtomicBool,
 }
 
 impl Catalog {
@@ -394,6 +404,8 @@ impl Catalog {
             epoch: Instant::now(),
             rate_limited_until_ms: AtomicU64::new(0),
             learned: tokio::sync::OnceCell::new(),
+            runtime: tokio::runtime::Handle::try_current().ok(),
+            anime: Arc::default(),
         }
     }
 
@@ -443,10 +455,29 @@ impl Catalog {
             return Some(imdb.to_owned());
         }
         let anime_key = parse_anime_key(&title.id)?;
+        let _inside = self.runtime.as_ref()?.enter();
+        if !self.has_anime_at_hand() {
+            return None;
+        }
         let looked = self.core.anime_lists.with_local_lookup(|index| {
             index.and_then(|idx| idx.find(&anime_key)).and_then(|m| m.imdb_id).filter(|id| id.starts_with("tt"))
         });
         looked.now_or_never().flatten()
+    }
+
+    /// Whether the list of all anime is in memory. If it is not, it is read beside what is drawn. A look-up that is
+    /// given up at once would read all of it again for each card in each frame.
+    fn has_anime_at_hand(&self) -> bool {
+        let is_known = self.anime.is_known.load(Ordering::Acquire);
+        if !is_known && !self.anime.is_asked.swap(true, Ordering::AcqRel) {
+            let (core, anime) = (self.core.clone(), self.anime.clone());
+            tokio::spawn(async move {
+                let is_known = core.anime_lists.with_local_lookup(|known| known.is_some()).await;
+                anime.is_known.store(is_known, Ordering::Release);
+                anime.is_asked.store(false, Ordering::Release);
+            });
+        }
+        is_known
     }
 
     /// Returns `true` if resolving this title would require hitting AniList GraphQL (strictly forbidden for Preheat).
@@ -1432,6 +1463,27 @@ mod tests {
         // Accessing a speculative entry promotes it to non-speculative.
         assert!(wide.get("s-7").is_some());
         assert_eq!(wide.speculative_count(), SPECULATIVE_MEM_METAS - 1);
+    }
+
+    #[test]
+    fn an_anime_card_is_looked_up_away_from_the_runtime() {
+        let root = std::env::temp_dir().join(format!("polarity-catalog-anime-{}", std::process::id()));
+        let folders = crate::folders::Folders::under(root.clone());
+        std::fs::create_dir_all(&folders.cache).unwrap();
+        std::fs::write(
+            folders.cache.join("anime-list-mini.json"),
+            r#"[{"type":"TV","anilist_id":1,"imdb_id":["tt0000001"]}]"#,
+        )
+        .unwrap();
+        let backend = crate::backend::Backend::open(folders, polar_app::ArcSecretStore::unavailable()).unwrap();
+        let title = Title { id: "anilist:1".into(), anime: true, ..Title::of_file("a.mkv".as_ref()) };
+        let start = Instant::now();
+        while backend.catalog.resolved_imdb(&title).as_deref() != Some("tt0000001") {
+            assert!(start.elapsed() < Duration::from_secs(10), "never known");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        drop(backend);
+        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]
