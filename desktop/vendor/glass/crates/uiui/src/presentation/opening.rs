@@ -68,6 +68,11 @@ fn handover_spring() -> Spring {
     Spring::from_response(0.2, 1.0)
 }
 
+/// Takes what is open from the size it had to the size of what is on it now.
+fn turn_spring() -> Spring {
+    Spring::from_response(0.36, 1.0)
+}
+
 pub(super) struct Opening {
     origin: Origin,
     root: Layer,
@@ -76,6 +81,9 @@ pub(super) struct Opening {
     stage: Layer,
     host: Layer,
     frame: Rect,
+    /// Where it was before what is on it changed, and how far it still has to go from there, from one to zero.
+    was: Rect,
+    turns: Animated,
     anchor: Point,
     hangs_down: bool,
     presence: Animated,
@@ -121,6 +129,8 @@ impl Opening {
             stage,
             host,
             frame: Rect::default(),
+            was: Rect::default(),
+            turns: Animated::at(0.0),
             anchor: point(0.5, 0.0),
             hangs_down: true,
             presence: Animated::at(0.0),
@@ -152,6 +162,30 @@ impl Opening {
     /// Where it is once it is open.
     pub fn frame(&self) -> Rect {
         self.frame
+    }
+
+    /// Where it is on its way from the size it had to the size it gets.
+    pub fn shown(&self) -> Rect {
+        let part = |was: f64, will: f64| lerp(will, was, self.turns.value);
+        let (was, will) = (self.was, self.frame);
+        rect(
+            part(was.min_x(), will.min_x()),
+            part(was.min_y(), will.min_y()),
+            part(was.size.width, will.size.width),
+            part(was.size.height, will.size.height),
+        )
+    }
+
+    /// Goes to its place from `was`, or is there at once.
+    pub fn turn_from(&mut self, was: Option<Rect>) {
+        self.turns = Animated::at(if was.is_some() && !self.still { 1.0 } else { 0.0 });
+        self.turns.target = 0.0;
+        self.was = was.unwrap_or(self.frame);
+        self.aim();
+    }
+
+    pub fn turns(&self) -> f64 {
+        self.turns.value
     }
 
     /// The part of the frame it grows from.
@@ -241,13 +275,19 @@ impl Opening {
                 self.source_glass = material(frame.size, &environment);
             }
         }
-        // A morph that goes on ends at the new place.
+        if let Some(transition) = &mut self.transition {
+            transition.morph.set_container(container.size, environment.display_scale);
+        }
+        self.aim();
+        extent
+    }
+
+    /// A morph that goes on ends at the new place.
+    fn aim(&mut self) {
         let ends = self.ends();
         if let (Some(transition), Some(ends)) = (&mut self.transition, ends) {
-            transition.morph.set_container(container.size, environment.display_scale);
             transition.morph.set_ends(ends);
         }
-        extent
     }
 
     fn ends(&self) -> Option<Ends> {
@@ -269,8 +309,8 @@ impl Opening {
                 scale: pressed.size.width / frame.size.width.max(1e-6),
             },
             expanded: Item {
-                content: Content { layer: Some(self.host.clone()), area: Rect::from_size(self.frame.size) },
-                frame: self.frame,
+                content: Content { layer: Some(self.host.clone()), area: Rect::from_size(self.shown().size) },
+                frame: self.shown(),
                 corner_radius: RADIUS,
                 scale: 1.0,
             },
@@ -360,6 +400,7 @@ impl Opening {
         if moves_along {
             *pressed = pressed.offset(by);
             self.frame = self.frame.offset(by);
+            self.was = self.was.offset(by);
             if let Some(transition) = &mut self.transition {
                 transition.morph.carry(by);
             }
@@ -392,6 +433,13 @@ impl Opening {
             open_spring()
         };
         let mut moves = follow(&mut self.presence, spring, time, 0.001);
+        if self.turns.value != 0.0 {
+            if self.still {
+                self.turns.set(0.0);
+            }
+            moves |= follow(&mut self.turns, turn_spring(), time, 0.001);
+            self.aim();
+        }
         let Some(transition) = &mut self.transition else { return (moves, false) };
         if let Origin::Button { frame, is_bare: true, .. } = &self.origin
             && self.closing
@@ -430,7 +478,8 @@ impl Opening {
     /// lower what is on it lies.
     pub fn lay_out(&self) -> (Rect, f64) {
         let t = self.presence.value;
-        let (frame, full, pointer) = (self.frame, self.frame.size, self.is_pointer());
+        let frame = self.shown();
+        let (full, pointer) = (frame.size, self.is_pointer());
         let anchor = if pointer {
             point(frame.min_x() + full.width * self.anchor.x, frame.min_y() + full.height * self.anchor.y)
         } else {

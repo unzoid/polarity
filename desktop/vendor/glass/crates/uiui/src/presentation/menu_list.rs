@@ -107,26 +107,27 @@ impl Highlight {
         Self { layer, frame: Rect::default(), opacity: Animated::default(), radius: 0.0 }
     }
 
-    fn show(&mut self, frame: Rect, radius: f64) {
+    fn show(&mut self, frame: Rect, radius: f64, shift: f64) {
         (self.frame, self.radius) = (frame, radius.min(frame.size.shorter_side() / 2.0));
         self.opacity.set(1.0);
-        self.place();
+        self.place(shift);
     }
 
     fn hide_at_once(&mut self) {
         self.opacity.set(0.0);
-        self.place();
+        self.layer.set_opacity(0.0);
     }
 
     fn advance(&mut self, time: f64) -> bool {
         self.opacity.advance(Spring::from_response(0.3, 1.0), time);
         let moves = self.opacity.settle(0.001, 0.01);
-        self.place();
+        self.layer.set_opacity(self.opacity.value);
         moves
     }
 
-    fn place(&self) {
-        self.layer.set_frame(self.frame);
+    /// Lies on its row, which is `shift` lower than it belongs.
+    fn place(&self, shift: f64) {
+        self.layer.set_frame(self.frame.offset(point(0.0, shift)));
         self.layer.set_corner_radius(self.radius);
         self.layer.set_opacity(self.opacity.value);
     }
@@ -153,12 +154,68 @@ impl Indicator {
     }
 }
 
+/// Something that lies in the list as wide as the list is. While the list gets other rows, it goes from where
+/// it was to where it belongs.
+struct Row {
+    layer: Layer,
+    /// What it is told by in the next list. Lines and headings go with the row below them.
+    id: Option<SharedString>,
+    top: f64,
+    height: f64,
+    was: Shown,
+    will: Shown,
+}
+
+/// How far a row lies from its top and how much of it is seen, which is nothing below zero.
+#[derive(Clone, Copy, PartialEq)]
+struct Shown {
+    shift: f64,
+    light: f64,
+}
+
+impl Shown {
+    const AT_HOME: Self = Self { shift: 0.0, light: 1.0 };
+    /// A row that comes waits until the others have made room, and one that goes is gone before they take it.
+    const UNSEEN: f64 = -0.6;
+}
+
+impl Row {
+    /// Where it is while `turns` goes from one to zero.
+    fn at(&self, turns: f64) -> Shown {
+        let part = |was: f64, will: f64| will + (was - will) * turns;
+        Shown {
+            shift: part(self.was.shift, self.will.shift),
+            light: part(self.was.light, self.will.light).clamp(0.0, 1.0),
+        }
+    }
+}
+
+/// How far a row moves that only one of two lists has: it stays between the rows both have, which are given
+/// from top to bottom with their top, their height and how far they move.
+fn between(shared: &[(f64, f64, f64)], top: f64) -> f64 {
+    let above = shared.iter().rev().find(|(at, ..)| *at < top);
+    let below = shared.iter().find(|(at, ..)| *at > top);
+    match (above, below) {
+        (Some((from, height, first)), Some((to, _, last))) => {
+            let start = from + height;
+            first + (last - first) * ((top - start) / (to - start).max(1.0)).clamp(0.0, 1.0)
+        }
+        (Some((.., shift)), None) | (None, Some((.., shift))) => *shift,
+        (None, None) => 0.0,
+    }
+}
+
 pub(super) struct MenuList {
     layer: Layer,
     content: Layer,
     pub entries: Vec<Entry>,
-    /// The rows that fade while a submenu closes.
-    plain: Vec<Layer>,
+    /// All but the title of a submenu. They fade while the submenu closes.
+    rows: Vec<Row>,
+    /// Rows of the list before this one, on their way out.
+    gone: Vec<Row>,
+    /// How far the rows still have to go, from one to zero.
+    turns: f64,
+    expansion: f64,
     header: Option<Header>,
     highlight: Highlight,
     highlighted: Option<usize>,
@@ -174,7 +231,7 @@ struct Builder<'a> {
     window: &'a Window,
     content: Layer,
     entries: Vec<Entry>,
-    plain: Vec<Layer>,
+    rows: Vec<Row>,
     content_leading: f64,
     content_trailing: f64,
     check: f64,
@@ -209,23 +266,30 @@ impl Builder<'_> {
         (layer, area)
     }
 
+    /// Keeps what was put in the list last, from `top` to where the next one goes.
+    fn keep(&mut self, layer: Layer, id: Option<SharedString>, top: f64) {
+        let height = self.y - top;
+        self.rows.push(Row { layer, id, top, height, was: Shown::AT_HOME, will: Shown::AT_HOME });
+    }
+
     fn separator(&mut self) {
         let layer = Layer::new();
         layer.set_frame(rect(SEPARATOR_INSET, self.y, WIDTH - 2.0 * SEPARATOR_INSET, 1.0));
         let white = if self.environment.appearance == Appearance::Dark { 1.0 } else { 0.0 };
         layer.set_background(Color::white(white, 0.08));
         self.content.add_sublayer(&layer);
-        self.plain.push(layer);
         self.y += 1.0;
+        self.keep(layer, None, self.y - 1.0);
     }
 
     fn heading(&mut self, text: &SharedString, top: f64, bottom: f64) {
         let text = self.text(text, HEADER, WIDTH - self.content_leading - self.content_trailing, 20);
         let first = text.ascent().round();
+        let y = self.y;
         let (layer, area) = self.row(top + first + text.drop() + bottom);
         let (ink, color) = Ink::Secondary.layer(&layer, area, self.environment.appearance, false);
         ink.add_sublayer(&text_layer(self.lines(&text, self.content_leading, top + first), color));
-        self.plain.push(layer);
+        self.keep(layer, None, y);
     }
 
     fn leading(&self, item: &MenuItem, image_column: bool) -> Leading {
@@ -355,7 +419,7 @@ impl Builder<'_> {
             let center = point(self.across(WIDTH - CHEVRON_FROM_TRAILING, 0.0), area.size.height / 2.0);
             ink.add_sublayer(&self.decoration(Symbol::CHEVRON, center, color));
         }
-        self.plain.push(layer.clone());
+        self.keep(layer.clone(), Some(item.id.clone()), y);
         self.enter(item, false, area.offset(point(0.0, y)), leading, layer);
     }
 
@@ -448,7 +512,7 @@ impl Builder<'_> {
                 layer,
             });
         }
-        self.plain.push(row);
+        self.keep(row, items.first().map(|item| item.id.clone()), y);
     }
 }
 
@@ -492,7 +556,7 @@ impl MenuList {
             window,
             content: content.clone(),
             entries: Vec::new(),
-            plain: Vec::new(),
+            rows: Vec::new(),
             content_leading,
             content_trailing: PADDING + if opens { GUTTER } else { 0.0 },
             check: environment.to_pixel(content_leading * 0.5 + CHECK_OFFSET),
@@ -536,7 +600,7 @@ impl MenuList {
                 builder.y += SECTION_INSET;
             }
         }
-        let Builder { entries, plain, y: height, .. } = builder;
+        let Builder { entries, rows, y: height, .. } = builder;
         let layer = Layer::new();
         layer.add_sublayer(&content);
         let indicator = Layer::new();
@@ -551,7 +615,10 @@ impl MenuList {
             layer,
             content,
             entries,
-            plain,
+            rows,
+            gone: Vec::new(),
+            turns: 0.0,
+            expansion: 1.0,
             header,
             highlight,
             highlighted: None,
@@ -581,12 +648,105 @@ impl MenuList {
     }
 
     /// Goes on where the list was that this one stands in for.
-    pub fn take_over(&mut self, old: &Self) {
+    /// Returns whether rows came, went or moved, which `turn` then shows.
+    pub fn take_over(&mut self, old: &Self) -> bool {
         (self.highlight.frame, self.highlight.opacity) = (old.highlight.frame, old.highlight.opacity);
         (self.highlight.opacity.target, self.highlight.radius) = (0.0, old.highlight.radius);
-        self.highlight.place();
+        self.highlight.place(0.0);
         self.set_visible(old.visible.min(self.height()));
         self.scroll_to(old.offset);
+        self.go_from(old)
+    }
+
+    /// Lets each row begin where the old list shows it.
+    fn go_from(&mut self, old: &Self) -> bool {
+        let scrolled = self.offset - old.offset;
+        let seen = |row: &Row| {
+            let Shown { shift, light } = row.at(old.turns);
+            (row.top + shift + scrolled, light)
+        };
+        let before = |id: &SharedString| old.rows.iter().chain(&old.gone).find(|row| row.id.as_ref() == Some(id));
+        let stays = |row: &Row| row.id.as_ref().is_some_and(|id| self.rows.iter().any(|new| new.id.as_ref() == Some(id)));
+        let mut shared = Vec::new();
+        let mut shared_before = Vec::new();
+        for row in &self.rows {
+            if let Some(was) = row.id.as_ref().and_then(before) {
+                let (y, _) = seen(was);
+                shared.push((row.top, row.height, y - row.top));
+                shared_before.push((was.top, was.height, row.top - scrolled - was.top));
+            }
+        }
+        shared_before.sort_by(|one, other| one.0.total_cmp(&other.0));
+
+        let mut gone = Vec::new();
+        let mut leaves = false;
+        for row in old.rows.iter().rev() {
+            // A line or a heading goes with the row below it.
+            leaves = if row.id.is_some() { !stays(row) } else { leaves };
+            if leaves {
+                gone.push((row, between(&shared_before, row.top)));
+            }
+        }
+        gone.extend(old.gone.iter().filter(|row| !stays(row)).map(|row| (row, row.will.shift)));
+        let gone = gone.into_iter().map(|(row, shift)| {
+            let (y, light) = seen(row);
+            let top = row.top + scrolled;
+            let layer = row.layer.clone();
+            layer.set_position(layer.position() + point(0.0, scrolled));
+            let (was, will) = (Shown { shift: y - top, light }, Shown { shift, light: Shown::UNSEEN });
+            Row { layer, id: row.id.clone(), top, height: row.height, was, will }
+        });
+        self.gone = gone.collect();
+        for row in &self.gone {
+            self.content.add_sublayer(&row.layer);
+        }
+
+        let mut below = None;
+        for row in self.rows.iter_mut().rev() {
+            row.was = match (&row.id, below) {
+                (None, Some(below)) => below,
+                (id, _) => match id.as_ref().and_then(before) {
+                    Some(was) => {
+                        let (y, light) = seen(was);
+                        Shown { shift: y - row.top, light }
+                    }
+                    None if id.is_none() => Shown::AT_HOME,
+                    None => Shown { shift: between(&shared, row.top), light: Shown::UNSEEN },
+                },
+            };
+            below = Some(row.was);
+        }
+        !self.gone.is_empty() || self.rows.iter().any(|row| row.was != Shown::AT_HOME)
+    }
+
+    /// Shows the rows on their way from where they were, with `turns` going from one to zero.
+    pub fn turn(&mut self, turns: f64) {
+        if self.turns == turns && (turns != 0.0 || self.gone.is_empty()) {
+            return;
+        }
+        self.turns = turns;
+        if turns == 0.0 {
+            for row in self.gone.drain(..) {
+                row.layer.remove_from_superlayer();
+            }
+        }
+        self.show_rows();
+    }
+
+    fn show_rows(&self) {
+        for row in self.rows.iter().chain(&self.gone) {
+            let Shown { shift, light } = row.at(self.turns);
+            row.layer.set_transform(Affine::translation(0.0, shift));
+            row.layer.set_opacity(light * self.expansion);
+        }
+        self.highlight.place(self.shift_at(self.highlight.frame));
+    }
+
+    /// How far what belongs at a frame of the content is from there now.
+    fn shift_at(&self, frame: Rect) -> f64 {
+        let y = frame.center().y;
+        let row = self.rows.iter().find(|row| row.top <= y && y < row.top + row.height);
+        row.map_or(0.0, |row| row.at(self.turns).shift)
     }
 
     pub fn scrolls(&self) -> bool {
@@ -640,7 +800,8 @@ impl MenuList {
             return None;
         }
         let at = point(at.x, at.y + self.offset);
-        self.entries.iter().position(|entry| entry.item.enabled && entry.frame.contains(at))
+        let is_at = |entry: &Entry| entry.frame.offset(point(0.0, self.shift_at(entry.frame))).contains(at);
+        self.entries.iter().position(|entry| entry.item.enabled && is_at(entry))
     }
 
     pub fn find(&self, id: &str) -> Option<usize> {
@@ -657,7 +818,10 @@ impl MenuList {
         }
         self.highlighted = index;
         match index {
-            Some(index) => self.highlight.show(self.entries[index].highlight, self.entries[index].radius),
+            Some(index) => {
+                let Entry { highlight, radius, .. } = self.entries[index];
+                self.highlight.show(highlight, radius, self.shift_at(highlight));
+            }
             None => self.highlight.opacity.target = 0.0,
         }
     }
@@ -690,11 +854,10 @@ impl MenuList {
     }
 
     /// How far the title of a submenu has come from the row it grows out of.
-    pub fn set_expansion(&self, progress: f64, closing: bool) {
+    pub fn set_expansion(&mut self, progress: f64, closing: bool) {
         let progress = progress.clamp(0.0, 1.0);
-        for layer in &self.plain {
-            layer.set_opacity(if closing { progress } else { 1.0 });
-        }
+        self.expansion = if closing { progress } else { 1.0 };
+        self.show_rows();
         let Some(header) = &self.header else { return };
         let (title, row) = (&header.title, &header.row);
         let stretch = |part: &HeaderPart, x: f64, opacity: f64, scale: f64| {

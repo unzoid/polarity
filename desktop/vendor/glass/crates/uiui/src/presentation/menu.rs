@@ -97,14 +97,16 @@ impl Level {
         MenuList::new(menu, header.as_ref().map(|(item, leading)| (item, *leading)), environment, window)
     }
 
-    fn rebuild(&mut self, environment: &Environment, window: &Window) {
+    /// Returns whether rows came, went or moved.
+    fn rebuild(&mut self, environment: &Environment, window: &Window) -> bool {
         let highlighted = self.list.highlighted().map(|index| self.list.entries[index].item.id.clone());
         let mut next = Self::list(&self.menu, &self.header, environment, window);
-        next.take_over(&self.list);
+        let turns = next.take_over(&self.list);
         self.list.layer().remove_from_superlayer();
         self.clip.add_sublayer(next.layer());
         self.list = next;
         self.list.highlight(highlighted.and_then(|id| self.list.find(&id)));
+        turns
     }
 
     /// Lays out the host at `frame`, in the points of the stage, with the list `list_y` lower.
@@ -244,18 +246,22 @@ impl MenuStage {
             if kept == 1 && self.leaving.is_empty() {
                 self.levels[0].scale.set(1.0);
             }
+            let was = self.opening.shown();
+            let mut turns = false;
             for level in &mut self.levels {
-                level.rebuild(&environment, window);
+                turns |= level.rebuild(&environment, window);
             }
             self.place_menu();
             self.place_submenus(container);
             self.opening.go_on_opening();
+            self.opening.turn_from((turns && !begins_anew).then_some(was));
         } else if env_changed {
             for level in self.levels.iter_mut().chain(self.leaving.iter_mut().map(|leaving| &mut leaving.level)) {
                 level.rebuild(&environment, window);
             }
             self.place_menu();
             self.place_submenus(container);
+            self.opening.turn_from(None);
         } else if container_changed {
             self.place_menu();
         }
@@ -634,6 +640,7 @@ impl MenuStage {
                 moves |= follow(&mut level.title, Spring::from_response(title, 1.0), time, 0.001);
             }
             moves |= level.list.advance(time);
+            level.list.turn(self.opening.turns());
             let extent = level.host.bounds().size;
             let center = corner + point(extent.width / 2.0, extent.height / 2.0);
             if !closing {
