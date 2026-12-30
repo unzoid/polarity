@@ -535,6 +535,14 @@ impl Episode<'_> {
         let face = self.face_with_until(until.as_deref());
         let watched_id = ElementId::from((ElementId::from(id.clone()), "watched"));
         let watched = glide(watched_id, f64::from(u8::from(face.is_watched)), window, cx);
+        // The stripe goes while the mark comes, and stays as long as it was until then.
+        let is_begun = f64::from(u8::from(face.progress.is_some()));
+        let begun = glide(ElementId::from((ElementId::from(id.clone()), "begun")), is_begun, window, cx);
+        let last = window.use_keyed_state((ElementId::from(id.clone()), "part"), cx, |_, _| 0.0);
+        if let Some(part) = face.progress {
+            last.update(cx, |last, _| *last = part);
+        }
+        let stripe = (begun > 0.0).then(|| (*last.read(cx), begun.min(1.0)));
         let (still, scale) = (size(STILL[0].into(), STILL[1].into()), window.scale_factor());
         let fit = if face.is_dim { Fit::Blurred } else { pixels(still, scale) };
         let art = match store.update(cx, |store, cx| store.first_picture(&face.art, fit, cx)) {
@@ -663,7 +671,7 @@ impl Episode<'_> {
                                 canvas(
                                     |_, _, _| {},
                                     move |bounds, (), window, cx| {
-                                        let layer = still_layer(&face, watched, art.as_ref(), still, window, cx);
+                                        let layer = still_layer(stripe, watched, art.as_ref(), still, window, cx);
                                         uiui::paint(&layer, bounds.origin, window.content_mask().bounds, window);
                                     },
                                 )
@@ -811,9 +819,10 @@ impl Episode<'_> {
     }
 }
 
-/// The picture of an episode, without its name on it. `watched` is how much is seen of the mark for that.
+/// The picture of an episode, without its name on it. `stripe` is how far it was seen and how much of the
+/// stripe for that is there, `watched` how much of the mark.
 fn still_layer(
-    face: &Face,
+    stripe: Option<(f64, f64)>,
     watched: f64,
     art: Option<&(Rc<uiui::layer::ImageData>, f64)>,
     extent: Size,
@@ -836,9 +845,13 @@ fn still_layer(
         mark.set_opacity(watched);
         clip.add_sublayer(&mark);
     }
-    if let Some(part) = face.progress {
+    if let Some((part, seen)) = stripe {
+        let foot = Layer::new();
+        foot.set_frame(whole);
+        foot.set_opacity(seen);
+        clip.add_sublayer(&foot);
         let room = extent.width - 20.0;
-        clip.add_sublayer(&crate::design::fade(
+        foot.add_sublayer(&crate::design::fade(
             rect(0.0, extent.height - 36.0, extent.width, 36.0),
             Color::BLACK.with_alpha(0.0),
             Color::BLACK.with_alpha(0.6),
@@ -848,7 +861,7 @@ fn still_layer(
             bar.set_frame(rect(10.0, extent.height - 13.0, width, 4.0));
             bar.set_corner_radius(2.0);
             bar.set_background(Color::WHITE.with_alpha(alpha));
-            clip.add_sublayer(&bar);
+            foot.add_sublayer(&bar);
         }
     }
     rounded
