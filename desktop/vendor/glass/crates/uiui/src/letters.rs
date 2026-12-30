@@ -16,6 +16,9 @@ use uiui_render::paint;
 
 /// How far a digit rolls, in parts of its size.
 const ROLL: f64 = 0.7;
+/// How much of the shorter line has to be in the other one as well. With less it is another sentence, and the letters
+/// that happen to be in both would only pull the rest aside.
+const IN_COMMON: f64 = 0.2;
 /// How much closer to the letters that stay a new one begins, and by how many points at most.
 const SQUEEZE: f64 = 0.3;
 const SQUEEZED: f64 = 12.0;
@@ -120,6 +123,12 @@ fn compare(old: &[char], new: &[char]) -> Match {
         } else {
             b += 1;
         }
+    }
+    let count = |line: &[char]| line.iter().filter(|sign| sign.is_alphanumeric()).count();
+    let stays = new.iter().zip(&result.stays).filter(|(sign, stays)| stays.is_some() && sign.is_alphanumeric()).count();
+    let in_common = stays + result.rolls[0].len().min(result.rolls[1].len());
+    if (in_common as f64) < IN_COMMON * count(old).min(count(new)) as f64 {
+        return Match { stays: vec![None; new.len()], ..Match::default() };
     }
     result
 }
@@ -566,6 +575,8 @@ mod tests {
         assert_eq!(stays("Add 2 Wallets", "Import 2 Wallets"), "______ 2 Wallets");
         assert_eq!(stays("Set Up", "Cancel"), "______", "one letter by chance is not enough");
         assert_eq!(stays("Remove", "Remove"), "Remove");
+        assert_eq!(stays("Enter does the same. Press another key.", "J was “Skip”."), "_____________", "only signs");
+        assert_eq!(stays("Nothing is in the list yet", "Every one of the others"), "_".repeat(23));
         assert_eq!(stays("", "New"), "___");
     }
 
