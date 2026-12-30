@@ -443,7 +443,15 @@ struct Shown {
     fresh: bool,
     /// Hears when the button leaves the window.
     _leaves: Option<gpui::Subscription>,
+    /// Where it goes instead of its button, since when it looks for that, and whether it found it.
+    into: Option<(Rc<Landing>, f64, bool)>,
 }
+
+/// How long a tray waits for what it goes into to be in the window. Then it goes back into its button.
+const LANDS: f64 = 0.25;
+
+/// Where something in the window is, if it is there.
+type Landing = dyn Fn(&Window, &gpui::App) -> Option<Rect>;
 
 impl Shown {
     /// What has the focus until something else in it gets it.
@@ -559,6 +567,7 @@ impl PresentationHost {
         let shown = Shown {
             number: self.count,
             _leaves: leaves,
+            into: None,
             presentation,
             stage,
             button,
@@ -794,6 +803,16 @@ impl PresentationHost {
 
     /// Closes what is on top.
     pub fn dismiss(&mut self, cx: &mut Context<Self>) {
+        self.close(None, cx);
+    }
+
+    /// Closes the tray in front into something else than its button, such as what was made with it. `place` tells
+    /// where that is in the window. The tray goes back into its button while that is not known.
+    pub fn dismiss_into(&mut self, place: impl Fn(&Window, &gpui::App) -> Option<Rect> + 'static, cx: &mut Context<Self>) {
+        let now = self.now(cx);
+        if let Some(shown) = self.active().filter(|shown| matches!(shown.stage, Stage::Tray(_))) {
+            shown.into = Some((Rc::new(place), now, false));
+        }
         self.close(None, cx);
     }
 
@@ -1202,6 +1221,28 @@ impl PresentationHost {
                 let button = button.read(cx);
                 shown.stage.follow(button.frame(), button.glass_tint());
             }
+            let mut waits = false;
+            if let (Stage::Tray(stage), Some((place, since, found))) = (&mut shown.stage, &mut shown.into) {
+                match place(window, cx) {
+                    Some(frame) => {
+                        stage.go_into(frame);
+                        *found = true;
+                        // The button is whole again, as nothing goes back into it.
+                        if let Some(button) = shown.button.take() {
+                            button.update(cx, |button, cx| button.lend(false, cx));
+                        }
+                    }
+                    None if *found => {}
+                    None if now - *since < LANDS => {
+                        stage.wait();
+                        waits = true;
+                    }
+                    None => {
+                        stage.close();
+                        shown.into = None;
+                    }
+                }
+            }
             let mut moves = match &mut shown.stage {
                 Stage::Dialog(stage) => stage.advance(environment, container, window, now, time, cx.reduce_motion()),
                 Stage::Menu(stage) => stage.advance(environment, container, window, now, time, cx.reduce_motion()),
@@ -1214,6 +1255,7 @@ impl PresentationHost {
                 moves = follow(fade, Spring::from_response(0.2, 1.0), time, 0.005);
                 shown.stage.layer().set_opacity(fade.value.clamp(0.0, 1.0));
             }
+            moves |= waits;
             self.moving |= moves;
             if let (Stage::Tray(stage), Some(button)) = (&shown.stage, &shown.button) {
                 button.update(cx, |button, cx| button.carry(stage.almost_home(), cx));

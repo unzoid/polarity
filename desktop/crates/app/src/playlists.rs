@@ -1,16 +1,17 @@
-//! Lists the user makes and names: what the menus of titles say about them, and the dialog that asks for a name
-//! or for a list on Letterboxd.
+//! Lists the user makes and names: what the menus of titles say about them, and the dialog or tray that asks for a
+//! name or for a list on Letterboxd.
 
 use crate::bring::{explain, outcome};
-use crate::design::color;
+use crate::design::{HEADLINE, button, color};
 use crate::go::Go;
 use crate::logos::letterboxd_picture;
 use crate::spinner::SMALL;
+use crate::steer::reach;
 use crate::store::{Playlist, Store};
 use crate::symbols;
 use futures::StreamExt as _;
 use futures::channel::mpsc;
-use gpui::{App, Context, Entity, EventEmitter, Focusable as _, SharedString, Task, Window, div, prelude::*, px};
+use gpui::{App, Context, Div, Entity, EventEmitter, Focusable as _, SharedString, Task, Window, div, prelude::*, px};
 use polarity_backend::import::Brought;
 use polarity_backend::say;
 use polarity_backend::title::Title;
@@ -19,7 +20,11 @@ use std::collections::HashSet;
 use std::rc::Rc;
 use uiui::colors::DynamicColor;
 use uiui::flow::flow;
-use uiui::{Dialog, DialogAction, DialogContent, Menu, MenuItem, Symbol, TextField, TextFieldEvent};
+use uiui::letters::morph;
+use uiui::{
+    Dialog, DialogAction, DialogContent, GlassButton, GlassButtonSize, Menu, MenuItem, Symbol, TextField,
+    TextFieldEvent, Tray,
+};
 
 /// What a name is for.
 #[derive(Clone, Debug)]
@@ -165,11 +170,25 @@ pub struct Name {
     /// Whether something is written.
     can_go_on: bool,
     work: Option<Task<()>>,
+    /// What it has when it is a tray, which a dialog brings itself.
+    tray: Option<Own>,
+}
+
+/// The buttons of a tray, and whether the field of a new step still has to get the focus.
+struct Own {
+    close: Entity<GlassButton>,
+    create: Entity<GlassButton>,
+    elsewhere: Entity<GlassButton>,
+    import: Entity<GlassButton>,
+    ok: Entity<GlassButton>,
+    is_fresh: bool,
 }
 
 impl EventEmitter<Named> for Name {}
 
 const HEIGHT: f32 = 36.0;
+const WIDTH: f32 = 360.0;
+const INSET: f32 = 24.0;
 const DONE: &str = "name done";
 const FROM_ELSEWHERE: &str = "name elsewhere";
 const LOOK_UP: &str = "name look up";
@@ -196,7 +215,58 @@ impl Name {
             })
             .detach();
         }
-        Self { naming, step: Step::Name, name, link, store, told: None, far: None, can_go_on, work: None }
+        Self { naming, step: Step::Name, name, link, store, told: None, far: None, can_go_on, work: None, tray: None }
+    }
+
+    /// Asks for the name of a new list on a tray, which brings its own buttons.
+    pub fn in_tray(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let wide = |title: &'static str, prominent: bool| {
+            move |cx: &mut Context<GlassButton>| {
+                let button = GlassButton::title(title, cx).wide();
+                if prominent { button.prominent() } else { button.bare() }
+            }
+        };
+        let tray = Own {
+            close: button(
+                |cx| GlassButton::symbol(Symbol::XMARK, t("Close"), cx).size(GlassButtonSize::Small),
+                window,
+                cx,
+                |_, _, cx| cx.emit(Named::Done),
+            ),
+            create: button(wide(t("Create"), true), window, cx, |name: &mut Self, window, cx| {
+                name.act(DONE, window, cx)
+            }),
+            elsewhere: button(
+                wide(t("Import from Letterboxd…"), false),
+                window,
+                cx,
+                |name: &mut Self, window, cx| {
+                    name.act(FROM_ELSEWHERE, window, cx);
+                },
+            ),
+            import: button(wide(t("Import"), true), window, cx, |name: &mut Self, window, cx| {
+                name.act(LOOK_UP, window, cx);
+            }),
+            ok: button(wide(t("OK"), true), window, cx, |_, _, cx| cx.emit(Named::Done)),
+            is_fresh: true,
+        };
+        let own = Self { tray: Some(tray), ..Self::new(Naming::New(Vec::new()), store, cx) };
+        for field in [&own.name, &own.link] {
+            cx.subscribe_in(field, window, |name, _, event: &TextFieldEvent, window, cx| match event {
+                TextFieldEvent::Submitted if name.can_go_on => {
+                    name.act(if name.step == Step::Name { DONE } else { LOOK_UP }, window, cx);
+                }
+                TextFieldEvent::Cancelled => cx.emit(Named::Done),
+                _ => {}
+            })
+            .detach();
+        }
+        own
+    }
+
+    pub fn tray(own: &Entity<Self>, cx: &App) -> Tray {
+        let focus = own.read(cx).name.focus_handle(cx);
+        Tray::new(own.clone(), t("New Playlist"), px(WIDTH)).focus(focus)
     }
 
     fn written(&self, cx: &App) -> String {
@@ -209,15 +279,25 @@ impl Name {
         // What was wrong with a link is not true of another one.
         let had_told = self.told.take().is_some();
         if std::mem::replace(&mut self.can_go_on, can_go_on) != can_go_on || had_told {
-            cx.emit(Named::Turned);
+            self.tell(cx);
         }
     }
 
     fn turn(&mut self, step: Step, told: Option<SharedString>, cx: &mut Context<Self>) {
         (self.step, self.told) = (step, told);
         self.can_go_on = !self.written(cx).is_empty();
+        if let Some(tray) = &mut self.tray {
+            tray.is_fresh = true;
+        }
+        self.tell(cx);
+    }
+
+    /// Shows what changed: a tray draws it again, a dialog is turned by the window.
+    fn tell(&mut self, cx: &mut Context<Self>) {
         cx.notify();
-        cx.emit(Named::Turned);
+        if self.tray.is_none() {
+            cx.emit(Named::Turned);
+        }
     }
 
     /// Does what was chosen on the dialog.
@@ -347,8 +427,9 @@ impl Name {
     }
 }
 
-impl Render for Name {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl Name {
+    /// The field, or how far the titles of a list were looked up.
+    fn content(&self, window: &Window, cx: &App) -> impl IntoElement + use<> {
         let content = match self.step {
             Step::Name => ("name", self.name.clone().into_any_element()),
             Step::Link => ("link", self.link.clone().into_any_element()),
@@ -370,5 +451,52 @@ impl Render for Name {
             }
         };
         flow("name of a list").size_full().keeps_size().item(content.0, div().w_full().h(px(HEIGHT)).child(content.1))
+    }
+
+    /// All of a tray: its title, what it asks for and what can be done.
+    fn on_tray(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
+        let (step, can_go_on, told) = (self.step, self.can_go_on, self.told.clone());
+        if std::mem::take(&mut self.tray.as_mut()?.is_fresh) {
+            let field = if step == Step::Name { &self.name } else { &self.link };
+            window.focus(&field.focus_handle(cx), cx);
+        }
+        let tray = self.tray.as_ref()?;
+        let about = || SharedString::from(t("The link to a list that everybody can see. It becomes a playlist."));
+        let (key, words, buttons) = match step {
+            Step::Name => ("name", None, vec![("create", &tray.create), ("elsewhere", &tray.elsewhere)]),
+            Step::Link | Step::Looking => {
+                ("link", Some(told.clone().unwrap_or_else(about)), vec![("import", &tray.import)])
+            }
+            Step::Missing => ("missing", told.clone(), vec![("ok", &tray.ok)]),
+        };
+        tray.create.update(cx, |button, cx| button.set_enabled(can_go_on, cx));
+        tray.import.update(cx, |button, cx| button.set_enabled(can_go_on && step == Step::Link, cx));
+        let title = if step == Step::Name { t("New Playlist") } else { t("Import from Letterboxd") };
+        let secondary = color(DynamicColor::SECONDARY_LABEL, window, cx);
+        let words = words
+            .map(|words| div().w_full().text_size(px(15.0)).line_height(px(21.0)).text_color(secondary).child(words));
+        let buttons: Vec<_> =
+            buttons.into_iter().map(|(key, button)| (key, reach(button, window, cx).w_full())).collect();
+        let close = reach(&tray.close, window, cx);
+        let field = (step != Step::Missing).then(|| div().w_full().h(px(HEIGHT)).child(self.content(window, cx)));
+        let body = div().w_full().flex().flex_col().gap(px(12.0)).children(words).children(field);
+        let head = div()
+            .relative()
+            .w_full()
+            .h(px(34.0))
+            .child(div().absolute().left_0().top(px(6.0)).child(morph("title", title).style(HEADLINE)))
+            .child(div().absolute().right_0().top_0().child(close));
+        let actions = flow("actions").keeps_size().w_full().gap(px(8.0)).pt(px(20.0)).items(buttons);
+        let step = flow("step").keeps_size().w_full().pt(px(12.0)).item(key, body);
+        Some(div().w_full().p(px(INSET)).flex().flex_col().child(head).child(step).child(actions))
+    }
+}
+
+impl Render for Name {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        match self.on_tray(window, cx) {
+            Some(tray) => tray.into_any_element(),
+            None => self.content(window, cx).into_any_element(),
+        }
     }
 }

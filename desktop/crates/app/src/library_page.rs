@@ -465,7 +465,7 @@ impl Library {
             |cx| GlassButton::title(t("New Playlist"), cx).with_symbol(Symbol::PLUS).size(GlassButtonSize::Medium),
             window,
             cx,
-            |library: &mut Self, _, cx| library.store.update(cx, |_, cx| cx.emit(Go::Name(Naming::New(Vec::new())))),
+            |library: &mut Self, window, cx| library.ask_for_name(window, cx),
         );
         let leave = button(
             |cx| GlassButton::symbol(symbols::BACK, t("Back"), cx).size(GlassButtonSize::Medium),
@@ -851,6 +851,44 @@ impl Library {
         let menu = playlists::menu_for(&titles, self.store.read(cx));
         self.is_adding = true;
         self.host.update(cx, |host, cx| host.present_menu(menu, self.add.clone(), window, cx));
+    }
+
+    /// Asks for the name of a new playlist on a tray out of its button. The tray goes into the card of the playlist
+    /// once that is made.
+    fn ask_for_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = cx.new(|cx| playlists::Name::in_tray(self.store.clone(), window, cx));
+        let before: HashSet<String> = self.store.read(cx).playlists().iter().map(|list| list.id.clone()).collect();
+        cx.subscribe(&name, move |library, _, named: &playlists::Named, cx| match named {
+            playlists::Named::Turned => {}
+            playlists::Named::Done => {
+                let lists = library.store.read(cx).playlists().clone();
+                let made = lists.iter().find(|list| !before.contains(&list.id)).map(|list| list.id.clone());
+                let Some(made) = made else { return library.host.update(cx, |host, cx| host.dismiss(cx)) };
+                let card = std::cell::RefCell::new(None);
+                let place = move |window: &Window, cx: &App| {
+                    let mut card = card.borrow_mut();
+                    if card.is_none() {
+                        *card = crate::card::Taken::of(&SharedString::from(made.clone()).into(), window, cx);
+                    }
+                    let at = card.as_ref()?.place(cx);
+                    let side = |value: gpui::Pixels| f64::from(f32::from(value));
+                    Some(uiui::geometry::rect(
+                        side(at.origin.x),
+                        side(at.origin.y),
+                        side(at.size.width),
+                        side(at.size.height),
+                    ))
+                };
+                library.host.update(cx, |host, cx| host.dismiss_into(place, cx));
+            }
+            playlists::Named::Brought(list) => {
+                library.host.update(cx, |host, cx| host.dismiss(cx));
+                library.open_list(list.clone(), cx);
+            }
+        })
+        .detach();
+        let tray = playlists::Name::tray(&name, cx);
+        self.host.update(cx, |host, cx| host.present_tray(tray, Some(self.create.clone()), window, cx));
     }
 
     /// Shows what was chosen in the menu of the filter.

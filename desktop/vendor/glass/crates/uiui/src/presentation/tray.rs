@@ -140,6 +140,19 @@ impl TrayStage {
         }
     }
 
+    /// It goes into something else than its button, which is at `frame` by now and is seen as it arrives there.
+    pub fn go_into(&mut self, frame: Rect) {
+        self.face.set_hidden(true);
+        let face = self.home.take().map_or_else(Layer::new, |home| home.face);
+        self.home = Some(Home { frame, face, tint: None, is_lost: true });
+        self.way.target = 0.0;
+    }
+
+    /// Stays where it is on its way, until it knows where it goes.
+    pub fn wait(&mut self) {
+        self.way.target = self.way.value;
+    }
+
     /// The button it came from left the window. It goes to where that was, and is not seen any more there.
     pub fn lose_home(&mut self) {
         if self.way.value > 0.98 {
