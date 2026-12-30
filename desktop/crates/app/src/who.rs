@@ -28,6 +28,8 @@ use uiui::layer::{Layer, Shadow, ShadowPlacement};
 const FACE: f32 = 128.0;
 /// The same above the digits of a PIN.
 const ASKED: f32 = 84.0;
+/// Between that face and the words below it.
+const ABOVE: f32 = 18.0;
 const TILE: f32 = 156.0;
 const GAP: f32 = 22.0;
 /// How much larger a face is below the mouse, and while it is pressed.
@@ -660,6 +662,13 @@ impl Who {
     fn pin_page(&mut self, viewer: &Viewer, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let count = if let Step::Pin { digits, .. } = &self.step { digits.len() } else { 0 };
         let words = heading(say!("PIN of {}", viewer.name), TITLE, DynamicColor::LABEL, window);
+        // The words are seen once the face is above them, so that it never flies over them.
+        let left = 1.0 - self.asked.way.value as f32;
+        let below = match *self.asked.places.borrow() {
+            [Some(first), Some(last)] => f32::from(first.bottom() - last.bottom()) * left,
+            _ => 0.0,
+        };
+        let words = div().opacity((1.0 - below / ABOVE).clamp(0.0, 1.0)).child(words);
         let places = self.asked.places.clone();
         let place = canvas(move |bounds, _, _| places.borrow_mut()[1] = Some(bounds), |_, (), _, _| {});
         let told = if matches!(self.step, Step::Pin { .. }) { self.told(window, cx) } else { div().h(px(22.0)) };
@@ -668,7 +677,7 @@ impl Who {
             .flex_col()
             .items_center()
             .child(div().size(px(ASKED)).child(place.size_full()))
-            .child(div().pt(px(18.0)).child(words))
+            .child(div().pt(px(ABOVE)).child(words))
             .child(div().pt(px(24.0)).child(self.dots(count, window, cx)))
             .child(div().pt(px(14.0)).child(told))
             .child(div().pt(px(18.0)).child(self.pad(window, cx)))
