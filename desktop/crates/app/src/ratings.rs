@@ -5,8 +5,8 @@ use crate::episodes::{has_name, until};
 use crate::steer::{bare_spot, spot};
 use crate::symbols;
 use gpui::{
-    App, Bounds, ElementId, Entity, FocusHandle, FontWeight, HitboxBehavior, Hsla, PathBuilder, Pixels, Point, Role,
-    SharedString, Stateful, Window, canvas, div, point, prelude::*, px,
+    App, Bounds, Entity, FocusHandle, FontWeight, HitboxBehavior, Hsla, PathBuilder, Pixels, Point, Role, SharedString,
+    Stateful, Window, canvas, div, point, prelude::*, px,
 };
 use polarity_backend::catalog::Votes;
 use polarity_backend::memory::{Chart, Ratings};
@@ -709,7 +709,7 @@ impl Line {
         let is_steered = focus.is_focused(window) && window.last_input_was_keyboard();
         state.update(cx, |state, _| state.steered = focus.is_focused(window).then_some(self.dots.len()));
         let pointer = state.read(cx);
-        let (last, visit, bounds) = (pointer.last, pointer.visit, pointer.bounds.clone());
+        let (last, bounds) = (pointer.last, pointer.bounds.clone());
         let at = pointer.at.or(is_steered.then_some(last)).map(|at| at.min(self.dots.len().saturating_sub(1)));
         let trend = glide("trend", f64::from(u8::from(has_trend && !self.trend.is_empty())), window, cx) as f32;
         let seen = glide("tip", f64::from(u8::from(at.is_some())), window, cx) as f32;
@@ -718,13 +718,8 @@ impl Line {
             move |own, _, _| bounds.set(own),
             move |bounds, (), window, cx| own.paint(bounds, trend, window, cx),
         );
-        let tip = self.dots.get(at.unwrap_or(last)).filter(|_| seen > 0.0).map(|dot| {
-            // It goes from one to the next, but not from where somebody was before.
-            let way = |name: &'static str| ElementId::from((ElementId::from(name), visit.to_string()));
-            let x = glide(way("tip x"), dot.x.into(), window, cx) as f32;
-            let y = glide(way("tip y"), dot.y.into(), window, cx) as f32;
-            self.tip(dot, [x, y], window, cx).opacity(seen)
-        });
+        let tip =
+            self.dots.get(at.unwrap_or(last)).filter(|_| seen > 0.0).map(|dot| self.tip(dot, window, cx).opacity(seen));
         let find = {
             let (line, state) = (self.clone(), state.clone());
             move |at: Point<Pixels>, cx: &mut App| {
@@ -772,7 +767,8 @@ impl Line {
     }
 
     /// What is known of one of them, above it as long as there is room.
-    fn tip(&self, dot: &Dot, [x, y]: [f32; 2], window: &mut Window, cx: &mut App) -> gpui::Div {
+    fn tip(&self, dot: &Dot, window: &mut Window, cx: &mut App) -> gpui::Div {
+        let (x, y) = (dot.x, dot.y);
         const INSET: f32 = 11.0;
         const HIGH: f32 = 50.0;
         let name = paragraph(&dot.name, TextStyle::FOOTNOTE.weight(FontWeight::SEMIBOLD), 240.0, 1, window);
@@ -949,7 +945,6 @@ fn curve(path: &mut PathBuilder, places: &[[f32; 2]], at: impl Fn(f32, f32) -> P
 pub struct Pointer {
     at: Option<usize>,
     last: usize,
-    visit: usize,
     bounds: Rc<Known<Bounds<Pixels>>>,
     /// How many there are, as long as the arrow keys are at the line.
     steered: Option<usize>,
@@ -974,7 +969,6 @@ impl Pointer {
         if self.at == at {
             return;
         }
-        self.visit += usize::from(self.at.is_none());
         self.at = at;
         self.last = at.unwrap_or(self.last);
         cx.notify();
