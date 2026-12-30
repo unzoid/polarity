@@ -2,7 +2,8 @@
 
 use crate::card::pixels;
 use crate::design::{
-    COLUMNS, SHEET_INSET, SMALL_GAP, TITLE, appearance, begin, button, color, day, paragraph, sheet_height, sheet_width,
+    COLUMNS, SHEET_INSET, SMALL_GAP, TITLE, appearance, begin, button, color, day, glide, paragraph, sheet_height,
+    sheet_width,
 };
 use crate::detail::{SIDEWAYS, name_bar_shared};
 use crate::empty::{self, Empty};
@@ -356,7 +357,13 @@ impl Render for Portrait {
             .iter()
             .map(|(p, h)| paint_words(Rc::clone(p), *h, DynamicColor::SECONDARY_LABEL))
             .collect();
-        let words = div().w(px(beside)).flex().flex_col().gap(px(3.0)).child(name).children(facts);
+        // The name goes up as far as they need when they come.
+        let known = self.facts_cache.as_ref().map_or(0.0, |(_, _, all)| all.iter().map(|(_, high)| 3.0 + high).sum());
+        let room_of_facts = glide("facts", f64::from(known), window, cx).max(0.0) as f32;
+        let seen = if known > 0.0 { (room_of_facts / known).min(1.0) } else { 0.0 };
+        let facts = facts.into_iter().map(|fact| div().pt(px(3.0)).child(fact));
+        let facts = div().h(px(room_of_facts)).overflow_hidden().opacity(seen).children(facts);
+        let words = div().w(px(beside)).flex().flex_col().child(name).child(facts);
         let head = place(TOP).h(px(PORTRAIT)).flex().items_center().gap(px(22.0));
         // On its way the sheet has the picture it came out of.
         let own = disc(photo, PORTRAIT, &store, window, cx);
