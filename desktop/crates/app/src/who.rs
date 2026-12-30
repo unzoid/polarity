@@ -295,6 +295,9 @@ impl Who {
         self.told = None;
         if digits.len() == DIGITS {
             let (id, pin) = (viewer.id.clone(), digits.clone());
+            // The answer can be there with the next frame, and this one was pressed as well.
+            let last = &mut self.dots[DIGITS - 1];
+            last.value = last.value.max(0.7);
             self.open(id, Some(pin), cx);
         }
         cx.notify();
