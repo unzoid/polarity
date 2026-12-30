@@ -38,6 +38,8 @@ use uiui::{
 
 const WIDTH: f32 = 420.0;
 const INSET: f32 = 24.0;
+/// How many signs of how it stands fit on one line, however wide the letters are.
+const SHORT: usize = 30;
 /// The picture of what is watched.
 const PICTURE: [f32; 2] = [80.0, 45.0];
 const FACE: f32 = 52.0;
@@ -1033,13 +1035,20 @@ impl Room {
             (words, view.on_click(cx.listener(|room, _, _, cx| room.go(cx))))
         });
         let secondary = color(DynamicColor::SECONDARY_LABEL, window, cx);
+        // What is on one line keeps the letters that stay the same.
+        let state = if state.chars().count() <= SHORT {
+            ("short", div().child(morph("state", state)))
+        } else {
+            ("long", div().line_clamp(2).child(state))
+        };
+        let state = flow("stands").w_full().item(state.0, state.1.w_full());
         let words = div()
             .flex_1()
             .min_w_0()
             .child(
                 div().truncate().text_size(px(15.0)).line_height(px(19.0)).font_weight(FontWeight::MEDIUM).child(name),
             )
-            .child(div().line_clamp(2).text_size(px(13.0)).line_height(px(17.0)).text_color(secondary).child(state));
+            .child(div().text_size(px(13.0)).line_height(px(17.0)).text_color(secondary).child(state));
         let row = div().w_full().flex().items_center().gap(px(12.0));
         Some(
             row.child(self.picture(media, window, cx))
