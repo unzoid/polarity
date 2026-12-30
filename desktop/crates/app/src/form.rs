@@ -101,8 +101,12 @@ pub fn row(
     cx: &App,
 ) -> Piece {
     let label = label.into();
-    let name = div().w_full().truncate().line_height(px(LINE)).child(label.clone()).into_any_element();
-    headed_row(label, name, about, control, window, cx)
+    let head = name(&label);
+    headed_row(label, head, about, control, window, cx)
+}
+
+fn name(label: &SharedString) -> AnyElement {
+    div().w_full().truncate().line_height(px(LINE)).child(label.clone()).into_any_element()
 }
 
 /// The same with something else than words on the left. It is found by its `label`.
@@ -114,7 +118,18 @@ pub fn headed_row(
     window: &Window,
     cx: &App,
 ) -> Piece {
-    let label = label.into();
+    begun_row(None, label.into(), head, about, control, window, cx)
+}
+
+fn begun_row(
+    mark: Option<AnyElement>,
+    label: SharedString,
+    head: AnyElement,
+    about: Option<Note>,
+    control: Option<AnyElement>,
+    window: &Window,
+    cx: &App,
+) -> Piece {
     let about = about.map(|about| {
         ("about", about.view(window, cx).id("about").fades().pt(px(1.0)).child(morph("about", about.words)))
     });
@@ -129,7 +144,15 @@ pub fn headed_row(
         .items_center()
         .justify_between()
         .gap(px(20.0))
-        .child(div().min_w_0().flex_1().child(words))
+        .child(
+            div()
+                .min_w_0()
+                .flex_1()
+                .flex()
+                .items_center()
+                .children(mark.map(|mark| div().flex_none().pr(px(12.0)).child(mark)))
+                .child(div().min_w_0().flex_1().child(words)),
+        )
         .children(control.map(|control| div().flex_none().child(control)));
     Piece::new(label, view)
 }
@@ -147,8 +170,9 @@ pub fn marked_row(
     window: &Window,
     cx: &App,
 ) -> Piece {
-    row(label, about, control, window, cx)
-        .with(|row| div().pl(px(INSET)).flex().items_center().child(mark).child(row.flex_1().min_w_0().pl(px(12.0))))
+    let label = label.into();
+    let head = name(&label);
+    begun_row(Some(mark.into_any_element()), label, head, about, control, window, cx)
 }
 
 /// What there is to press in a row. When that changes, it does so towards the right end of the row.
