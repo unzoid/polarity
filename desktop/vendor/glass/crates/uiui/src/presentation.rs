@@ -772,6 +772,26 @@ impl PresentationHost {
         self.push(Presentation::Tray(tray), stage, button, window, cx);
     }
 
+    /// Makes a card of the sheet that is open, where it is.
+    pub fn turn_to_tray(&mut self, tray: Tray, window: &mut Window, cx: &mut Context<Self>) {
+        while self.active().is_some_and(|shown| matches!(shown.stage, Stage::Menu(_) | Stage::Popover(_))) {
+            self.close(None, cx);
+        }
+        let shown = self.active();
+        let before = shown.as_ref().and_then(|shown| match &shown.stage {
+            Stage::Sheet(stage) => stage.hand_over(),
+            _ => None,
+        });
+        let (Some(shown), Some(before)) = (shown, before) else {
+            self.close(None, cx);
+            return self.present_tray(tray, None, window, cx);
+        };
+        shown.stage = Stage::Tray(TrayStage::turned(&tray, before));
+        (shown.presentation, shown.fresh) = (Presentation::Tray(tray), true);
+        window.focus(shown.first_focus(), cx);
+        self.wake(cx);
+    }
+
     /// Shows other items in the menu that is open.
     pub fn update_menu(&mut self, menu: Menu, cx: &mut Context<Self>) {
         let menu = Rc::new(menu);

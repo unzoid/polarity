@@ -776,9 +776,12 @@ impl Shell {
         self.room = Some(room.downgrade());
         let tray = Room::tray(room, cx);
         host.update(cx, |host, cx| {
-            // The friends, or the party with another link in it.
-            if matches!(host.current(), Some(Presentation::Sheet(_) | Presentation::Tray(_))) {
-                host.dismiss(cx);
+            match host.current() {
+                // The friends.
+                Some(Presentation::Sheet(_)) => return host.turn_to_tray(tray, window, cx),
+                // The party with another link in it.
+                Some(Presentation::Tray(_)) => host.dismiss(cx),
+                _ => {}
             }
             host.present_tray(tray, None, window, cx);
         });

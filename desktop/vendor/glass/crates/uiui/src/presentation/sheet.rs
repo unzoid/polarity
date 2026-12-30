@@ -3,6 +3,7 @@
 
 use super::body::Body;
 use super::sheet_layout::{Look, SheetLayout, lerp, preferred_size};
+use super::tray::Before;
 use super::{Container, Sheet, dimming, glass_ground};
 use crate::animation::{Animated, Spring, ease};
 use crate::colors::DynamicColor;
@@ -171,6 +172,14 @@ impl SheetStage {
         self.sheet = sheet.clone();
         (self.environment, self.hold) = (None, None);
         self.change(Along::Spring(Animated { target: 1.0, ..Animated::at(0.0) }, moves()));
+    }
+
+    /// What a tray that takes its place goes on from. Glass can't become one.
+    pub fn hand_over(&self) -> Option<Before> {
+        let look = self.look;
+        let radius = look.radii.map(|radius| radius * look.scale).top_left;
+        let layer = self.body.layer().clone();
+        look.opaque.then(|| Before { layer, frame: look.drawn(), radius, dimmed: look.dimmed, leaves: None })
     }
 
     pub fn layer(&self) -> &Layer {

@@ -9,7 +9,7 @@ use crate::animation::{Animated, Spring};
 use crate::colors::DynamicColor;
 use crate::control::Environment;
 use crate::flow::{moves, travels};
-use crate::glass::GlassShape;
+use crate::glass::{Appearance, GlassShape};
 use std::cell::Cell;
 use std::rc::Rc;
 use uiui_render::color::Color;
@@ -46,6 +46,17 @@ struct Home {
     is_lost: bool,
 }
 
+/// The sheet it takes the place of.
+pub(super) struct Before {
+    /// What was on it.
+    pub layer: Layer,
+    pub frame: Rect,
+    pub radius: f64,
+    pub dimmed: f64,
+    /// Where the card was when it was sent away on its way from there, and how far along. It goes from that spot.
+    pub leaves: Option<(Rect, f64)>,
+}
+
 pub(super) struct TrayStage {
     width: f64,
     dismissible: bool,
@@ -63,6 +74,7 @@ pub(super) struct TrayStage {
     /// From 0, where it came from, to 1.
     way: Animated,
     home: Option<Home>,
+    before: Option<Before>,
     frame: Rect,
     /// Where the card is on its way, and how round.
     drawn: Rect,
@@ -101,12 +113,20 @@ impl TrayStage {
             room: 0.0,
             way: Animated { target: 1.0, ..before.unwrap_or(Animated::at(0.0)) },
             home,
+            before: None,
             frame: Rect::default(),
             drawn: Rect::default(),
             radius: 0.0,
             closing: false,
             pressed_outside: false,
         }
+    }
+
+    /// One that a sheet becomes where it is.
+    pub fn turned(tray: &Tray, before: Before) -> Self {
+        let stage = Self::new(tray, None, None);
+        stage.card.add_sublayer(&before.layer);
+        Self { before: Some(before), ..stage }
     }
 
     pub fn layer(&self) -> &Layer {
@@ -167,6 +187,9 @@ impl TrayStage {
     pub fn close(&mut self) {
         self.closing = true;
         self.way.target = 0.0;
+        if let Some(before) = &mut self.before {
+            before.leaves = Some((self.drawn, self.way.value.max(0.01)));
+        }
     }
 
     /// Returns whether it takes the press, which it does everywhere but on its view.
@@ -189,6 +212,13 @@ impl TrayStage {
             // Nobody knows yet how high it is, which the next frame does. The button is seen until then.
             self.body.place(area, area, container.size, environment.display_scale);
             self.body.layer().set_opacity(0.0);
+            if let Some(before) = &self.before {
+                (self.drawn, self.radius) = (before.frame, before.radius);
+                self.root.set_hidden(false);
+                self.show_card(environment.appearance, container, before.dimmed);
+                self.card.set_background(DynamicColor::ELEVATED_SYSTEM_BACKGROUND.resolve(environment.appearance));
+                self.show_before(0.0, environment.display_scale);
+            }
             if let Some(home) = self.home.as_ref().filter(|_| !still) {
                 (self.drawn, self.radius) = (home.frame, home.frame.size.shorter_side() / 2.0);
                 self.root.set_hidden(false);
@@ -214,6 +244,12 @@ impl TrayStage {
         goes_on |= follow(&mut self.way, spring, time, 0.0005) || is_new;
 
         let way = self.way.value.clamp(0.0, 1.0);
+        if (still || (way == 1.0 && !goes_on))
+            && let Some(before) = self.before.take()
+        {
+            before.layer.remove_from_superlayer();
+            self.way.set(self.way.target);
+        }
         let pixel = |value: f64| environment.to_pixel(value);
         let middle = container.inside(0.0).center();
         let top = (middle.y - height / 2.0).min(area.max_y() - height).max(area.min_y());
@@ -222,33 +258,44 @@ impl TrayStage {
         self.frame = rect(pixel(middle.x - width / 2.0), top, width, height);
         let resting = self.frame;
         let home = self.home.as_ref().filter(|_| !still);
-        let (drawn, radius, seen) = match home {
-            Some(Home { frame, is_lost, .. }) => {
-                let mix = |pick: fn(&Rect) -> f64| lerp(pick(frame), pick(&resting), way);
-                let drawn = rect(
-                    mix(|frame| frame.origin.x),
-                    mix(|frame| frame.origin.y),
-                    mix(|frame| frame.size.width),
-                    mix(|frame| frame.size.height),
-                );
-                let radius = lerp(frame.size.shorter_side() / 2.0, RADIUS, way);
-                (drawn, radius, if *is_lost { ramp(way, 0.05, 0.5) } else { 1.0 })
+        let from = |frame: &Rect| {
+            let mix = |pick: fn(&Rect) -> f64| lerp(pick(frame), pick(&resting), way);
+            rect(
+                mix(|frame| frame.origin.x),
+                mix(|frame| frame.origin.y),
+                mix(|frame| frame.size.width),
+                mix(|frame| frame.size.height),
+            )
+        };
+        let goes = |whole: Rect, way: f64| {
+            let (center, part) = (whole.center(), if still { 1.0 } else { lerp(SMALL, 1.0, way) });
+            let (width, height) = (whole.size.width * part, whole.size.height * part);
+            (rect(center.x - width / 2.0, center.y - height / 2.0, width, height), ramp(way, 0.0, 0.7))
+        };
+        let (mut radius, mut dimmed) = (RADIUS, way);
+        let (drawn, seen) = match (home, &self.before) {
+            (Some(Home { frame, is_lost, .. }), _) => {
+                radius = lerp(frame.size.shorter_side() / 2.0, RADIUS, way);
+                (from(frame), if *is_lost { ramp(way, 0.05, 0.5) } else { 1.0 })
             }
-            None => {
-                let part = if still { 1.0 } else { lerp(SMALL, 1.0, way) };
-                let center = resting.center();
-                let (width, height) = (resting.size.width * part, resting.size.height * part);
-                (rect(center.x - width / 2.0, center.y - height / 2.0, width, height), RADIUS, ramp(way, 0.0, 0.7))
+            (None, Some(before)) => {
+                let along = before.leaves.map_or(way, |(_, along)| along);
+                radius = lerp(before.radius, RADIUS, along);
+                dimmed = lerp(before.dimmed, 1.0, along);
+                match before.leaves {
+                    Some((drawn, along)) => {
+                        let left = (way / along).min(1.0);
+                        dimmed *= left;
+                        goes(drawn, left)
+                    }
+                    None => (from(&before.frame), 1.0),
+                }
             }
+            (None, None) => goes(resting, way),
         };
         self.root.set_hidden(false);
-        self.root.set_frame(Rect::from_size(container.size));
-        self.dim.set_frame(Rect::from_size(container.size));
-        let dim = dimming(environment.appearance);
-        self.dim.set_background(dim.with_alpha(dim.alpha * way as f32));
         (self.drawn, self.radius) = (drawn, radius.min(drawn.size.shorter_side() / 2.0));
-        self.card.set_frame(drawn);
-        self.card.set_corner_radius(self.radius);
+        self.show_card(environment.appearance, container, dimmed);
         self.card.set_opacity(seen);
         let ground = DynamicColor::ELEVATED_SYSTEM_BACKGROUND.resolve(environment.appearance);
         let glass = home.map_or(ground, |home| home.tint.unwrap_or_else(|| glass_ground(environment.appearance)));
@@ -260,12 +307,42 @@ impl TrayStage {
         let part = drawn.size.width / resting.size.width.max(1.0);
         let room = self.room.min(container.size.height);
         let below = (container.size.height - room).max(0.0);
-        self.body.place_scaled(rect(resting.min_x(), pixel(resting.min_y().min(below)), width, room), part);
-        self.body.layer().set_opacity(if home.is_some() { ramp(way, 0.12, 0.6) } else { 1.0 });
+        let place = rect(resting.min_x(), pixel(resting.min_y().min(below)), width, room);
+        let along = self.before.as_ref().map(|before| before.leaves.map_or(way, |(_, along)| along));
+        if let Some(along) = along {
+            // It is as large as it will be from the start, and the edges come to it.
+            self.body.place(place, drawn, container.size, environment.display_scale);
+            self.show_before(along, environment.display_scale);
+        } else {
+            self.body.place_scaled(place, part);
+        }
+        let comes = along.or(home.map(|_| way));
+        self.body.layer().set_opacity(comes.map_or(1.0, |way| ramp(way, 0.12, 0.6)));
         if home.is_some() {
             self.show_face(way);
         }
         goes_on
+    }
+
+    fn show_card(&self, appearance: Appearance, container: Container, dimmed: f64) {
+        self.root.set_frame(Rect::from_size(container.size));
+        self.dim.set_frame(Rect::from_size(container.size));
+        let dim = dimming(appearance);
+        self.dim.set_background(dim.with_alpha(dim.alpha * dimmed as f32));
+        self.card.set_frame(self.drawn);
+        self.card.set_corner_radius(self.radius);
+    }
+
+    /// Shows what was on the sheet where it was in the window, while the edges come closer.
+    fn show_before(&self, way: f64, scale: f64) {
+        let Some(before) = &self.before else { return };
+        let round = |value: f64| (value * scale).round() / scale;
+        let corner = point(
+            round(before.frame.min_x()) - self.drawn.min_x(),
+            round(before.frame.min_y()) - self.drawn.min_y(),
+        );
+        before.layer.set_frame(Rect { origin: corner, size: before.layer.bounds().size });
+        before.layer.set_opacity(1.0 - ramp(way, 0.0, 0.4));
     }
 
     /// Shows what is on the button in the middle of the card.
