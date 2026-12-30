@@ -83,7 +83,10 @@ pub struct Hero {
     /// What is seen, and what was before it.
     now: Option<Rc<Title>>,
     before: Option<Rc<Title>>,
-    changed: Option<Instant>,
+    /// What was on its way when `now` took its place, and how far it had come. It stays between the two.
+    between: Option<(Rc<Title>, f64)>,
+    /// How far `now` has come, from 0 to 1.
+    part: f64,
     /// Of whom that is, as the store counts them.
     turns: usize,
     dots: Vec<Animated>,
@@ -99,8 +102,8 @@ pub struct Hero {
     last_button_opacity: Option<f64>,
     /// Last preloaded next-slide key `(title_id, extent_w, extent_h, scale, is_light)`.
     preloaded: Option<(String, u64, u64, u32, bool)>,
-    /// Memoized shaped paragraphs for `before` and `now` slides.
-    text_cache: [Option<HeroText>; 2],
+    /// Memoized shaped paragraphs for `before`, `between` and `now`.
+    text_cache: [Option<HeroText>; 3],
     /// The first button gets the focus as soon as it is there.
     begins: bool,
     /// It was seen before there was a title.
@@ -135,7 +138,8 @@ impl Hero {
             picked_sources: Vec::new(),
             now: None,
             before: None,
-            changed: None,
+            between: None,
+            part: 1.0,
             turns: 0,
             dots: Vec::new(),
             drawn: None,
@@ -147,7 +151,7 @@ impl Hero {
             last_prominent: None,
             last_button_opacity: None,
             preloaded: None,
-            text_cache: [None, None],
+            text_cache: Default::default(),
             begins: false,
             waited: false,
             is_other: false,
@@ -216,9 +220,19 @@ impl Hero {
     }
 
     fn show(&mut self, title: Rc<Title>, cx: &mut Context<Self>) {
-        self.text_cache.swap(0, 1);
-        self.before = self.now.replace(title);
-        self.changed = Some(cx.background_executor().now());
+        let is_back = self.between.is_none() && self.before.as_ref().is_some_and(|before| before.id == title.id);
+        if self.part >= 1.0 || is_back {
+            // Back to the one before, the other goes again from where it is.
+            self.part = if is_back { 1.0 - self.part } else { 0.0 };
+            self.before = self.now.replace(title);
+            self.between = None;
+            self.text_cache.swap(0, 2);
+        } else {
+            // What is seen stays below the next one as it is. One that was between them before is hardly seen.
+            self.between = self.now.replace(title).map(|now| (now, self.part));
+            self.text_cache.swap(1, 2);
+            self.part = 0.0;
+        }
         self.turning = None;
         cx.notify();
     }
@@ -330,23 +344,21 @@ impl Render for Hero {
         let now = cx.background_executor().now();
         let turns = self.store.read(cx).turns;
         if std::mem::replace(&mut self.turns, turns) != turns {
-            (self.now, self.before) = (None, None);
+            (self.now, self.before, self.between) = (None, None, None);
             self.picked_sources.clear();
             self.picked.clear();
             self.preloaded = None;
-            self.text_cache = [None, None];
+            self.text_cache = Default::default();
         }
         let titles = self.titles(cx);
         // The newest of what is known about the title that is seen, such as its logo.
-        let known = |shown: &mut Option<Rc<Title>>| {
-            if let Some(shown) = shown
-                && let Some(title) = titles.iter().find(|title| title.id == shown.id)
-            {
+        let known = |shown: &mut Rc<Title>| {
+            if let Some(title) = titles.iter().find(|title| title.id == shown.id) {
                 *shown = title.clone();
             }
         };
-        known(&mut self.now);
-        known(&mut self.before);
+        let between = self.between.as_mut().map(|(title, _)| title);
+        self.now.iter_mut().chain(self.before.as_mut()).chain(between).for_each(known);
         if self.is_other
             && let Some(first) = titles.first().cloned()
         {
@@ -362,19 +374,34 @@ impl Render for Hero {
             self.now = Some(first);
             self.before = None;
             self.turning = None;
-            self.changed = if std::mem::take(&mut self.waited) {
-                Some(now)
+            self.part = if std::mem::take(&mut self.waited) {
+                0.0
             } else {
                 // All of it is there as the page comes.
-                None
+                1.0
             };
         }
         self.waited |= self.now.is_none();
         let still = cx.reduce_motion();
-        let since = self.changed.map_or(1e3, |changed| now.saturating_duration_since(changed).as_secs_f64());
-        let part = if still { 1.0 } else { (since / self.takes).min(1.0) };
-        let mut moves = part < 1.0;
+        let time = self.drawn.map_or(0.0, |drawn| now.saturating_duration_since(drawn).as_secs_f64().min(0.05));
+        self.part = if still { 1.0 } else { (self.part + time / self.takes).min(1.0) };
+        let part = self.part;
+        // The words of each follow it, also when it is left on its way.
+        let mut words = |title: Option<&Rc<Title>>, to: f64| match title {
+            Some(title) => {
+                crate::design::glide_with(format!("words {}", title.id), to, uiui::flow::opens(), window, cx)
+                    .clamp(0.0, 1.0)
+            }
+            None => 0.0,
+        };
+        let words = [
+            words(self.before.as_ref(), 0.0),
+            words(self.between.as_ref().map(|(title, _)| title), 0.0),
+            words(self.now.as_ref(), f64::from(u8::from(part >= 0.42))),
+        ];
+        let mut moves = part < 1.0 || words[0] > 0.0 || words[1] > 0.0;
         if !moves {
+            self.between = None;
             self.before = None;
         }
         let scale = window.scale_factor();
@@ -393,14 +420,15 @@ impl Render for Hero {
             }
             _ => None,
         };
-        let mut told = |title: &Option<Rc<Title>>| {
-            let title = title.as_ref()?;
+        let mut told = |title: Option<&Rc<Title>>| {
+            let title = title?;
             let badge = self.store.update(cx, |store, cx| store.badge(title, cx));
             // One that is heard of later fades in.
             let seen = glide(format!("badge {}", title.id), f64::from(u8::from(badge.is_some())), window, cx);
             badge.map(|badge| (badge, seen.clamp(0.0, 1.0)))
         };
-        let badges = [told(&self.before), told(&self.now)];
+        let badges =
+            [told(self.before.as_ref()), told(self.between.as_ref().map(|(title, _)| title)), told(self.now.as_ref())];
         let store = &self.store;
         let build_side = |slot: &mut Option<HeroText>,
                           title: &Rc<Title>,
@@ -424,29 +452,16 @@ impl Render for Hero {
                 Self::shape_side(slot, title, logo.is_some(), writes_name, extent, is_tv, window);
             Side { art, below: None, wash, logo, overview, facts, name, badge, seen, words }
         };
-        let [before_slot, now_slot] = &mut self.text_cache;
-        let mut sides = Vec::with_capacity(2);
+        let [before_slot, between_slot, now_slot] = &mut self.text_cache;
+        let mut sides = Vec::with_capacity(3);
         if let Some(before) = self.before.clone() {
-            sides.push(build_side(
-                before_slot,
-                &before,
-                1.0,
-                1.0 - ease((part * 2.4).min(1.0)),
-                badges[0],
-                &mut moves,
-                cx,
-            ));
+            sides.push(build_side(before_slot, &before, 1.0, words[0], badges[0], &mut moves, cx));
+        }
+        if let Some((between, left)) = self.between.clone() {
+            sides.push(build_side(between_slot, &between, ease_in_out(left), words[1], badges[1], &mut moves, cx));
         }
         if let Some(title) = self.now.clone() {
-            sides.push(build_side(
-                now_slot,
-                &title,
-                ease_in_out(part),
-                ease(((part - 0.35) / 0.65).max(0.0)),
-                badges[1],
-                &mut moves,
-                cx,
-            ));
+            sides.push(build_side(now_slot, &title, ease_in_out(part), words[2], badges[2], &mut moves, cx));
         }
         if let (Some(title), Some(side)) = (&self.now, sides.last_mut())
             && let Some((art, _)) = &side.art
@@ -502,7 +517,6 @@ impl Render for Hero {
             self.turning = None;
         }
 
-        let time = self.drawn.map_or(0.0, |drawn| now.saturating_duration_since(drawn).as_secs_f64().min(0.05));
         self.dots.resize(titles.len(), Animated::default());
         for (index, dot) in self.dots.iter_mut().enumerate() {
             dot.target = if Some(index) == at { 1.0 } else { 0.0 };
