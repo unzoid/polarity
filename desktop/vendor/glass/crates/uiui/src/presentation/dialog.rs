@@ -49,9 +49,16 @@ fn fraction(time: f64) -> f64 {
 struct Pill {
     action: DialogAction,
     frame: Rect,
+    /// Where it is seen on the way there, as its corner and its size.
+    seen: [Animated; 4],
+    layer: Layer,
     fill: Layer,
     /// Where the fill's opacity comes from and goes to, and since when.
     fade: (f64, f64, f64),
+    /// The label and the picture before it, laid out for `frame`.
+    words: Layer,
+    /// The ones it had, and the middle they were laid out around.
+    old_words: Option<(Layer, Point)>,
     label: Layer,
     glyphs: Rc<[Glyph]>,
     /// The fill and the words before and now, and since when.
@@ -71,6 +78,20 @@ impl Pill {
         self.label.set_contents(Contents::Text { glyphs: self.glyphs.clone(), color: ink, fineness: 1 });
     }
 
+    fn seen(&self) -> Rect {
+        let [x, y, width, height] = self.seen.map(|side| side.value);
+        rect(x, y, width, height)
+    }
+
+    fn place(&self) {
+        let seen = self.seen();
+        self.fill.set_frame(seen);
+        let old = self.old_words.as_ref().map(|(words, middle)| (words, *middle));
+        for (words, middle) in old.into_iter().chain([(&self.words, self.frame.center())]) {
+            words.set_frame(Rect { origin: seen.center() - middle, size: Size::default() });
+        }
+    }
+
     fn opacity(&self) -> f64 {
         let (from, to, time) = self.fade;
         from + (to - from) * ease_in_out(time / HIGHLIGHT_DURATION)
@@ -84,17 +105,44 @@ impl Pill {
     }
 }
 
+fn sides(frame: Rect) -> [f64; 4] {
+    [frame.min_x(), frame.min_y(), frame.size.width, frame.size.height]
+}
+
+/// Whether two layers draw the same at the same place.
+fn is_same(one: &Layer, other: &Layer) -> bool {
+    let draws_same = match (one.contents(), other.contents()) {
+        (Contents::None, Contents::None) => true,
+        (Contents::Image { data, tint }, Contents::Image { data: other, tint: to }) => {
+            Rc::ptr_eq(&data, &other) && tint == to
+        }
+        (Contents::Text { glyphs, color, .. }, Contents::Text { glyphs: other, color: to, .. }) => {
+            glyphs == other && color == to
+        }
+        _ => false,
+    };
+    let (parts, others) = (one.sublayers(), other.sublayers());
+    draws_same
+        && one.position() == other.position()
+        && one.bounds() == other.bounds()
+        && one.background() == other.background()
+        && one.corner_radii() == other.corner_radii()
+        && parts.len() == others.len()
+        && parts.iter().zip(&others).all(|(part, other)| is_same(part, other))
+}
+
 /// How much room the picture of an action takes from its label.
 fn picture_room(action: &DialogAction) -> f64 {
     action.picture.as_ref().map_or(0.0, |picture| picture.size().width + PICTURE_GAP)
 }
 
 /// Puts a picture on a layer, with its corner on a pixel.
-fn put(picture: &MenuPicture, on: &Layer, corner: Point, environment: &Environment) {
+fn put(picture: &MenuPicture, on: &Layer, corner: Point, environment: &Environment) -> Layer {
     let layer = picture.layer(environment.appearance);
     let origin = point(environment.to_pixel(corner.x), environment.to_pixel(corner.y));
     layer.set_frame(Rect { origin, size: picture.size() });
     on.add_sublayer(&layer);
+    layer
 }
 
 fn action_style(action: &DialogAction) -> TextStyle {
@@ -118,7 +166,22 @@ fn action_label(action: &DialogAction, wanted: Paragraph, room: f64, window: &Wi
     (text, below)
 }
 
-/// What was on a card until something else came.
+impl Before {
+    /// Takes away what the other one has as well. What is new there has to come.
+    fn meets(&mut self, new: &Layer) {
+        let all = self.content.sublayers();
+        let old = all.iter().find(|old| **old != self.row && is_same(old, new));
+        old.into_iter().for_each(Layer::remove_from_superlayer);
+        self.comes.push((new.clone(), old.map_or(0.0, Layer::opacity)));
+    }
+
+    fn end(&self) {
+        self.content.remove_from_superlayer();
+        self.goes.iter().for_each(|(layer, _)| layer.remove_from_superlayer());
+    }
+}
+
+/// What was on a card until something else came. What both have is not part of it, and stays as it is.
 struct Before {
     content: Layer,
     row: Layer,
@@ -126,6 +189,11 @@ struct Before {
     height: f64,
     /// For how long something else is there.
     since: f64,
+    /// The other one was laid out, and what follows is known.
+    is_met: bool,
+    /// Words that go on an action that stays, and what only the other one has. With how much was seen of each.
+    goes: Vec<(Layer, f64)>,
+    comes: Vec<(Layer, f64)>,
 }
 
 pub(super) struct DialogStage {
@@ -144,8 +212,6 @@ pub(super) struct DialogStage {
     /// The actions on that. They stay at the lower edge while the card takes another height.
     row: Layer,
     before: Option<Before>,
-    /// Only what can be done is another thing now, so the actions take their new colors slowly.
-    recolors: bool,
     press: Press,
     pills: Vec<Pill>,
     /// `None` until it was laid out.
@@ -186,7 +252,6 @@ impl DialogStage {
             content,
             row,
             before: None,
-            recolors: false,
             press,
             pills: Vec::new(),
             height: None,
@@ -219,19 +284,17 @@ impl DialogStage {
                 (body, Rect::default())
             });
         }
-        let same_words = self.dialog.title == dialog.title
-            && self.dialog.message == dialog.message
-            && self.dialog.actions.iter().map(|action| &action.label).eq(dialog.actions.iter().map(|to| &to.label));
-        self.recolors = same_words;
-        if !same_words {
+        // It may be another one again before it was laid out as this one.
+        if self.before.as_ref().is_none_or(|before| before.is_met) {
             let content = Layer::new();
-            content.set_opacity(0.0);
             self.card.insert_sublayer(&content, 1);
-            let old = std::mem::replace(&mut self.content, content);
+            let content = std::mem::replace(&mut self.content, content);
             let row = std::mem::replace(&mut self.row, Layer::new());
             let height = self.height.map_or(0.0, |height| height.target);
-            if let Some(older) = self.before.replace(Before { content: old, row, height, since: 0.0 }) {
-                older.content.remove_from_superlayer();
+            let before =
+                Before { content, row, height, since: 0.0, is_met: false, goes: Vec::new(), comes: Vec::new() };
+            if let Some(older) = self.before.replace(before) {
+                older.end();
             }
         }
         self.dialog = dialog.clone();
@@ -348,8 +411,12 @@ impl DialogStage {
             layer.sublayers().iter().for_each(Layer::remove_from_superlayer);
         }
         self.content.add_sublayer(&self.row);
-        let before = std::mem::take(&mut self.pills);
-        let recolors = std::mem::take(&mut self.recolors);
+        // Laid out anew for another window or look, everything is at its place at once.
+        let mut before = self.before.take();
+        if let Some(met) = before.take_if(|before| std::mem::replace(&mut before.is_met, true)) {
+            met.end();
+        }
+        let mut old_pills: Vec<_> = std::mem::take(&mut self.pills).into_iter().map(Some).collect();
         let color = |color: DynamicColor| color.resolve(environment.appearance);
         let card = self.width();
         let width = card - 2.0 * LABEL_INSET;
@@ -389,7 +456,8 @@ impl DialogStage {
                 Alignment::Center => room / 2.0,
                 Alignment::Trailing => room,
             };
-            put(picture, &self.content, point(LABEL_INSET + x, above), environment);
+            let layer = put(picture, &self.content, point(LABEL_INSET + x, above), environment);
+            before.iter_mut().for_each(|before| before.meets(&layer));
             baseline = above + picture.size().height + below - 18.0;
         }
         for (index, (text, style, ink)) in labels.iter().enumerate() {
@@ -401,6 +469,7 @@ impl DialogStage {
             };
             let label = text_layer(text.glyphs(LABEL_INSET, baseline, width, alignment), color(*ink));
             self.content.add_sublayer(&label);
+            before.iter_mut().for_each(|before| before.meets(&label));
             baseline += text.drop();
         }
         let mut header = match (labels.is_empty(), actions.is_empty()) {
@@ -440,6 +509,12 @@ impl DialogStage {
         if in_row && gpui::is_right_to_left() {
             order.reverse();
         }
+        let rows = if in_row { 1 } else { count } as f64;
+        let below =
+            if count == 0 { 0.0 } else { 2.0 * ACTION_INSET + rows * ACTION_HEIGHT + (rows - 1.0) * ACTION_SPACING };
+        let height = (header + below).max(44.0);
+        // Both rows are at the lower edge of the card, wherever that is on the way.
+        let lower = before.as_ref().map_or(0.0, |before| height - before.height);
         for (place, index) in order.into_iter().enumerate() {
             let (place, top) = (place as f64, header + ACTION_INSET);
             let frame = if in_row {
@@ -455,12 +530,23 @@ impl DialogStage {
                 DialogAction { preferred: true, .. } => DynamicColor::WHITE,
                 _ => DynamicColor::LABEL,
             };
+            // It is the same one if it does the same, or if it takes the place of one that is gone.
+            let same = |pill: &Pill| pill.action.id == action.id;
+            let in_place = |pill: &Pill| {
+                let is_there = sides(pill.frame.offset(point(0.0, lower)));
+                is_there.iter().zip(sides(frame)).all(|(side, other)| (side - other).abs() < 0.5)
+                    && actions.iter().all(|other| other.id != pill.action.id)
+            };
+            let find = |is: &dyn Fn(&Pill) -> bool| old_pills.iter().position(|pill| pill.as_ref().is_some_and(is));
+            let old = before.as_ref().and_then(|_| find(&same).or_else(|| find(&in_place)));
+            let old = old.and_then(|index| old_pills[index].take());
+            let layer = Layer::new();
             let fill = Layer::new();
-            fill.set_frame(frame);
             fill.set_corner_radius(ACTION_HEIGHT / 2.0);
             let colors =
                 [color(if tinted { environment.tint } else { DynamicColor::TERTIARY_SYSTEM_FILL }), color(ink)];
-            self.row.add_sublayer(&fill);
+            self.row.add_sublayer(&layer);
+            layer.add_sublayer(&fill);
             let aside = picture_room(action);
             let room = frame.size.width - 2.0 * ACTION_MARGIN - aside;
             let wanted = titles[index].take().expect("unique action index");
@@ -469,32 +555,58 @@ impl DialogStage {
             let is_mirrored = gpui::is_right_to_left();
             let from = frame.min_x() + ACTION_MARGIN + if is_mirrored { 0.0 } else { aside };
             let glyphs = label.glyphs(from, baseline, room, Alignment::Center);
-            let words = label.width();
-            let label = Layer::new();
-            self.row.add_sublayer(&label);
+            let wide = label.width();
+            let [words, label] = [(); 2].map(|()| Layer::new());
+            words.add_sublayer(&label);
+            layer.add_sublayer(&words);
             if let Some(picture) = &action.picture {
                 let Size { width, height } = picture.size();
-                let free = (room - words) / 2.0;
-                let x = if is_mirrored { from + free + words + PICTURE_GAP } else { from + free - PICTURE_GAP - width };
-                put(picture, &self.row, point(x, frame.center().y - height / 2.0), environment);
+                let free = (room - wide) / 2.0;
+                let x = if is_mirrored { from + free + wide + PICTURE_GAP } else { from + free - PICTURE_GAP - width };
+                put(picture, &words, point(x, frame.center().y - height / 2.0), environment);
             }
-            let from = before.iter().find(|pill| recolors && pill.action.id == action.id).map(Pill::colors);
-            let pill = Pill {
+            let mut pill = Pill {
                 action: action.clone(),
                 frame,
+                seen: sides(frame).map(Animated::at),
+                layer,
                 fill,
                 fade: (1.0, 1.0, HIGHLIGHT_DURATION),
+                words,
+                old_words: None,
                 label,
                 glyphs: glyphs.into(),
-                colors: (from.unwrap_or(colors), colors, if from.is_some() { 0.0 } else { SWAP }),
+                colors: (colors, colors, SWAP),
             };
+            match (old, &mut before) {
+                (Some(old), Some(before)) => {
+                    old.layer.remove_from_superlayer();
+                    before.comes.push((pill.layer.clone(), old.layer.opacity()));
+                    pill.colors = (old.colors(), colors, 0.0);
+                    pill.fade = old.fade;
+                    pill.fill.set_opacity(pill.opacity());
+                    pill.seen = old.seen;
+                    pill.seen[1].value += lower;
+                    for (side, target) in pill.seen.iter_mut().zip(sides(frame)) {
+                        side.target = target;
+                    }
+                    let is_said =
+                        |action: &DialogAction| (action.label.clone(), action.preferred, picture_room(action));
+                    if is_said(&old.action) != is_said(action) {
+                        pill.layer.insert_sublayer(&old.words, 1);
+                        before.goes.push((old.words.clone(), old.words.opacity()));
+                        before.comes.push((pill.words.clone(), 0.0));
+                        pill.old_words = Some((old.words, old.frame.center()));
+                    }
+                }
+                (_, Some(before)) => before.comes.push((pill.layer.clone(), 0.0)),
+                _ => {}
+            }
+            pill.place();
             pill.paint();
             self.pills.push(pill);
         }
-        let rows = if in_row { 1 } else { count } as f64;
-        let actions =
-            if count == 0 { 0.0 } else { 2.0 * ACTION_INSET + rows * ACTION_HEIGHT + (rows - 1.0) * ACTION_SPACING };
-        let height = (header + actions).max(44.0);
+        self.before = before;
         self.height.get_or_insert(Animated::at(height)).target = height;
     }
 
@@ -536,20 +648,33 @@ impl DialogStage {
             place.origin.y = environment.to_pixel(top.value);
             place.size.height = tall.value;
         }
-        if let Some(Before { content, since, .. }) = &mut self.before {
-            *since = if still { 2.0 * SWAP } else { *since + time };
-            content.set_opacity(1.0 - ease_in_out(*since / SWAP));
-            self.content.set_opacity(ease_in_out((*since - 0.5 * SWAP) / SWAP));
-            if *since < 1.5 * SWAP {
+        if let Some(before) = &mut self.before {
+            before.since = if still { 2.0 * SWAP } else { before.since + time };
+            let left = 1.0 - ease_in_out(before.since / SWAP);
+            before.content.set_opacity(left);
+            before.goes.iter().for_each(|(layer, from)| layer.set_opacity(from * left));
+            let come = ease_in_out((before.since - 0.5 * SWAP) / SWAP);
+            before.comes.iter().for_each(|(layer, from)| layer.set_opacity(from + (1.0 - from) * come));
+            if before.since < 1.5 * SWAP {
                 moves = true;
             } else {
-                content.remove_from_superlayer();
+                before.end();
                 self.before = None;
+                self.pills.iter_mut().for_each(|pill| pill.old_words = None);
             }
         }
         let part = fraction(self.time);
         let shown = if self.closing { 1.0 - part } else { part };
         for pill in &mut self.pills {
+            let mut goes_on = false;
+            for side in &mut pill.seen {
+                if still {
+                    side.set(side.target);
+                }
+                goes_on |= follow(side, self::moves(), step, 0.05);
+            }
+            pill.place();
+            moves |= goes_on;
             if pill.fade.2 < HIGHLIGHT_DURATION {
                 pill.fade.2 = (pill.fade.2 + time).min(HIGHLIGHT_DURATION);
                 moves |= pill.fade.2 < HIGHLIGHT_DURATION;
@@ -606,5 +731,61 @@ impl DialogStage {
             ));
         }
         moves
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{PresentationHost, Stage};
+    use super::*;
+    use gpui::{TestAppContext, TestBackgroundExecutorExt as _, VisualTestContext};
+    use std::time::Duration;
+
+    fn wait(cx: &mut VisualTestContext, seconds: f64) {
+        for _ in 0..(seconds * 240.0).round() as u32 {
+            cx.executor().advance_clock(Duration::from_secs_f64(1.0 / 240.0));
+            cx.run_until_parked_with_frame();
+        }
+    }
+
+    fn dialog(message: &'static str, actions: Vec<DialogAction>) -> Dialog {
+        Dialog { title: "Import".into(), message: message.into(), actions, ..Dialog::default() }
+    }
+
+    /// The title, the message, the frame of the first action and its opacity, and how many others are there.
+    fn seen(host: &PresentationHost) -> (f64, f64, Rect, f64, usize) {
+        let Stage::Dialog(stage) = &host.shown[0].stage else { panic!("not a dialog") };
+        let words = stage.content.sublayers();
+        let pill = &stage.pills[0];
+        (words[1].opacity(), words[2].opacity(), pill.fill.bounds(), pill.layer.opacity(), stage.pills.len())
+    }
+
+    #[gpui::test]
+    fn what_both_dialogs_have_stays_as_it_is(cx: &mut TestAppContext) {
+        cx.update(crate::init).unwrap();
+        let (host, cx) = &mut cx.add_window_view(|_, cx| PresentationHost::new(cx));
+        let cancel = || DialogAction::new("cancel", "Cancel").cancels();
+        let go = || DialogAction::new("go", "Import");
+        host.update_in(cx, |host, window, cx| host.present_dialog(dialog("A link", vec![cancel()]), window, cx));
+        wait(cx, 1.0);
+        let before = host.read_with(cx, |host, _| seen(host));
+
+        host.update_in(cx, |host, window, cx| host.turn_dialog(dialog("Nothing is there", vec![cancel()]), window, cx));
+        wait(cx, SWAP / 2.0);
+        let (title, message, frame, opacity, _) = host.read_with(cx, |host, _| seen(host));
+        assert_eq!((title, opacity), (1.0, 1.0), "the title and the action are in both");
+        assert!(message < 0.5, "the sentence is another one: {message}");
+        assert_eq!(frame, before.2);
+
+        let two = dialog("Nothing is there", vec![cancel(), go()]);
+        host.update_in(cx, |host, window, cx| host.turn_dialog(two, window, cx));
+        wait(cx, 0.05);
+        let (_, _, narrower, opacity, count) = host.read_with(cx, |host, _| seen(host));
+        assert_eq!((opacity, count), (1.0, 2));
+        assert!(narrower.size.width < frame.size.width, "it makes room for the other one");
+        wait(cx, 1.0);
+        let (title, message, there, ..) = host.read_with(cx, |host, _| seen(host));
+        assert_eq!((title, message), (1.0, 1.0), "nothing stays behind when one follows another at once");
+        assert!(there.size.width < narrower.size.width, "it was still on its way");
     }
 }
