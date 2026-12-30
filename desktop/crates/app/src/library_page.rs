@@ -1344,13 +1344,21 @@ impl Render for Library {
         let dissolves = if self.part == Part::Going { store.read(cx).dissolved() } else { None };
         let own = flow("cards").absolute().inset_0().keeps_size().turns_with(turn);
         let cards = own.draws_beyond(SHADOW).dissolves(dissolves).items(names).items(cards).items(sorry);
-        let shown = SharedString::from(format!("{:?} {:?}", self.part, self.open));
+        // The same titles are in more than one of these, so they go to their other places.
+        let has_titles = matches!(self.part, Part::Mine | Part::Going | Part::Seen) && !cx.reduce_motion();
+        let shown = if has_titles { "titles".into() } else { format!("{:?} {:?}", self.part, self.open) };
+        let year = flow("year")
+            .absolute()
+            .inset_0()
+            .keeps_size()
+            .turns_with(year.is_some())
+            .items(year.map(|year| ("year", year)));
         let week = is_calendar.then(|| {
             let height = (window_height - top - 20.0).max(end - 20.0 - top);
             let view = self.week.update(cx, |week, cx| week.view([width, height], window, cx));
             div().absolute().left(px(grid.margin)).top(px(top - offset)).child(view)
         });
-        let content = div().size_full().relative().child(cards).children(year).children(week);
+        let content = div().size_full().relative().child(year).child(cards).children(week);
         let head = flow("head")
             .absolute()
             .left(px(grid.margin))
@@ -1464,7 +1472,14 @@ impl Render for Library {
                     library.week.update(cx, |week, cx| week.pinch(event, cx));
                 }
             }))
-            .child(flow("part").absolute().inset_0().keeps_size().way(self.way, 0.0).item(shown, content))
+            .child(
+                flow("part")
+                    .absolute()
+                    .inset_0()
+                    .keeps_size()
+                    .way(self.way, 0.0)
+                    .item(SharedString::from(shown), content),
+            )
             .child(head)
             .child(deeds)
             .child(scroll_bar(&mut self.scroll, [BAR, 6.0], window, cx))

@@ -393,6 +393,7 @@ impl CachedPicture {
             logo,
             fan,
             face: self.face.clone(),
+            was_below: None,
             named: self.named,
             seen: self.seen,
             badge: self.badge,
@@ -404,6 +405,9 @@ impl CachedPicture {
 
 struct Feel {
     spot: Entity<Spot>,
+    /// What stands at its lower edge now, what stood there before, and since when that changed.
+    below: Option<Below>,
+    was_below: Option<(Below, Instant)>,
     growth: Animated,
     pressed: bool,
     hovered: bool,
@@ -437,10 +441,42 @@ struct Feel {
     used: Option<Instant>,
 }
 
+/// The words at the lower edge of a card, and how much was seen.
+#[derive(Clone)]
+struct Below {
+    line: Option<SharedString>,
+    progress: Option<f64>,
+}
+
+impl Below {
+    fn is_like(&self, other: &Self) -> bool {
+        self.line == other.line && self.progress.is_some() == other.progress.is_some()
+    }
+}
+
 impl Feel {
+    /// Takes note of what is at the lower edge. Returns what was there before and how far it has gone.
+    fn turn_below(&mut self, below: Below, still: bool, now: Instant) -> Option<(Below, f64)> {
+        let before = self.below.replace(below);
+        if let (Some(before), Some(below)) = (before, &self.below)
+            && !still
+            && !before.is_like(below)
+        {
+            self.was_below = Some((before, now));
+        }
+        let gone = self.was_below.as_ref().map(|(before, since)| (before.clone(), arrived(*since, now)));
+        let gone = gone.filter(|(_, part)| *part < 1.0);
+        if gone.is_none() {
+            self.was_below = None;
+        }
+        gone
+    }
+
     fn new(cx: &mut gpui::Context<Self>) -> Self {
         Self {
             spot: Spot::new(cx),
+            below: None,
+            was_below: None,
             growth: Animated::default(),
             pressed: false,
             hovered: false,
@@ -635,6 +671,8 @@ struct Picture {
     logo: Option<(Rc<uiui::layer::ImageData>, f64)>,
     fan: Vec<Option<(Rc<uiui::layer::ImageData>, f64)>>,
     face: Face,
+    /// What stood at its lower edge before, and how far that has gone.
+    was_below: Option<(Below, f64)>,
     /// How much is seen of the name in letters.
     named: f64,
     /// How far it was seen, and how much is seen of the mark on what was seen to its end. Then how much of the
@@ -775,6 +813,9 @@ pub fn card(
             feel.lent,
         )
     });
+    let below = Below { line: face.line.clone(), progress: face.progress };
+    let was_below = feel.update(cx, |feel, _| feel.turn_below(below, still, now));
+    moves |= was_below.is_some();
     let mut faded = |shown: &Shown| match shown {
         Shown::Ready { data, since } => {
             let part = if still { 1.0 } else { arrived(*since, now) };
@@ -838,7 +879,8 @@ pub fn card(
     let (label, is_ahead, pick) = (face.name.clone(), face.is_ahead, face.pick);
     let small = face.small.unwrap_or(Small { part: 1.0, radius: CARD_RADIUS, quiet: 0.0, reach: extent.width as f32 });
     let [wide, high] = [extent.width, extent.height].map(|side| px((side * small.part) as f32));
-    let picture = Rc::new(Picture { extent, named, seen, badge, art, logo, fan, face, line_shaped, name_shaped });
+    let picture =
+        Rc::new(Picture { extent, was_below, named, seen, badge, art, logo, fan, face, line_shaped, name_shaped });
     feel.update(cx, |feel, _| feel.picture = Some(CachedPicture::from_picture(&picture)));
     let (hover, down, up, out) = (feel.clone(), feel.clone(), feel.clone(), feel.clone());
     let (own, shown, asked) = (feel.clone(), picture.clone(), feel.clone());
@@ -1044,7 +1086,7 @@ struct Drawn {
 
 /// Without what stands on the picture, as far as it is `quiet`.
 fn draw(picture: &Picture, growth: f64, radius: f64, quiet: f64, window: &Window, cx: &App) -> Drawn {
-    let Picture { extent, art, logo, fan, face, named, seen, badge, line_shaped, name_shaped } = picture;
+    let Picture { extent, art, logo, fan, face, was_below, named, seen, badge, line_shaped, name_shaped } = picture;
     let [progress, watched_part, choosing, chosen] = seen;
     let (extent, whole) = (*extent, Rect::from_size(*extent));
     let appearance = crate::design::appearance(window, cx);
@@ -1106,7 +1148,6 @@ fn draw(picture: &Picture, growth: f64, radius: f64, quiet: f64, window: &Window
     let ink = if face.is_ahead { ink.with_alpha(0.6) } else { ink };
     let (inset, words) = if extent.width < NARROW { (12.0, SMALL_HEADLINE) } else { (CARD_INSET, HEADLINE) };
     let room = if face.fan.is_some() { extent.width * WORDS - inset } else { extent.width - 2.0 * inset };
-    let mut bottom = extent.height - inset + 2.0;
     if *watched_part > 0.0 {
         let mark = watched(at(begin(extent.width - 32.0, 22.0, extent.width), 10.0), window);
         mark.set_opacity(*watched_part);
@@ -1118,36 +1159,49 @@ fn draw(picture: &Picture, growth: f64, radius: f64, quiet: f64, window: &Window
         plate.set_opacity(*told);
         over.add_sublayer(&plate);
     }
-    // How much was seen stands before the words about it, as on an Apple TV.
-    let mut before = 0.0;
-    if face.progress.is_some() {
-        let wide = if face.line.is_some() { SEEN } else { room };
-        let middle = if face.line.is_some() { bottom - 9.0 } else { bottom - 3.0 };
-        let track = Layer::new();
-        track.set_frame(rect(begin(inset, wide, extent.width), middle - 2.0, wide, 4.0));
-        track.set_corner_radius(2.0);
-        track.set_masks_to_bounds(true);
-        track.set_background(ink.with_alpha(0.34));
-        let seen = Layer::new();
-        seen.set_frame(rect(begin(0.0, wide * progress, wide), 0.0, wide * progress, 4.0));
-        seen.set_background(ink);
-        track.add_sublayer(&seen);
-        over.add_sublayer(&track);
-        if face.line.is_some() { before = SEEN + 9.0 } else { bottom -= 14.0 }
-    }
-    if let Some(line) = &face.line {
-        let own;
-        let text = match line_shaped.as_deref() {
-            Some(text) => text,
-            None => {
-                own = paragraph(line, TextStyle::FOOTNOTE.weight(gpui::FontWeight::MEDIUM), room - before, 1, window);
-                &own
-            }
-        };
-        let alpha = if face.progress.is_some() { 0.92 } else { 0.78 };
-        let left = begin(inset + before, text.width(), extent.width);
-        over.add_sublayer(&text_at(text, left, bottom - 18.0, ink.with_alpha(alpha * ink.alpha), window));
-        bottom -= 22.0;
+    // How much was seen stands before the words about it, as on an Apple TV. Returns where the name ends above them.
+    let below = |line: Option<&SharedString>, progress: Option<f64>, shaped: Option<&Paragraph>, light: f64| {
+        let (all, mut bottom, mut before) = (Layer::new(), extent.height - inset + 2.0, 0.0);
+        all.set_frame(whole);
+        all.set_opacity(light);
+        over.add_sublayer(&all);
+        if let Some(progress) = progress {
+            let wide = if line.is_some() { SEEN } else { room };
+            let middle = if line.is_some() { bottom - 9.0 } else { bottom - 3.0 };
+            let track = Layer::new();
+            track.set_frame(rect(begin(inset, wide, extent.width), middle - 2.0, wide, 4.0));
+            track.set_corner_radius(2.0);
+            track.set_masks_to_bounds(true);
+            track.set_background(ink.with_alpha(0.34));
+            let seen = Layer::new();
+            seen.set_frame(rect(begin(0.0, wide * progress, wide), 0.0, wide * progress, 4.0));
+            seen.set_background(ink);
+            track.add_sublayer(&seen);
+            all.add_sublayer(&track);
+            if line.is_some() { before = SEEN + 9.0 } else { bottom -= 14.0 }
+        }
+        if let Some(line) = line {
+            let own;
+            let text = match shaped {
+                Some(text) => text,
+                None => {
+                    let style = TextStyle::FOOTNOTE.weight(gpui::FontWeight::MEDIUM);
+                    own = paragraph(line, style, room - before, 1, window);
+                    &own
+                }
+            };
+            let alpha = if progress.is_some() { 0.92 } else { 0.78 };
+            let left = begin(inset + before, text.width(), extent.width);
+            all.add_sublayer(&text_at(text, left, bottom - 18.0, ink.with_alpha(alpha * ink.alpha), window));
+            bottom -= 22.0;
+        }
+        bottom
+    };
+    let gone = was_below.as_ref().map(|(was, part)| (below(was.line.as_ref(), was.progress, None, 1.0 - part), *part));
+    let part = gone.map_or(1.0, |(_, part)| part);
+    let mut bottom = below(face.line.as_ref(), face.progress.map(|_| *progress), line_shaped.as_deref(), part);
+    if let Some((from, part)) = gone {
+        bottom = from + (bottom - from) * part;
     }
     let name = Layer::new();
     name.set_frame(whole);
