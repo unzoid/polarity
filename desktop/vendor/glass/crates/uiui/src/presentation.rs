@@ -439,6 +439,8 @@ struct Shown {
     fade: Option<Animated>,
     /// It is drawn for the last time, and the button it came from can show itself again.
     gone: bool,
+    /// Nothing was pressed since it came.
+    fresh: bool,
     /// Hears when the button leaves the window.
     _leaves: Option<gpui::Subscription>,
 }
@@ -566,6 +568,7 @@ impl PresentationHost {
             closing: false,
             fade: None,
             gone: false,
+            fresh: true,
         };
         window.focus(shown.first_focus(), cx);
         self.shown.push(shown);
@@ -880,6 +883,15 @@ impl PresentationHost {
                 self.wake(cx);
             }
         }
+    }
+
+    /// Whether a press goes on with clicks that began before what is open now. The second one of a double click on a
+    /// button is still about the button, not about what came out of it and lies under the pointer now.
+    fn is_about_before(&mut self, clicks: usize) -> bool {
+        self.active().is_some_and(|shown| {
+            shown.fresh &= clicks > 1;
+            shown.fresh
+        })
     }
 
     /// Returns whether nothing else may hear of it.
@@ -1257,6 +1269,7 @@ fn listen(host: &Entity<PresentationHost>, window: &mut Window) {
         if phase.capture() {
             let at = to_point(event.position);
             let taken = handle.update(cx, |host, cx| match event.button {
+                _ if host.is_about_before(event.click_count) => true,
                 MouseButton::Left => host.pointer(Pointer::Down(at), cx),
                 _ => {
                     if matches!(host.current(), Some(Presentation::Menu(_))) {
@@ -1575,6 +1588,24 @@ mod tests {
         assert!((0.1..0.99).contains(&opacity), "{opacity}");
         wait(&mut view, 100);
         assert!(host.read_with(&view, |host, _| host.shown.is_empty()));
+    }
+
+    #[gpui::test]
+    fn the_second_click_on_a_button_chooses_nothing_on_its_menu(cx: &mut TestAppContext) {
+        let (_, host, mut view) = menu(cx);
+        let at = host.read_with(&view, |host, _| match &host.shown[0].stage {
+            Stage::Menu(stage) => stage.items().next().unwrap().2.center(),
+            _ => unreachable!(),
+        });
+        let position = gpui::point(px(at.x as f32), px(at.y as f32));
+        let mut click = |click_count| {
+            let button = MouseButton::Left;
+            view.simulate_event(MouseDownEvent { button, position, click_count, ..Default::default() });
+            view.simulate_event(MouseUpEvent { button, position, click_count, ..Default::default() });
+            host.read_with(&view, |host, _| host.shown.iter().filter(|shown| !shown.closing).count())
+        };
+        assert_eq!([click(2), click(3)], [1, 1], "it stays open");
+        assert_eq!(click(1), 0, "it is chosen");
     }
 
     #[gpui::test]

@@ -60,6 +60,19 @@ pub fn draw(options: &Options) -> anyhow::Result<()> {
     let plain = gpui::Modifiers::default();
     // The button that is pressed while the mouse moves.
     let mut held = None;
+    // Counts clicks as a system does.
+    let mut clicks = (gpui::Point::default(), Instant::now(), 0);
+    let mut press = |view: &mut gpui::VisualTestContext, position: gpui::Point<gpui::Pixels>| {
+        let now = view.executor().now();
+        let goes_on = clicks.0 == position && now.saturating_duration_since(clicks.1) < Duration::from_millis(500);
+        clicks = (position, now, if goes_on { clicks.2 + 1 } else { 1 });
+        view.simulate_event(gpui::MouseDownEvent {
+            button: MouseButton::Left,
+            position,
+            click_count: clicks.2,
+            ..Default::default()
+        });
+    };
     for step in &options.steps {
         let (act, value) = step.split_once(':').unwrap_or((step, ""));
         let numbers: Vec<f32> = value.split(',').filter_map(|number| number.parse().ok()).collect();
@@ -69,7 +82,7 @@ pub fn draw(options: &Options) -> anyhow::Result<()> {
             "move" => view.simulate_mouse_move(at, held, plain),
             "down" => {
                 view.simulate_mouse_move(at, None, plain);
-                view.simulate_mouse_down(at, MouseButton::Left, plain);
+                press(&mut view, at);
                 held = Some(MouseButton::Left);
             }
             "up" => {
@@ -79,7 +92,7 @@ pub fn draw(options: &Options) -> anyhow::Result<()> {
             "click" => {
                 view.simulate_mouse_move(at, None, plain);
                 go_on(&mut view, Duration::from_millis(40));
-                view.simulate_mouse_down(at, MouseButton::Left, plain);
+                press(&mut view, at);
                 go_on(&mut view, Duration::from_millis(60));
                 view.simulate_mouse_up(at, MouseButton::Left, plain);
             }
@@ -132,7 +145,7 @@ pub fn draw(options: &Options) -> anyhow::Result<()> {
                 if let Some((x, y)) = key.split_once('@') {
                     let at = point(px(x.parse()?), px(y.parse()?));
                     view.simulate_mouse_move(at, None, plain);
-                    view.simulate_mouse_down(at, MouseButton::Left, plain);
+                    press(&mut view, at);
                     view.simulate_mouse_up(at, MouseButton::Left, plain);
                 } else if key != "-" {
                     view.simulate_keystrokes(&key.replace("comma", ","));
