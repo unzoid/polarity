@@ -463,6 +463,11 @@ impl Control for SegmentedControl {
     fn advance(&mut self, moment: Moment) -> bool {
         let time = self.advanced_at.replace(moment.time).map_or(0.0, |last| (moment.time - last).max(0.0));
         let dragged = self.drag.as_ref().is_some_and(|drag| drag.lens);
+        // With reduced motion it is at the chosen one at once. What a finger holds still follows it.
+        if self.host.is_still && self.drag.is_none() {
+            self.center.set(self.center.target);
+            self.width.set(self.width.target);
+        }
         self.center.advance(Spring::from_response(if dragged { 0.2 } else { 0.4 }, 0.85), time);
         self.width.advance(Spring::from_response(0.25, 1.0), time);
         let mut moves = self.drag.is_some();

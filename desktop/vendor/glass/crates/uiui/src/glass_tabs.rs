@@ -380,6 +380,11 @@ impl Control for GlassTabs {
             } else {
                 self.width.target = frame.size.width;
                 self.center.target = frame.center().x;
+                // With reduced motion it is at the chosen one at once.
+                if self.host.is_still {
+                    self.center.set(self.center.target);
+                    self.width.set(self.width.target);
+                }
             }
         }
         let slide = Spring::from_response(if self.held.is_some() { 0.12 } else { 0.32 }, 0.9);
