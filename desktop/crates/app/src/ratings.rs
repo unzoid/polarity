@@ -14,10 +14,15 @@ use polarity_backend::say;
 use polarity_backend::title::{Meta, Video};
 use polarity_backend::words::t;
 use std::cell::{Cell as Known, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
+use std::time::Instant;
+use uiui::animation::Animated;
 use uiui::colors::DynamicColor;
-use uiui::text::{Paragraph, TextStyle};
+use uiui::flow::travels;
+use uiui::geometry::Affine;
+use uiui::layer::Layer;
+use uiui::text::{Alignment, Paragraph, TextStyle, fine_text_layer};
 use uiui::{Menu, MenuItem, Symbol};
 
 const CELL: f32 = 32.0;
@@ -35,6 +40,8 @@ const LEGEND: f32 = 18.0;
 const TILE: [f32; 2] = [148.0, 66.0];
 const ROW: f32 = 54.0;
 const NAME: TextStyle = TextStyle::new(15.0, 20.0).weight(FontWeight::SEMIBOLD);
+/// The rating on a tile.
+const LARGE: TextStyle = TextStyle::new(20.0, 25.0).weight(FontWeight::BOLD);
 
 /// The line of all episodes, and what is around it.
 const LINE: f32 = 320.0;
@@ -114,8 +121,9 @@ pub struct Cell {
     label: SharedString,
     /// Its rating as text. One that is not out yet can't have any.
     mark: SharedString,
-    /// Its rating and its number, laid out for a scale of the screen. There can be hundreds of them.
-    words: RefCell<Option<(u32, [Rc<Paragraph>; 2])>>,
+    /// Its rating and its number, and its rating as a tile writes it, laid out for a scale of the screen. There can be
+    /// hundreds of them.
+    words: RefCell<Option<(u32, [Rc<Paragraph>; 3])>>,
 }
 
 impl Cell {
@@ -138,7 +146,7 @@ impl Cell {
         }
     }
 
-    fn words(&self, window: &Window) -> [Rc<Paragraph>; 2] {
+    fn words(&self, window: &Window) -> [Rc<Paragraph>; 3] {
         let scale = crate::design::lettering(window);
         let mut words = self.words.borrow_mut();
         if let Some((before, words)) = &*words
@@ -147,8 +155,12 @@ impl Cell {
             return words.clone();
         }
         let style = TextStyle::FOOTNOTE.weight(FontWeight::SEMIBOLD);
-        let own = [self.mark.clone(), format!("E{}", self.video.episode).into()];
-        let own = own.map(|text| Rc::new(paragraph(&text, style, WIDE.into(), 1, window)));
+        let own = [
+            (self.mark.clone(), style),
+            (format!("E{}", self.video.episode).into(), style),
+            (self.mark.clone(), LARGE),
+        ];
+        let own = own.map(|(text, style)| Rc::new(paragraph(&text, style, TILE[0].into(), 1, window)));
         *words = Some((scale, own.clone()));
         own
     }
@@ -386,10 +398,20 @@ fn plain(
         .on_click(move |event, window, cx| told(&own.video, event.position(), window, cx))
 }
 
-fn cell(cell: &Rc<Cell>, width: f32, told: impl Told, window: &mut Window, cx: &mut App) -> Stateful<gpui::Div> {
+fn cell(
+    cell: &Rc<Cell>,
+    width: f32,
+    told: impl Told,
+    drawn: Drawn,
+    window: &mut Window,
+    cx: &mut App,
+) -> Stateful<gpui::Div> {
     let ink = if cell.rating.is_some() { DynamicColor::LABEL } else { DynamicColor::SECONDARY_LABEL };
     let words = cell.words(window);
     let (focus, spot) = bare_spot(&cell.id, window, cx);
+    if drawn != Drawn::Whole {
+        return plain(cell, &focus, told, window, cx).w(px(width)).h(px(CELL));
+    }
     let words = canvas(
         |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
         move |bounds, hitbox, window, cx| {
@@ -407,42 +429,51 @@ fn cell(cell: &Rc<Cell>, width: f32, told: impl Told, window: &mut Window, cx: &
         .child(words.absolute().inset_0())
 }
 
-fn tile(cell: &Rc<Cell>, width: f32, told: impl Told, window: &mut Window, cx: &mut App) -> Stateful<gpui::Div> {
+fn tile(
+    cell: &Rc<Cell>,
+    width: f32,
+    told: impl Told,
+    drawn: Drawn,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui::AnyElement {
     let quiet = color(DynamicColor::SECONDARY_LABEL, window, cx);
     let over = color(DynamicColor::QUATERNARY_SYSTEM_FILL, window, cx);
+    let words = div()
+        .absolute()
+        .inset_0()
+        .px(px(12.0))
+        .flex()
+        .flex_col()
+        .justify_center()
+        .gap(px(2.0))
+        .child(
+            said(TextStyle::CAPTION)
+                .flex()
+                .gap(px(5.0))
+                .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(format!("E{}", cell.video.episode)))
+                .when(has_name(&cell.video), |view| {
+                    view.child(div().min_w_0().flex_1().truncate().text_color(quiet).child(cell.video.title.clone()))
+                }),
+        )
+        .child(
+            said(LARGE)
+                // While the look changes, the one that moves is seen in its place.
+                .when(drawn != Drawn::Whole, |view| view.text_color(gpui::transparent_black()))
+                .child(cell.mark.clone()),
+        );
+    if drawn == Drawn::Going {
+        let ink = color(DynamicColor::LABEL, window, cx);
+        return div().relative().w(px(width)).h(px(TILE[1])).text_color(ink).child(words).into_any_element();
+    }
     plate(cell, told, window, cx)
         .w(px(width))
         .h(px(TILE[1]))
         .rounded(px(12.0))
-        .bg(color(ground(cell.rating), window, cx))
+        .when(drawn == Drawn::Whole, |view| view.bg(color(ground(cell.rating), window, cx)))
         .child(div().absolute().inset_0().rounded(px(12.0)).hover(move |style| style.bg(over)))
-        .child(
-            div()
-                .absolute()
-                .inset_0()
-                .px(px(12.0))
-                .flex()
-                .flex_col()
-                .justify_center()
-                .gap(px(2.0))
-                .child(
-                    said(TextStyle::CAPTION)
-                        .flex()
-                        .gap(px(5.0))
-                        .child(
-                            div()
-                                .flex_none()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(format!("E{}", cell.video.episode)),
-                        )
-                        .when(has_name(&cell.video), |view| {
-                            view.child(
-                                div().min_w_0().flex_1().truncate().text_color(quiet).child(cell.video.title.clone()),
-                            )
-                        }),
-                )
-                .child(said(TextStyle::new(20.0, 25.0)).font_weight(FontWeight::BOLD).child(cell.mark.clone())),
-        )
+        .child(words)
+        .into_any_element()
 }
 
 /// `1.2K`, as short as the number of votes has to be.
@@ -458,7 +489,7 @@ fn short(votes: u64) -> String {
     }
 }
 
-fn row(cell: &Rc<Cell>, told: impl Told, window: &mut Window, cx: &mut App) -> Stateful<gpui::Div> {
+fn row(cell: &Rc<Cell>, told: impl Told, drawn: Drawn, window: &mut Window, cx: &mut App) -> gpui::AnyElement {
     let quiet = color(DynamicColor::SECONDARY_LABEL, window, cx);
     let over = color(DynamicColor::QUATERNARY_SYSTEM_FILL, window, cx);
     let when = until(&cell.video).or_else(|| cell.video.released.as_deref().and_then(day));
@@ -473,33 +504,27 @@ fn row(cell: &Rc<Cell>, told: impl Told, window: &mut Window, cx: &mut App) -> S
         .items_center()
         .justify_center()
         .rounded(px(RADIUS))
-        .bg(color(ground(cell.rating), window, cx))
-        .when(cell.rating.is_none(), |view| view.text_color(quiet))
-        .child(cell.mark.clone());
-    // The plate reaches beyond the text above it, which it lines up with.
-    plate(cell, told, window, cx)
-        .mx(px(-10.0))
-        .px(px(10.0))
-        .h(px(ROW))
-        .rounded(px(12.0))
-        .flex()
-        .items_center()
-        .gap(px(14.0))
-        .hover(move |style| style.bg(over))
-        .child(mark)
-        .child(
-            div().flex_1().min_w_0().child(said(NAME).truncate().child(name_of(cell))).child(
-                said(TextStyle::FOOTNOTE)
-                    .truncate()
-                    .text_color(quiet)
-                    .child(polarity_backend::words::joined(&facts, "  ·  ")),
-            ),
-        )
-        .children(
-            cell.votes.map(|votes| {
-                said(TextStyle::FOOTNOTE).flex_none().text_color(quiet).child(say!("{} votes", short(votes)))
-            }),
-        )
+        .when(drawn == Drawn::Whole, |view| {
+            view.bg(color(ground(cell.rating), window, cx))
+                .when(cell.rating.is_none(), |view| view.text_color(quiet))
+                .child(cell.mark.clone())
+        });
+    let words = div().flex_1().min_w_0().child(said(NAME).truncate().child(name_of(cell))).child(
+        said(TextStyle::FOOTNOTE).truncate().text_color(quiet).child(polarity_backend::words::joined(&facts, "  ·  ")),
+    );
+    let votes = cell.votes.map(|votes| {
+        said(TextStyle::FOOTNOTE).flex_none().text_color(quiet).child(say!("{} votes", short(votes))).into_any_element()
+    });
+    let all = [mark.into_any_element(), words.into_any_element()].into_iter().chain(votes);
+    if drawn == Drawn::Going {
+        return lined(div().text_color(color(DynamicColor::LABEL, window, cx))).children(all).into_any_element();
+    }
+    lined(plate(cell, told, window, cx)).hover(move |style| style.bg(over)).children(all).into_any_element()
+}
+
+/// The plate of a row reaches beyond the text above it, which it lines up with.
+fn lined<E: Styled>(view: E) -> E {
+    view.mx(px(-10.0)).px(px(10.0)).h(px(ROW)).rounded(px(12.0)).flex().items_center().gap(px(14.0))
 }
 
 fn legend(window: &Window, cx: &App) -> gpui::Div {
@@ -529,6 +554,7 @@ impl Piece {
         state: &Entity<Pointer>,
         how: Ratings,
         told: impl Told,
+        drawn: Drawn,
         window: &mut Window,
         cx: &mut App,
     ) -> gpui::AnyElement {
@@ -572,8 +598,10 @@ impl Piece {
                 let cells: Vec<_> = cells
                     .iter()
                     .map(|own| match own {
-                        Some(own) => cell(own, *width, told.clone(), window, cx).into_any_element(),
-                        None => div().w(px(*width)).into_any_element(),
+                        Some(own) if drawn != Drawn::Going => {
+                            cell(own, *width, told.clone(), drawn, window, cx).into_any_element()
+                        }
+                        _ => div().w(px(*width)).into_any_element(),
                     })
                     .collect();
                 let row = div().h_full().flex().items_center().child(div().flex_none().w(px(*side)).children(name));
@@ -591,11 +619,12 @@ impl Piece {
                     .into_any_element()
             }
             What::Tiles { width, cells } => {
-                let tiles: Vec<_> = cells.iter().map(|own| tile(own, *width, told.clone(), window, cx)).collect();
+                let tiles: Vec<_> =
+                    cells.iter().map(|own| tile(own, *width, told.clone(), drawn, window, cx)).collect();
                 div().flex().gap(px(CELL_GAP)).children(tiles).into_any_element()
             }
-            What::Row(own) => row(own, told, window, cx).into_any_element(),
-            What::Line(line) => line.view(state, how.has_trend, told, window, cx).into_any_element(),
+            What::Row(own) => row(own, told, drawn, window, cx),
+            What::Line(line) => line.view(state, how.has_trend, told, drawn, window, cx),
         }
     }
 }
@@ -608,6 +637,7 @@ struct Dot {
     facts: SharedString,
     /// Nothing to click at if it stands for a season.
     cell: Option<Rc<Cell>>,
+    season: u32,
 }
 
 /// What people think as it went on. It is laid out once, from its upper left corner.
@@ -652,12 +682,14 @@ impl Line {
                     name: season.name(),
                     facts: facts.into(),
                     cell: None,
+                    season: season.number,
                 });
             } else {
                 dots.extend(season.cells.iter().filter_map(|cell| {
                     let (rating, video) = (cell.rating?, &cell.video);
                     let facts = format!("S{} E{}", video.season, video.episode).into();
-                    Some(Dot { x: 0.0, y: 0.0, rating, name: name_of(cell), facts, cell: Some(cell.clone()) })
+                    let (name, cell, season) = (name_of(cell), Some(cell.clone()), season.number);
+                    Some(Dot { x: 0.0, y: 0.0, rating, name, facts, cell, season })
                 }));
             }
             spans.push((from, dots.len(), season.short()));
@@ -701,9 +733,16 @@ impl Line {
         state: &Entity<Pointer>,
         has_trend: bool,
         told: impl Told,
+        drawn: Drawn,
         window: &mut Window,
         cx: &mut App,
-    ) -> Stateful<gpui::Div> {
+    ) -> gpui::AnyElement {
+        let dots = drawn == Drawn::Whole;
+        if drawn == Drawn::Going {
+            let (own, trend) = (self.clone(), f32::from(u8::from(has_trend && !self.trend.is_empty())));
+            let paint = canvas(|_, _, _| {}, move |bounds, (), window, cx| own.paint(bounds, trend, false, window, cx));
+            return div().relative().size_full().child(paint.absolute().inset_0()).into_any_element();
+        }
         let id = SharedString::from("rating line");
         let (focus, place) = spot(&id, window, cx);
         let is_steered = focus.is_focused(window) && window.last_input_was_keyboard();
@@ -716,10 +755,13 @@ impl Line {
         let own = self.clone();
         let paint = canvas(
             move |own, _, _| bounds.set(own),
-            move |bounds, (), window, cx| own.paint(bounds, trend, window, cx),
+            move |bounds, (), window, cx| own.paint(bounds, trend, dots, window, cx),
         );
-        let tip =
-            self.dots.get(at.unwrap_or(last)).filter(|_| seen > 0.0).map(|dot| self.tip(dot, window, cx).opacity(seen));
+        let tip = self
+            .dots
+            .get(at.unwrap_or(last))
+            .filter(|_| seen > 0.0 && dots)
+            .map(|dot| self.tip(dot, window, cx).opacity(seen));
         let find = {
             let (line, state) = (self.clone(), state.clone());
             move |at: Point<Pixels>, cx: &mut App| {
@@ -764,6 +806,7 @@ impl Line {
                 };
                 told(&cell.video, bounds.origin + point(px(dot.x), px(dot.y)), window, cx);
             })
+            .into_any_element()
     }
 
     /// What is known of one of them, above it as long as there is room.
@@ -822,7 +865,8 @@ impl Line {
             )
     }
 
-    fn paint(&self, bounds: Bounds<Pixels>, trend: f32, window: &mut Window, cx: &mut App) {
+    /// Without its `dots` while another look becomes this one, since they are on their way.
+    fn paint(&self, bounds: Bounds<Pixels>, trend: f32, dots: bool, window: &mut Window, cx: &mut App) {
         let look = appearance(window, cx);
         let mask = window.content_mask().bounds;
         let at = |x: f32, y: f32| bounds.origin + point(px(x), px(y));
@@ -878,16 +922,16 @@ impl Line {
         stroke(&self.trend, 2.5, blue.opacity(trend), at, window);
         let radius = self.radius();
         for dot in &self.dots {
-            let (.., hue, _) = STEPS[step(dot.rating)];
-            // The second best are blue as well, and only lighter.
-            let light = if step(dot.rating) == 1 { 0.62 } else { 1.0 };
-            let own = quad(dot.x - radius, dot.y - radius, 2.0 * radius, 2.0 * radius);
-            if light < 1.0 {
-                window.paint_quad(
-                    gpui::fill(own, DynamicColor::ELEVATED_SYSTEM_BACKGROUND.hsla(look)).corner_radii(px(radius)),
-                );
+            if dots {
+                let (hue, light) = dot_ink(dot.rating);
+                let own = quad(dot.x - radius, dot.y - radius, 2.0 * radius, 2.0 * radius);
+                if light < 1.0 {
+                    window.paint_quad(
+                        gpui::fill(own, DynamicColor::ELEVATED_SYSTEM_BACKGROUND.hsla(look)).corner_radii(px(radius)),
+                    );
+                }
+                window.paint_quad(gpui::fill(own, hue.hsla(look).opacity(light)).corner_radii(px(radius)));
             }
-            window.paint_quad(gpui::fill(own, hue.hsla(look).opacity(light)).corner_radii(px(radius)));
             if self.has_values {
                 text(
                     &format!("{:.1}", dot.rating).into(),
@@ -900,6 +944,12 @@ impl Line {
             }
         }
     }
+}
+
+/// The colour of a dot, and how much of it is seen. The second best are blue as well, and only lighter.
+fn dot_ink(rating: f64) -> (DynamicColor, f32) {
+    let (.., hue, _) = STEPS[step(rating)];
+    (hue, if step(rating) == 1 { 0.62 } else { 1.0 })
 }
 
 fn stroke(places: &[[f32; 2]], wide: f32, ink: Hsla, at: impl Fn(f32, f32) -> Point<Pixels>, window: &mut Window) {
@@ -972,6 +1022,313 @@ impl Pointer {
         self.at = at;
         self.last = at.unwrap_or(self.last);
         cx.notify();
+    }
+}
+
+/// How much of its plates and ratings a look draws itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Drawn {
+    Whole,
+    /// Another look becomes this one, and the plates are on their way. What is in it can be clicked.
+    Coming,
+    /// This one becomes another look. Nothing in it can be clicked.
+    Going,
+}
+
+/// Where the rating of an episode is written: the upper left corner of its line, and how wide and high that is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Mark {
+    at: [f32; 2],
+    size: [f32; 2],
+    /// 1 as a tile writes it, 0 as everything else does.
+    large: f32,
+    light: f32,
+}
+
+impl Mark {
+    /// The same in a plate that went from `own` to the smaller `now`.
+    fn within(self, own: [f32; 4], now: [f32; 4]) -> Self {
+        let ratio = [now[2] / own[2].max(1.0), now[3] / own[3].max(1.0)];
+        let size = self.size.map(|side| side * ratio[1]);
+        let corner = |axis: usize| {
+            let (from, to) = (own[axis] + own[axis + 2] / 2.0, now[axis] + now[axis + 2] / 2.0);
+            let middle = self.at[axis] + self.size[axis] / 2.0;
+            to + (middle - from) * ratio[axis] - size[axis] / 2.0
+        };
+        Self { at: [corner(0), corner(1)], size, ..self }
+    }
+}
+
+/// Where an episode is in one look, and what it looks like there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Spot {
+    place: [f32; 4],
+    radius: f32,
+    fill: Hsla,
+    /// How much of the ground of the sheet is below the fill.
+    under: f32,
+    light: f32,
+    mark: Option<Mark>,
+}
+
+impl Spot {
+    fn new(place: [f32; 4], radius: f32, fill: Hsla) -> Self {
+        Self { place, radius, fill, under: 0.0, light: 1.0, mark: None }
+    }
+
+    /// The same with its rating written in the middle.
+    fn marked(self, text: &Paragraph) -> Self {
+        let [x, y, wide, high] = self.place;
+        let size = [text.width() as f32, TextStyle::FOOTNOTE.line_height as f32];
+        let at = [x + (wide - size[0]) / 2.0, y + (high - size[1]) / 2.0];
+        Self { mark: Some(Mark { at, size, large: 0.0, light: 1.0 }), ..self }
+    }
+}
+
+/// From one colour to another, through their mix and not around the wheel of hues.
+fn blend(from: Hsla, to: Hsla, part: f32) -> Hsla {
+    // A plate without a colour takes that of the other one.
+    let (from, to) = match (from.a == 0.0, to.a == 0.0) {
+        (true, _) => (to.opacity(0.0), to),
+        (_, true) => (from, from.opacity(0.0)),
+        _ => (from, to),
+    };
+    let (from, to) = (gpui::Rgba::from(from), gpui::Rgba::from(to));
+    let mix = |from: f32, to: f32| from + (to - from) * part;
+    gpui::Rgba { r: mix(from.r, to.r), g: mix(from.g, to.g), b: mix(from.b, to.b), a: mix(from.a, to.a) }.into()
+}
+
+/// Where each episode is in some pieces, from their upper left corner. All of those of a season are where its
+/// average is.
+fn spots(board: &Board, pieces: &[Piece], window: &Window, cx: &App) -> HashMap<SharedString, Spot> {
+    let mut spots = HashMap::new();
+    let fill = |cell: &Cell| color(ground(cell.rating), window, cx);
+    for piece in pieces {
+        let top = piece.top;
+        match &piece.what {
+            What::Cells { side, width, cells, .. } => {
+                for (index, cell) in cells.iter().enumerate() {
+                    let Some(cell) = cell else { continue };
+                    let x = side + index as f32 * (width + CELL_GAP);
+                    let is_bare = cell.is_ahead && cell.rating.is_none();
+                    let fill = if is_bare { fill(cell).opacity(0.0) } else { fill(cell) };
+                    let spot = Spot::new([x, top, *width, CELL], RADIUS, fill).marked(&cell.words(window)[0]);
+                    spots.insert(cell.id.clone(), spot);
+                }
+            }
+            What::Tiles { width, cells } => {
+                for (index, cell) in cells.iter().enumerate() {
+                    let x = index as f32 * (width + CELL_GAP);
+                    let mut spot = Spot::new([x, top, *width, TILE[1]], 12.0, fill(cell));
+                    // Below the line of the name and its gap, both in the middle of the tile.
+                    let high = LARGE.line_height as f32;
+                    let size = [cell.words(window)[2].width() as f32, high];
+                    let at = [x + 12.0, top + (TILE[1] + 18.0 - high) / 2.0];
+                    spot.mark = Some(Mark { at, size, large: 1.0, light: 1.0 });
+                    spots.insert(cell.id.clone(), spot);
+                }
+            }
+            What::Row(cell) => {
+                let place = [0.0, top + (ROW - CELL) / 2.0, 44.0, CELL];
+                spots.insert(cell.id.clone(), Spot::new(place, RADIUS, fill(cell)).marked(&cell.words(window)[0]));
+            }
+            What::Line(line) => {
+                let radius = line.radius();
+                for dot in &line.dots {
+                    let (hue, light) = dot_ink(dot.rating);
+                    let place = [dot.x - radius, top + dot.y - radius, 2.0 * radius, 2.0 * radius];
+                    let under = if light < 1.0 { 1.0 } else { 0.0 };
+                    let spot = Spot { under, ..Spot::new(place, radius, color(hue, window, cx).opacity(light)) };
+                    let season = board.seasons.iter().filter(|season| season.number == dot.season);
+                    let rated = season.flat_map(|season| &season.cells).filter(|cell| cell.rating.is_some());
+                    for cell in dot.cell.iter().chain(rated.filter(|_| dot.cell.is_none())) {
+                        spots.insert(cell.id.clone(), spot);
+                    }
+                }
+            }
+            What::Legend | What::Heads { .. } | What::Season { .. } => {}
+        }
+    }
+    spots
+}
+
+/// An episode on its way from one look to another. It has no place in a look that does not show it.
+struct Way {
+    cell: Rc<Cell>,
+    from: Option<Spot>,
+    to: Option<Spot>,
+}
+
+impl Way {
+    /// Where it is and what it looks like that far, and with so much seen of what only one look has.
+    fn now(&self, part: f32, [going, coming]: [f32; 2]) -> Option<Spot> {
+        let alone = |spot: Spot, seen: f32| Spot { light: spot.light * seen, ..spot };
+        let (from, to) = match (self.from, self.to) {
+            (Some(from), Some(to)) => (from, to),
+            (Some(from), None) => return Some(alone(from, going)),
+            (None, Some(to)) => return Some(alone(to, coming)),
+            (None, None) => return None,
+        };
+        let mix = |from: f32, to: f32| from + (to - from) * part;
+        let place = std::array::from_fn(|side| mix(from.place[side], to.place[side]));
+        let mark = match (from.mark, to.mark) {
+            (Some(one), Some(other)) => Some(Mark {
+                at: [mix(one.at[0], other.at[0]), mix(one.at[1], other.at[1])],
+                size: [mix(one.size[0], other.size[0]), mix(one.size[1], other.size[1])],
+                large: mix(one.large, other.large),
+                light: mix(one.light, other.light),
+            }),
+            // It is gone before its plate is too small for it.
+            (Some(one), None) => {
+                Some(Mark { light: one.light * (1.0 - 2.0 * part).max(0.0), ..one.within(from.place, place) })
+            }
+            (None, Some(other)) => {
+                Some(Mark { light: other.light * (2.0 * part - 1.0).max(0.0), ..other.within(to.place, place) })
+            }
+            (None, None) => None,
+        };
+        Some(Spot {
+            place,
+            radius: mix(from.radius, to.radius),
+            fill: blend(from.fill, to.fill, part),
+            under: mix(from.under, to.under),
+            light: mix(from.light, to.light),
+            mark,
+        })
+    }
+}
+
+/// One look becoming another. Each episode goes from its place in the one to that in the other, while what only one
+/// of them has fades.
+pub struct Change {
+    /// The look it comes from, laid out as it was.
+    how: Ratings,
+    pieces: Vec<Piece>,
+    ways: Vec<Way>,
+    part: Animated,
+    last: Option<Instant>,
+}
+
+impl Change {
+    /// The look `how` with its `pieces` becomes `now`. One that was on its way turns around, or goes on to a third
+    /// look from where it is.
+    pub fn new(
+        was: Option<Self>,
+        (how, pieces): (Ratings, Vec<Piece>),
+        now: (Ratings, &[Piece]),
+        board: &Board,
+        window: &Window,
+        cx: &App,
+    ) -> Self {
+        let to = spots(board, now.1, window, cx);
+        let Some(was) = was else {
+            let from = spots(board, &pieces, window, cx);
+            return Self::between(board, &from, &to, how, pieces);
+        };
+        if was.how == now.0 {
+            let ways = was.ways.into_iter().map(|way| Way { from: way.to, to: way.from, ..way }).collect();
+            let part = Animated { value: 1.0 - was.part.value, velocity: -was.part.velocity, target: 1.0 };
+            return Self { how, pieces, ways, part, last: was.last };
+        }
+        let (part, seen) = (was.part.value as f32, was.seen());
+        let from = was.ways.iter().filter_map(|way| Some((way.cell.id.clone(), way.now(part, seen)?))).collect();
+        let (how, pieces) = if part < 0.5 { (was.how, was.pieces) } else { (how, pieces) };
+        Self::between(board, &from, &to, how, pieces)
+    }
+
+    fn between(
+        board: &Board,
+        from: &HashMap<SharedString, Spot>,
+        to: &HashMap<SharedString, Spot>,
+        how: Ratings,
+        pieces: Vec<Piece>,
+    ) -> Self {
+        let cells = board.seasons.iter().flat_map(|season| &season.cells);
+        let ways = cells.filter_map(|cell| {
+            let (from, to) = (from.get(&cell.id).copied(), to.get(&cell.id).copied());
+            (from.is_some() || to.is_some()).then(|| Way { cell: cell.clone(), from, to })
+        });
+        Self { how, pieces, ways: ways.collect(), part: Animated { target: 1.0, ..Animated::at(0.0) }, last: None }
+    }
+
+    /// The look it comes from.
+    pub fn before(&self) -> (Ratings, &[Piece]) {
+        (self.how, &self.pieces)
+    }
+
+    /// How much is seen of what only the look it comes from has, and of what only the one it goes to has. The line,
+    /// the axes and the words come when the episodes are nearly there.
+    pub fn seen(&self) -> [f32; 2] {
+        let part = self.part.value as f32;
+        [(1.0 - part / 0.4).clamp(0.0, 1.0), ((part - 0.6) / 0.4).clamp(0.0, 1.0)]
+    }
+
+    /// Goes on. Returns whether it is still on its way.
+    pub fn advance(&mut self, window: &mut Window, cx: &App) -> bool {
+        let now = cx.background_executor().now();
+        let time = self.last.map_or(0.0, |last| now.saturating_duration_since(last).as_secs_f64().min(0.05));
+        self.part.advance(travels(), time);
+        let moves = self.part.settle(0.0005, 0.01);
+        self.last = Some(now);
+        if moves {
+            window.request_animation_frame();
+        }
+        moves
+    }
+
+    /// The plates and the ratings of the episodes on their way that are seen between `low` and `high` at one end
+    /// of it, from the top of the pieces.
+    pub fn flight(&self, [low, high]: [f32; 2], window: &Window) -> impl IntoElement + use<> {
+        let (part, seen) = (self.part.value as f32, self.seen());
+        let is_in =
+            |spot: Option<Spot>| spot.is_some_and(|spot| spot.place[1] < high && spot.place[1] + spot.place[3] > low);
+        let flying: Vec<_> = self
+            .ways
+            .iter()
+            .filter(|way| is_in(way.from) || is_in(way.to))
+            .filter_map(|way| Some((way.now(part, seen)?, way.cell.clone(), way.cell.words(window))))
+            .collect();
+        canvas(
+            |_, _, _| {},
+            move |bounds, (), window, cx| {
+                let look = appearance(window, cx);
+                let ground = DynamicColor::ELEVATED_SYSTEM_BACKGROUND.hsla(look);
+                let marks = Layer::new();
+                for (spot, cell, words) in &flying {
+                    if spot.light <= 0.0 {
+                        continue;
+                    }
+                    let [x, y, wide, high] = spot.place;
+                    let own = Bounds::new(bounds.origin + point(px(x), px(y)), gpui::size(px(wide), px(high)));
+                    if spot.under > 0.0 {
+                        window.paint_quad(
+                            gpui::fill(own, ground.opacity(spot.under * spot.light)).corner_radii(px(spot.radius)),
+                        );
+                    }
+                    window.paint_quad(gpui::fill(own, spot.fill.opacity(spot.light)).corner_radii(px(spot.radius)));
+                    let Some(mark) = spot.mark.filter(|mark| mark.light * spot.light > 0.0) else { continue };
+                    let ink = if cell.rating.is_some() { DynamicColor::LABEL } else { DynamicColor::SECONDARY_LABEL };
+                    // The large one of a tile and the small one of the others cross on the way.
+                    let small = TextStyle::FOOTNOTE.line_height;
+                    for (text, light, high) in
+                        [(&words[0], 1.0 - mark.large, small), (&words[2], mark.large, LARGE.line_height)]
+                    {
+                        let light = mark.light * spot.light * light;
+                        if light <= 0.0 {
+                            continue;
+                        }
+                        let glyphs = text.glyphs(0.0, text.baseline_in_line(), text.width(), Alignment::Leading);
+                        let layer = fine_text_layer(glyphs, ink.resolve(look));
+                        layer.set_opacity(f64::from(light));
+                        let [left, top] = mark.at.map(f64::from);
+                        let scale = f64::from(mark.size[1]) / high;
+                        layer.set_transform(Affine::translation(left, top).after(Affine::scale(scale, scale)));
+                        marks.add_sublayer(&layer);
+                    }
+                }
+                uiui::paint(&marks, bounds.origin, window.content_mask().bounds, window);
+            },
+        )
     }
 }
 
@@ -1080,6 +1437,30 @@ mod tests {
         let slopes = slopes(&[[0.0, 1.0], [1.0, 5.0], [2.0, 5.0], [3.0, 2.0], [4.0, 0.0]]);
         assert_eq!([slopes[1], slopes[2]], [0.0, 0.0], "it is level at the top");
         assert!(slopes[0] > 0.0 && slopes[3] < 0.0);
+    }
+
+    #[test]
+    fn an_episode_that_turns_around_is_where_it_was() {
+        let ink = gpui::hsla(0.6, 0.8, 0.5, 0.4);
+        let mark = Mark { at: [70.0, 107.0], size: [32.0, 18.0], large: 0.0, light: 1.0 };
+        let cell = Spot { mark: Some(mark), ..Spot::new([40.0, 100.0, 92.0, CELL], RADIUS, ink) };
+        let dot = Spot { under: 1.0, ..Spot::new([300.0, 20.0, 9.0, 9.0], 4.5, ink.opacity(2.0)) };
+        let cell_of = some().seasons[0].cells[0].clone();
+        let there = Way { cell: cell_of.clone(), from: Some(cell), to: Some(dot) };
+        let back = Way { cell: cell_of, from: Some(dot), to: Some(cell) };
+        for part in [0.0, 0.3, 0.5, 0.8, 1.0] {
+            let seen = |part: f32| [(1.0 - part / 0.4).clamp(0.0, 1.0), ((part - 0.6) / 0.4).clamp(0.0, 1.0)];
+            let (one, other) = (there.now(part, seen(part)).unwrap(), back.now(1.0 - part, seen(1.0 - part)).unwrap());
+            for side in 0..4 {
+                assert!((one.place[side] - other.place[side]).abs() < 1e-3, "{part}");
+            }
+            assert!((one.mark.unwrap().light - other.mark.unwrap().light).abs() < 1e-3);
+        }
+        let middle = there.now(0.25, [0.4, 0.0]).unwrap();
+        let mark = middle.mark.unwrap();
+        let center = |at: f32, size: f32| at + size / 2.0;
+        assert!((center(mark.at[0], mark.size[0]) - center(middle.place[0], middle.place[2])).abs() < 1e-3);
+        assert!(mark.size[1] < TextStyle::FOOTNOTE.line_height as f32, "its rating gets smaller with it");
     }
 
     #[test]

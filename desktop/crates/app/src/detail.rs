@@ -18,7 +18,7 @@ use crate::logos;
 use crate::opinion::Opinion;
 use crate::person::{Disc, lent_disc, zoom_of_disc};
 use crate::playlists;
-use crate::ratings::{self, Board, Pointer};
+use crate::ratings::{self, Board, Drawn, Pointer};
 use crate::reading::{Reading, WORDS, paint_words};
 use crate::scroll::{Scroll, Scrolls, scroll_bar, ways};
 use crate::sharp::{Sharp, covering};
@@ -148,6 +148,8 @@ pub struct Detail {
     board: Rc<Board>,
     /// What is seen of it, and what that was made for.
     ratings_cache: Option<((Ratings, Option<u32>, u32), Vec<ratings::Piece>, f32)>,
+    /// Another look of them on its way.
+    ratings_change: Option<ratings::Change>,
     charts: Entity<GlassButton>,
     chart: Ratings,
     pointer: Entity<Pointer>,
@@ -355,6 +357,7 @@ impl Detail {
             judging: None,
             board: Rc::default(),
             ratings_cache: None,
+            ratings_change: None,
             charts,
             chart,
             pointer,
@@ -1748,6 +1751,9 @@ impl Render for Detail {
             place(first + 24.0).child(nothing.view(window, cx)).into_any_element()
         };
         let waits = || place(first + 30.0).flex().justify_center().child(SMALL.element(secondary)).into_any_element();
+        if self.part != Part::Ratings {
+            self.ratings_change = None;
+        }
         match self.part {
             Part::Episodes => {
                 if self.season_episodes.is_empty() {
@@ -1865,7 +1871,23 @@ impl Render for Detail {
                 let made_for = (self.chart, self.season, room.to_bits());
                 if self.ratings_cache.as_ref().is_none_or(|(before, ..)| *before != made_for) {
                     let (pieces, high) = ratings::pieces(&self.board, self.chart, self.season, room);
+                    // Only another look of the same episodes goes over into the new one.
+                    let was = self.ratings_change.take();
+                    self.ratings_change = match self.ratings_cache.take() {
+                        Some(((how, season, wide), old, _))
+                            if (season, wide) == (self.season, room.to_bits())
+                                && !old.is_empty()
+                                && !pieces.is_empty()
+                                && !cx.reduce_motion() =>
+                        {
+                            Some(ratings::Change::new(was, (how, old), (self.chart, &pieces), &self.board, window, cx))
+                        }
+                        _ => None,
+                    };
                     self.ratings_cache = Some((made_for, pieces, high));
+                }
+                if self.ratings_change.as_mut().is_some_and(|change| !change.advance(window, cx)) {
+                    self.ratings_change = None;
                 }
                 let (pieces, high) =
                     self.ratings_cache.as_ref().map_or((&[][..], 0.0), |(_, pieces, high)| (pieces.as_slice(), *high));
@@ -1883,13 +1905,31 @@ impl Render for Detail {
                 let told = move |video: &Video, at, window: &mut Window, cx: &mut App| {
                     own.update(cx, |detail, cx| detail.show_note(video, at, window, cx)).ok();
                 };
-                for piece in pieces {
+                let is_seen = |piece: &ratings::Piece| {
                     let at = first + piece.top;
-                    if at - offset < height + 40.0 && at - offset + piece.height > -40.0 {
-                        let view = gpui::left_to_right(piece.view(&self.pointer, self.chart, told.clone(), window, cx));
-                        let view = place(at).h(px(piece.height)).child(view).into_any_element();
-                        // What the colours mean stays while another view comes.
-                        if piece.is_legend() { legend = Some(view) } else { parts.push(view) }
+                    at - offset < height + 40.0 && at - offset + piece.height > -40.0
+                };
+                let change = self.ratings_change.as_ref();
+                let drawn = if change.is_some() { Drawn::Coming } else { Drawn::Whole };
+                let [going, coming] = change.map_or([0.0, 1.0], ratings::Change::seen);
+                if let Some(change) = change {
+                    let seen = [offset - first - 40.0, offset - first + height + 40.0];
+                    parts.push(place(first).h(px(high)).child(change.flight(seen, window)).into_any_element());
+                    let (how, before) = change.before();
+                    for piece in before.iter().filter(|piece| going > 0.0 && !piece.is_legend() && is_seen(piece)) {
+                        let view = piece.view(&self.pointer, how, told.clone(), Drawn::Going, window, cx);
+                        let own = place(first + piece.top).h(px(piece.height)).opacity(going);
+                        parts.push(own.child(gpui::left_to_right(view)).into_any_element());
+                    }
+                }
+                for piece in pieces.iter().filter(|piece| is_seen(piece)) {
+                    let view = piece.view(&self.pointer, self.chart, told.clone(), drawn, window, cx);
+                    let view = place(first + piece.top).h(px(piece.height)).child(gpui::left_to_right(view));
+                    // What the colours mean stays while another view comes.
+                    if piece.is_legend() {
+                        legend = Some(view.into_any_element());
+                    } else {
+                        parts.push(view.opacity(coming).into_any_element());
                     }
                 }
                 y += high;
@@ -1999,8 +2039,11 @@ impl Render for Detail {
             }
             Part::Ratings => {
                 let how = self.chart;
-                let season = self.season.filter(|_| how.chart == Chart::List).unwrap_or(0);
+                // Another look goes over into the new one, and only fades with reduced motion. A season is only
+                // chosen here in the list.
+                let season = self.season.unwrap_or(0);
                 let which = (how.chart as u64) << 2 | u64::from(how.has_rows) << 1 | u64::from(how.by_season);
+                let which = if cx.reduce_motion() { which } else { 0 };
                 (2 << 40) | which << 33 | u64::from(self.meta.is_some()) << 32 | u64::from(season)
             }
             Part::Facts => (3 << 40) | u64::from(self.meta.is_some()),
