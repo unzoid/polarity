@@ -851,12 +851,15 @@ impl Sources {
         });
         let hover =
             color(if is_best { tint.with_alpha(0.08) } else { DynamicColor::QUATERNARY_SYSTEM_FILL }, window, cx);
+        let press =
+            color(if is_best { tint.with_alpha(0.18) } else { DynamicColor::SECONDARY_SYSTEM_FILL }, window, cx);
         // It has its place also while nobody sees it, so that nothing moves away from the mouse.
         let about = {
             let own = SharedString::from(format!("{id} info"));
             let (focus, place) = spot(&own, window, cx);
             let is_seen = self.pointed == Some(source_index) || (focus.is_focused(window) && window.is_focus_visible());
             let ground = color(DynamicColor::SYSTEM_FILL, window, cx);
+            let held = ground.opacity(1.8);
             div()
                 .id(own)
                 .role(Role::Button)
@@ -871,6 +874,7 @@ impl Sources {
                 .justify_center()
                 .opacity(if is_seen { 1.0 } else { 0.0 })
                 .hover(move |style| style.bg(ground))
+                .active(move |style| style.bg(held))
                 .focus_visible(move |style| style.border_2().border_color(focus_ring))
                 .child(symbols::INFO.icon(17.0, DynamicColor::SECONDARY_LABEL))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -902,6 +906,7 @@ impl Sources {
                     .gap(px(14.0))
                     .rounded(px(16.0))
                     .hover(move |style| style.bg(hover))
+                    .active(move |style| style.bg(press))
                     .child(
                         div()
                             .flex_none()
