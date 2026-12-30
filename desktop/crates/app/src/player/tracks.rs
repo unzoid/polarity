@@ -291,12 +291,15 @@ impl Tracks {
         .map(|own| color(own, window, cx));
         let ink = if is_lit { ground } else { label };
         let tint = cx.global::<Theme>().tint;
-        let mark = div().flex_none().w(px(20.0)).flex().items_center().map(|mark| match is {
-            Is::On => {
-                mark.child(Symbol::CHECKMARK.icon(15.0, if is_lit { DynamicColor::SYSTEM_BACKGROUND } else { tint }))
-            }
-            Is::Coming => mark.child(SMALL.sized(14.0, ink)),
-            Is::Off | Is::Elsewhere => mark,
+        let mut seen = |what: &str, is_seen: bool, time: f64| {
+            let id = SharedString::from(format!("{what} {id}"));
+            let seen = glide_with(id, f64::from(is_seen), Spring::from_response(time, 1.0), window, cx);
+            seen.clamp(0.0, 1.0) as f32
+        };
+        let (checked, comes) = (seen("check", is == Is::On, 0.2), seen("comes", is == Is::Coming, 0.3));
+        let mark = div().flex_none().w(px(20.0)).flex().items_center().when(checked > 0.0, |mark| {
+            let ink = if is_lit { DynamicColor::SYSTEM_BACKGROUND } else { tint };
+            mark.child(div().opacity(checked).child(Symbol::CHECKMARK.icon(15.0, ink)))
         });
         let chosen = id.clone();
         div()
@@ -344,8 +347,21 @@ impl Tracks {
                         line.font_weight(FontWeight::NORMAL).text_color(ink).child(about)
                     })),
             )
-            .when(is == Is::Elsewhere, |row| {
-                row.child(div().flex_none().child(symbols::TRAY.icon(13.0, DynamicColor::TERTIARY_LABEL)))
+            // The tray becomes what tells that it is being fetched, in the same place.
+            .when(matches!(is, Is::Elsewhere | Is::Coming), |row| {
+                let layer =
+                    |opacity: f32| div().absolute().inset_0().flex().items_center().justify_center().opacity(opacity);
+                let tray = symbols::TRAY.icon(13.0, DynamicColor::TERTIARY_LABEL);
+                row.child(
+                    div()
+                        .flex_none()
+                        .relative()
+                        .size(px(16.0))
+                        .child(layer((1.0 - 2.0 * comes).max(0.0)).child(tray))
+                        .when(comes > 0.0, |slot| {
+                            slot.child(layer((2.0 * comes - 1.0).max(0.0)).child(SMALL.sized(14.0, ink)))
+                        }),
+                )
             })
             .on_click(cx.listener(move |tracks, _, _, cx| tracks.choose(chosen.clone(), cx)))
     }
