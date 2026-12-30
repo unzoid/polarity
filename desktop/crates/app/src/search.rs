@@ -63,6 +63,8 @@ pub struct Search {
     /// What was said about nothing being found.
     told: SharedString,
     told_for: Option<String>,
+    /// Whether that is that nothing was found. It stays until something else is told, as the words do.
+    tells_nothing: bool,
     turns: Turns,
     /// Only one of the shelves has anything, so it has the whole page.
     is_alone: bool,
@@ -105,6 +107,7 @@ impl Search {
             had: [true; 4],
             told: SharedString::default(),
             told_for: None,
+            tells_nothing: false,
             turns: Turns::default(),
             is_alone: false,
         }
@@ -352,6 +355,7 @@ impl Render for Search {
         }
         let offset = self.scroll.offset(window.scale_factor());
         if is_empty_words {
+            self.tells_nothing = false;
             if self.told_for.is_some() {
                 self.told = t("Films, shows and anime, by name or by what they are about").into();
                 self.told_for = None;
@@ -360,7 +364,7 @@ impl Render for Search {
             }
         } else if !waits && there.is_empty() && !has_recent && self.told_for.as_deref() != Some(self.words.as_str()) {
             self.told = say!("Nothing found for “{}”", self.words).into();
-            self.told_for = Some(self.words.clone());
+            (self.told_for, self.tells_nothing) = (Some(self.words.clone()), true);
         }
         for (index, shelf) in self.shelves.iter().enumerate() {
             let seen = rows.filter(|_| there.first() == Some(&index)).map(|rows| {
@@ -385,7 +389,7 @@ impl Render for Search {
                 div().absolute().inset_0().child(
                     Empty::new(
                         &empty::SEARCH,
-                        if self.told_for.is_some() { t("No matches") } else { t("What are you looking for?") },
+                        if self.tells_nothing { t("No matches") } else { t("What are you looking for?") },
                     )
                     .line(self.told.clone())
                     .within(window_height, window, cx),
