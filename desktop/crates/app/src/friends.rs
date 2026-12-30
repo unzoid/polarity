@@ -1,11 +1,12 @@
 //! The friends of whoever watches: a sheet with who is there, and the words of one who asks into a watch party.
 
 use crate::avatar::avatar;
-use crate::design::{TITLE, button, color, glass, heading};
+use crate::design::{TITLE, button, color, glass, glide_with, heading};
 use crate::empty::{self, Empty};
 use crate::form::{answers, small, telling};
 use crate::go::Go;
 use crate::party::quiet;
+use crate::spinner::SMALL;
 use crate::steer::{reach, spot, walk};
 use crate::store::Store;
 use crate::symbols;
@@ -20,6 +21,7 @@ use polarity_backend::words::t;
 use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::Duration;
+use uiui::animation::Spring;
 use uiui::colors::DynamicColor;
 use uiui::flow::flow;
 use uiui::letters::morph;
@@ -210,6 +212,8 @@ pub struct Friends {
     is_done: bool,
     /// What the account is asked for.
     work: Option<Task<()>>,
+    /// The words in a row that were pressed for it.
+    pressed: Option<SharedString>,
     /// The button that was pressed for it.
     by: Option<Entity<GlassButton>>,
     add: Entity<GlassButton>,
@@ -317,6 +321,7 @@ impl Friends {
             invited: HashSet::new(),
             is_done: false,
             work: None,
+            pressed: None,
             by: None,
             add: button(
                 |cx| GlassButton::title(t("Add"), cx).size(GlassButtonSize::Small),
@@ -377,7 +382,7 @@ impl Friends {
             let answer = work.await;
             friends
                 .update(cx, |friends, cx| {
-                    friends.work = None;
+                    (friends.work, friends.pressed) = (None, None);
                     friends.wait(None, cx);
                     match answer {
                         Ok(Ok(words)) => friends.told = words.map(Into::into),
@@ -500,8 +505,28 @@ impl Friends {
                    cx: &mut Context<Self>,
                    act: fn(&mut Self, String, &mut Context<Self>)| {
             let id = id.clone();
-            quiet(format!("{name} {id}").into(), words, ink, window, cx)
-                .on_click(cx.listener(move |friends, _, _, cx| act(friends, id.clone(), cx)))
+            let own = SharedString::from(format!("{name} {id}"));
+            // A spinner takes the place of the words when the answer is slow.
+            let is_busy = f64::from(u8::from(self.pressed.as_ref() == Some(&own)));
+            let busy = glide_with(
+                SharedString::from(format!("busy {own}")),
+                is_busy,
+                Spring::from_response(0.4, 1.0),
+                window,
+                cx,
+            );
+            let light = (1.0 - 2.0 * busy).clamp(0.0, 1.0) as f32;
+            let spinner = (busy > 0.5).then(|| {
+                let own = div().absolute().inset_0().flex().items_center().justify_center();
+                own.opacity((2.0 * busy - 1.0) as f32).child(SMALL.sized(13.0, color(ink, window, cx)))
+            });
+            let faded = ink.map(|ink, _| ink.with_alpha(ink.alpha * light));
+            quiet(own.clone(), words, faded, window, cx).children(spinner).on_click(cx.listener(
+                move |friends, _, _, cx| {
+                    act(friends, id.clone(), cx);
+                    friends.pressed = friends.work.is_some().then(|| own.clone());
+                },
+            ))
         };
         let answer = |is_welcome: bool| {
             if is_welcome {

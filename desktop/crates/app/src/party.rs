@@ -455,7 +455,9 @@ pub fn quiet(
     cx: &mut App,
 ) -> Stateful<Div> {
     let (focus, place) = spot(&id, window, cx);
-    let (ring, hover) = (crate::design::focus(window, cx), color(DynamicColor::TERTIARY_SYSTEM_FILL, window, cx));
+    let ring = crate::design::focus(window, cx);
+    let [hover, press] =
+        [DynamicColor::TERTIARY_SYSTEM_FILL, DynamicColor::SYSTEM_FILL].map(|fill| color(fill, window, cx));
     div()
         .id(id)
         .role(Role::Button)
@@ -469,6 +471,7 @@ pub fn quiet(
         .border_2()
         .focus_visible(move |style| style.border_color(ring))
         .hover(move |style| style.bg(hover))
+        .active(move |style| style.bg(press))
         .text_size(px(13.0))
         .line_height(px(18.0))
         .font_weight(FontWeight::MEDIUM)
