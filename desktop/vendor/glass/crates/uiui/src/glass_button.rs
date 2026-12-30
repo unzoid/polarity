@@ -498,7 +498,12 @@ impl GlassButton {
 
     /// Says for a moment what came of the press, with a check mark, and then is what it was.
     pub fn tell(&mut self, title: impl Into<SharedString>, cx: &mut Context<Self>) {
-        let face = Face { symbol: Some(Symbol::CHECKMARK), title: Some(title.into()), ..self.face.clone() };
+        self.tell_with(Symbol::CHECKMARK, title, cx);
+    }
+
+    /// The same with another mark.
+    pub fn tell_with(&mut self, symbol: Symbol, title: impl Into<SharedString>, cx: &mut Context<Self>) {
+        let face = Face { symbol: Some(symbol), title: Some(title.into()), ..self.face.clone() };
         let ends = cx.spawn(async move |button, cx| {
             cx.background_executor().timer(TELLS).await;
             button
@@ -510,6 +515,10 @@ impl GlassButton {
         });
         self.told = Some((face, ends));
         cx.notify();
+    }
+
+    pub fn is_telling(&self) -> bool {
+        self.told.is_some()
     }
 
     fn face(&self) -> &Face {

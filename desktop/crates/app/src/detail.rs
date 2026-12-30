@@ -1008,8 +1008,8 @@ impl Detail {
         let (title, meta) = (&self.title, self.meta.as_deref());
         let mut facts: Vec<String> = Vec::new();
         facts.extend(self.film().and_then(|id| Some(downloads::word(self.store.read(cx).download(&id)?))));
-        // There is not room for all of it beside the ring.
-        let genres = if facts.is_empty() { 2 } else { 0 };
+        // There is not room for all of it beside the ring, or beside what a button tells.
+        let genres = if facts.is_empty() && !self.more.read(cx).is_telling() { 2 } else { 0 };
         facts.extend(self.year());
         let seasons = meta
             .map(|meta| meta.videos.iter().map(|video| video.season).filter(|season| *season > 0).max().unwrap_or(0));
@@ -1241,6 +1241,12 @@ impl Detail {
                     }
                     store.refresh_own(cx);
                 });
+                // Episodes have a mark of their own.
+                if self.title.kind == Kind::Movie {
+                    let (symbol, words) =
+                        if is_watched { (Symbol::CHECKMARK, t("Watched")) } else { (Symbol::RESET, t("Unwatched")) };
+                    self.more.update(cx, |more, cx| more.tell_with(symbol, words, cx));
+                }
             }
             "stop" => {
                 let own = self.kept_by().to_owned();
