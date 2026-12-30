@@ -107,6 +107,7 @@ pub struct Hero {
     waited: bool,
     /// What is seen is from other lists, and goes once there is something from these.
     is_other: bool,
+    /// How long the way to `now` takes, as whatever began it asked.
     takes: f64,
     sharp: Sharp,
 }
@@ -227,6 +228,7 @@ impl Hero {
         let at = self.now.as_ref().and_then(|now| titles.iter().position(|title| title.id == now.id));
         if let Some(next) = titles.get(at.map_or(0, |at| (at + 1) % titles.len().max(1))).cloned() {
             self.show(next, cx);
+            self.takes = CHANGE;
         }
     }
 
@@ -374,7 +376,6 @@ impl Render for Hero {
         let mut moves = part < 1.0;
         if !moves {
             self.before = None;
-            self.takes = CHANGE;
         }
         let scale = window.scale_factor();
         let fit = crate::card::pixels(extent, scale);
@@ -555,6 +556,7 @@ impl Render for Hero {
                             return;
                         }
                         hero.show(title.clone(), cx);
+                        hero.takes = CHOSEN;
                         cx.stop_propagation();
                     })),
             );
