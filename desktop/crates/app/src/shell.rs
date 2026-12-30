@@ -1336,7 +1336,7 @@ impl Shell {
                 preheat::on_click_title(title, &self.store, window, cx);
                 self.open_title(title, Wish::Look, zoom.clone(), window, cx);
             }
-            Go::Person(person) => self.open_person(person, window, cx),
+            Go::Person(person, zoom) => self.open_person(person, zoom.clone(), window, cx),
             Go::Menu(entry, at) => self.show_menu(entry, *at, window, cx),
             Go::Play(title) => {
                 preheat::on_click_title(title, &self.store, window, cx);
@@ -1988,13 +1988,13 @@ impl Shell {
         self.host.update(cx, |host, cx| host.present_sheet(sheet, window, cx));
     }
 
-    fn open_person(&mut self, person: &Rc<Person>, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_person(&mut self, person: &Rc<Person>, zoom: Zoom, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = person.tmdb_id else { return };
-        let portrait = cx.new(|cx| Portrait::new(person.clone(), id, self.store.clone(), window, cx));
+        let portrait = cx.new(|cx| Portrait::new(person.clone(), id, zoom.clone(), self.store.clone(), window, cx));
         cx.subscribe(&portrait, |shell, _, _: &person::Close, cx| shell.host.update(cx, |host, cx| host.dismiss(cx)))
             .detach();
         let focus = portrait.focus_handle(cx);
-        let sheet = sheet(portrait, person.name.clone(), focus, Zoom::in_place(), window);
+        let sheet = sheet(portrait, person.name.clone(), focus, zoom, window);
         self.host.update(cx, |host, cx| host.present_sheet(sheet, window, cx));
     }
 

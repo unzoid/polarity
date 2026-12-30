@@ -20,8 +20,8 @@ use uiui::Zoom;
 pub enum Go {
     /// To what there is to know about a title, out of the card that was pressed.
     Title(Rc<Title>, Zoom),
-    /// To who somebody is that made it.
-    Person(Rc<Person>),
+    /// To who somebody is that made it, out of their picture.
+    Person(Rc<Person>, Zoom),
     /// To what can be done with the title of a card.
     Menu(Entry, gpui::Point<gpui::Pixels>),
     /// To the question whether a download may go away.

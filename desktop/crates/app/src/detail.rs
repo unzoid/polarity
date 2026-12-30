@@ -16,7 +16,7 @@ use crate::episodes::{self, Dial, Episode, LOOKS, Layout, ListRowCache, name_of}
 use crate::go::{Go, Watch};
 use crate::logos;
 use crate::opinion::Opinion;
-use crate::person::disc;
+use crate::person::{Disc, lent_disc, zoom_of_disc};
 use crate::playlists;
 use crate::ratings::{self, Board, Pointer};
 use crate::reading::{Reading, WORDS, paint_words};
@@ -30,8 +30,8 @@ use crate::store::{Progress as Loading, Shown, Store, plain_words};
 use crate::strip::{Strip, Strips};
 use crate::symbols;
 use gpui::{
-    App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyDownEvent, MouseButton, Pixels, Point,
-    Role, SharedString, Subscription, Task, Window, canvas, div, prelude::*, px,
+    App, Context, ElementId, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyDownEvent, MouseButton,
+    Pixels, Point, Role, SharedString, Subscription, Task, Window, canvas, div, prelude::*, px,
 };
 use polarity_backend::badges::Badge;
 use polarity_backend::catalog::{List, Votes};
@@ -2177,9 +2177,10 @@ impl Detail {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let picture = disc(person.photo.as_deref(), PORTRAIT, &self.store, window, cx);
         // Only some catalogs know more about somebody.
         let id = SharedString::from(format!("person {}", person.name));
+        let disc = window.use_keyed_state((ElementId::from(id.clone()), "disc"), cx, |_, _| Disc::default());
+        let picture = lent_disc(&disc, person.photo.as_deref(), PORTRAIT, &self.store, window, cx);
         let reached = person.tmdb_id.map(|_| (spot(&id, window, cx), self.store.clone(), Rc::clone(person)));
         let [hover, tint] =
             [DynamicColor::QUATERNARY_SYSTEM_FILL, cx.global::<Theme>().tint].map(|fill| color(fill, window, cx));
@@ -2218,7 +2219,10 @@ impl Detail {
                     .focus_visible(move |style| style.text_color(tint))
                     .child(place)
                     .child(ground.group_hover(group, move |style| style.bg(hover)))
-                    .on_click(move |_, _, cx| store.update(cx, |_, cx| cx.emit(Go::Person(person.clone()))))
+                    .on_click(move |_, window, cx| {
+                        let zoom = zoom_of_disc(&disc, person.photo.as_deref(), PORTRAIT, &store, window, cx);
+                        store.update(cx, |_, cx| cx.emit(Go::Person(person.clone(), zoom)))
+                    })
             })
             .child(div().relative().child(picture))
             .child(div().h(px(10.0)))

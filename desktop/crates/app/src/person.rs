@@ -1,7 +1,9 @@
 //! Somebody who made films, and which ones, on a sheet above that of the title they were found on.
 
 use crate::card::pixels;
-use crate::design::{COLUMNS, SHEET_INSET, SMALL_GAP, TITLE, button, color, day, paragraph, sheet_height, sheet_width};
+use crate::design::{
+    COLUMNS, SHEET_INSET, SMALL_GAP, TITLE, appearance, begin, button, color, day, paragraph, sheet_height, sheet_width,
+};
 use crate::detail::{SIDEWAYS, name_bar_shared};
 use crate::empty::{self, Empty};
 use crate::reading::{Reading, paint_words};
@@ -11,20 +13,22 @@ use crate::spinner::SMALL;
 use crate::steer::{reach, steer};
 use crate::store::{Shown, Store, plain_words};
 use gpui::{
-    App, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent, SharedString, Task, Window, canvas, div,
-    prelude::*, px,
+    App, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent, Pixels, SharedString, Task,
+    Window, canvas, div, prelude::*, px,
 };
 use polarity_backend::catalog::works;
 use polarity_backend::say;
 use polarity_backend::title::{Person, PersonPage};
 use polarity_backend::words::t;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 use uiui::colors::DynamicColor;
 use uiui::flow::flow;
-use uiui::geometry::{rect, size};
-use uiui::layer::{Contents, Layer};
+use uiui::geometry::{Affine, point, rect, size};
+use uiui::glass::Appearance;
+use uiui::layer::{Contents, ImageData, Layer};
 use uiui::text::{Paragraph, TextStyle};
-use uiui::{GlassButton, GlassButtonSize, GlassTabs, Symbol, ValueChanged};
+use uiui::{GlassButton, GlassButtonSize, GlassTabs, Symbol, ValueChanged, Zoom};
 
 const PORTRAIT: f32 = 112.0;
 const TOP: f32 = 36.0;
@@ -35,6 +39,8 @@ pub struct Portrait {
     store: Entity<Store>,
     /// As the title told of them.
     person: Rc<Person>,
+    /// What the sheet came out of.
+    zoom: Zoom,
     name: SharedString,
     has_page: bool,
     photo: Option<String>,
@@ -69,8 +75,105 @@ impl Focusable for Portrait {
     }
 }
 
+/// A round picture of somebody on a page, which the sheet about them grows out of.
+#[derive(Default)]
+pub struct Disc {
+    place: Bounds<Pixels>,
+    drawn: Option<Instant>,
+    /// The sheet stands for it, so there is nothing to see here.
+    lent: bool,
+}
+
+/// Longer than that without being drawn, and it is not on the page any more.
+const GONE: Duration = Duration::from_millis(1500);
+
+fn round(photo: Option<Rc<ImageData>>, side: f64, appearance: Appearance) -> Layer {
+    let whole = rect(0.0, 0.0, side, side);
+    let disc = Layer::new();
+    disc.set_frame(whole);
+    disc.set_corner_radius(side / 2.0);
+    disc.set_masks_to_bounds(true);
+    disc.set_background(DynamicColor::TERTIARY_SYSTEM_FILL.resolve(appearance));
+    if let Some(data) = photo {
+        let picture = Layer::new();
+        picture.set_frame(whole);
+        picture.set_contents(Contents::Image { data, tint: None });
+        disc.add_sublayer(&picture);
+    }
+    disc
+}
+
+/// The picture on the page, which tells `disc` where it is.
+pub fn lent_disc(
+    disc: &Entity<Disc>,
+    photo: Option<&str>,
+    side: f32,
+    store: &Entity<Store>,
+    window: &mut Window,
+    cx: &mut App,
+) -> impl IntoElement + use<> {
+    let own = disc.clone();
+    let lent = disc.read(cx).lent;
+    let place = canvas(
+        |_, _, _| {},
+        move |place, (), _, cx| {
+            let drawn = Some(cx.background_executor().now());
+            own.update(cx, |disc, _| (disc.place, disc.drawn) = (place, drawn));
+        },
+    );
+    let picture = self::disc(photo, side, store, window, cx);
+    div()
+        .relative()
+        .child(place.absolute().inset_0())
+        .child(div().when(lent, |picture| picture.invisible()).child(picture))
+}
+
+/// Has the sheet about somebody grow out of their picture, which goes to its place at the top of the sheet.
+pub fn zoom_of_disc(
+    disc: &Entity<Disc>,
+    photo: Option<&str>,
+    side: f32,
+    store: &Entity<Store>,
+    window: &Window,
+    cx: &mut App,
+) -> Zoom {
+    let photo = photo.map_or(Shown::Missing, |url| {
+        let large = pixels(size(PORTRAIT.into(), PORTRAIT.into()), window.scale_factor());
+        store.update(cx, |store, cx| store.picture(url, large, cx))
+    });
+    let (own, width, large) = (f64::from(side), f64::from(sheet_width(window)), f64::from(PORTRAIT));
+    let (picture, face) = (Layer::new(), round(photo.data().cloned(), own, appearance(window, cx)));
+    picture.set_frame(rect(0.0, 0.0, own, own));
+    face.set_anchor_point(point(0.0, 0.0));
+    picture.add_sublayer(&face);
+    let left = begin(SHEET_INSET.into(), large, width);
+    let (place, lend) = (disc.clone(), disc.clone());
+    Zoom::new(
+        picture,
+        own / 2.0,
+        move |cx| {
+            let (disc, now) = (place.read(cx), cx.background_executor().now());
+            disc.drawn.filter(|drawn| now.saturating_duration_since(*drawn) < GONE).map(|_| disc.place)
+        },
+        move |lent, cx| {
+            lend.update(cx, |disc, cx| {
+                disc.lent = lent;
+                cx.notify();
+            })
+        },
+    )
+    .following(move |way, _, scrolled| {
+        let mix = |from: f64, to: f64| from + (to - from) * way;
+        // What it is drawn on is as wide as the sheet is by then.
+        let scale = mix(own, width) / own;
+        let part = mix(own, large) / own / scale;
+        face.set_transform(Affine::scale(part, part));
+        face.set_position(point(mix(0.0, left) / scale, mix(0.0, f64::from(TOP) - scrolled) / scale));
+    })
+}
+
 /// A round picture of somebody.
-pub fn disc(
+fn disc(
     photo: Option<&str>,
     side: f32,
     store: &Entity<Store>,
@@ -85,18 +188,7 @@ pub fn disc(
     canvas(
         |_, _, _| {},
         move |bounds, (), window, cx| {
-            let whole = rect(0.0, 0.0, extent.width, extent.height);
-            let disc = Layer::new();
-            disc.set_frame(whole);
-            disc.set_corner_radius(extent.width / 2.0);
-            disc.set_masks_to_bounds(true);
-            disc.set_background(DynamicColor::TERTIARY_SYSTEM_FILL.resolve(crate::design::appearance(window, cx)));
-            if let Some(data) = photo {
-                let picture = Layer::new();
-                picture.set_frame(whole);
-                picture.set_contents(Contents::Image { data, tint: None });
-                disc.add_sublayer(&picture);
-            }
+            let disc = round(photo, extent.width, appearance(window, cx));
             uiui::paint(&disc, bounds.origin, window.content_mask().bounds, window);
         },
     )
@@ -105,7 +197,14 @@ pub fn disc(
 }
 
 impl Portrait {
-    pub fn new(person: Rc<Person>, id: u64, store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        person: Rc<Person>,
+        id: u64,
+        zoom: Zoom,
+        store: Entity<Store>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let close = button(
             |cx| GlassButton::symbol(Symbol::XMARK, t("Close"), cx).size(GlassButtonSize::Medium),
             window,
@@ -118,6 +217,7 @@ impl Portrait {
         let mut portrait = Self {
             store,
             person,
+            zoom,
             name,
             has_page: false,
             photo: None,
@@ -213,6 +313,7 @@ impl Render for Portrait {
         let room = width - 2.0 * SHEET_INSET;
         let scale = window.scale_factor();
         let offset = self.scroll.offset(scale);
+        self.zoom.scrolled(offset.into());
         let store = self.store.clone();
         let place = |y: f32| div().absolute().left(px(SHEET_INSET)).w(px(room)).top(px(y - offset));
         let mut views = Vec::new();
@@ -250,7 +351,10 @@ impl Render for Portrait {
             .collect();
         let words = div().w(px(beside)).flex().flex_col().gap(px(3.0)).child(name).children(facts);
         let head = place(TOP).h(px(PORTRAIT)).flex().items_center().gap(px(22.0));
-        views.push(head.child(disc(photo, PORTRAIT, &store, window, cx)).child(words).into_any_element());
+        // On its way the sheet has the picture it came out of.
+        let own = disc(photo, PORTRAIT, &store, window, cx);
+        let own = div().when(self.zoom.is_seen(), |own| own.invisible()).child(own);
+        views.push(head.child(own).child(words).into_any_element());
         let mut y = TOP + PORTRAIT + 24.0;
         let head = std::mem::take(&mut views);
 
