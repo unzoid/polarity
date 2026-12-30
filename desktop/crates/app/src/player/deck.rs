@@ -3,14 +3,15 @@
 
 use super::hint::{self, Hint};
 use crate::bar::Bar;
-use crate::design::{paragraph, snap, text_at};
+use crate::design::{paragraph, snap};
 use gpui::{SharedString, Window};
 use std::rc::Rc;
 use uiui::color::Color;
 use uiui::geometry::{Point, Rect, Size, rect};
 use uiui::glass::{Appearance, GlassGroup, GlassMaterial, GlassShape, GlassVariant};
 use uiui::layer::Layer;
-use uiui::text::{Paragraph, TextStyle};
+use uiui::letters::Line;
+use uiui::text::TextStyle;
 
 pub const HIGH: f64 = 56.0;
 /// From the lower edge of the window, and from its sides.
@@ -221,7 +222,7 @@ pub struct Look {
     pub deck: Deck,
     pub glass: Layer,
     pub seen: f64,
-    pub times: Option<Rc<[Paragraph; 2]>>,
+    pub times: Option<[Line; 2]>,
     /// How much brighter the second one is, for the mouse is on it.
     pub lit_rest: f64,
     /// There is none before it is known how long the film is.
@@ -253,12 +254,11 @@ impl Look {
             plate.set_background(white(0.13 * seen));
             all.add_sublayer(&plate);
         }
-        if let Some(pair) = &self.times {
-            let [passed, rest] = pair.as_ref();
+        if let Some([passed, rest]) = &self.times {
             let [first, last] = self.deck.times;
             let y = first.center().y - DIGITS.line_height / 2.0;
-            all.add_sublayer(&text_at(passed, first.max_x() - passed.width(), y, white(0.92), window));
-            all.add_sublayer(&text_at(rest, last.min_x(), y, white(0.62 + 0.38 * self.lit_rest), window));
+            passed.draw(&all, first.max_x(), y, white(0.92), window);
+            rest.draw(&all, last.min_x(), y, white(0.62 + 0.38 * self.lit_rest), window);
         }
         if self.has_line {
             let gaps: Vec<_> = self.chapters.iter().map(|part| snap(self.deck.x(*part), window)).collect();

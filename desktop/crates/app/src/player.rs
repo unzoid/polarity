@@ -82,8 +82,8 @@ use uiui::flow::travels;
 use uiui::geometry::Rect;
 use uiui::glass::Appearance;
 use uiui::layer::ImageData;
-use uiui::letters::morph;
-use uiui::text::{Paragraph, TextStyle};
+use uiui::letters::{Line, morph};
+use uiui::text::TextStyle;
 use uiui::{
     Dialog, DialogAction, GlassButton, GlassButtonEvent, GlassButtonSize, GlassPanel, Menu, MenuItem, PresentationHost,
     PresentationResult, Symbol, Theme, Zoom,
@@ -855,7 +855,9 @@ pub struct Player {
     /// It is there while somebody moves the subtitles.
     placement: Option<Placement>,
     skip_title: &'static str,
-    cached_times: Option<(u64, u64, u32, Rc<[Paragraph; 2]>)>,
+    /// The two times beside the line, and what they say.
+    clocks: [Line; 2],
+    told_times: Option<(u64, u64, u32)>,
     /// What was said about something, as it was asked for.
     cached_hint: Option<(Asked, Says)>,
     /// Pictures of the film for its timeline, and the last one that was seen there.
@@ -1307,7 +1309,8 @@ impl Player {
             rush: Rush::No,
             placement: None,
             skip_title: t("Skip Intro"),
-            cached_times: None,
+            clocks: [Line::ends(), Line::default()],
+            told_times: None,
             cached_hint: None,
             previews: None,
             own_previews: None,
@@ -2873,7 +2876,7 @@ impl Player {
         self.tracks.clear();
         self.chapters.clear();
         self.chapter_marks = Rc::from([]);
-        self.cached_times = None;
+        self.told_times = None;
         self.cached_hint = None;
         (self.previews, self.asking_previews, self.own_previews, self.preview) = (None, None, None, None);
         (self.left, self.leaving, self.next, self.fetching) = (None, None, None, None);
@@ -4781,7 +4784,8 @@ impl Player {
         self.cached_names = Some(names);
         let scale_bits = crate::design::lettering(window);
         let has_time = is_playing && self.length > 0.0;
-        let times = (steered > 0.0 && has_time && !is_small).then(|| {
+        let shows_times = steered > 0.0 && has_time && !is_small;
+        if shows_times {
             let pos_sec = self.position.max(0.0).floor() as u64;
             let left = (self.length - self.position).max(0.0);
             let beside = RightEnd::of(&self.settings.time_display);
@@ -4793,28 +4797,37 @@ impl Player {
                     ends_at(left / speed.max(0.1))
                 }
             };
-            if let Some((cp, cr, cs, ref pair)) = self.cached_times
-                && (cp, cr, cs) == (pos_sec, rem_sec, scale_bits)
-            {
-                return Rc::clone(pair);
+            let told = Some((pos_sec, rem_sec, scale_bits));
+            if self.told_times != told {
+                let rest = match beside {
+                    RightEnd::Left => format!("−{}", clock(rem_sec as f64)),
+                    RightEnd::Length => clock(rem_sec as f64),
+                    RightEnd::End => format!("{:02}:{:02}", rem_sec / 60, rem_sec % 60),
+                };
+                // Their digits roll after a jump, not as time goes on or while somebody holds the line.
+                let jumps = self.told_times.is_some_and(|(at, beside, lettering)| {
+                    lettering == scale_bits && (pos_sec.abs_diff(at) > 1 || rem_sec.abs_diff(beside) > 1)
+                });
+                for (line, text) in self.clocks.iter_mut().zip([clock(pos_sec as f64), rest]) {
+                    let moves = !still && !drags_time && (jumps || line.moves());
+                    line.say(&text.into(), DIGITS, moves, window);
+                }
+                self.told_times = told;
             }
-            let rest = match beside {
-                RightEnd::Left => format!("−{}", clock(rem_sec as f64)),
-                RightEnd::Length => clock(rem_sec as f64),
-                RightEnd::End => format!("{:02}:{:02}", rem_sec / 60, rem_sec % 60),
-            };
-            let words = |text: String| crate::design::paragraph(&text.into(), DIGITS, 1e4, 1, window);
-            let pair = Rc::new([clock(pos_sec as f64), rest].map(words));
-            self.cached_times = Some((pos_sec, rem_sec, scale_bits, Rc::clone(&pair)));
-            pair
-        });
+            if self.clocks.iter_mut().fold(false, |goes_on, line| line.advance(since) | goes_on) {
+                self.drawn = Some(now);
+                window.request_animation_frame();
+            }
+        } else {
+            self.told_times = None;
+        }
         let look = (steered > 0.0 && is_playing).then(|| {
             self.glass.with_drop(deck.bar, self.hint.glass(&deck), hint::GAP, steered, window);
             let plate = self.plate.under.map(|part| (deck.cell(part), self.plate.seen.value.clamp(0.0, 1.0)));
             Look {
                 glass: self.glass.layer(),
                 seen: steered,
-                times,
+                times: shows_times.then(|| self.clocks.clone()),
                 lit_rest: self.lift_rest.value,
                 has_line: has_time,
                 time: Bar {

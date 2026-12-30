@@ -318,6 +318,43 @@ impl Letters {
     }
 }
 
+/// A line of text in the font of the app, for a view that paints it by itself.
+#[derive(Clone, Debug, Default)]
+pub struct Line {
+    letters: Letters,
+    baseline: f64,
+}
+
+impl Line {
+    /// For one at the right of what it is in: its end stays where it is.
+    pub fn ends() -> Self {
+        Self { letters: Letters { held: 1.0, ..Letters::default() }, baseline: 0.0 }
+    }
+
+    /// Says `text` from now on. It turns into that with `moves`, and is it at once without.
+    pub fn say(&mut self, text: &SharedString, style: TextStyle, moves: bool, window: &Window) {
+        let line = Paragraph::line_with_signs(text, style, window);
+        self.baseline = line.baseline_in_line();
+        self.letters.show(text, &line, moves);
+    }
+
+    /// Goes on by `time`. Returns whether anything moves.
+    pub fn advance(&mut self, time: f64) -> bool {
+        self.letters.advance(time)
+    }
+
+    pub fn moves(&self) -> bool {
+        self.letters.moves()
+    }
+
+    /// The line with its top at `y`, which begins at `x`, or ends there if that is what stays.
+    pub fn draw(&self, layer: &Layer, x: f64, y: f64, color: Color, window: &Window) {
+        let scale = f64::from(window.scale_factor());
+        let baseline = ((y + self.baseline) * scale).round() / scale;
+        self.letters.draw(layer, x - self.letters.held * self.letters.width, baseline, color);
+    }
+}
+
 /// A line of text in the style of what is around it, that morphs when it says something else.
 pub struct Morph {
     id: ElementId,

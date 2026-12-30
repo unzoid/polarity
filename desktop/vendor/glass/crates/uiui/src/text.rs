@@ -91,6 +91,11 @@ impl Paragraph {
         Self::build(text, window.text_style().font(), style, width, most_lines, true, window)
     }
 
+    /// A line with its signs in the font of the app, for when no element is being painted.
+    pub(crate) fn line_with_signs(text: &SharedString, style: TextStyle, window: &Window) -> Self {
+        Self::build(text, crate::font(), style, 1e6, 1, true, window)
+    }
+
     /// The same in a given font, for when no element is being painted.
     pub fn with_font(
         text: &SharedString,
