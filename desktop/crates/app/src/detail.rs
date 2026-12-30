@@ -7,7 +7,7 @@ use crate::badges;
 use crate::card::{Small, logo_pixels, pixels};
 use crate::design::{
     COLUMNS, HEADER_INSET, HEADER_LOGO, HEADLINE, NAME_DROP, PAGE_TITLE, SHEET_INSET, SMALL_GAP, Words, begin, button,
-    color, day, fade, glide, header, paragraph, sheet_height, sheet_width, text_at,
+    color, day, fade, glass, glide, header, paragraph, sheet_height, sheet_width, text_at,
 };
 use crate::dial::{self, Flight, Stand};
 use crate::downloads;
@@ -696,6 +696,7 @@ impl Detail {
                 .update_in(cx, |detail, window, cx| {
                     detail.trailer = Trailer::Known(link);
                     if std::mem::take(&mut detail.wants_trailer) {
+                        detail.more.update(cx, |more, cx| more.set_busy(false, cx));
                         detail.play_trailer(window, cx);
                     }
                 })
@@ -717,7 +718,10 @@ impl Detail {
     /// Plays it here if there is a file of it, and shows it in the browser otherwise.
     fn play_trailer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match (&self.trailer, self.meta.as_ref().and_then(|meta| meta.trailer_yt_id.as_ref())) {
-            (Trailer::Asking(_), _) => self.wants_trailer = true,
+            (Trailer::Asking(_), _) => {
+                self.wants_trailer = true;
+                self.more.update(cx, |more, cx| more.set_busy(true, cx));
+            }
             (Trailer::Known(Some(url)), _) => {
                 let id = self.kept_by().to_owned();
                 let watch = Rc::new(Watch::trailer(self.title.clone(), id, url.clone()));
@@ -1675,7 +1679,7 @@ impl Render for Detail {
                 .child(reach(&self.play, window, cx))
                 .child(reach(&self.keep, window, cx))
                 .child(reach(&self.rate, window, cx))
-                .child(reach(&self.more, window, cx))
+                .child(glass(&self.more, window, cx))
                 .children(self.film_dial(window, cx))
                 .child(flow("facts").keeps_size().flex_1().min_w_0().items(self.facts(cx).map(|facts| {
                     let view = div()

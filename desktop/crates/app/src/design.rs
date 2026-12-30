@@ -107,7 +107,10 @@ pub fn button<V: 'static>(
 
 /// A button of glass the arrow keys can go to. While it waits there is a spinner on it.
 pub fn glass(button: &Entity<GlassButton>, window: &mut Window, cx: &mut App) -> gpui::Div {
-    let (waits, is_prominent) = (button.read(cx).is_busy(), button.read(cx).is_prominent());
+    let (waits, is_prominent) = {
+        let button = button.read(cx);
+        (button.shows_busy(), button.is_prominent())
+    };
     let ink = if is_prominent { gpui::white() } else { color(DynamicColor::LABEL, window, cx) };
     let spinner = flow("spinner").keeps_size().items(waits.then(|| ("spinner", spinner::SMALL.sized(18.0, ink))));
     let above = div()

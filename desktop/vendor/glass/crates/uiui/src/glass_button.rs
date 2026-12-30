@@ -588,6 +588,11 @@ impl GlassButton {
         self.lent
     }
 
+    /// It waits, and what grew out of it is back in it with its face.
+    pub fn shows_busy(&self) -> bool {
+        self.is_busy && !self.lent
+    }
+
     pub(crate) fn lend(&mut self, lent: bool, cx: &mut Context<Self>) {
         self.lent = lent;
         self.carried = None;
@@ -731,7 +736,7 @@ impl GlassButton {
         look.able.target = part(self.enabled);
         look.prominent.target = part(prominent);
         look.lit.target = part(environment.is_lit);
-        look.busy.target = part(self.is_busy);
+        look.busy.target = part(self.is_busy && !self.lent);
         if !moves {
             look.is_at_once();
         }
@@ -850,7 +855,7 @@ impl Control for GlassButton {
             });
         let has_grown = self.is_wide && self.drawn.as_ref().is_none_or(|(.., before, _)| *before != extent);
         self.host.is_fresh |= has_grown;
-        if is_new || has_grown || self.is_busy != (self.look.busy.target > 0.0) {
+        if is_new || has_grown || self.shows_busy() != (self.look.busy.target > 0.0) {
             self.turn(if self.is_wide { extent.width } else { self.look.width.target }, environment, window);
         } else if self.drawn == drawn && !self.look.goes_on {
             return;
