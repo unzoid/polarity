@@ -906,6 +906,8 @@ pub struct Player {
     tracks_view: Option<WeakEntity<Tracks>>,
     find_view: Option<WeakEntity<Find>>,
     folds: tracks::Folds,
+    /// Where the credits begin that the card of the next episode was last seen over.
+    credits_from: f64,
     /// Which subtitles of the add-ons are on their way.
     fetching: Option<usize>,
     others: Entity<GlassButton>,
@@ -1351,6 +1353,7 @@ impl Player {
             tracks_view: None,
             find_view: None,
             folds: tracks::Folds::default(),
+            credits_from: 0.0,
             fetching: None,
             others,
             retry,
@@ -4921,10 +4924,11 @@ impl Player {
         if matches!(offer, Some(Offer::Next { .. })) && !is_small {
             self.next = self.next.take().or_else(|| Next::of(self));
         }
-        let credits = match self.offer(self.position) {
-            Some(Offer::Next { from }) => (self.position - from) / (self.length - from).max(1.0),
-            _ => 0.0,
-        };
+        if let Some(Offer::Next { from }) = self.offer(self.position) {
+            self.credits_from = from;
+        }
+        // The ring goes along with the bar below it, also on its way out.
+        let credits = (self.time.seen() * self.length - self.credits_from) / (self.length - self.credits_from).max(1.0);
         let card = self.next.clone().filter(|_| goes_on > 0.0);
         let begins = self.settings.autoplay_next;
         let card = card.map(|next| self.next_card(&next, credits, begins, goes_on, window, cx));
