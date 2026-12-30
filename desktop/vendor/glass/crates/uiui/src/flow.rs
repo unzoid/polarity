@@ -181,6 +181,9 @@ struct Pose {
     is_above: bool,
     /// There is glass on it. It then comes over what is really behind it, and so does not get smaller.
     is_glass: bool,
+    /// It came, and what is below it may not have made room yet. How far down it is seen until then.
+    is_new: bool,
+    edge: Option<Pixels>,
     picture: Option<Rc<Capture>>,
 }
 
@@ -215,7 +218,7 @@ impl Pose {
         }
         self.here = (self.here + time / comes).min(1.0);
         if self.rests() {
-            *self = Self { here: 1.0, is_glass: self.is_glass, ..Self::default() };
+            *self = Self { here: 1.0, is_glass: self.is_glass, is_new: self.is_new, ..Self::default() };
         }
     }
 }
@@ -234,6 +237,8 @@ struct Gone {
     /// How much of each place in the picture is the item, when what was behind it is there too.
     shape: Option<Rc<Capture>>,
     place: Bounds<Pixels>,
+    /// What was below it, and may come up to where it was.
+    below: Option<ElementId>,
     part: f64,
     way: Point,
     crosses: bool,
@@ -243,6 +248,7 @@ struct Gone {
 
 struct Leaves {
     key: ElementId,
+    below: Option<ElementId>,
     painted: Painted,
     place: Bounds<Pixels>,
     is_glass: bool,
@@ -371,7 +377,7 @@ impl State {
                     seen.pose.turn(x.into(), y.into());
                     return Seen { rest: *rest, ..seen };
                 }
-                let mut pose = Pose::default();
+                let mut pose = Pose { is_new: true, ..Pose::default() };
                 pose.turn(way.x, way.y);
                 Seen { key: key.clone(), rest: *rest, pose, painted: None }
             })
@@ -380,7 +386,8 @@ impl State {
             if let Some(painted) = seen.painted {
                 let offset = at(px(seen.pose.x.value as f32), px(seen.pose.y.value as f32));
                 let place = Bounds::new(seen.rest.origin + offset, seen.rest.size);
-                self.leaves.push(Leaves { key: seen.key, painted, place, is_glass: seen.pose.is_glass });
+                let below = self.below(place, |other| other.top()).map(|(other, _)| other.key.clone());
+                self.leaves.push(Leaves { key: seen.key, below, painted, place, is_glass: seen.pose.is_glass });
             }
         }
     }
@@ -444,7 +451,40 @@ impl State {
     }
 }
 
+impl Seen {
+    /// Where its upper edge is now.
+    fn top(&self) -> Pixels {
+        self.rest.top() + px(self.pose.y.value as f32)
+    }
+}
+
 impl State {
+    /// What was there before and is the next one below `place` by its `top`, without going to the side.
+    fn below(&self, place: Bounds<Pixels>, top: impl Fn(&Seen) -> Pixels) -> Option<(&Seen, Pixels)> {
+        let near = px(0.5);
+        let below = self.seen.iter().filter(|other| {
+            top(other) >= place.bottom() - near
+                && px(other.pose.x.value as f32).abs() < near
+                && !other.pose.is_new
+                && !other.pose.is_held
+                && other.rest.left() < place.right()
+                && other.rest.right() > place.left()
+        });
+        below.map(|other| (other, top(other))).reduce(|one, other| if other.1 < one.1 { other } else { one })
+    }
+
+    /// How far down something is seen that came to `place`, until what is below it has made room.
+    fn edge(&self, place: Bounds<Pixels>) -> Option<Pixels> {
+        let (below, rest) = self.below(place, |other| other.rest.top())?;
+        Some(below.top()).filter(|top| *top < rest - px(0.5))
+    }
+
+    /// The same for something that is gone, until what was below it has taken its room.
+    fn edge_of_gone(&self, gone: &Gone) -> Option<Pixels> {
+        let below = gone.below.as_ref()?;
+        self.seen.iter().find(|seen| seen.key == *below).map(Seen::top)
+    }
+
     /// Paints the one page there is, or a mix of it and what was seen before.
     fn cross(
         &mut self,
@@ -463,7 +503,8 @@ impl State {
             {
                 let place = area - corner;
                 let way = Point::default();
-                self.gone = vec![Gone { picture, shape: None, place, part: 0.0, way, crosses: true, dust: None }];
+                let (part, below) = (0.0, None);
+                self.gone = vec![Gone { picture, shape: None, place, below, part, way, crosses: true, dust: None }];
             }
         }
         let [seen] = self.seen.as_mut_slice() else { return };
@@ -686,10 +727,14 @@ impl Element for Flow {
                 });
             }
             window.with_content_mask(clips.then(|| clip(bounds)), |window| {
+                let paint_gone = |state: &State, gone: &Gone, window: &mut Window| {
+                    let edge = state.edge_of_gone(gone).map(|edge| ends(bounds, corner.y + edge));
+                    window.with_content_mask(edge, |window| gone.paint(corner, window));
+                };
                 for gone in state.gone.iter().filter(|gone| gone.dust.is_none()) {
-                    gone.paint(corner, window);
+                    paint_gone(state, gone, window);
                 }
-                for Leaves { key, painted, place, is_glass } in std::mem::take(&mut state.leaves) {
+                for Leaves { key, below, painted, place, is_glass } in std::mem::take(&mut state.leaves) {
                     let place = seen_part(place + left, beyond, window).intersect(&around(mask, window));
                     if place.size.width <= px(0.0) || place.size.height <= px(0.0) {
                         continue;
@@ -703,12 +748,18 @@ impl Element for Flow {
                         let picture = if is_over { whole } else { picture };
                         // From where it was seen, also when all of it is somewhere else at once.
                         let place = place - corner;
-                        let gone = Gone { picture, shape, place, part: 0.0, way, crosses: self.crosses, dust };
+                        let gone = Gone { picture, shape, place, below, part: 0.0, way, crosses: self.crosses, dust };
                         if dust.is_none() {
-                            gone.paint(corner, window);
+                            paint_gone(state, &gone, window);
                         }
                         state.gone.push(gone);
                     }
+                }
+                for index in 0..state.seen.len() {
+                    let new = Some(&state.seen[index]).filter(|seen| seen.pose.is_new);
+                    let edge = new.and_then(|seen| state.edge(seen.rest));
+                    let pose = &mut state.seen[index].pose;
+                    (pose.is_new, pose.edge) = (edge.is_some(), edge);
                 }
                 window.with_text_style(text, |window| {
                     for ((key, item), seen) in lowest_first(items, &mut state.seen) {
@@ -717,8 +768,10 @@ impl Element for Flow {
                             window.with_id(key.clone(), |window| {
                                 let place = seen.rest + corner;
                                 let draw = |window: &mut Window| item.paint(window, cx);
-                                let ((), is_glass) =
-                                    sees_behind(|| carry(&mut seen.pose, place, beyond, ground, window, draw));
+                                let edge = seen.pose.edge.map(|edge| ends(bounds, corner.y + edge));
+                                let ((), is_glass) = window.with_content_mask(edge, |window| {
+                                    sees_behind(|| carry(&mut seen.pose, place, beyond, ground, window, draw))
+                                });
                                 seen.pose.is_glass |= is_glass;
                             });
                         });
@@ -762,12 +815,13 @@ fn lowest_first<'a, T>(items: &'a mut [T], seen: &'a mut [Seen]) -> impl Iterato
 
 /// Only the lower edge hides something, as what is below it goes along.
 fn clip(bounds: Bounds<Pixels>) -> ContentMask<Pixels> {
+    ends(bounds, bounds.bottom())
+}
+
+fn ends(bounds: Bounds<Pixels>, below: Pixels) -> ContentMask<Pixels> {
     let far = px(4096.0);
     ContentMask {
-        bounds: Bounds::from_corners(
-            at(bounds.left() - far, bounds.top() - far),
-            at(bounds.right() + far, bounds.bottom()),
-        ),
+        bounds: Bounds::from_corners(at(bounds.left() - far, bounds.top() - far), at(bounds.right() + far, below)),
     }
 }
 
@@ -965,6 +1019,37 @@ mod tests {
         assert!(film.windows(2).all(|pair| pair[0][1] - pair[1][1] < 12.0), "it never jumps");
         assert!((0.1..0.35).contains(&(film.iter().position(|place| place[1] < 1.0).unwrap() as f64 / 240.0)));
         assert_eq!([bench.at("b"), bench.at("below")], [[0.0, 0.0], [0.0, 40.0]]);
+    }
+
+    #[test]
+    fn what_comes_and_what_goes_never_lies_on_what_is_below_it() {
+        let place = |top: f32, high: f32| Bounds::new(at(px(0.0), px(top)), gpui::size(px(50.0), px(high)));
+        let items = |keys: &[&'static str]| -> Vec<_> {
+            keys.iter().map(|key| (ElementId::from(*key), div().into_any_element())).collect()
+        };
+        let mut state = State::default();
+        state.turn(&items(&["below"]), &[place(0.0, 40.0)], Point::default());
+        state.advance(1.0, COMES);
+        let is_painted = |state: &mut State| state.seen.iter_mut().for_each(|seen| seen.pose.is_new = false);
+        is_painted(&mut state);
+        state.turn(&items(&["new", "below"]), &[place(0.0, 100.0), place(100.0, 40.0)], Point::default());
+        assert_eq!(state.edge(place(0.0, 100.0)), Some(px(0.0)), "there is no room at first");
+        state.advance(0.05, COMES);
+        let edge = f32::from(state.edge(place(0.0, 100.0)).unwrap());
+        assert!(edge > 5.0 && edge < 95.0, "{edge}");
+        for _ in 0..40 {
+            state.advance(0.05, COMES);
+        }
+        assert_eq!(state.edge(place(0.0, 100.0)), None, "it is there");
+        is_painted(&mut state);
+        let below = |state: &State, top: f32| {
+            state.below(place(top, 100.0), Seen::top).map(|(other, top)| (other.key.clone(), f32::from(top)))
+        };
+        assert_eq!(below(&state, 0.0), Some(("below".into(), 100.0)));
+        assert_eq!(below(&state, 80.0), None, "it began above that");
+        state.turn(&items(&["below"]), &[place(0.0, 40.0)], Point::default());
+        assert_eq!(state.seen[0].top(), px(100.0), "it comes up from where it was");
+        assert_eq!(state.edge(place(-100.0, 100.0)), None);
     }
 
     #[gpui::test]
