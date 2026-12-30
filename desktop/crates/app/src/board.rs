@@ -1,8 +1,12 @@
 //! Letters to go to with the arrows, for writing without a keyboard.
 
+use crate::caps;
 use crate::design::{color, focus as focus_color};
 use crate::steer::spot;
-use gpui::{App, FontWeight, Role, SharedString, Window, div, prelude::*, px};
+use gpui::{
+    App, ElementId, FontWeight, KeyDownEvent, KeyUpEvent, Keystroke, MouseButton, Role, SharedString, Window, div,
+    prelude::*, px,
+};
 use polarity_backend::words::t;
 use uiui::colors::DynamicColor;
 
@@ -11,6 +15,8 @@ const ROWS: [&str; 3] = ["abcdefghijklm", "nopqrstuvwxyz", "0123456789"];
 pub const KEY: [f32; 2] = [52.0, 40.0];
 pub const GAP: f32 = 6.0;
 pub const HEIGHT: f32 = 3.0 * KEY[1] + 2.0 * GAP;
+/// How much smaller a key is while it is held down.
+const SINKS: f32 = 0.05;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Letter {
@@ -100,7 +106,7 @@ fn key_inner<T: Copy + 'static>(
     told: &(impl Fn(T, &mut Window, &mut App) + Clone + 'static),
     window: &mut Window,
     cx: &mut App,
-) -> gpui::Stateful<gpui::Div> {
+) -> gpui::Div {
     let light = focus_color(window, cx);
     // White stands for the focus on a television, and the tint elsewhere.
     let on_light = if cx.global::<uiui::Theme>().lights_focus {
@@ -111,15 +117,37 @@ fn key_inner<T: Copy + 'static>(
     let [ground, hover, ink] = [DynamicColor::TERTIARY_SYSTEM_FILL, DynamicColor::SYSTEM_FILL, DynamicColor::LABEL]
         .map(|fill| color(fill, window, cx));
     let (focus, place) = spot(&id, window, cx);
+    // Down from the moment the mouse, Enter, Space or the button of a controller goes down until it comes up. One
+    // that came up before it was seen goes all the way down first.
+    let hold = window.use_keyed_state((ElementId::from(id.clone()), "down"), cx, |_, _| Hold::default());
+    let Hold { is_down, is_up } = *hold.read(cx);
+    let shown = (is_down || is_up) && focus.is_focused(window);
+    let pressed = caps::pressed(format!("{id} pressed").into(), shown, window, cx);
+    if is_up && (pressed >= 0.9 || !shown) {
+        hold.update(cx, |hold, _| hold.is_up = false);
+        window.request_animation_frame();
+    }
+    let sunk = SINKS * pressed;
+    let set = move |is_down: bool| {
+        let hold = hold.clone();
+        move |cx: &mut App| {
+            hold.update(cx, |hold, cx| {
+                if hold.is_down != is_down {
+                    *hold = Hold { is_down, is_up: !is_down };
+                    cx.notify();
+                }
+            })
+        }
+    };
+    let (press, let_go, slip, types, lifts) = (set(true), set(false), set(false), set(true), set(false));
     let told = told.clone();
-    div()
+    let key = div()
         .id(id)
         .role(Role::Button)
         .aria_label(name.clone())
         .track_focus(&focus)
-        .relative()
-        .w(px(width))
-        .h(px(KEY[1]))
+        .w(px(width * (1.0 - sunk)))
+        .h(px(KEY[1] * (1.0 - sunk)))
         .rounded(px(10.0))
         .flex()
         .items_center()
@@ -131,9 +159,44 @@ fn key_inner<T: Copy + 'static>(
         .text_size(px(17.0))
         .font_weight(FontWeight::MEDIUM)
         .text_color(ink)
-        .child(place)
         .child(name)
-        .on_click(move |_, window, cx| told(means, window, cx))
+        .on_mouse_down(MouseButton::Left, move |_, _, cx| press(cx))
+        .on_mouse_up(MouseButton::Left, move |_, _, cx| let_go(cx))
+        .on_mouse_up_out(MouseButton::Left, move |_, _, cx| slip(cx))
+        .on_key_down(move |event: &KeyDownEvent, _, cx| {
+            if presses(&event.keystroke) && !event.is_held {
+                types(cx);
+            }
+        })
+        .on_key_up(move |event: &KeyUpEvent, _, cx| {
+            if presses(&event.keystroke) {
+                lifts(cx);
+            }
+        })
+        .on_click(move |_, window, cx| told(means, window, cx));
+    // It gets smaller around its middle, and takes the same room all the time.
+    div()
+        .relative()
+        .flex_none()
+        .w(px(width))
+        .h(px(KEY[1]))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(place)
+        .child(key)
+}
+
+#[derive(Clone, Copy, Default)]
+struct Hold {
+    is_down: bool,
+    /// It came up, and is still on its way down.
+    is_up: bool,
+}
+
+/// Whether it is a key that clicks what has the focus.
+fn presses(stroke: &Keystroke) -> bool {
+    matches!(stroke.key.as_str(), "enter" | "space") && !stroke.modifiers.modified()
 }
 
 pub fn key<T: Copy + std::fmt::Debug + 'static>(
@@ -143,7 +206,7 @@ pub fn key<T: Copy + std::fmt::Debug + 'static>(
     told: &(impl Fn(T, &mut Window, &mut App) + Clone + 'static),
     window: &mut Window,
     cx: &mut App,
-) -> gpui::Stateful<gpui::Div> {
+) -> gpui::Div {
     // The name may change while it has the focus.
     let id = SharedString::from(format!("letter {means:?}"));
     key_inner(id, name, means, width, told, window, cx)
