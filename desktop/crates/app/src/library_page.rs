@@ -490,7 +490,10 @@ impl Library {
                 (PresentationResult::Action(act), None) if is_adding => {
                     let titles = library.chosen_titles();
                     let store = library.store.clone();
-                    library.stop(cx);
+                    // A new list has to be named first.
+                    if act != playlists::NEW {
+                        library.stop(cx);
+                    }
                     playlists::put(act, titles, &store, cx);
                 }
                 (PresentationResult::Action(act), None) => library.choose(act, cx),
@@ -860,7 +863,7 @@ impl Library {
         let before: HashSet<String> = self.store.read(cx).playlists().iter().map(|list| list.id.clone()).collect();
         cx.subscribe(&name, move |library, _, named: &playlists::Named, cx| match named {
             playlists::Named::Turned => {}
-            playlists::Named::Done => {
+            playlists::Named::Done | playlists::Named::Made => {
                 let lists = library.store.read(cx).playlists().clone();
                 let made = lists.iter().find(|list| !before.contains(&list.id)).map(|list| list.id.clone());
                 let Some(made) = made else { return library.host.update(cx, |host, cx| host.dismiss(cx)) };

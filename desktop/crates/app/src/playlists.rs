@@ -38,7 +38,7 @@ pub enum Naming {
 }
 
 const INTO: &str = "into ";
-const NEW: &str = "new playlist";
+pub const NEW: &str = "new playlist";
 
 /// What My List is called among them.
 pub const KEEP: &str = "keep";
@@ -140,6 +140,8 @@ pub enum Named {
     Turned,
     /// There is nothing more to ask.
     Done,
+    /// The same, and there is a new list with what was chosen for it.
+    Made,
     /// A list came from elsewhere, and all of it was found.
     Brought(String),
 }
@@ -320,7 +322,7 @@ impl Name {
                     }
                     store.refresh_own(cx);
                 });
-                cx.emit(Named::Done);
+                cx.emit(if matches!(naming, Naming::New(_)) { Named::Made } else { Named::Done });
             }
             FROM_ELSEWHERE => self.turn(Step::Link, None, cx),
             LOOK_UP => self.look_up(window, cx),

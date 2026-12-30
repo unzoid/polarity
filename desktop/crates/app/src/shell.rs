@@ -1412,6 +1412,13 @@ impl Shell {
                 shell.host.update(cx, |host, cx| host.turn_dialog(dialog, window, cx));
             }
             Named::Done => shell.naming = None,
+            Named::Made => {
+                shell.naming = None;
+                // They were chosen for the list until now, so that one could turn back from its name.
+                if let Some(library) = &shell.library {
+                    library.update(cx, |library, cx| library.stop(cx));
+                }
+            }
             Named::Brought(list) => {
                 shell.naming = None;
                 shell.host.update(cx, |host, cx| host.dismiss(cx));
