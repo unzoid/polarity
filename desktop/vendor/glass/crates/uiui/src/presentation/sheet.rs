@@ -101,6 +101,7 @@ pub(super) struct SheetStage {
     layout: Option<SheetLayout>,
     environment: Option<(Environment, Container)>,
     look: Look,
+    comes_from: Option<Look>,
     /// The detent it rests at, as an index into the layout's.
     stop: usize,
     motion: Motion,
@@ -140,12 +141,22 @@ impl SheetStage {
             layout: None,
             environment: None,
             look: Look::default(),
+            comes_from: None,
             stop: 0,
             motion: Motion::Rest,
             turn: None,
             hold: None,
             closing: false,
         }
+    }
+
+    /// Goes on from where one is that is the same and was on its way out.
+    pub fn take_over(&mut self, before: &Self) -> bool {
+        let is_same = before.closing && before.sheet.label == self.sheet.label;
+        if is_same {
+            self.comes_from = Some(before.look);
+        }
+        is_same
     }
 
     /// Becomes another one where it is.
@@ -327,8 +338,12 @@ impl SheetStage {
                 .unwrap_or(layout.offsets.len() - 1);
             }
             if is_new {
-                self.look = layout.look(layout.gone, false);
-                self.change(Along::Curve(0.0));
+                let along = match self.comes_from {
+                    Some(_) => Along::Spring(Animated { target: 1.0, ..Animated::at(0.0) }, moves()),
+                    None => Along::Curve(0.0),
+                };
+                self.look = self.comes_from.take().unwrap_or_else(|| layout.look(layout.gone, false));
+                self.change(along);
             }
             self.layout = Some(layout);
         }

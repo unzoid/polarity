@@ -699,13 +699,21 @@ impl PresentationHost {
     }
 
     pub fn present_sheet(&mut self, sheet: Sheet, window: &mut Window, cx: &mut Context<Self>) {
-        let stage = match sheet.zoom.clone() {
+        let mut stage = match sheet.zoom.clone() {
             Some(zoom) => {
                 let nested = self.shown.iter().any(|shown| !shown.closing && matches!(shown.stage, Stage::Zoom(_)));
                 Stage::Zoom(ZoomStage::new(&sheet, zoom, nested))
             }
             None => Stage::Sheet(SheetStage::new(&sheet)),
         };
+        // One that is on its way back turns around as this one.
+        for shown in &mut self.shown {
+            shown.gone |= match (&mut stage, &mut shown.stage) {
+                (Stage::Zoom(stage), Stage::Zoom(before)) => stage.take_over(before, cx),
+                (Stage::Sheet(stage), Stage::Sheet(before)) => stage.take_over(before),
+                _ => false,
+            };
+        }
         self.push(Presentation::Sheet(sheet), stage, None, window, cx);
     }
 
@@ -1750,6 +1758,48 @@ mod tests {
         assert!(last.size.width - first.size.width > 170.0 && last.size.height - first.size.height > 170.0);
         assert!((last.center().x - first.center().x).abs() < 1.0);
         assert!(host.read_with(&view, |host, _| !host.is_animating()));
+    }
+
+    #[gpui::test]
+    fn a_sheet_turns_around_when_it_is_asked_for_again(cx: &mut TestAppContext) {
+        cx.update(init).unwrap();
+        let window = cx.add_window(|_, cx| Stand { host: cx.new(PresentationHost::new), button: None });
+        let host = window.root(cx).unwrap().read_with(cx, |stand, _| stand.host.clone());
+        let mut view = VisualTestContext::from_window(window.into(), cx);
+        let place = gpui::bounds(gpui::point(px(10.0), px(10.0)), gpui::size(px(80.0), px(45.0)));
+        for grows in [true, false] {
+            let lent = Rc::new(std::cell::Cell::new(false));
+            let present = |view: &mut VisualTestContext| {
+                let mut sheet = Sheet::new(view.update(|_, cx| cx.new(|_| High(100.0))), "Title");
+                let lend = lent.clone();
+                let zoom = || Zoom::new(Layer::new(), 8.0, move |_| Some(place), move |is_lent, _| lend.set(is_lent));
+                sheet.zoom = grows.then(zoom);
+                host.update_in(view, |host, window, cx| host.present_sheet(sheet, window, cx));
+            };
+            let drawn = |view: &VisualTestContext| {
+                host.read_with(view, |host, _| match &host.shown[..] {
+                    [Shown { stage: Stage::Zoom(stage), .. }] => stage.drawn(),
+                    [Shown { stage: Stage::Sheet(stage), .. }] => stage.frame(),
+                    _ => panic!("there is not one sheet"),
+                })
+            };
+            present(&mut view);
+            wait(&mut view, 400);
+            let whole = drawn(&view);
+            host.update(&mut view, |host, cx| host.dismiss(cx));
+            wait(&mut view, 24);
+            let before = drawn(&view);
+            present(&mut view);
+            wait(&mut view, 2);
+            let after = drawn(&view);
+            let by = after.origin - before.origin;
+            assert!(before != whole && by.x.abs().max(by.y.abs()) < 60.0, "it went from {before:?} to {after:?}");
+            wait(&mut view, 400);
+            assert_eq!(drawn(&view), whole);
+            assert_eq!(lent.get(), grows, "the sheet still stands for it");
+            host.update(&mut view, |host, cx| host.dismiss(cx));
+            wait(&mut view, 400);
+        }
     }
 
     #[gpui::test]

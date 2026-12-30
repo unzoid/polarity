@@ -223,6 +223,18 @@ impl ZoomStage {
         self.way.target = 0.0;
     }
 
+    /// Goes on from where one is that was on its way back to the same place.
+    pub fn take_over(&mut self, before: &mut Self, cx: &mut App) -> bool {
+        let place = |stage: &Self, cx: &App| (stage.zoom.place)(cx);
+        if !before.closing || before.left.is_some() || place(self, cx).is_none() || place(self, cx) != place(before, cx) {
+            return false;
+        }
+        self.way = Animated { target: 1.0, ..before.way };
+        before.lend(false, cx);
+        self.lend(true, cx);
+        true
+    }
+
     /// Has it go where it is, as what it came out of is not in sight any more.
     pub fn let_go(&mut self, cx: &mut App) {
         if self.left.is_none() {
