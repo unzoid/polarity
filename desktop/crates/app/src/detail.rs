@@ -132,6 +132,8 @@ pub struct Detail {
     overview: Option<SharedString>,
     /// The card it comes out of brings the logo along.
     zoom: Zoom,
+    /// The large picture came while that of the card lay over it.
+    is_below: bool,
     /// What the title is kept and asked by. Known once somebody looked it up.
     id: Option<String>,
     meta: Option<Rc<Meta>>,
@@ -341,6 +343,7 @@ impl Detail {
             title_name,
             overview,
             zoom,
+            is_below: false,
             store,
             host,
             meta: None,
@@ -1584,14 +1587,19 @@ impl Render for Detail {
             let logo = self.title.logo.as_ref().map_or(Shown::Missing, |logo| store.picture(logo, logo_fit, cx));
             (art, logo, store.is_looking(&self.title))
         });
-        let art = match art {
+        // Below the picture of the card it is there at once, and that one goes as soon as something is below it.
+        self.is_below &= !matches!(art, Shown::Waiting);
+        self.is_below |= matches!(art, Shown::Ready { .. }) && self.zoom.is_seen();
+        let (art, covered) = match art {
             Shown::Ready { data, since } => {
-                let part = (now.saturating_duration_since(since).as_secs_f64() / 0.3).min(1.0);
+                let part = ease((now.saturating_duration_since(since).as_secs_f64() / 0.3).min(1.0));
                 moves |= part < 1.0;
-                Some((data, ease(part)))
+                (Some((data, if self.is_below { 1.0 } else { part })), part)
             }
-            _ => None,
+            Shown::Waiting => (None, 0.0),
+            Shown::Missing => (None, 1.0),
         };
+        self.zoom.cover(covered);
         let writes_name = matches!(logo, Shown::Missing) && !may_come;
         // While the card is over the sheet, it brings the logo or the name along.
         let is_alone = !self.zoom.is_seen();

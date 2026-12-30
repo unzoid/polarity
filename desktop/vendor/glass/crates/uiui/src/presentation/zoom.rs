@@ -41,6 +41,8 @@ pub struct Zoom {
     /// What the sheet has at its top as well.
     carried: Option<Layer>,
     has_top: Rc<Cell<bool>>,
+    /// How much of what takes the place of the picture is there.
+    covered: Rc<Cell<f64>>,
     seen: Rc<Cell<bool>>,
     /// What `follow` heard last.
     heard: Rc<Cell<[f64; 3]>>,
@@ -69,6 +71,7 @@ impl Zoom {
             follow: None,
             carried: None,
             has_top: Rc::new(Cell::new(true)),
+            covered: Rc::new(Cell::new(1.0)),
             seen: Rc::default(),
             heard: Rc::default(),
         }
@@ -94,6 +97,12 @@ impl Zoom {
         if self.has_top.replace(shown) != shown {
             self.tell(self.heard.get());
         }
+    }
+
+    /// Tells how much of what takes the place of the picture is there, from 0 to 1. The picture stays until then,
+    /// as long as the sheet grows.
+    pub fn cover(&self, part: f64) {
+        self.covered.set(part);
     }
 
     /// Tells how far the view on the sheet is scrolled, in the frame that shows it so.
@@ -384,7 +393,8 @@ impl ZoomStage {
             self.source.set_anchor_point(point(0.0, 0.0));
             self.source.set_position(point(0.0, 0.0));
             self.source.set_transform(Affine::scale(part, part));
-            let shown = 1.0 - ramp(way, 0.35, 0.9);
+            let covered = self.zoom.covered.get().max(ramp(way, 0.9, 0.999));
+            let shown = 1.0 - ramp(way, 0.35, 0.9) * covered;
             self.zoom.tell([way, shown, self.zoom.heard.get()[2]]);
             if self.zoom.follow.is_none() {
                 self.source.set_opacity(shown);
