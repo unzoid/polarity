@@ -14,7 +14,9 @@ use polarity_backend::words::{self, t};
 use polarity_backend::year::{WEEKS, Year};
 use std::cell::Cell;
 use std::rc::Rc;
+use std::time::Instant;
 use uiui::Theme;
+use uiui::animation::{Animated, Spring};
 use uiui::colors::DynamicColor;
 use uiui::flow::flow;
 use uiui::letters::morph;
@@ -39,6 +41,10 @@ pub struct Chosen(pub Option<Day>);
 pub struct Days {
     year: Rc<Year>,
     chosen: Option<Day>,
+    /// The one before, which has the ring for as long as `ring` goes to the other.
+    before: Option<Day>,
+    ring: Animated,
+    drawn: Option<Instant>,
     over: Option<Day>,
     /// Where the days were painted.
     place: Rc<Cell<Bounds<Pixels>>>,
@@ -89,7 +95,16 @@ pub fn height(width: f32) -> f32 {
 
 impl Days {
     pub fn new(year: Rc<Year>) -> Self {
-        Self { year, chosen: None, over: None, place: Rc::default(), months_cache: None }
+        Self {
+            year,
+            chosen: None,
+            before: None,
+            ring: Animated::at(1.0),
+            drawn: None,
+            over: None,
+            place: Rc::default(),
+            months_cache: None,
+        }
     }
 
     pub fn set(&mut self, year: &Rc<Year>, chosen: Option<Day>) {
@@ -97,7 +112,11 @@ impl Days {
             self.year = year.clone();
             self.months_cache = None;
         }
-        self.chosen = chosen;
+        if self.chosen != chosen {
+            // The ring goes from one to the other with what is shown of them.
+            self.before = std::mem::replace(&mut self.chosen, chosen);
+            self.ring = Animated { target: 1.0, ..Animated::at(0.0) };
+        }
     }
 
     fn day_at(&self, plan: Plan, at: Point<Pixels>) -> Option<Day> {
@@ -187,7 +206,20 @@ impl Render for Days {
         let (year, place) = (self.year.clone(), self.place.clone());
         let shades = shades(window, cx);
         let ring = color(DynamicColor::LABEL, window, cx);
-        let marked = [(self.over, 0.55), (self.chosen, 1.0)]
+        let now = cx.background_executor().now();
+        let time = self.drawn.map_or(0.0, |drawn| now.saturating_duration_since(drawn).as_secs_f64().min(0.05));
+        if cx.reduce_motion() {
+            self.ring.set(1.0);
+        }
+        self.ring.advance(Spring::from_response(0.28, 1.0), time);
+        let moves = self.ring.settle(0.002, 0.02);
+        self.drawn = moves.then_some(now);
+        if moves {
+            window.request_animation_frame();
+        }
+        let ringed = self.ring.value.clamp(0.0, 1.0) as f32;
+        // The one below the mouse is marked at once.
+        let marked = [(self.before, 1.0 - ringed), (self.chosen, ringed), (self.over, 0.55)]
             .map(|(day, strength)| day.map(|day| ((day - year.first).num_days() as usize, strength)));
         let squares = canvas(
             |_, _, _| {},
@@ -200,9 +232,11 @@ impl Render for Days {
                     let corner =
                         bounds.origin + point(px((at / 7) as f32 * plan.step), px((at % 7) as f32 * plan.step));
                     let square = Bounds::new(corner, size(px(side), px(side)));
-                    if let Some((_, strength)) = marked.iter().flatten().rfind(|(marked, _)| *marked == index) {
+                    let strengths = marked.iter().flatten().filter(|(marked, _)| *marked == index);
+                    let strength = strengths.map(|(_, strength)| *strength).fold(0.0, f32::max);
+                    if strength > 0.0 {
                         window.paint_quad(
-                            fill(square.dilate(px(1.5)), ring.opacity(*strength)).corner_radii(px(side * 0.28 + 1.5)),
+                            fill(square.dilate(px(1.5)), ring.opacity(strength)).corner_radii(px(side * 0.28 + 1.5)),
                         );
                     }
                     window.paint_quad(fill(square, shades[day.level()]).corner_radii(px(side * 0.28)));
