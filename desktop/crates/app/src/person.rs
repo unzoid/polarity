@@ -267,6 +267,7 @@ impl Portrait {
     fn learn(&mut self, page: PersonPage, cx: &mut Context<Self>) {
         let entry =
             |(title, part): (_, Option<String>)| Entry { note: part.map(Into::into), ..Entry::of(Rc::new(title)) };
+        let before: Vec<_> = self.works.iter().map(|(name, _)| *name).collect();
         self.works =
             works(&page).into_iter().map(|(name, titles)| (name, titles.into_iter().map(entry).collect())).collect();
         self.photo = page.photo;
@@ -281,10 +282,16 @@ impl Portrait {
         self.facts = born.into_iter().chain(died).map(Into::into).collect();
         self.facts_cache = None;
         self.has_page = true;
-        self.part = 0;
-        self.parts = (self.works.len() > 1).then(|| {
-            let names: Vec<_> = self.works.iter().map(|(name, _)| *name).collect();
-            let parts = cx.new(|cx| GlassTabs::new(names, Some(0), cx));
+        let names: Vec<_> = self.works.iter().map(|(name, _)| *name).collect();
+        // What was remembered is seen before all of it comes, and somebody may have chosen a part by then.
+        if names == before {
+            return;
+        }
+        let chosen = before.get(self.part).and_then(|chosen| names.iter().position(|name| name == chosen));
+        self.part = chosen.unwrap_or(self.part.min(names.len().saturating_sub(1)));
+        let part = self.part;
+        self.parts = (names.len() > 1).then(|| {
+            let parts = cx.new(|cx| GlassTabs::new(names, Some(part), cx));
             cx.subscribe(&parts, |portrait, _, ValueChanged(index): &ValueChanged<usize>, cx| {
                 portrait.way = if *index < portrait.part { -SIDEWAYS } else { SIDEWAYS };
                 portrait.part = *index;
