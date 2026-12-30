@@ -220,7 +220,7 @@ fn icon(addon: &Addon, store: &Entity<Store>, window: &mut Window, cx: &mut App)
         })
 }
 
-fn details(addon: &Addon, window: &mut Window, cx: &mut Context<Settings>) -> Div {
+fn details(addon: &Addon, grips: f32, window: &mut Window, cx: &mut Context<Settings>) -> Div {
     let facts = addon.facts.iter().map(|(label, fact)| {
         let label = small(*label, window, cx).flex_none().w(px(96.0));
         div().flex().child(label).child(small(fact.clone(), window, cx).flex_1().min_w_0().text_color(color(
@@ -234,7 +234,7 @@ fn details(addon: &Addon, window: &mut Window, cx: &mut Context<Settings>) -> Di
         .holds_key
         .then(|| small(t("The link has a key of yours in it. Whoever gets it can use your account."), window, cx));
     div()
-        .pl(px(INSET + GRIP + 2.0 * GAP + ICON))
+        .pl(px(INSET + (GRIP + GAP) * grips + GAP + ICON))
         .pr(px(INSET))
         .pt(px(2.0))
         .pb(px(14.0))
@@ -263,6 +263,7 @@ pub fn view(settings: &Settings, window: &mut Window, cx: &mut Context<Settings>
     if order.all.is_empty() {
         return None;
     }
+    let grips = order::grips(Which::Addons, order.all.len(), window, cx);
     let row = |addon: &Addon| {
         let row = Row {
             name: addon.name.clone(),
@@ -271,7 +272,7 @@ pub fn view(settings: &Settings, window: &mut Window, cx: &mut Context<Settings>
             control: reach(&addon.on, window, cx).into_any_element(),
             high: 62.0,
         };
-        order::row(Which::Addons, order, addon, row, |window, cx| details(addon, window, cx), window, cx)
+        order::row(Which::Addons, order, addon, row, |window, cx| details(addon, grips, window, cx), window, cx)
     };
     let rows: Vec<_> = order.all.iter().map(row).collect();
     let note = (rows.len() > 1).then(|| t("Drag them to change their order.").into());

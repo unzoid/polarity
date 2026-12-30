@@ -25,6 +25,11 @@ pub const GAP: f32 = 12.0;
 /// How far the mouse goes before it drags a row and does not press it any more.
 const PULL: f32 = 5.0;
 
+/// How much of the grips is there. One row alone has nowhere to go, so it takes their room.
+pub fn grips(which: Which, count: usize, window: &mut Window, cx: &mut Context<Settings>) -> f32 {
+    glide(("grips", which as usize), if count > 1 { 1.0 } else { 0.0 }, window, cx).clamp(0.0, 1.0) as f32
+}
+
 /// Where a row is seen.
 pub type Spot = Rc<Cell<Bounds<Pixels>>>;
 
@@ -281,6 +286,7 @@ pub fn row<T: Own>(
     let is_open = order.open.as_deref() == Some(own.key());
     let held = order.held.as_ref().filter(|held| held.key == own.key() && held.is_moving);
     let can_move = order.all.len() > 1;
+    let grips = grips(which, order.all.len(), window, cx);
     let open = glide((gpui::ElementId::from(key.clone()), "open"), f64::from(u8::from(is_open)), window, cx);
     let up = glide((gpui::ElementId::from(key.clone()), "up"), f64::from(u8::from(held.is_some())), window, cx);
 
@@ -360,7 +366,10 @@ pub fn row<T: Own>(
                     .inset_0(),
             )
         })
-        .children(grip)
+        .when(grips > 0.0, |view| {
+            let slot = div().flex_none().w(px(GRIP * grips)).mr(px(GAP * (grips - 1.0))).opacity(grips);
+            view.child(slot.flex().justify_end().overflow_hidden().children(grip))
+        })
         .children(mark)
         .child(
             div()
