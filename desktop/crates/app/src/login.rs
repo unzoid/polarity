@@ -67,6 +67,12 @@ enum Step {
     Second,
 }
 
+impl Step {
+    fn asks_code(self) -> bool {
+        matches!(self, Self::Code | Self::Second)
+    }
+}
+
 pub struct Login {
     store: Entity<Store>,
     focus: FocusHandle,
@@ -820,6 +826,11 @@ impl Login {
             .child(self.told(window, cx))
     }
 
+    /// The cells, which stay where they are from one step that asks for a code to the next.
+    fn cells(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        div().w_full().pt(px(28.0)).flex().justify_center().child(reach(&self.code, window, cx))
+    }
+
     fn write_code(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let now = cx.background_executor().now();
         let left = self
@@ -851,15 +862,11 @@ impl Login {
             .text_color(secondary)
             .child(t("Didn’t receive a code?"))
             .child(again);
-        div()
-            .w_full()
-            .child(div().pt(px(28.0)).flex().justify_center().child(reach(&self.code, window, cx)))
-            .child(self.told(window, cx))
-            .child(div().pt(px(18.0)).child(again))
+        div().w_full().pt(px(18.0)).child(again)
     }
 
-    fn write_second(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let other = (self.factors.len() > 1).then(|| {
+    fn write_second(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
+        (self.factors.len() > 1).then(|| {
             let other = who::quiet("other factor", t("Use Another Authenticator"), window, cx).text_size(px(14.0));
             div().pt(px(18.0)).flex().justify_center().child(other.on_click(cx.listener(|login, _, _, cx| {
                 if login.work.is_none() {
@@ -870,12 +877,7 @@ impl Login {
                     cx.notify();
                 }
             })))
-        });
-        div()
-            .w_full()
-            .child(div().pt(px(28.0)).flex().justify_center().child(reach(&self.code, window, cx)))
-            .child(self.told(window, cx))
-            .children(other)
+        })
     }
 
     fn show_passkey(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -972,18 +974,9 @@ impl Render for Login {
                 (t("One more code"), about)
             }
         };
-        let content = match step {
-            Step::Email => self.write_address(window, cx),
-            Step::Code => self.write_code(window, cx),
-            Step::Device => self.show_device(window, cx),
-            Step::Passkey => self.show_passkey(window, cx),
-            Step::Second => self.write_second(window, cx),
-        };
+        let keeps_cells = matches!(self.turned, Some((Some(from), _)) if from.asks_code() && self.step.asks_code());
         let secondary = color(DynamicColor::SECONDARY_LABEL, window, cx);
-        let body = div()
-            .relative()
-            .top(px(rise as f32))
-            .opacity(light as f32)
+        let words = div()
             .w_full()
             .flex()
             .flex_col()
@@ -991,8 +984,35 @@ impl Render for Login {
             .child(div().pt(px(20.0)).child(heading(title, HEAD, DynamicColor::LABEL, window)))
             .child(
                 div().pt(px(6.0)).w_full().text_size(px(15.0)).line_height(px(22.0)).text_color(secondary).child(about),
-            )
-            .child(content);
+            );
+        let content = match step {
+            Step::Email => div().w_full().child(words).child(self.write_address(window, cx)).into_any_element(),
+            Step::Device => div().w_full().child(words).child(self.show_device(window, cx)).into_any_element(),
+            Step::Passkey => div().w_full().child(words).child(self.show_passkey(window, cx)).into_any_element(),
+            Step::Code | Step::Second => {
+                let below = match step {
+                    Step::Code => Some(self.write_code(window, cx)),
+                    _ => self.write_second(window, cx),
+                };
+                // From one step that asks for a code to the next, the cells stay and only what is around them
+                // goes and comes. The step is an empty item of its own, so that they glide to their new place
+                // as it changes.
+                let goes = |part: Div| {
+                    part.relative().when(keeps_cells, |part| part.top(px(rise as f32)).opacity(light as f32))
+                };
+                flow("asks for a code")
+                    .w_full()
+                    .keeps_size()
+                    .item("words", goes(words))
+                    .item("cells", self.cells(window, cx))
+                    .item("told", self.told(window, cx))
+                    .item("below", goes(below.unwrap_or_else(div)))
+                    .item(SharedString::from(format!("{step:?}")), div())
+                    .into_any_element()
+            }
+        };
+        let body = div().w_full().child(content);
+        let body = if keeps_cells { body } else { body.relative().top(px(rise as f32)).opacity(light as f32) };
         let opening = if self.turned.is_some_and(|(from, _)| from.is_none()) { light as f32 } else { 1.0 };
         let badge = self.badge(step, window, cx).opacity(opening);
         let quiet = |id: &'static str, words: &'static str, window: &mut Window, cx: &mut Context<Self>| {
