@@ -94,6 +94,8 @@ pub struct Login {
     is_fresh: bool,
     /// Whoever is let in sees something else in a moment.
     is_in: bool,
+    /// Whether the step that is seen waits for something. A step on its way out keeps what it said.
+    waited: bool,
     /// The button, and what is there without it.
     offer: Pop,
     hint: Pop,
@@ -245,6 +247,7 @@ impl Login {
             words: SharedString::default(),
             is_fresh: true,
             is_in: false,
+            waited: false,
             offer: Pop::at(false),
             hint: Pop::at(true),
             waits: false,
@@ -321,7 +324,8 @@ impl Login {
         if self.is_in {
             return;
         }
-        (self.work, self.request) = (None, None);
+        // The code of another device stays on its page while that goes.
+        self.work = None;
         self.give_up(cx);
         match self.step {
             Step::Email => cx.emit(Left),
@@ -881,12 +885,17 @@ impl Login {
     }
 
     fn show_passkey(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let part = if self.work.is_none() && !self.is_in {
+        let part = if !self.waits_on(Step::Passkey) {
             ("again", self.button(t("Try Again"), Self::ask_passkey, None, window, cx))
         } else {
             ("waits", Self::waits(t("Waiting for your browser…"), window, cx))
         };
         div().w_full().pt(px(28.0)).child(flow("passkey").w_full().items([part])).child(self.told(window, cx))
+    }
+
+    /// Whether `step` waits for something, or did so when it began to go.
+    fn waits_on(&self, step: Step) -> bool {
+        if step == self.step { self.work.is_some() || self.is_in } else { self.waited }
     }
 
     /// A line that says what this waits for.
@@ -917,7 +926,7 @@ impl Login {
             None => ("····-····".into(), DynamicColor::TERTIARY_LABEL, t("One moment…").into()),
         };
         // Without a code and without a question there was an answer nobody wants.
-        let is_over = self.request.is_none() && self.work.is_none() && !self.is_in;
+        let is_over = self.request.is_none() && !self.waits_on(Step::Device);
         let part = if is_over {
             ("again", self.button(t("Get a New Code"), Self::ask_device, None, window, cx))
         } else {
@@ -939,6 +948,9 @@ impl Render for Login {
         let (moves, (step, light, rise)) = self.advance(writes, still, now, cx);
         if moves {
             window.request_animation_frame();
+        }
+        if step == self.step {
+            self.waited = self.waits_on(step);
         }
         if self.is_fresh && step == self.step {
             self.is_fresh = false;
