@@ -273,13 +273,18 @@ impl Friends {
             let circle = people.read(cx).circle.as_ref().cloned().map(Rc::new);
             let now_on = is_on(circle.as_deref());
             friends.circle = circle;
-            friends.own_party = friends
+            let party = friends
                 .store
                 .read(cx)
                 .backend
                 .party()
                 .filter(|party| party.stands == polarity_backend::party::Stands::Live)
                 .map(|party| party.code);
+            if party != friends.own_party {
+                // Nobody was asked into this one yet.
+                friends.invited.clear();
+                friends.own_party = party;
+            }
             if now_on != friends.is_on && !std::mem::replace(&mut friends.is_done, true) {
                 cx.emit(Leave::Turn);
             }
@@ -488,6 +493,29 @@ impl Friends {
         }
     }
 
+    /// Asks somebody into the party. The words go back when that did not work, so that one can try again.
+    fn invite(&mut self, friend: String, cx: &mut Context<Self>) {
+        if !self.invited.insert(friend.clone()) {
+            return;
+        }
+        self.told = None;
+        let backend = self.store.read(cx).backend.clone();
+        let asking = backend.spawn(backend.clone().invite_friend(friend.clone()));
+        cx.spawn(async move |friends, cx| {
+            if let Ok(Err(words)) = asking.await {
+                friends
+                    .update(cx, |friends, cx| {
+                        friends.invited.remove(&friend);
+                        friends.told = Some(words.into());
+                        cx.notify();
+                    })
+                    .ok();
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn join(&mut self, party: &str, cx: &mut Context<Self>) {
         self.is_done = true;
         cx.emit(Leave::Join(party.to_owned()));
@@ -565,15 +593,7 @@ impl Friends {
             Bond::Friend => {
                 if own_party.is_some() && friend.there.is_some() && theirs.as_deref() != own_party {
                     let words = if self.invited.contains(&friend.id) { t("Invited") } else { t("Invite") };
-                    buttons.push((
-                        "invite",
-                        act("invite friend", words, tint, window, cx, |friends, id, cx| {
-                            let backend = friends.store.read(cx).backend.clone();
-                            if friends.invited.insert(id.clone()) {
-                                friends.ask(async move { backend.invite_friend(id).await.map(|()| None) }, cx);
-                            }
-                        }),
-                    ));
+                    buttons.push(("invite", act("invite friend", words, tint, window, cx, Self::invite)));
                 } else if let Some(party) = theirs.filter(|party| Some(&**party) != own_party) {
                     let join = quiet(format!("join {}", friend.id).into(), t("Join"), tint, window, cx);
                     buttons
