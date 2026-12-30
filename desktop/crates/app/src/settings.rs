@@ -2559,14 +2559,16 @@ impl Settings {
                 )
                 .children(items)
         });
-        let below_field = div().flex_none().pt(px(below));
+        // What is typed changes the results at once. Only the way to them and back is one.
         let list = if searches {
-            below_field.child(self.results(window, cx)).into_any_element()
+            ("found", self.results(window, cx))
         } else {
             let groups: Vec<_> = groups.collect();
             let groups = groups.into_iter().map(|group| group.relative());
-            below_field.child(div().relative().flex().flex_col().gap(px(apart)).children(groups)).into_any_element()
+            ("parts", div().relative().flex().flex_col().gap(px(apart)).children(groups).into_any_element())
         };
+        let list = flow("below the field").w_full().keeps_size().item(list.0, list.1);
+        let list = div().flex_none().pt(px(below)).child(list);
         div()
             .absolute()
             .top_0()
