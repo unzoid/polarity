@@ -597,7 +597,8 @@ impl Friends {
                     friends.host.update(cx, |host, cx| host.present_menu(menu, event.position(), window, cx));
                 }))
         });
-        let ground = color(DynamicColor::SYSTEM_BACKGROUND, window, cx);
+        let [ground, sheet] = [DynamicColor::SYSTEM_BACKGROUND, DynamicColor::ELEVATED_SYSTEM_BACKGROUND]
+            .map(|ink| color(ink, window, cx));
         let tint = color(cx.global::<uiui::Theme>().tint, window, cx);
         let dot = friend
             .there
@@ -614,6 +615,8 @@ impl Friends {
             .items_center()
             .gap(px(4.0))
             .py(px(7.0))
+            // One that goes to another place in the list goes over the others, which are not to be read through it.
+            .bg(sheet)
             .child(div().relative().flex_none().child(face).child(dot))
             .child(
                 div()
