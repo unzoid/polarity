@@ -1,7 +1,7 @@
 //! The categories of a page. They rise over all of it, and one of them makes the page its own.
 
 use crate::card::ring;
-use crate::design::{appearance, button, heading};
+use crate::design::{appearance, button, glide, heading};
 use crate::scroll::{Scroll, Scrolls, scroll_bar, ways};
 use crate::steer::{reach, spot, steer};
 use gpui::{
@@ -216,6 +216,7 @@ impl Render for Categories {
                     return None;
                 }
                 let is_chosen = name == self.chosen;
+                let on = glide(("chosen", index), f64::from(u8::from(is_chosen)), window, cx).clamp(0.0, 1.0);
                 let title = name.map_or(t("All categories"), t);
                 let id = SharedString::from(format!("category {index}"));
                 let (focus, place) = spot(&id, window, cx);
@@ -235,7 +236,7 @@ impl Render for Categories {
                     .aria_label(title)
                     .aria_selected(is_chosen)
                     .track_focus(&focus)
-                    .opacity(part * if is_chosen || is_lit { 1.0 } else { 0.62 })
+                    .opacity(part * if is_lit { 1.0 } else { 0.62 + 0.38 * on as f32 })
                     .hover(|style| style.opacity(part))
                     .on_click(cx.listener(move |categories, _, _, cx| {
                         cx.stop_propagation();
@@ -253,10 +254,11 @@ impl Render for Categories {
                         )
                     })
                     .child(div().relative().child(heading(title, style, DynamicColor::LABEL, window)).when(
-                        is_chosen,
+                        on > 0.0,
                         |view| {
                             let mark = Symbol::CHECKMARK.icon(15.0, DynamicColor::LABEL);
-                            view.child(div().absolute().top(px(6.0)).left_full().ml(px(10.0)).child(mark))
+                            let mark = div().ml(px(4.0 + 6.0 * on as f32)).opacity(on as f32).child(mark);
+                            view.child(div().absolute().top(px(6.0)).left_full().child(mark))
                         },
                     ));
                 Some(row)
