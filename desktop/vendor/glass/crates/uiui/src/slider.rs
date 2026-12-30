@@ -564,8 +564,11 @@ impl Control for Slider {
             }
             Phase::Moved if width > 0.0 => {
                 let Some(pan) = &mut self.pan else { return };
+                let before = pan.target;
                 pan.drag(touch, if self.rtl { -1.0 } else { 1.0 }, width);
-                self.spring = Spring::from_response(0.4, 1.0);
+                // The hand has it at once. Only what was left of a jump to the hand still travels.
+                self.position.value += pan.target - before;
+                self.spring = Spring::from_response(0.12, 1.0);
                 self.position.target = pan.target;
                 self.input(self.position.target, cx);
             }
@@ -575,11 +578,16 @@ impl Control for Slider {
                 self.lens.set_lifted(false, touch.time);
                 let before = self.value;
                 if pan.moved {
-                    let target = if touch.phase == Phase::Ended && width > 0.0 && self.max > self.min {
-                        pan.release(self.position.value, width, touch.time).clamp(0.0, 1.0)
+                    let (target, is_flung) = if touch.phase == Phase::Ended && width > 0.0 && self.max > self.min {
+                        let released = pan.release(self.position.value, width, touch.time);
+                        (released.clamp(0.0, 1.0), released != pan.target)
                     } else {
-                        self.normalized()
+                        (self.normalized(), false)
                     };
+                    if is_flung {
+                        self.position.velocity = pan.velocity / width;
+                    }
+                    self.spring = Spring::from_response(0.4, 1.0);
                     self.position.target = target;
                     self.value = self.min + target * (self.max - self.min);
                 }
