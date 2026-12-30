@@ -564,7 +564,9 @@ fn going(
     let (go, to) = (entry.clone(), store.clone());
     let open: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(move |window, cx| {
         if !press(std::slice::from_ref(&go.key), window, cx) {
-            to.update(cx, |_, cx| cx.emit(Go::Title(go.title.clone(), Zoom::in_place())));
+            // It grows out of the picture on the line.
+            let zoom = crate::card::zoom_beside(&go.key.clone().into(), window, cx);
+            to.update(cx, |_, cx| cx.emit(Go::Title(go.title.clone(), zoom)));
         }
     });
     let part = polarity_backend::downloads::fraction(own);

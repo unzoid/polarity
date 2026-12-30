@@ -520,6 +520,8 @@ fn zoom(feel: &Entity<Feel>, picture: &Picture, window: &Window, cx: &App) -> Zo
             let own = logo_size(data, [picture.extent.width * LOGO[0], picture.extent.height * LOGO[1]], window);
             [1.0, logo_size(data, HEADER_LOGO, window).width / own.width / larger]
         }
+        // Its words stand beside it, and the sheet has its name only at its top.
+        None if picture.face.is_bare => [1.0, 1.0],
         None => {
             // From here on it is written in the letters of the sheet.
             let room = header.width - 2.0 * f64::from(SHEET_INSET);
@@ -554,6 +556,16 @@ fn zoom(feel: &Entity<Feel>, picture: &Picture, window: &Window, cx: &App) -> Zo
         ));
     })
     .carrying(&carried)
+}
+
+/// What a sheet grows out of that is about the card with this id, when something beside it was pressed, such as
+/// the line it is on. The sheet opens in the middle when the card is not seen.
+pub fn zoom_beside(id: &ElementId, window: &Window, cx: &App) -> Zoom {
+    let grown = find(id, window, cx).and_then(|feel| {
+        let picture = feel.read(cx).picture.as_ref()?.upgrade()?;
+        Some(zoom(&feel, &picture, window, cx))
+    });
+    grown.unwrap_or_else(Zoom::in_place)
 }
 
 /// How large a logo is that has to fit into some room.
