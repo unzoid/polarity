@@ -1,10 +1,11 @@
 //! What the user keeps, what they began and what they have seen, as one grid.
 
 use crate::bin::Throw;
-use crate::card::{Face, SHADOW, card};
+use crate::card::{Face, SHADOW, Written, card};
 use crate::days::{self, Chosen, Days};
 use crate::design::{
-    BAR, GAP, Grid, HEADING_GAP, PAGE_TITLE, SECTION_GAP, SLIDE, TITLE, Turns, button, heading, title,
+    BAR, GAP, Grid, HEADING_GAP, PAGE_TITLE, SECTION_GAP, SLIDE, TITLE, Turns, appearance, button, heading, paragraph,
+    text_at, title,
 };
 use crate::empty::{self, Empty};
 use crate::go::Go;
@@ -17,7 +18,8 @@ use crate::store::{Playlist, Store};
 use crate::symbols;
 use crate::week::{Turned, Week};
 use gpui::{
-    App, Context, ElementId, Entity, FocusHandle, KeyDownEvent, MouseButton, SharedString, Window, div, prelude::*, px,
+    App, Bounds, Context, ElementId, Entity, FocusHandle, KeyDownEvent, MouseButton, Pixels, SharedString, Window,
+    canvas, div, prelude::*, px,
 };
 use polarity_backend::calendar::Day;
 use polarity_backend::library::name_of;
@@ -27,12 +29,18 @@ use polarity_backend::say;
 use polarity_backend::title::{Kind, Title};
 use polarity_backend::words::t;
 use polarity_backend::year::Year;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
+use uiui::animation::Animated;
 use uiui::colors::DynamicColor;
-use uiui::flow::flow;
+use uiui::flow::{GOES, flow, travels};
+use uiui::geometry::{Affine, point};
+use uiui::layer::Layer;
 use uiui::letters::morph;
+use uiui::text::Paragraph;
 use uiui::{
     GlassButton, GlassButtonEvent, GlassButtonSize, GlassPanel, GlassTabs, Menu, MenuItem, MenuLayout, MenuSection,
     PresentationHost, PresentationResult, Source, Symbol, ValueChanged,
@@ -350,6 +358,9 @@ pub struct Library {
     host: Entity<PresentationHost>,
     /// The playlist that is open.
     open: Option<String>,
+    flight: Option<Flight>,
+    /// Where the name at the top of a playlist was drawn last, and when.
+    named: Rc<Cell<Option<(Bounds<Pixels>, Instant)>>>,
     days: Option<Entity<Days>>,
     week: Entity<Week>,
     /// The only day of the history that is shown, and what was seen on it.
@@ -372,6 +383,28 @@ pub struct Library {
     scroll: Scroll,
     focus: FocusHandle,
 }
+
+/// The name of a playlist on its way between its card and the top of its page. It is never there twice: neither
+/// the card nor the page has it while it travels.
+struct Flight {
+    list: String,
+    /// 0 on the card, 1 at the top of the page.
+    way: Animated,
+    last: Instant,
+    name: SharedString,
+    /// The name in the letters of the page, once they are laid out.
+    text: Option<Rc<Paragraph>>,
+    card: Rc<RefCell<Option<Written>>>,
+    /// The card was looked for and is not there, so the name fades where it is.
+    missed: Rc<Cell<bool>>,
+    seen: f64,
+    /// Whether the page is still to be opened or closed. That happens a frame later, once the name is drawn on its way,
+    /// so that the page that goes has no copy of it.
+    turns: Option<bool>,
+}
+
+/// How long ago the name at the top may have been drawn to go back from there.
+const DRAWN: Duration = Duration::from_millis(500);
 
 impl Library {
     pub fn new(
@@ -493,6 +526,8 @@ impl Library {
             picked: None,
             host: host.clone(),
             open: None,
+            flight: None,
+            named: Rc::default(),
             asked: None,
             is_adding: false,
             filter,
@@ -562,7 +597,8 @@ impl Library {
         self.ask_bin(cards, title, t("The titles stay in the catalog.").into(), t("Delete"), cx, move |store, cx| {
             own.update(cx, |library, cx| {
                 if library.open.as_ref().is_some_and(|open| lists.contains(open)) {
-                    library.back(cx);
+                    library.flight = None;
+                    library.turn_back(cx);
                 }
             })
             .ok();
@@ -833,16 +869,74 @@ impl Library {
         cx.notify();
     }
 
+    /// Shows a playlist out of its card, whose name goes up to the top of the page.
+    fn open_from_card(&mut self, list: String, window: &Window, cx: &mut Context<Self>) {
+        if let Some(flight) = self.flight.as_mut().filter(|flight| flight.list == list) {
+            flight.way.target = 1.0;
+            return self.open_list(list, cx);
+        }
+        let name = self.name_of(&list, cx);
+        let card = Written::of(&SharedString::from(list.clone()).into(), window, cx);
+        let (Some(name), Some(card)) = (name.filter(|_| !cx.reduce_motion()), card) else {
+            return self.open_list(list, cx);
+        };
+        self.fly(list, name, Some(card), true, cx);
+    }
+
+    fn name_of(&self, list: &str, cx: &App) -> Option<SharedString> {
+        self.store.read(cx).playlists().iter().find(|known| known.id == list).map(|known| known.name.clone())
+    }
+
+    fn fly(&mut self, list: String, name: SharedString, card: Option<Written>, opens: bool, cx: &mut Context<Self>) {
+        let start = if opens { 0.0 } else { 1.0 };
+        self.flight = Some(Flight {
+            list,
+            way: Animated { target: 1.0 - start, ..Animated::at(start) },
+            last: cx.background_executor().now(),
+            name,
+            text: None,
+            card: Rc::new(RefCell::new(card)),
+            missed: Rc::default(),
+            seen: 1.0,
+            turns: Some(opens),
+        });
+        cx.notify();
+    }
+
     /// Shows a playlist.
     pub fn open_list(&mut self, list: String, cx: &mut Context<Self>) {
+        self.flight = self.flight.take().filter(|flight| flight.list == list);
         self.stop(cx);
         self.widen();
         (self.open, self.scroll, self.way) = (Some(list), Scroll::default(), SLIDE);
         cx.notify();
     }
 
-    /// Returns whether a playlist was open.
+    /// Returns whether a playlist was open. Its name goes back into its card.
     pub fn back(&mut self, cx: &mut Context<Self>) -> bool {
+        if let Some(flight) = &mut self.flight {
+            flight.way.target = 0.0;
+            // It was not open yet.
+            if flight.turns.take() == Some(true) {
+                cx.notify();
+                return true;
+            }
+        } else if let Some(list) = self.open.clone().filter(|_| self.day.is_none() && !cx.reduce_motion()) {
+            let now = cx.background_executor().now();
+            let named = self
+                .named
+                .get()
+                .filter(|(place, drawn)| now.saturating_duration_since(*drawn) < DRAWN && place.bottom() > px(0.0));
+            let name = self.name_of(&list, cx);
+            if let (Some(_), Some(name)) = (named, name) {
+                self.fly(list, name, None, false, cx);
+                return true;
+            }
+        }
+        self.turn_back(cx)
+    }
+
+    fn turn_back(&mut self, cx: &mut Context<Self>) -> bool {
         self.stop(cx);
         self.way = -SLIDE;
         let was_open = self.open.take().is_some() | self.day.take().is_some();
@@ -869,12 +963,14 @@ impl Library {
         let fan = Some(list.entries.iter().take(3).map(|entry| entry.title.posters()).collect());
         let id = SharedString::from(list.id.clone());
         let pick = self.picked.as_ref().map(|picked| picked.keys.contains(&id));
-        let face = Face { art, fan, pick, name: list.name.clone(), line: Some(line.into()), ..Face::default() };
+        let name_is_away = self.flight.as_ref().is_some_and(|flight| flight.list == list.id);
+        let (name, line) = (list.name.clone(), Some(line.into()));
+        let face = Face { art, fan, pick, name, line, name_is_away, ..Face::default() };
         let (own, asked) = (cx.entity().downgrade(), list.id.clone());
         let open = move |_, window: &mut Window, cx: &mut App| {
             own.update(cx, |library, cx| {
                 if !library.pick(&id, window, cx) {
-                    library.open_list(id.to_string(), cx);
+                    library.open_from_card(id.to_string(), window, cx);
                 }
             })
             .ok();
@@ -888,7 +984,7 @@ impl Library {
     }
 
     pub fn show(&mut self, part: Part, cx: &mut Context<Self>) {
-        (self.open, self.day) = (None, None);
+        (self.open, self.day, self.flight) = (None, None, None);
         self.stop(cx);
         if part == Part::Calendar {
             self.week.update(cx, |week, cx| week.show(0, cx));
@@ -919,6 +1015,92 @@ impl Library {
         cx.notify();
     }
 
+    /// Moves the name that travels, and turns the page once it is drawn on its way.
+    fn advance_flight(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(flight) = &mut self.flight else { return };
+        let now = cx.background_executor().now();
+        let time = now.saturating_duration_since(flight.last).as_secs_f64().min(0.05);
+        flight.last = now;
+        flight.way.advance(travels(), time);
+        if flight.missed.get() {
+            flight.seen = (flight.seen - time / GOES).max(0.0);
+        }
+        if let Some(opens) = flight.turns.take() {
+            let list = flight.list.clone();
+            cx.on_next_frame(window, move |library, _, cx| {
+                let is_ours = library.flight.as_ref().is_some_and(|flight| flight.list == list);
+                match opens {
+                    true if is_ours && library.open.is_none() => library.open_list(list, cx),
+                    false if is_ours && library.open.is_some() => {
+                        library.turn_back(cx);
+                    }
+                    _ => {}
+                }
+            });
+        } else if !flight.way.settle(0.001, 0.01) || flight.seen <= 0.0 {
+            self.flight = None;
+            return;
+        }
+        flight.text.get_or_insert_with(|| Rc::new(paragraph(&flight.name, PAGE_TITLE, 4000.0, 1, window)));
+        window.request_animation_frame();
+    }
+
+    /// The name at the top of a playlist, which tells where it is.
+    fn title(&self, name: SharedString) -> gpui::Div {
+        let named = self.named.clone();
+        let place =
+            canvas(|_, _, _| {}, move |place, (), _, cx| named.set(Some((place, cx.background_executor().now()))));
+        let is_away = self.flight.as_ref().is_some_and(|flight| self.open.as_ref() == Some(&flight.list));
+        div()
+            .relative()
+            .ml(px(4.0))
+            .child(place.absolute().inset_0())
+            .child(title("name", name, PAGE_TITLE).when(is_away, |name| name.invisible()))
+    }
+
+    /// The name that travels, above all of the page.
+    fn flight(&self, window: &Window, cx: &App) -> Option<impl IntoElement + use<>> {
+        let flight = self.flight.as_ref()?;
+        let (text, card, missed) = (flight.text.clone()?, flight.card.clone(), flight.missed.clone());
+        let id = ElementId::from(SharedString::from(flight.list.clone()));
+        let (way, seen, named) = (flight.way.value, flight.seen, self.named.clone());
+        // The cards are only there once the playlist is closed.
+        let looks = self.open.is_none();
+        let label = DynamicColor::LABEL.resolve(appearance(window, cx));
+        let paint = move |bounds: Bounds<Pixels>, (), window: &mut Window, cx: &mut App| {
+            let mut card = card.borrow_mut();
+            if looks && !missed.get() && card.as_ref().is_none_or(|card| card.place(cx).is_none()) {
+                *card = Written::of(&id, window, cx);
+                missed.set(card.is_none());
+            }
+            let at = |place: gpui::Point<Pixels>| {
+                let place = place - bounds.origin;
+                point(f64::from(f32::from(place.x)), f64::from(f32::from(place.y)))
+            };
+            let top = named.get().map(|(place, _)| (at(place.bottom_left()), 1.0, label));
+            let from = card.as_ref().and_then(|card| {
+                let (corner, part) = card.place(cx)?;
+                Some((at(corner), part * card.style.size / PAGE_TITLE.size, card.ink))
+            });
+            let ((from, small, ink), (to, large, color)) = match (from, top) {
+                (Some(from), Some(top)) => (from, top),
+                (Some(only), None) | (None, Some(only)) => (only, only),
+                (None, None) => return,
+            };
+            let mix = |from: f64, to: f64| from + (to - from) * way;
+            let line = text_at(&text, 0.0, -PAGE_TITLE.line_height, ink.mix(color, way.clamp(0.0, 1.0)), window);
+            let name = Layer::new();
+            name.set_anchor_point(point(0.0, 0.0));
+            name.set_position(point(mix(from.x, to.x), mix(from.y, to.y)));
+            let part = mix(small, large);
+            name.set_transform(Affine::scale(part, part));
+            name.set_opacity(seen);
+            name.add_sublayer(&line);
+            uiui::paint(&name, bounds.origin, window.content_mask().bounds, window);
+        };
+        Some(canvas(|_, _, _| {}, paint).absolute().inset_0())
+    }
+
     pub fn offset(&self) -> f64 {
         f64::from(self.scroll.offset(1.0))
     }
@@ -945,6 +1127,7 @@ impl Scrolls for Library {
 
 impl Render for Library {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.advance_flight(window, cx);
         let grid = Grid::of(window.viewport_size().width.into());
         let window_height = f32::from(window.viewport_size().height);
         let days_view = (self.part == Part::Seen).then(|| self.days(cx));
@@ -1144,7 +1327,7 @@ impl Render for Library {
         let head = match &name {
             Some(name) => head
                 .item("leave", reach(&self.leave, window, cx))
-                .item("name", title("name", name.clone(), PAGE_TITLE).ml(px(4.0)))
+                .item("name", self.title(name.clone()))
                 .item("space", div().flex_1()),
             None => head.item("parts", reach(&self.parts, window, cx)).item("space", div().flex_1()),
         };
@@ -1247,6 +1430,7 @@ impl Render for Library {
             .child(head)
             .child(deeds)
             .child(scroll_bar(&mut self.scroll, [BAR, 6.0], window, cx))
+            .children(self.flight(window, cx))
     }
 }
 

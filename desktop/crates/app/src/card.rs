@@ -85,6 +85,8 @@ pub struct Face {
     pub is_dim: bool,
     /// Its words stand beside it, so there are none on it.
     pub is_bare: bool,
+    /// Its name is on its way to somewhere else, or back from there, so it is not written on it.
+    pub name_is_away: bool,
     /// Whether it is chosen, while some of the cards can be.
     pub pick: Option<bool>,
     /// The posters that lie on it like cards in a hand, the first one in front. Each can be had at some addresses.
@@ -118,6 +120,7 @@ impl Face {
             is_ahead: false,
             is_dim: false,
             is_bare: false,
+            name_is_away: false,
             pick: None,
             fan: None,
             colors: None,
@@ -197,6 +200,39 @@ fn lend(feel: &Entity<Feel>, lent: bool, cx: &mut App) {
             cx.notify();
         }
     });
+}
+
+/// The name written on a card, for the same name somewhere else to come out of or to go into.
+#[derive(Clone)]
+pub struct Written {
+    feel: Entity<Feel>,
+    extent: Size,
+    /// Where the lower left corner of its last line is on the card.
+    corner: Point,
+    pub style: TextStyle,
+    pub ink: Color,
+}
+
+impl Written {
+    /// The name on the card with this id that was pressed last, as long as it is seen.
+    pub fn of(id: &ElementId, window: &Window, cx: &App) -> Option<Self> {
+        let feel = find(id, window, cx)?;
+        let picture = feel.read(cx).picture.as_ref()?.upgrade()?;
+        let corner = draw(&picture, 0.0, CARD_RADIUS, 0.0, window, cx).corner;
+        let style = if picture.extent.width < NARROW { SMALL_HEADLINE } else { HEADLINE };
+        let on_picture = picture.art.as_ref().is_some_and(|(_, shown)| *shown > 0.4) || picture.face.colors.is_some();
+        let ink =
+            if on_picture { Color::WHITE } else { DynamicColor::LABEL.resolve(crate::design::appearance(window, cx)) };
+        Some(Self { feel, extent: picture.extent, corner, style, ink })
+    }
+
+    /// Where the lower left corner of its last line is in the window, and how much larger the card is seen than it is.
+    pub fn place(&self, cx: &App) -> Option<(gpui::Point<Pixels>, f64)> {
+        let at = place(&self.feel, cx)?;
+        let part = f64::from(f32::from(at.size.width)) / self.extent.width;
+        let corner = gpui::point(px((self.corner.x * part) as f32), px((self.corner.y * part) as f32));
+        Some((at.origin + corner, part))
+    }
 }
 
 /// A card that something else stands for while that is on its way.
@@ -738,7 +774,7 @@ pub fn card(
     let (art, logo) = (faded(&art), faded(&logo));
     let fan = if fan.is_empty() { Vec::new() } else { fan.iter().map(&mut faded).collect() };
     moves |= written.is_some_and(|written| written < 1.0);
-    let words = if face.is_bare { 0.0 } else { written.unwrap_or_default() };
+    let words = if face.is_bare || face.name_is_away { 0.0 } else { written.unwrap_or_default() };
     let named = words * (1.0 - logo.as_ref().map_or(0.0, |(_, part)| *part));
     if moves {
         window.request_animation_frame();
