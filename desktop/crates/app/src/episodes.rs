@@ -35,6 +35,7 @@ use uiui::colors::DynamicColor;
 use uiui::flow::{flow, travels};
 use uiui::geometry::{Rect, Size, point, rect, size};
 use uiui::layer::{Contents, Layer};
+use uiui::letters::morph;
 use uiui::text::{Paragraph, TextStyle};
 use uiui::{
     GlassButton, GlassButtonSize, MenuItem, PresentationHost, Select, SelectOption, Symbol, Theme, ValueChanged,
@@ -563,6 +564,7 @@ impl Episode<'_> {
         if let Some(download) = &self.download {
             push_fact(download);
         }
+        let is_fetched = self.download.is_some();
         if let Some(extra) = self.extra {
             push_fact(extra.name());
         }
@@ -576,6 +578,8 @@ impl Episode<'_> {
             facts.push_str("★ ");
             facts.push_str(rating);
         }
+        // What a download says changes every moment, and the rest of the line stays.
+        let live = is_fetched.then(|| morph("facts", facts.clone()).style(TextStyle::FOOTNOTE));
         let shape_pair = |text: &SharedString, style: TextStyle, lines: usize, window: &Window| {
             let p = Rc::new(paragraph(text, style, room.into(), lines, window));
             let h = p.line_count() as f32 * style.line_height as f32;
@@ -620,6 +624,7 @@ impl Episode<'_> {
         let about_p = about_p.filter(|_| !(design::looks().hides_words && self.is_new()));
         let [hover, press] = [DynamicColor::QUATERNARY_SYSTEM_FILL, DynamicColor::SECONDARY_SYSTEM_FILL]
             .map(|fill| color(fill, window, cx));
+        let quiet = color(DynamicColor::SECONDARY_LABEL, window, cx);
         let focus_ring = crate::design::focus(window, cx);
         let (focus, place) = spot(&id, window, cx);
         let (pushed, held) = design::push(id.clone(), window, cx);
@@ -715,9 +720,13 @@ impl Episode<'_> {
                     .flex()
                     .flex_col()
                     .child(paint_words(name_p.0, name_p.1, DynamicColor::LABEL))
-                    .children(
-                        facts_p.map(|(p, h)| div().pt(px(2.0)).child(paint_words(p, h, DynamicColor::SECONDARY_LABEL))),
-                    )
+                    .children(facts_p.map(|(p, h)| {
+                        let line = div().pt(px(2.0));
+                        match live {
+                            Some(live) => line.flex().text_color(quiet).child(live),
+                            None => line.child(paint_words(p, h, DynamicColor::SECONDARY_LABEL)),
+                        }
+                    }))
                     .children(
                         about_p.map(|(p, h)| div().pt(px(6.0)).child(paint_words(p, h, DynamicColor::SECONDARY_LABEL))),
                     ),

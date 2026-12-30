@@ -56,6 +56,7 @@ use uiui::colors::DynamicColor;
 use uiui::flow::flow;
 use uiui::geometry::{Affine, Rect, rect, size};
 use uiui::layer::{Contents, ImageData, Layer};
+use uiui::letters::morph;
 use uiui::text::{Paragraph, TextStyle};
 use uiui::{
     Dialog, DialogAction, GlassButton, GlassButtonEvent, GlassButtonSize, GlassTabs, Menu, MenuItem, Popover,
@@ -1694,13 +1695,14 @@ impl Render for Detail {
                     let view = div()
                         .w_full()
                         .pl(px(12.0))
-                        .truncate()
-                        .text_right()
+                        .flex()
+                        .justify_end()
                         .text_size(px(TextStyle::FOOTNOTE.size as f32))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(color(DynamicColor::SECONDARY_LABEL, window, cx))
-                        .child(facts.clone());
-                    (facts, view)
+                        // What a download says changes, and the rest stays.
+                        .child(morph("facts line", facts).ends());
+                    ("facts", view)
                 })))
                 .into_any_element(),
         );
