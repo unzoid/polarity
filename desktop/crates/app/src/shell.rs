@@ -121,6 +121,7 @@ pub struct Shell {
     people: Option<Entity<People>>,
     /// The sheet of the watch party, while it is open.
     room: Option<gpui::WeakEntity<Room>>,
+    friends: Option<gpui::WeakEntity<Friends>>,
     /// In-flight catalog lookup for following what the watch party put on.
     party_going: Option<Task<()>>,
     /// Video opened from `go_together` into `Detail`/`Sources` before playback begins; if cancelled, mark away.
@@ -429,6 +430,7 @@ impl Shell {
             together,
             people: None,
             room: None,
+            friends: None,
             party_going: None,
             party_pending_video: None,
             party_starting: false,
@@ -900,6 +902,7 @@ impl Shell {
             friends::Leave::Join(party) => shell.join(party, window, cx),
         })
         .detach();
+        self.friends = Some(friends.downgrade());
         let sheet = Friends::sheet(friends, cx);
         host.update(cx, |host, cx| host.turn_sheet(sheet, window, cx));
     }
@@ -2799,11 +2802,16 @@ impl Render for Shell {
         });
         let over = |id: &'static str| flow(id).absolute().inset_0().keeps_size();
         let notes = (!is_shut && !is_small).then(|| self.together.read(cx).notes(self.is_room_open(cx)));
-        let has_invite = self.people.as_ref().is_some_and(|people| people.read(cx).is_asked());
+        // Whoever asks is on the sheet of the friends while that is there.
+        let is_with_friends = self.friends.as_ref().is_some_and(|friends| friends.upgrade().is_some());
+        let has_invite = !is_with_friends && self.people.as_ref().is_some_and(|people| people.read(cx).is_asked());
         let asks = (!is_shut && !is_small && !self.is_room_open(cx))
             .then(|| Together::asks(&self.together, if has_invite { 52.0 } else { 0.0 }, window, cx));
-        let invite =
-            self.people.as_ref().filter(|_| !is_shut && !is_small).map(|people| People::invite(people, window, cx));
+        let invite = self
+            .people
+            .as_ref()
+            .filter(|_| !is_shut && !is_small)
+            .map(|people| People::invite(people, has_invite, window, cx));
         let pen = self.pen.clone().map(|pen| (("pen", pen.entity_id()), div().size_full().child(pen)));
         // The window can be moved by its bar also while a sheet lies over it.
         let has_sheet = !is_film

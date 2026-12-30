@@ -106,11 +106,10 @@ impl People {
     }
 
     /// Who asks into a party, over the page or a film. The sheet has the same.
-    pub fn invite(people: &Entity<Self>, window: &mut Window, cx: &mut App) -> AnyElement {
-        let invite = people
-            .read(cx)
-            .fresh
-            .clone()
+    pub fn invite(people: &Entity<Self>, is_seen: bool, window: &mut Window, cx: &mut App) -> AnyElement {
+        let fresh = people.read(cx).fresh.clone();
+        let invite = fresh
+            .filter(|_| is_seen)
             .map(|invite| (SharedString::from(invite.party.clone()), Self::question(people, invite, window, cx)));
         // It comes down from the bar.
         flow("invite")
