@@ -2,7 +2,7 @@
 //! and the films.
 
 use crate::card::{Face, card};
-use crate::design::{GAP, Grid, HEADING_GAP, SECTION_GAP, TITLE, color, glide, heading};
+use crate::design::{GAP, Grid, HEADING_GAP, SECTION_GAP, TITLE, appearance, color, glide, heading};
 use crate::dial::{self, Stand};
 use crate::downloads;
 use crate::go::Go;
@@ -10,8 +10,7 @@ use crate::shelf::{Entry, own_card};
 use crate::steer::spot;
 use crate::store::Store;
 use gpui::{
-    AnyElement, App, Entity, FontWeight, Hsla, MouseButton, Role, SharedString, Stateful, Window, canvas, div,
-    prelude::*, px,
+    AnyElement, App, Entity, FontWeight, MouseButton, Role, SharedString, Stateful, Window, canvas, div, prelude::*, px,
 };
 use polarity_backend::downloads::{Download, State};
 use polarity_backend::title::Kind;
@@ -24,6 +23,7 @@ use uiui::color::Color;
 use uiui::colors::DynamicColor;
 use uiui::geometry::{rect, size};
 use uiui::layer::Layer;
+use uiui::letters::morph;
 use uiui::text::TextStyle;
 use uiui::{Symbol, Theme, Zoom};
 
@@ -386,13 +386,17 @@ impl Saved {
 }
 
 fn line(words: impl Into<SharedString>, window: &Window, cx: &App) -> gpui::Div {
+    line_of(words.into(), window, cx)
+}
+
+fn line_of(words: impl IntoElement, window: &Window, cx: &App) -> gpui::Div {
     div()
         .w_full()
         .truncate()
         .text_size(px(LINE.size as f32))
         .line_height(px(LINE.line_height as f32))
         .text_color(color(DynamicColor::SECONDARY_LABEL, window, cx))
-        .child(words.into())
+        .child(words)
 }
 
 fn name(words: impl Into<SharedString>) -> gpui::Div {
@@ -571,12 +575,14 @@ fn going(
     });
     let part = polarity_backend::downloads::fraction(own);
     let part = glide(SharedString::from(format!("{} part", entry.key)), part, window, cx) as f32;
-    let tint = cx.global::<Theme>().tint;
-    let ink = match stand {
-        Stand::Failed(_) => DynamicColor::ORANGE,
-        _ => tint,
+    let [failed, paused] = [matches!(stand, Stand::Failed(_)), matches!(stand, Stand::Paused(_))];
+    let mut part_of = |what: &str, is_so: bool| {
+        glide(SharedString::from(format!("{} {what}", entry.key)), f64::from(u8::from(is_so)), window, cx)
     };
-    let ink: Hsla = color(ink, window, cx);
+    let (failed, paused) = (part_of("failed", failed), part_of("paused", paused));
+    let light = appearance(window, cx);
+    let ink = cx.global::<Theme>().tint.resolve(light).mix(DynamicColor::ORANGE.resolve(light), failed);
+    let ink = DynamicColor::from(ink).hsla(light).opacity(1.0 - 0.5 * paused as f32);
     let track = color(DynamicColor::SECONDARY_SYSTEM_FILL, window, cx);
     let speed = store.read(cx).speed(&own.id);
     let status = downloads::status(own, speed);
@@ -593,15 +599,17 @@ fn going(
                 .child(name(own.name.clone()))
                 .child(line(joined([code(own), own.episode_title.clone(), Some(quality(own))]), window, cx))
                 .child(
-                    div().mt(px(9.0)).mb(px(7.0)).w_full().h(px(5.0)).rounded_full().bg(track).child(
-                        div()
-                            .h_full()
-                            .w(gpui::relative(part.clamp(0.0, 1.0)))
-                            .rounded_full()
-                            .bg(ink.opacity(if matches!(stand, Stand::Paused(_)) { 0.5 } else { 1.0 })),
-                    ),
+                    div()
+                        .mt(px(9.0))
+                        .mb(px(7.0))
+                        .w_full()
+                        .h(px(5.0))
+                        .rounded_full()
+                        .bg(track)
+                        .child(div().h_full().w(gpui::relative(part.clamp(0.0, 1.0))).rounded_full().bg(ink)),
                 )
-                .child(line(status, window, cx)),
+                // The numbers count on, and "Paused" makes room for itself in front of them.
+                .child(line_of(morph(SharedString::from(format!("{} status", entry.key)), status), window, cx)),
         );
     let buttons = |window: &mut Window, cx: &mut App| {
         let dial = dial::button(entry.key.clone(), stand, window, cx).on_click(move |_, _, cx| {
