@@ -549,6 +549,11 @@ impl Render for Hero {
                     .role(gpui::Role::Button)
                     .aria_label(title.name.clone())
                     .on_click(cx.listener(move |hero, _, _, cx| {
+                        // The title that is shown already stays as it is, also on its way in.
+                        if hero.now.as_ref().is_some_and(|now| now.id == title.id) {
+                            cx.stop_propagation();
+                            return;
+                        }
                         hero.show(title.clone(), cx);
                         cx.stop_propagation();
                     })),
