@@ -2,7 +2,7 @@
 //! what might be liked.
 
 use crate::board::{self, Letter, board};
-use crate::design::{BAR, Grid, HEADING_GAP, SECTION_GAP, TITLE, Turns, color, heading};
+use crate::design::{BAR, Grid, HEADING_GAP, SECTION_GAP, TITLE, Turns, color, glide, heading};
 use crate::empty::{self, Empty};
 use crate::quiet::{self, chip};
 use crate::scroll::{Scroll, Scrolls, scroll_bar, ways};
@@ -329,7 +329,9 @@ impl Render for Search {
         let has_recent = is_empty_words && !self.known.is_empty();
         let step = Shelf::height(&grid) + SECTION_GAP;
         let letters = BAR + 20.0;
-        let above = if self.has_letters { letters + board::HEIGHT + SECTION_GAP } else { letters };
+        // What is found makes room for the letters in the same movement in which they are uncovered.
+        let open = glide("letters open", if self.has_letters { 1.0 } else { 0.0 }, window, cx) as f32;
+        let above = letters + open * (board::HEIGHT + SECTION_GAP);
         let top =
             above + if has_recent { TITLE.line_height as f32 + HEADING_GAP + quiet::HEIGHT + SECTION_GAP } else { 0.0 };
         // What is still looked for could be another shelf, so nothing changes until that is known.
@@ -393,7 +395,7 @@ impl Render for Search {
         let (list_shelves, list_keys): (&[Entity<Shelf>], &[SharedString]) =
             if is_empty_words { (&self.liked, &self.liked_keys) } else { (&self.shelves, &self.shelf_keys) };
         let order = there.iter().map(|&index| list_keys[index].clone());
-        let turn = (self.turns.of(order), has_recent, words.is_some(), self.has_letters);
+        let turn = (self.turns.of(order), has_recent, words.is_some());
         let shelves = there.into_iter().enumerate().map(|(slot, index)| {
             let shelf = list_shelves[index].clone();
             (
@@ -404,10 +406,11 @@ impl Render for Search {
         let found = flow("found").size_full().keeps_size().turns_with(turn).items(words).items(recent).items(shelves);
         let shown = if is_empty_words { "liked" } else { "found" };
         let own = cx.weak_entity();
-        let letters = self.has_letters.then(|| {
+        let letters = (self.has_letters || open > 0.0).then(|| {
             let told =
                 move |letter, _: &mut Window, cx: &mut gpui::App| drop(own.update(cx, |_, cx| cx.emit(Wrote(letter))));
             let place = div().absolute().left(px(grid.margin)).top(px(letters - offset));
+            let place = place.h(px(open * board::HEIGHT)).overflow_hidden().opacity(open);
             place.track_focus(&self.letters).child(board(window, cx, told))
         });
         div()
