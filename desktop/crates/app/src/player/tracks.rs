@@ -414,7 +414,7 @@ impl Render for Tracks {
         let codes: Vec<_> = state.offered.iter().map(|(code, _)| code.clone()).collect();
         let (delay, coming) = (state.delay, state.fetching);
         let (shows, has_second) = (state.shows_subtitles(), state.can_have_second());
-        let (is_unfolded, has_options, options) = (state.shows_offered(), state.folds.options, state.options());
+        let (is_unfolded, has_options) = (state.shows_offered(), state.folds.options);
         let (lifts, evens, passes) = (state.lifts_voices, state.evens_sound, state.passes_sound);
         let second = written.iter().find(|track| track.is_second).map_or(t("Off").into(), |track| track.name.clone());
         self.second.update(cx, |button, cx| button.set_title(second, cx));
@@ -422,6 +422,9 @@ impl Render for Tracks {
         self.night.update(cx, |night, cx| night.set_on(evens, true, cx));
         let turned = glide_with("offered", f64::from(is_unfolded), fits(), window, cx).clamp(0.0, 1.0);
         let opened = glide_with("options", f64::from(has_options), fits(), window, cx).clamp(0.0, 1.0);
+        // What can be set about subtitles comes and goes with them.
+        let there = glide_with("feet", f64::from(shows), fits(), window, cx).clamp(0.0, 1.0);
+        let doubled = glide_with("second", f64::from(has_second), fits(), window, cx).clamp(0.0, 1.0);
         // Also those that are folded up, so that no name moves aside.
         self.has_flags =
             written.iter().filter_map(|track| track.language.as_ref()).chain(&codes).any(|code| has_flag(code));
@@ -451,17 +454,25 @@ impl Render for Tracks {
             sounds.push(div().h(px(ROW)).px(px(36.0)).text_color(quiet).child(t("No other audio")).into_any_element());
         }
         // They are drawn while there is anything to see of them.
-        let settings = (shows && opened > 0.0).then(|| {
-            let second = has_second.then(|| Self::foot(t("Second Subtitles"), self.second.clone()));
+        let (unfolded, opened) = (opened, opened * there);
+        let settings = (opened > 0.0).then(|| {
+            let second = (doubled > 0.0).then(|| {
+                let own = div().absolute().bottom_0().left_0().right_0();
+                let own = own.child(Self::foot(t("Second Subtitles"), self.second.clone()));
+                let high = px(FOOT * doubled as f32);
+                div().relative().h(high).overflow_hidden().opacity(doubled as f32).child(own)
+            });
             let places = Self::foot(t("Position"), self.places.clone());
             let timing = Self::foot(t("Timing"), self.timing(delay, window, cx));
             let all = div().absolute().bottom_0().left_0().right_0().children(second).child(places).child(timing);
-            let high = px(FOOT * options as f32 * opened as f32);
+            let high = px(FOOT * (2.0 + doubled) as f32 * opened as f32);
             div().flex_none().relative().h(high).overflow_hidden().opacity(opened as f32).child(all)
         });
-        let turn = shows.then(|| {
-            let row = self.fold(Fold::Options, t("Options"), None, opened, window, cx);
-            div().flex_none().h(px(FOOT)).flex().flex_col().justify_center().child(row)
+        let turn = (there > 0.0).then(|| {
+            let row = self.fold(Fold::Options, t("Options"), None, unfolded, window, cx);
+            let own = div().absolute().top_0().left_0().right_0().h(px(FOOT)).flex().flex_col().justify_center();
+            let high = px(FOOT * there as f32);
+            div().flex_none().relative().h(high).overflow_hidden().opacity(there as f32).child(own.child(row))
         });
         let list = |id: &'static str, scroll: &ScrollHandle, rows: Vec<gpui::AnyElement>| {
             let list = div().id(id).flex_1().min_h_0().overflow_y_scroll().track_scroll(scroll);
@@ -495,7 +506,7 @@ impl Render for Tracks {
                 column(WRITTEN)
                     .child(heading(t("Subtitles")))
                     .child(list("written", &self.written, rows))
-                    .children(turn.is_some().then(edge))
+                    .children(turn.is_some().then(|| edge().opacity(there as f32)))
                     .children(turn)
                     .children(settings),
             )
