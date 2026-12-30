@@ -1,6 +1,6 @@
 //! All of a list as a grid that never ends, with what can narrow it.
 
-use crate::card::blank;
+use crate::card::{SHADOW, blank};
 use crate::design::{BAR, Grid, PAGE_TITLE, color, title};
 use crate::empty::{self, Empty};
 use crate::scroll::{Scroll, Scrolls, scroll_bar, ways};
@@ -9,20 +9,28 @@ use crate::spinner::SMALL;
 use crate::steer::{reach, steer};
 use crate::store::{Progress, Store};
 use crate::symbols;
-use gpui::{Context, Entity, EventEmitter, FocusHandle, SharedString, Window, div, prelude::*, px};
+use gpui::{Context, ElementId, Entity, EventEmitter, FocusHandle, SharedString, Window, div, prelude::*, px};
 use polarity_backend::catalog::{AnimeShelf, List};
 use polarity_backend::pictures::Fit;
+use polarity_backend::title::Title;
 use polarity_backend::tmdb::Shelf as Listed;
 use polarity_backend::words::t;
+use std::collections::HashSet;
 use std::ops::Range;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 use uiui::colors::DynamicColor;
 use uiui::flow::flow;
 use uiui::{GlassButton, GlassButtonEvent, GlassButtonSize, PresentationHost, Select, SelectOption, ValueChanged};
 
 /// From the bar to the cards.
 const HEADER: f32 = 78.0;
+/// How long the list before stays while another one is asked for.
+const PATIENCE: Duration = Duration::from_millis(700);
 // In every language.
 const ALL_GENRES: &str = "All genres";
+
+type Titles = Rc<Vec<Rc<Title>>>;
 
 pub struct Leave;
 
@@ -36,7 +44,12 @@ pub struct Browse {
     order: Option<Entity<Select>>,
     genre: Option<Entity<Select>>,
     again: Entity<GlassButton>,
-    shown_keys: [SharedString; 2],
+    /// Counts the lists that were chosen here, and the one that is seen of them.
+    turn: usize,
+    seen_turn: usize,
+    titles: Titles,
+    /// Until when the list before is seen, if the chosen one has not come.
+    waits: Option<Instant>,
     prefetched: Option<(Range<usize>, usize, Fit)>,
 }
 
@@ -62,10 +75,6 @@ const ANIME_ORDERS: [(AnimeShelf, &str); 5] = [
     (AnimeShelf::Top, "Top rated"),
     (AnimeShelf::Movies, "Movies"),
 ];
-
-fn shown_keys(list: &List) -> [SharedString; 2] {
-    [SharedString::from(format!("{list:?} false")), SharedString::from(format!("{list:?} true"))]
-}
 
 impl Browse {
     pub fn new(
@@ -137,7 +146,6 @@ impl Browse {
         for chooser in [&order, &genre].into_iter().flatten() {
             cx.subscribe(chooser, |browse, _, _: &ValueChanged<SharedString>, cx| browse.choose(cx)).detach();
         }
-        let shown_keys = shown_keys(&list);
         Self {
             store,
             title,
@@ -148,7 +156,10 @@ impl Browse {
             order,
             genre,
             again,
-            shown_keys,
+            turn: 0,
+            seen_turn: 0,
+            titles: Titles::default(),
+            waits: None,
             prefetched: None,
         }
     }
@@ -193,9 +204,14 @@ impl Browse {
             }
             _ => {}
         }
-        self.shown_keys = shown_keys(&self.list);
+        self.turn += 1;
+        self.waits = Some(cx.background_executor().now() + PATIENCE);
+        cx.spawn(async move |browse, cx| {
+            cx.background_executor().timer(PATIENCE).await;
+            browse.update(cx, |_, cx| cx.notify()).ok();
+        })
+        .detach();
         self.prefetched = None;
-        self.scroll = Scroll::default();
         cx.notify();
     }
 }
@@ -215,7 +231,17 @@ impl Render for Browse {
             let listing = store.list(&self.list, cx);
             (listing.titles.clone(), listing.progress.clone(), listing.has_more())
         });
-        let waiting = titles.is_empty() && progress == Progress::Loading;
+        let is_coming = titles.is_empty() && progress == Progress::Loading;
+        // The list before stays for a moment, so that what is in both of them never goes.
+        let holds = is_coming && self.seen_turn != self.turn && self.waits.is_some_and(|until| now < until);
+        let waiting = is_coming && !holds;
+        let (titles, more) = if holds { (self.titles.clone(), false) } else { (titles, more) };
+        if !holds {
+            if self.seen_turn != self.turn {
+                self.scroll = Scroll::default();
+            }
+            (self.seen_turn, self.titles) = (self.turn, titles.clone());
+        }
         let count = if waiting { grid.columns * 4 } else { titles.len() };
         let (top, row) = (BAR + HEADER, grid.row());
         let rows = count.div_ceil(grid.columns);
@@ -249,12 +275,19 @@ impl Render for Browse {
             }
         }
         let store = self.store.clone();
-        let cards: Vec<_> = seen
+        let mut known = HashSet::new();
+        let cards: Vec<(ElementId, _)> = seen
             .map(|index| {
                 let [x, y] = grid.place(index);
                 let place = div().absolute().left(px(x)).top(px(top + y - offset));
-                let Some(title) = titles.get(index) else { return place.child(blank(grid.card)) };
-                place.child(title_card(&Entry::of(title.clone()), grid.card, &store, window, cx))
+                let Some(title) = titles.get(index) else {
+                    return (("blank", index).into(), place.child(blank(grid.card)));
+                };
+                let entry = Entry::of(title.clone());
+                let card = place.child(title_card(&entry, grid.card, &store, window, cx));
+                // A list can have a title twice.
+                let key = if known.insert(entry.key.clone()) { entry.key.into() } else { ("again", index).into() };
+                (key, card)
             })
             .collect();
         let words = match progress {
@@ -262,8 +295,9 @@ impl Render for Browse {
             Progress::Ready if titles.is_empty() => Some(Empty::new(&empty::SCREEN, t("Nothing here"))),
             _ => None,
         };
-        let shown = self.shown_keys[usize::from(words.is_some())].clone();
-        let sorry = words.map(|words| div().absolute().inset_0().child(words.within(window_height, window, cx)));
+        let turn = (self.seen_turn, words.is_some());
+        let sorry =
+            words.map(|words| ("sorry", div().absolute().inset_0().child(words.within(window_height, window, cx))));
         let choosers: Vec<_> =
             [&self.genre, &self.order].into_iter().flatten().map(|chooser| reach(chooser, window, cx)).collect();
         div()
@@ -283,7 +317,10 @@ impl Render for Browse {
                     .absolute()
                     .inset_0()
                     .keeps_size()
-                    .item(shown, div().size_full().relative().children(cards).children(sorry)),
+                    .draws_beyond(SHADOW)
+                    .turns_with(turn)
+                    .items(cards)
+                    .items(sorry),
             )
             .when(more && !waiting, |view| {
                 view.child(
