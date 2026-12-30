@@ -599,7 +599,9 @@ impl MenuStage {
         window: &Window,
         now: f64,
         time: f64,
+        still: bool,
     ) -> bool {
+        self.opening.set_still(still);
         self.begin(environment, container, window);
         self.elapsed += time;
         let closing = self.opening.is_closing();
@@ -614,6 +616,12 @@ impl MenuStage {
         for (level, is_submenu, covered, leaves) in open.chain(leaving) {
             let corner = corner_of(&level.host, &self.opening);
             level.scale.target = if covered { COVERED_SCALE } else { 1.0 };
+            if still {
+                // A submenu is at its place at once, and one that goes is gone.
+                for value in level.frame.iter_mut().chain([&mut level.scale, &mut level.opacity, &mut level.title]) {
+                    value.set(value.target);
+                }
+            }
             let (goes, returns) = (Spring::from_response(0.4, 0.85), Spring::from_response(0.4, 1.0));
             moves |= follow(&mut level.scale, if covered { goes } else { returns }, time, 0.0001);
             if is_submenu {

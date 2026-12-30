@@ -124,14 +124,15 @@ impl PopoverStage {
         std::mem::take(&mut self.leaving) && !self.frame().contains(at)
     }
 
-    pub fn advance(&mut self, environment: Environment, container: Container, time: f64) -> bool {
+    pub fn advance(&mut self, environment: Environment, container: Container, time: f64, still: bool) -> bool {
         let (frame, list_y, moves) = match &mut self.way {
             Way::Beside(beside) => {
-                let moves = beside.advance(self.wanted, environment, container, time);
+                let moves = beside.advance(self.wanted, environment, container, time, still);
                 (beside.frame(), 0.0, moves)
             }
             Way::Grows { opening, opened, reopened, .. } => {
                 let reopened = std::mem::take(reopened);
+                opening.set_still(still);
                 let (env_changed, container_changed) = opening.enter(environment, container);
                 if env_changed || container_changed || reopened {
                     opening.place(self.wanted);

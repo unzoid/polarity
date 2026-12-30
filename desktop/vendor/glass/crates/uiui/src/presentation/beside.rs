@@ -172,7 +172,15 @@ impl Beside {
         self.dirty = true;
     }
 
-    pub fn advance(&mut self, wanted: Size, environment: Environment, container: Container, time: f64) -> bool {
+    /// With reduced motion it fades where it is, and moves to another place at once.
+    pub fn advance(
+        &mut self,
+        wanted: Size,
+        environment: Environment,
+        container: Container,
+        time: f64,
+        still: bool,
+    ) -> bool {
         let known = Some((environment, container));
         let changed = self.known != known;
         if changed {
@@ -190,25 +198,34 @@ impl Beside {
             }
             self.placed = true;
         }
-        let spring = if self.closing { Spring::from_response(0.3, 1.0) } else { Spring::from_response(0.38, 0.82) };
+        let spring = if still {
+            Spring::from_response(0.2, 1.0)
+        } else if self.closing {
+            Spring::from_response(0.3, 1.0)
+        } else {
+            Spring::from_response(0.38, 0.82)
+        };
         let mut moves = follow(&mut self.presence, spring, time, 0.001);
         for value in &mut self.sides {
+            if still {
+                value.set(value.target);
+            }
             moves |= follow(value, Spring::from_response(0.34, 0.9), time, 0.01);
         }
         if changed || moves || self.dirty {
             self.dirty = false;
-            self.lay_out(&environment);
+            self.lay_out(&environment, still);
         }
         moves
     }
 
-    fn lay_out(&self, environment: &Environment) {
+    fn lay_out(&self, environment: &Environment, still: bool) {
         let presence = self.presence.value;
         let target = self.button.center();
-        let scale = (SMALLEST + (1.0 - SMALLEST) * presence).max(0.01);
+        let scale = if still { 1.0 } else { (SMALLEST + (1.0 - SMALLEST) * presence).max(0.01) };
         self.stage.set_transform(scale_about(scale, target - self.root.bounds().center()));
-        self.stage.set_opacity((2.0 * presence).clamp(0.0, 1.0));
-        self.host.set_opacity(((presence - 0.3) * 2.0).clamp(0.0, 1.0));
+        self.stage.set_opacity(if still { presence } else { 2.0 * presence }.clamp(0.0, 1.0));
+        self.host.set_opacity(if still { 1.0 } else { ((presence - 0.3) * 2.0).clamp(0.0, 1.0) });
 
         let drawn = self.frame();
         self.host.set_bounds(Rect::from_size(drawn.size));

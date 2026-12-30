@@ -849,6 +849,13 @@ impl PresentationHost {
         }
         let shown = &mut self.shown[front];
         shown.closing = true;
+        // With reduced motion a menu fades where it is, so its button is there again below it.
+        if cx.reduce_motion()
+            && matches!(shown.stage, Stage::Menu(_) | Stage::Popover(_))
+            && let Some(button) = shown.button.take()
+        {
+            button.update(cx, |button, cx| button.lend(false, cx));
+        }
         if let Some(button) = &shown.button {
             button.update(cx, |button, cx| button.brighten(cx));
         }
@@ -1197,8 +1204,8 @@ impl PresentationHost {
             }
             let mut moves = match &mut shown.stage {
                 Stage::Dialog(stage) => stage.advance(environment, container, window, now, time, cx.reduce_motion()),
-                Stage::Menu(stage) => stage.advance(environment, container, window, now, time),
-                Stage::Popover(stage) => stage.advance(environment, container, time),
+                Stage::Menu(stage) => stage.advance(environment, container, window, now, time, cx.reduce_motion()),
+                Stage::Popover(stage) => stage.advance(environment, container, time, cx.reduce_motion()),
                 Stage::Sheet(stage) => stage.advance(environment, container, screen, time),
                 Stage::Tray(stage) => stage.advance(environment, container, time, cx.reduce_motion()),
                 Stage::Zoom(stage) => stage.advance(environment, container, screen, time, cx),

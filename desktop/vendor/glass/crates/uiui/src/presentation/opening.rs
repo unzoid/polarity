@@ -87,6 +87,8 @@ pub(super) struct Opening {
     /// Since it closes, it was told where the button is.
     found: bool,
     known: Option<(Environment, Container)>,
+    /// With reduced motion it fades where it opens, and nothing grows or flows.
+    still: bool,
 }
 
 pub(super) fn material(extent: Size, environment: &Environment) -> GlassMaterial {
@@ -129,6 +131,7 @@ impl Opening {
             closing: false,
             found: false,
             known: None,
+            still: false,
         }
     }
 
@@ -180,6 +183,15 @@ impl Opening {
 
     pub fn known(&self) -> Option<(Environment, Container)> {
         self.known
+    }
+
+    /// Whether motion is reduced. Something that flows already is where it goes at once.
+    pub fn set_still(&mut self, still: bool) {
+        self.still = still;
+        if still && let Some(transition) = self.transition.take() {
+            transition.layer.remove_from_superlayer();
+            self.host.set_draws_in_parent(true);
+        }
     }
 
     /// Takes over where it is shown. Returns whether the environment or container changed.
@@ -299,7 +311,7 @@ impl Opening {
     /// Begins to open, once it has a place.
     pub fn open(&mut self) {
         self.presence.target = 1.0;
-        if !self.is_pointer() {
+        if !self.is_pointer() && !self.still {
             self.presence.set(1.0);
             self.morph(true);
         }
@@ -309,7 +321,7 @@ impl Opening {
         self.closing = true;
         self.found = false;
         self.presence.target = 0.0;
-        if !self.is_pointer() && self.known.is_some() {
+        if !self.is_pointer() && self.known.is_some() && !self.still {
             self.morph(false);
             follow(&mut self.presence, close_spring(), CLOSING_LEAD, 0.001);
             if let Some(transition) = &mut self.transition {
@@ -361,7 +373,7 @@ impl Opening {
     }
 
     pub fn go_on_opening(&mut self) {
-        if !self.closing && !self.is_pointer() {
+        if !self.closing && !self.is_pointer() && !self.still {
             self.presence.set(1.0);
             if self.transition.is_some() {
                 self.material.animate(0.0, EXPAND);
@@ -372,7 +384,13 @@ impl Opening {
 
     /// Returns whether it goes on, and whether the glass has just become the host's own.
     pub fn advance(&mut self, time: f64) -> (bool, bool) {
-        let spring = if self.closing { close_spring() } else { open_spring() };
+        let spring = if self.still {
+            handover_spring()
+        } else if self.closing {
+            close_spring()
+        } else {
+            open_spring()
+        };
         let mut moves = follow(&mut self.presence, spring, time, 0.001);
         let Some(transition) = &mut self.transition else { return (moves, false) };
         if let Origin::Button { frame, is_bare: true, .. } = &self.origin
@@ -419,11 +437,11 @@ impl Opening {
             let at = self.ends().map_or(frame.center(), |ends| ends.pivot.center());
             point(at.x.clamp(frame.min_x(), frame.max_x()), at.y.clamp(frame.min_y(), frame.max_y()))
         };
-        let shrinks = pointer || self.closing;
+        let shrinks = (pointer || self.closing) && !self.still;
         let scale = if shrinks { lerp(0.2, 1.0, t).max(0.01) } else { 1.0 };
         self.stage.set_frame(self.root.bounds());
         self.stage.set_transform(scale_about(scale, anchor - self.root.bounds().center()));
-        self.stage.set_opacity(if shrinks { t.clamp(0.0, 1.0) } else { 1.0 });
+        self.stage.set_opacity(if shrinks || self.still { t.clamp(0.0, 1.0) } else { 1.0 });
 
         if let (Some(Transition { morph, glass, layer, above, clear, .. }), Some((environment, _))) =
             (&self.transition, self.known)
@@ -450,7 +468,7 @@ impl Opening {
         if !pointer {
             return (frame, 0.0);
         }
-        let height = lerp(full.height.min(110.0), full.height, t).max(1.0);
+        let height = lerp(full.height.min(110.0), full.height, if self.still { 1.0 } else { t }).max(1.0);
         let top = anchor.y - height * self.anchor.y;
         (rect(frame.min_x(), top, full.width, height), -self.anchor.y * (full.height - height))
     }
@@ -530,6 +548,48 @@ mod tests {
             assert!((a.min_y() - b.min_y()).abs() < 1e-6 && (a.min_x() - b.min_x()).abs() < 1e-6, "{a:?} {b:?}");
         }
     }
+    #[test]
+    fn with_reduced_motion_it_fades_where_it_opens_and_closes() {
+        let content = Layer::new();
+        content.set_bounds(Rect::from_size(BUTTON.size));
+        let origin = Origin::Button { frame: BUTTON, pressed: BUTTON, content, tint: None, is_bare: false };
+        let mut opening = Opening::new(origin);
+        let environment = Environment {
+            appearance: Appearance::Dark,
+            display_scale: 1.0,
+            tint: DynamicColor::BLUE,
+            is_deep: false,
+            is_lit: false,
+            right_to_left: false,
+        };
+        let safe = Edges { top: 0.0, right: 0.0, bottom: 0.0, left: 0.0 };
+        opening.enter(environment, Container { size: size(1000.0, 800.0), safe });
+        opening.place(size(250.0, 200.0));
+        opening.set_still(true);
+        opening.open();
+        let mut seen = Vec::new();
+        for closes in [false, true] {
+            if closes {
+                opening.close();
+            }
+            let mut frames = 0;
+            while opening.advance(1.0 / 240.0).0 {
+                assert_eq!(opening.lay_out().0, opening.frame());
+                assert!(opening.transition.is_none());
+                assert_eq!(opening.stage.transform(), Affine::IDENTITY);
+                seen.push(opening.stage.opacity());
+                frames += 1;
+                assert!(frames < 240, "it comes to an end");
+            }
+        }
+        let top = seen.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).unwrap().0;
+        assert!(seen[..top].windows(2).all(|pair| pair[0] <= pair[1]), "{seen:?}");
+        assert!(seen[top..].windows(2).all(|pair| pair[0] >= pair[1]), "{seen:?}");
+        // It is seen within 0.2 s, as other things that fade.
+        let seen_at = seen.iter().position(|&opacity| opacity > 0.95).unwrap();
+        assert!(seen_at < 48 && *seen.last().unwrap() < 0.01, "{seen:?}");
+    }
+
     #[test]
     fn nothing_is_left_of_the_glass_at_a_button_that_has_none() {
         let (seen, left) = close(0.0, true);
