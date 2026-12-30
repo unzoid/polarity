@@ -109,6 +109,40 @@ All of it is in `uiui`, so a page does not choose a spring or a time.
 | `travels()` | 0.37 s, 0.94 | large things and ways over 260 points |
 | `GOES`, `COMES` | 0.14 s, 0.17 s | fading |
 
+## What stays while the rest changes
+
+- What two states have in common is never exchanged. That goes for Back and Close between the steps of a sheet, for the
+  cells of a code, for the names of the days, for two dialogs in a row and for a title that is in both lists.
+- A number that counts changes its digits and not the line it is in.
+- Lines with next to nothing in common cross in their place, so that no letter flies through the others.
+- What was found stays until it is known what comes next. A heading changes together with what it is about.
+- What the user chose stays when more arrives: a group of credits, a selection, the place in a chat.
+- A step that goes keeps the words it had as it began to go.
+
+## What comes out of what
+
+- A sheet grows out of the card, the picture or the button that asked for it and goes back there: Continue Watching,
+  a download on its way, a person, a profile, the banner. The banner becomes the top of its sheet, and its title goes
+  along.
+- Asked for again while it goes, a sheet turns around. There is never a second one.
+- New Playlist is a tray that goes into the card it made. The name of a playlist goes from its card to the top of its
+  page.
+- Another look of the episodes or of the ratings takes each of them to its place in it.
+- The sheet of the friends becomes the card of the watch party with `turn_to_tray`. What is on the card has its place
+  from the start, and the edges come to it.
+- An open menu that gets other rows takes those it keeps to their new place. The others fold in between, and the glass
+  goes along. The light behind a row lies on its row and never glides.
+
+## What a press says
+
+- All that can be pressed looks different while it is pressed: rows of sources and episodes, the disc of the next
+  episode, the keys of the TV keyboard, the answers to a friend.
+- When the result is not in sight, the button says it: "Watched", "Added", the speed that was chosen.
+- When it takes a while, the thing that was pressed waits: the button of the menu for a trailer, the tray of a
+  subtitle in its place.
+- The second click of a double click belongs to what the first one was on. It does nothing to what opened since.
+- A press beside the knob of a slider takes the knob there, and it can be held on from there.
+
 ## Into the bin
 
 It is in `bin.rs`. The times and springs were measured in the recording.
@@ -166,7 +200,8 @@ while that moves, those that leave as well as those that come.
 
 The page blurs and darkens, and the names come up from below in the middle of it. The chosen one has a check mark. The
 button then has the name of the category, and an × to leave it comes beside it. The large picture changes in 0.3 s,
-since somebody waits for it. It takes 0.7 s when it changes by itself.
+since somebody waits for it. It takes 0.7 s when it changes by itself. A dot of the banner takes 0.3 s as well, and one
+pressed on the way goes on from what is seen.
 
 ## A download that begins
 
@@ -176,7 +211,9 @@ It is in `dial.rs`. One ring tells all of it, and there is never a second one fo
 - The sources go back, and the ring flies in an arc to the episode it belongs to, or beside the buttons of a film.
   That takes 0.62 s.
 - There it stops turning and closes as the file arrives. At the end it becomes a disc with an arrow.
-- Over the mouse it shows what a click does. That is to pause, to go on or to try again.
+- Over the mouse it shows what a click does. That is to pause, to go on or to try again. After the click one mark passes
+  over into the next, and the color and the strength of the ring go along. The bar and the words in the library do the
+  same.
 - A small one is in the bar at the top while anything downloads. It leads to the downloads in the library.
 
 ## A row that becomes a grid
@@ -220,14 +257,15 @@ Where Polarity is different, on purpose:
 - A tray is in the middle of the window, as there is no edge the thumb is at.
 - A tray that comes from a button takes `travels()`, because its way is that of a card and not that of a sheet.
 - What is done with the keyboard all day (moving the focus, typing in the search) does not wait for anything.
-- What the mouse holds follows it one to one. The bars of the player glide only after a jump.
+- What the mouse holds follows it one to one. The bars of the player glide only after a jump, and their times roll.
 - What shows where the mouse is, such as the time above the bar of the player, is there at once and never glides.
-  The same goes for the light behind the row of a menu.
+  The same goes for the light behind the row of a menu and for the marker on the timeline of the ratings.
 
 And always:
 
 - Every movement can be turned around on its way, and keeps its speed.
-- With reduced motion things fade or are just there. Nothing travels.
+- With reduced motion things fade or are just there. Nothing travels. Menus and popovers fade where they open, and the
+  mark of the tabs is on the chosen one at once.
 - No work on the thread that draws. At 480 frames a second there are 2 ms for a frame.
 - Text at rest lies on whole pixels.
 
