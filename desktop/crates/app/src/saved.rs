@@ -38,6 +38,7 @@ const GOING_STILL: [f32; 2] = [149.0, 84.0];
 const EPISODE: f32 = 66.0;
 const EPISODE_STILL: [f32; 2] = [96.0, 54.0];
 const INSET: f32 = 10.0;
+const GAP_IN_LINE: f32 = 16.0;
 /// How wide an episode is at least, and what is between a show and its episodes.
 const NARROWEST: f32 = 560.0;
 const BESIDE: f32 = 24.0;
@@ -477,7 +478,7 @@ fn row(
         .rounded(px(RADIUS))
         .flex()
         .items_center()
-        .gap(px(16.0))
+        .gap(px(GAP_IN_LINE))
         .hover(move |style| style.bg(hover))
         .focus_visible(move |style| style.border_2().border_color(ring))
         .on_click(move |_, window, cx| open(window, cx))
@@ -485,6 +486,30 @@ fn row(
             own.update(cx, |_, cx| cx.emit(Go::Menu(shared.clone(), event.position)));
             cx.stop_propagation();
         })
+}
+
+/// What there is to press at the end of a line, `wide` in all. While some are chosen the words have its room.
+fn at_end(
+    entry: &Entry,
+    is_there: bool,
+    wide: f32,
+    buttons: impl FnOnce(&mut Window, &mut App) -> gpui::Div,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<gpui::Div> {
+    let to = if is_there { 1.0 } else { 0.0 };
+    let part = glide(SharedString::from(format!("{} end", entry.key)), to, window, cx).clamp(0.0, 1.0) as f32;
+    (is_there || part > 0.0).then(|| {
+        div()
+            .flex_none()
+            .relative()
+            .overflow_hidden()
+            .ml(px(-GAP_IN_LINE * (1.0 - part)))
+            .w(px(wide * part))
+            .h(px(dial::BUTTON))
+            .opacity(part)
+            .child(buttons(window, cx).absolute().top_0().right_0())
+    })
 }
 
 /// A round button at the end of a line.
@@ -576,17 +601,17 @@ fn going(
                 )
                 .child(line(status, window, cx)),
         );
-    if pick.is_some() {
-        return view;
-    }
-    let dial = dial::button(entry.key.clone(), stand, window, cx).on_click(move |_, _, cx| {
-        cx.stop_propagation();
-        downloads::press(stand, &video, &of, cx);
-    });
-    let drop = move |_: &mut Window, cx: &mut App| to.update(cx, |_, cx| cx.emit(Go::Drop(dropped.clone())));
-    let id = format!("{} cancel", entry.key);
-    let cancel = small_button(id, t("Cancel Download"), Symbol::XMARK, drop, window, cx);
-    view.child(div().flex_none().flex().gap(px(4.0)).child(dial).child(cancel))
+    let buttons = |window: &mut Window, cx: &mut App| {
+        let dial = dial::button(entry.key.clone(), stand, window, cx).on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            downloads::press(stand, &video, &of, cx);
+        });
+        let drop = move |_: &mut Window, cx: &mut App| to.update(cx, |_, cx| cx.emit(Go::Drop(dropped.clone())));
+        let id = format!("{} cancel", entry.key);
+        let cancel = small_button(id, t("Cancel Download"), Symbol::XMARK, drop, window, cx);
+        div().flex().gap(px(4.0)).child(dial).child(cancel)
+    };
+    view.children(at_end(entry, pick.is_none(), 2.0 * dial::BUTTON + 4.0, buttons, window, cx))
 }
 
 /// One that is here.
@@ -622,16 +647,16 @@ fn episode(
                 .text_color(color(DynamicColor::SECONDARY_LABEL, window, cx))
                 .child(downloads::size(bytes(own))),
         );
-    if pick.is_some() {
-        return view;
-    }
     let (to, shared) = (store.clone(), entry.clone());
-    let more = move |window: &mut Window, cx: &mut App| {
-        let at = window.mouse_position();
-        to.update(cx, |_, cx| cx.emit(Go::Menu(shared.clone(), at)));
+    let more = |window: &mut Window, cx: &mut App| {
+        let more = move |window: &mut Window, cx: &mut App| {
+            let at = window.mouse_position();
+            to.update(cx, |_, cx| cx.emit(Go::Menu(shared.clone(), at)));
+        };
+        let more = small_button(format!("{} more", entry.key), t("More"), Symbol::ELLIPSIS, more, window, cx);
+        div().child(more.opacity(0.0).group_hover(group, |style| style.opacity(1.0)))
     };
-    let more = small_button(format!("{} more", entry.key), t("More"), Symbol::ELLIPSIS, more, window, cx);
-    view.child(more.opacity(0.0).group_hover(group, |style| style.opacity(1.0)))
+    view.children(at_end(entry, pick.is_none(), dial::BUTTON, more, window, cx))
 }
 
 #[cfg(test)]
