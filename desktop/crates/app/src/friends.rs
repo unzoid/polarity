@@ -11,14 +11,14 @@ use crate::steer::{reach, spot, walk};
 use crate::store::Store;
 use crate::symbols;
 use gpui::{
-    AnyElement, App, ClickEvent, ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
-    Role, ScrollHandle, SharedString, Stateful, Task, Window, div, prelude::*, px,
+    AnyElement, App, ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Role,
+    ScrollHandle, SharedString, Stateful, Task, Window, div, prelude::*, px,
 };
 use polarity_backend::friends::{Bond, Circle, Friend, Invite, LETTERS, Sees, There, Watching, code_of};
 use polarity_backend::many;
 use polarity_backend::say;
 use polarity_backend::words::t;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 use uiui::animation::Spring;
@@ -27,7 +27,7 @@ use uiui::flow::flow;
 use uiui::letters::morph;
 use uiui::{
     GlassButton, GlassButtonEvent, GlassButtonSize, Menu, MenuItem, PresentationHost, PresentationResult, Sheet,
-    TextField, TextFieldEvent,
+    Symbol, TextField, TextFieldEvent,
 };
 
 const CLOSED: [f32; 2] = [420.0, 236.0];
@@ -220,6 +220,8 @@ pub struct Friends {
     add_enabled: bool,
     copy: Entity<GlassButton>,
     options: Entity<GlassButton>,
+    /// By the friend it is about.
+    more: HashMap<String, Entity<GlassButton>>,
     turn_on: Entity<GlassButton>,
     turn_on_enabled: bool,
     close: Entity<GlassButton>,
@@ -327,6 +329,7 @@ impl Friends {
             is_done: false,
             work: None,
             pressed: None,
+            more: HashMap::new(),
             by: None,
             add: button(
                 |cx| GlassButton::title(t("Add"), cx).size(GlassButtonSize::Small),
@@ -446,6 +449,47 @@ impl Friends {
         ])
     }
 
+    /// The buttons of the rows that have a menu.
+    fn make_more(&mut self, circle: &Circle, window: &mut Window, cx: &mut Context<Self>) {
+        let with_menu = || circle.friends.iter().filter(|friend| matches!(friend.bond, Bond::Friend | Bond::Asks));
+        self.more.retain(|id, _| with_menu().any(|friend| friend.id == *id));
+        for friend in with_menu() {
+            if self.more.contains_key(&friend.id) {
+                continue;
+            }
+            let (id, name) = (friend.id.clone(), say!("More about {}", friend.name));
+            let more = cx.new(|cx| {
+                GlassButton::symbol(Symbol::ELLIPSIS, name, cx).size(GlassButtonSize::Small).bare().opens_menu()
+            });
+            cx.subscribe_in(&more, window, move |friends, button, event: &GlassButtonEvent, window, cx| {
+                if *event == GlassButtonEvent::MenuWanted
+                    && let Some(menu) = friends.menu_about(&id)
+                {
+                    let button = button.clone();
+                    friends.host.update(cx, |host, cx| host.present_menu(menu, button, window, cx));
+                }
+            })
+            .detach();
+            self.more.insert(friend.id.clone(), more);
+        }
+    }
+
+    fn menu_about(&self, id: &str) -> Option<Menu> {
+        let friend = self.circle.as_ref()?.friends.iter().find(|friend| friend.id == id)?;
+        let watching = friend.there.as_ref().and_then(|there| there.watching.as_ref());
+        let look = watching.map(|watching| {
+            MenuItem::new(format!("look with {}", friend.id), say!("Open {}", watching.title)).symbol(symbols::INFO)
+        });
+        let mut last = vec![MenuItem::new(format!("block friend {}", friend.id), t("Block")).destructive()];
+        if friend.bond == Bond::Friend {
+            last.insert(0, MenuItem::new(format!("drop friend {}", friend.id), t("Remove Friend")).destructive());
+        }
+        Some(match look {
+            Some(look) => Menu::new().section([look]).section(last),
+            None => Menu::new().section(last),
+        })
+    }
+
     fn act(&mut self, id: &str, cx: &mut Context<Self>) {
         let backend = self.store.read(cx).backend.clone();
         if let Some(sees) = Sees::ALL.into_iter().find(|one| id == format!("friends see {one:?}")) {
@@ -522,8 +566,7 @@ impl Friends {
     }
 
     fn row(&self, friend: &Friend, own_party: Option<&str>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let [secondary, hover] =
-            [DynamicColor::SECONDARY_LABEL, DynamicColor::TERTIARY_SYSTEM_FILL].map(|ink| color(ink, window, cx));
+        let secondary = color(DynamicColor::SECONDARY_LABEL, window, cx);
         let [tint, grey] = [cx.global::<uiui::Theme>().tint, DynamicColor::SECONDARY_LABEL];
         let id = friend.id.clone();
         let act = |name: &str,
@@ -601,47 +644,7 @@ impl Friends {
                 }
             }
         }
-        let more = matches!(friend.bond, Bond::Friend | Bond::Asks).then(|| {
-            let own = SharedString::from(format!("more about {}", friend.id));
-            let (focus, place) = spot(&own, window, cx);
-            let (ring, friend) = (crate::design::focus(window, cx), friend.clone());
-            div()
-                .id(own)
-                .role(Role::Button)
-                .aria_label(say!("More about {}", friend.name))
-                .track_focus(&focus)
-                .relative()
-                .flex_none()
-                .size(px(30.0))
-                .rounded_full()
-                .border_2()
-                .flex()
-                .items_center()
-                .justify_center()
-                .focus_visible(move |style| style.border_color(ring))
-                .hover(move |style| style.bg(hover))
-                .child(place)
-                .child(uiui::Symbol::ELLIPSIS.icon(14.0, DynamicColor::SECONDARY_LABEL))
-                .on_click(cx.listener(move |friends, event: &ClickEvent, window, cx| {
-                    let watching = friend.there.as_ref().and_then(|there| there.watching.as_ref());
-                    let look = watching.map(|watching| {
-                        MenuItem::new(format!("look with {}", friend.id), say!("Open {}", watching.title))
-                            .symbol(symbols::INFO)
-                    });
-                    let mut last = vec![MenuItem::new(format!("block friend {}", friend.id), t("Block")).destructive()];
-                    if friend.bond == Bond::Friend {
-                        last.insert(
-                            0,
-                            MenuItem::new(format!("drop friend {}", friend.id), t("Remove Friend")).destructive(),
-                        );
-                    }
-                    let menu = match look {
-                        Some(look) => Menu::new().section([look]).section(last),
-                        None => Menu::new().section(last),
-                    };
-                    friends.host.update(cx, |host, cx| host.present_menu(menu, event.position(), window, cx));
-                }))
-        });
+        let more = self.more.get(&friend.id).map(|more| reach(more, window, cx));
         let [ground, sheet] = [DynamicColor::SYSTEM_BACKGROUND, DynamicColor::ELEVATED_SYSTEM_BACKGROUND]
             .map(|ink| color(ink, window, cx));
         let tint = color(cx.global::<uiui::Theme>().tint, window, cx);
@@ -725,6 +728,7 @@ impl Friends {
 
     /// Who is there, and how somebody else can be.
     fn circle(&mut self, circle: &Circle, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        self.make_more(circle, window, cx);
         let own_party = self.own_party.as_deref();
         let is_ready = self.work.is_none() && !self.code.read(cx).text().trim().is_empty();
         if self.add_enabled != is_ready {
