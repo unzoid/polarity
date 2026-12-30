@@ -1030,20 +1030,21 @@ impl Render for Login {
         let quiet = |id: &'static str, words: &'static str, window: &mut Window, cx: &mut Context<Self>| {
             who::quiet(id, words, window, cx).text_size(px(13.0))
         };
-        let device = (self.step == Step::Email).then(|| {
+        // They go and come with the step they belong to.
+        let device = (step == Step::Email).then(|| {
             quiet("device", t("Sign In with Another Device"), window, cx).opacity(light as f32).on_click(cx.listener(
                 |login, _, _, cx| {
-                    if login.work.is_none() {
+                    if login.work.is_none() && login.step == Step::Email {
                         login.go(Step::Device, cx);
                         login.ask_device(cx);
                     }
                 },
             ))
         });
-        let passkey = (self.step == Step::Email && has_passkeys()).then(|| {
+        let passkey = (step == Step::Email && has_passkeys()).then(|| {
             quiet("passkey", t("Sign In with a Passkey"), window, cx).opacity(light as f32).on_click(cx.listener(
                 |login, _, _, cx| {
-                    if login.work.is_none() {
+                    if login.work.is_none() && login.step == Step::Email {
                         login.go(Step::Passkey, cx);
                         login.ask_passkey(cx);
                     }
