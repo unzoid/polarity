@@ -89,7 +89,21 @@ pub fn chip(
     window: &mut Window,
     cx: &mut App,
 ) -> Stateful<gpui::Div> {
-    let (id, name) = (id.into(), name.into());
+    let name = name.into();
+    plain_chip(id, name.clone(), chosen, window, cx)
+        .child(div().min_w_0().truncate().child(name))
+        .children(count.map(|count| div().flex_none().opacity(0.55).child(morph("count", count.to_string()))))
+}
+
+/// The same with nothing on it yet.
+pub fn plain_chip(
+    id: impl Into<SharedString>,
+    name: impl Into<SharedString>,
+    chosen: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> Stateful<gpui::Div> {
+    let id = id.into();
     let tint = color(cx.global::<Theme>().tint, window, cx);
     let label = color(DynamicColor::LABEL, window, cx);
     let (ground, hover, ink) = if chosen {
@@ -103,7 +117,7 @@ pub fn chip(
     div()
         .id(id)
         .role(Role::Button)
-        .aria_label(name.clone())
+        .aria_label(name)
         .aria_selected(chosen)
         .track_focus(&focus)
         .relative()
@@ -124,6 +138,4 @@ pub fn chip(
         .font_weight(FontWeight::MEDIUM)
         .text_color(ink)
         .child(place)
-        .child(div().min_w_0().truncate().child(name))
-        .children(count.map(|count| div().flex_none().opacity(0.55).child(morph("count", count.to_string()))))
 }

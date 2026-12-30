@@ -9,7 +9,7 @@ use crate::form::{small, telling};
 use crate::friends;
 use crate::go::{Go, Watch};
 use crate::player::Player;
-use crate::quiet::chip;
+use crate::quiet::{chip, plain_chip};
 use crate::steer::{reach, spot, walk};
 use crate::store::Store;
 use crate::symbols;
@@ -1072,8 +1072,10 @@ impl Room {
         let rows: Vec<_> = friends
             .map(|friend| {
                 let id = friend.id.clone();
-                let words = if self.invited.contains(&id) { t("Invited") } else { t("Invite") };
-                let ask = chip(format!("invite {id}"), words, None, false, window, cx).rounded_full();
+                let is_asked = self.invited.contains(&id);
+                let words = if is_asked { t("Invited") } else { t("Invite") };
+                let ask = plain_chip(format!("invite {id}"), words, false, window, cx).rounded_full();
+                let ask = ask.child(morph("words", words)).when(is_asked, |ask| ask.opacity(0.55));
                 let row = div()
                     .w_full()
                     .py(px(7.0))
