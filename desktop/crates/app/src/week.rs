@@ -2,7 +2,9 @@
 //! which that week is one of the rows.
 
 use crate::card::Small;
-use crate::design::{CARD_RADIUS, GAP, SLIDE, SMALL_GAP, TITLE, button, color, heading, paragraph, plate, title};
+use crate::design::{
+    CARD_RADIUS, GAP, SLIDE, SMALL_GAP, TITLE, button, color, glide, heading, paragraph, plate, title,
+};
 use crate::empty::{self, Empty};
 use crate::library_page::Part;
 use crate::shelf::{Entry, small_card, title_card};
@@ -461,6 +463,7 @@ impl Week {
         let sheet = Sheet::of(weeks.len(), [width, high]);
         let is_empty = entries.iter().all(Vec::is_empty);
         let mut parts: Vec<(ElementId, AnyElement)> = Vec::new();
+        let mut names: Vec<(ElementId, AnyElement)> = Vec::new();
         let extent = size(plan.card[0].into(), plan.card[1].into());
 
         if zoom > 0.0 {
@@ -504,12 +507,15 @@ impl Week {
                 Ordering::Equal => 1.0,
                 Ordering::Greater => 0.6,
             };
+            // They are the same in every week, so they stay while the days turn below them.
+            let own = if plan.is_wide { glide(("ink", index), own.into(), window, cx) as f32 } else { own };
             let ink = DynamicColor::LABEL.with_alpha(mix(own, 0.6, seen));
             let (name, long) = line(words::weekday(day), NAMES, ink, window);
             let left = mix(x + wide + 8.0, cell + (sheet.cell[0] - long) / 2.0, zoom);
             let down = (CIRCLE - NAMES.line_height as f32) / 2.0;
             let name = name.absolute().left(px(left)).top(px(mix(y + down, 0.0, zoom)));
-            parts.push((("weekday", index).into(), name.into_any_element()));
+            let own = if plan.is_wide { &mut names } else { &mut parts };
+            own.push((("weekday", index).into(), name.into_any_element()));
             let shown = sheet.shown(entries[index].len());
             for (at, (entry, [x, y])) in entries[index].iter().zip(&plan.cards[index]).enumerate() {
                 let fades = if at < shown { 1.0 } else { (1.0 - 2.0 * seen).max(0.0) };
@@ -587,6 +593,9 @@ impl Week {
                     .way(self.way, 0.0)
                     .item(("page", self.page), own),
             )
+            .child(div().absolute().inset_0().top(px(NAME)).when(zoom > 0.0, |view| view.overflow_hidden()).child(
+                flow("weekdays").absolute().inset_0().keeps_size().turns_with((self.page, plan.is_wide)).items(names),
+            ))
             .child(flow("empty").absolute().left_0().right_0().bottom_0().top(px(NAME)).keeps_size().items(nothing))
     }
 
