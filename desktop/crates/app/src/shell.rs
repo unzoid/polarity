@@ -2805,8 +2805,10 @@ impl Render for Shell {
         // Whoever asks is on the sheet of the friends while that is there.
         let is_with_friends = self.friends.as_ref().is_some_and(|friends| friends.upgrade().is_some());
         let has_invite = !is_with_friends && self.people.as_ref().is_some_and(|people| people.read(cx).is_asked());
+        // The others make room as it comes, and close up as it goes.
+        let below = glide("invited", if has_invite { 52.0 } else { 0.0 }, window, cx) as f32;
         let asks = (!is_shut && !is_small && !self.is_room_open(cx))
-            .then(|| Together::asks(&self.together, if has_invite { 52.0 } else { 0.0 }, window, cx));
+            .then(|| Together::asks(&self.together, below, window, cx));
         let invite = self
             .people
             .as_ref()
