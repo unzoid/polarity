@@ -618,17 +618,19 @@ impl Episode<'_> {
             (name, facts_shaped, about)
         };
         let about_p = about_p.filter(|_| !(design::looks().hides_words && self.is_new()));
-        let hover = color(DynamicColor::QUATERNARY_SYSTEM_FILL, window, cx);
+        let [hover, press] = [DynamicColor::QUATERNARY_SYSTEM_FILL, DynamicColor::SECONDARY_SYSTEM_FILL]
+            .map(|fill| color(fill, window, cx));
         let focus_ring = crate::design::focus(window, cx);
         let (focus, place) = spot(&id, window, cx);
+        let (pushed, held) = design::push(id.clone(), window, cx);
+        let small = 1.0 - 0.12 * pushed as f32;
         let group = id.clone();
         let ring = self.dial.as_ref().filter(|_| !is_ahead).map(|dial| dial.button(&id, &id, window, cx));
         let dimmed = move |id: &'static str, view: gpui::Div, seen: f32| {
             view.id(id)
                 .when(is_ahead, |view| view.opacity(seen).group_hover(group.clone(), |style| style.opacity(0.85)))
         };
-        div()
-            .id(id.clone())
+        held.by(div().id(id.clone()))
             .group(id.clone())
             .role(Role::Button)
             .aria_label(face.name.clone())
@@ -638,7 +640,7 @@ impl Episode<'_> {
             .h(px(extent.height as f32))
             .p(px(LINE_INSET))
             .rounded(px(STILL_RADIUS as f32 + LINE_INSET))
-            .when(!is_ahead, |line| line.hover(move |style| style.bg(hover)))
+            .when(!is_ahead, |line| line.hover(move |style| style.bg(hover)).active(move |style| style.bg(press)))
             .focus_visible(move |style| style.border_2().border_color(focus_ring))
             .flex()
             .items_center()
@@ -697,13 +699,13 @@ impl Episode<'_> {
                                 .group_hover(id, |style| style.opacity(1.0))
                                 .child(
                                     div()
-                                        .size(px(38.0))
+                                        .size(px(38.0 * small))
                                         .rounded_full()
-                                        .bg(gpui::black().opacity(0.55))
+                                        .bg(gpui::black().opacity(0.55 + 0.15 * pushed as f32))
                                         .flex()
                                         .items_center()
                                         .justify_center()
-                                        .child(symbols::PLAY.icon(14.0, DynamicColor::WHITE)),
+                                        .child(symbols::PLAY.icon(14.0 * small, DynamicColor::WHITE)),
                                 ),
                         )
                     }),
@@ -746,6 +748,7 @@ impl Episode<'_> {
         };
         let focus_ring = crate::design::focus(window, cx);
         let hover = color(if self.is_current { tint } else { DynamicColor::SYSTEM_FILL }, window, cx);
+        let press = if self.is_current { hover.opacity(0.8) } else { hover.opacity(1.6) };
         let [ink, line, mark] = [ink, DynamicColor::LABEL, DynamicColor::ORANGE].map(|ink| color(ink, window, cx));
         let [ground, soft] = [ground, DynamicColor::SECONDARY_LABEL].map(|ink| color(ink, window, cx));
         let (focus, place) = spot(&id, window, cx);
@@ -760,7 +763,9 @@ impl Episode<'_> {
             .rounded(px(STILL_RADIUS as f32))
             .fades()
             // Only what can be played has a ground.
-            .when(!is_ahead, |number| number.bg(ground).hover(move |style| style.bg(hover)))
+            .when(!is_ahead, |number| {
+                number.bg(ground).hover(move |style| style.bg(hover)).active(move |style| style.bg(press))
+            })
             .when(is_ahead, |number| number.hover(move |style| style.text_color(soft)))
             .focus_visible(move |style| style.border_2().border_color(focus_ring))
             .flex()
