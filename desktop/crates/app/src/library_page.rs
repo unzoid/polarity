@@ -494,7 +494,10 @@ impl Library {
                     if act != playlists::NEW {
                         library.stop(cx);
                     }
-                    playlists::put(act, titles, &store, cx);
+                    // The button to choose is back by then, where the eye goes from the bar that leaves.
+                    if playlists::put(act, titles, &store, cx) {
+                        library.select.update(cx, |select, cx| select.tell(t("Added"), cx));
+                    }
                 }
                 (PresentationResult::Action(act), None) => library.choose(act, cx),
                 (PresentationResult::Cancelled, _) => {}

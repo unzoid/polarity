@@ -115,11 +115,18 @@ pub fn menu_for(titles: &[(Rc<Title>, String)], store: &Store) -> Menu {
     Menu::new().section(std::iter::once(kept).chain(own)).section([new()])
 }
 
-/// Puts them where was chosen. None is taken off again by that.
-pub fn put(act: &str, titles: Vec<(Rc<Title>, String)>, store: &Entity<Store>, cx: &mut App) {
+/// Puts them where was chosen, and tells whether any was not there yet. None is taken off again by that.
+pub fn put(act: &str, titles: Vec<(Rc<Title>, String)>, store: &Entity<Store>, cx: &mut App) -> bool {
     if act == NEW {
-        return store.update(cx, |_, cx| cx.emit(Go::Name(Naming::New(titles))));
+        store.update(cx, |_, cx| cx.emit(Go::Name(Naming::New(titles))));
+        return false;
     }
+    let list = act.strip_prefix(INTO).unwrap_or(KEEP);
+    let is_new = {
+        let store = store.read(cx);
+        let known = store.playlists().iter().find(|known| known.id == list);
+        titles.iter().any(|(_, id)| known.map_or_else(|| !store.backend.is_kept(id), |known| !has(known, id)))
+    };
     store.update(cx, |store, cx| {
         if let Some(list) = act.strip_prefix(INTO) {
             let titles: Vec<_> = titles.iter().map(|(title, id)| (&**title, id.as_str())).collect();
@@ -132,6 +139,7 @@ pub fn put(act: &str, titles: Vec<(Rc<Title>, String)>, store: &Entity<Store>, c
         }
         store.refresh_own(cx);
     });
+    is_new
 }
 
 /// What the dialog about a list says to the window.
