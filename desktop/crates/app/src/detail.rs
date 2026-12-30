@@ -4,7 +4,7 @@
 //! behind tabs, and what is rarely wanted is in a menu.
 
 use crate::badges;
-use crate::card::{logo_pixels, pixels};
+use crate::card::{Small, logo_pixels, pixels};
 use crate::design::{
     COLUMNS, HEADER_INSET, HEADER_LOGO, HEADLINE, NAME_DROP, PAGE_TITLE, SHEET_INSET, SMALL_GAP, Words, begin, button,
     color, day, fade, glide, header, paragraph, sheet_height, sheet_width, text_at,
@@ -172,6 +172,8 @@ pub struct Detail {
     seasons: Option<Entity<Select>>,
     look: Look,
     looks: Entity<GlassButton>,
+    /// The look the episodes had, and the way to another one.
+    episode_looks: episodes::Looks,
     /// The episodes when they are in one row.
     strip: Strip,
     sources: Option<Entity<Sources>>,
@@ -377,6 +379,7 @@ impl Detail {
             seasons: None,
             look,
             looks,
+            episode_looks: episodes::Looks::default(),
             strip: Strip::new(cx),
             sources: None,
             flight: None,
@@ -1774,6 +1777,7 @@ impl Render for Detail {
                 } else {
                     0.0
                 };
+                let changing = self.episode_looks.now(layout, along, self.season, window, cx);
                 let meta = self.meta.clone();
                 let meta_ptr = meta.as_ref().map_or(0, |meta| Rc::as_ptr(meta) as usize);
                 let own_entity = cx.entity().downgrade();
@@ -1787,38 +1791,128 @@ impl Render for Detail {
                     &self.title,
                     &mut self.list_cache,
                 );
-                let make_episode =
-                    |index: usize, list_cache: &mut ListRowCache, window: &mut Window, cx: &mut Context<Self>| {
-                        let meta = meta.as_ref().expect("season_episodes is empty without meta");
-                        let video_index = season_episodes[index];
-                        let video = &meta.videos[video_index];
-                        let progress = progress_index.get(&video.id).map(|&idx| &progress[idx]);
-                        let download = downloads::word_of(&video.id, store_ref.read(cx));
-                        let extra = extras.get(&video.id).copied();
-                        let stand = Stand::of_video(&video.id, store_ref.read(cx));
-                        let place = flight.as_ref().filter(|(id, _)| *id == video.id).map(|(_, to)| to.clone());
-                        let (own, meta_of) = (own_entity.clone(), meta.clone());
-                        let press = Rc::new(move |window: &mut Window, cx: &mut App| {
-                            let Some(video) = meta_of.videos.get(video_index) else { return };
-                            own.update(cx, |detail, cx| detail.press_dial(video, stand, window, cx)).ok();
-                        });
-                        let dial = Some(Dial { stand, press, place });
-                        let episode =
-                            Episode { title, video, progress, watched, is_current: false, extra, download, dial };
+                type Build<'a> = dyn FnMut(&Episode, usize, &mut ListRowCache, &mut Window, &mut Context<Detail>) -> gpui::AnyElement
+                    + 'a;
+                let with_episode = |index: usize,
+                                    list_cache: &mut ListRowCache,
+                                    window: &mut Window,
+                                    cx: &mut Context<Self>,
+                                    build: &mut Build<'_>| {
+                    let meta = meta.as_ref().expect("season_episodes is empty without meta");
+                    let video_index = season_episodes[index];
+                    let video = &meta.videos[video_index];
+                    let progress = progress_index.get(&video.id).map(|&idx| &progress[idx]);
+                    let download = downloads::word_of(&video.id, store_ref.read(cx));
+                    let extra = extras.get(&video.id).copied();
+                    let stand = Stand::of_video(&video.id, store_ref.read(cx));
+                    let place = flight.as_ref().filter(|(id, _)| *id == video.id).map(|(_, to)| to.clone());
+                    let (own, meta_of) = (own_entity.clone(), meta.clone());
+                    let press = Rc::new(move |window: &mut Window, cx: &mut App| {
+                        let Some(video) = meta_of.videos.get(video_index) else { return };
+                        own.update(cx, |detail, cx| detail.press_dial(video, stand, window, cx)).ok();
+                    });
+                    let dial = Some(Dial { stand, press, place });
+                    let episode = Episode { title, video, progress, watched, is_current: false, extra, download, dial };
+                    build(&episode, video_index, list_cache, window, cx)
+                };
+                let make_episode = |index: usize,
+                                    list_cache: &mut ListRowCache,
+                                    window: &mut Window,
+                                    cx: &mut Context<Self>| {
+                    let meta = meta.as_ref().expect("season_episodes is empty without meta");
+                    with_episode(index, list_cache, window, cx, &mut |episode, video_index, list_cache, window, cx| {
                         Self::build_episode(
                             store_ref,
                             own_entity.clone(),
                             meta,
                             video_index,
                             meta_ptr,
-                            &episode,
+                            episode,
                             &layout,
                             list_cache,
                             window,
                             cx,
                         )
+                    })
+                };
+                if let Some(change) = changing {
+                    let [going, coming] = change.seen();
+                    let ([from_look, to_look], part) = (change.looks(), change.part());
+                    let cards = Layout::new(Look::Cards, room).extent;
+                    let is_seen = |[x, at, wide, high]: [f32; 4]| {
+                        let top = first + at - offset;
+                        top < height + 40.0 && top + high > -40.0 && x < width && x + wide > 0.0
                     };
-                if is_row {
+                    let is_card = |look| matches!(look, Look::Cards | Look::Row);
+                    // The picture turns into a number, which comes below it before it is gone, so that nothing gets
+                    // darker on the way. Words that are on a card come and go with it.
+                    let toward = match (from_look == Look::Numbers, to_look == Look::Numbers) {
+                        (false, true) => Some(part),
+                        (true, false) => Some(1.0 - part),
+                        _ => None,
+                    };
+                    let pictured = toward.map_or(1.0, |near| 1.0 - ((near - 0.3) / 0.5).clamp(0.0, 1.0));
+                    let numbered = toward.map(|near| ((near - 0.1) / 0.5).clamp(0.0, 1.0));
+                    let named = match (is_card(from_look), is_card(to_look)) {
+                        (true, true) => 1.0,
+                        (true, false) => going,
+                        (false, true) => coming,
+                        (false, false) => 0.0,
+                    };
+                    // The words of a line, or a number, at each end, and how much of them is seen.
+                    let beside = [(change.before(), going), (Some(&layout), coming)].map(|(own, light)| {
+                        let own = own.copied().filter(|own| !is_card(own.look))?;
+                        let light = if own.look == Look::Numbers { numbered.unwrap_or(light) } else { light };
+                        (light > 0.0).then_some((own, light))
+                    });
+                    let mix = |from: f32, to: f32| from + (to - from) * part;
+                    for index in 0..season_episodes.len() {
+                        let [(from, round), (to, other)] = change.places(index);
+                        let ends = [is_seen(from), is_seen(to)];
+                        // What is outside of the window at one end only fades at the other.
+                        let (spot, round, light) = match ends {
+                            [true, true] => {
+                                (std::array::from_fn(|side| mix(from[side], to[side])), mix(round, other), 1.0)
+                            }
+                            [true, false] => (from, round, going),
+                            [false, true] => (to, other, coming),
+                            [false, false] => continue,
+                        };
+                        let small = Small {
+                            part: f64::from(spot[2]) / cards.width,
+                            radius: round.into(),
+                            quiet: (1.0 - f64::from(named)).min(0.99),
+                            reach: spot[2],
+                        };
+                        let meta = meta.clone().expect("season_episodes is empty without meta");
+                        let mut build = |episode: &Episode,
+                                         video_index: usize,
+                                         list_cache: &mut ListRowCache,
+                                         window: &mut Window,
+                                         cx: &mut Context<Self>| {
+                            let open = || Self::opener(own_entity.clone(), meta.clone(), video_index);
+                            let mut all = Vec::new();
+                            for (end, (own, light)) in
+                                beside.iter().enumerate().filter_map(|(end, own)| Some((end, (*own)?)))
+                            {
+                                if !ends[end] {
+                                    continue;
+                                }
+                                let [x, at] = own.place(index);
+                                let view = episode.beside(&own, store_ref, meta_ptr, list_cache, open(), window, cx);
+                                let at = place(first + at).left(px(SHEET_INSET + x)).w(px(own.extent.width as f32));
+                                all.push(at.opacity(light).child(view).into_any_element());
+                            }
+                            if light * pictured > 0.0 {
+                                let card = episode.flying(cards, small, store_ref, open(), window, cx);
+                                let at = div().absolute().left(px(spot[0])).top(px(first + spot[1] - offset));
+                                all.push(at.opacity(light * pictured).child(card).into_any_element());
+                            }
+                            div().absolute().inset_0().children(all).into_any_element()
+                        };
+                        parts.push(with_episode(index, list_cache, window, cx, &mut build));
+                    }
+                } else if is_row {
                     let first_seen = ((along - SHEET_INSET) / step).floor().max(0.0) as usize;
                     let last_seen = (((along + width - SHEET_INSET) / step).ceil() as usize).min(season_episodes.len());
                     let cards: Vec<_> = (first_seen..last_seen)
@@ -2030,10 +2124,15 @@ impl Render for Detail {
                 }
             }
         }
+        if self.part != Part::Episodes {
+            self.episode_looks = episodes::Looks::default();
+        }
         let shown: u64 = match self.part {
             Part::Episodes => {
+                // Another look goes over into the new one, and only fades with reduced motion.
+                let look = if cx.reduce_motion() { self.look as u64 } else { 0 };
                 (1 << 40)
-                    | ((self.look as u64) << 33)
+                    | (look << 33)
                     | (u64::from(self.meta.is_some()) << 32)
                     | u64::from(self.season.unwrap_or(u32::MAX))
             }
@@ -2144,6 +2243,25 @@ impl Detail {
         Some(ring.children(place.map(dial::tells)))
     }
 
+    /// What a click on an episode does: it plays, or tells why it can't.
+    fn opener(
+        own: gpui::WeakEntity<Self>,
+        meta: Rc<Meta>,
+        video_index: usize,
+    ) -> impl Fn(&mut Window, &mut gpui::App) + 'static {
+        move |window: &mut Window, cx: &mut gpui::App| {
+            own.update(cx, |detail, cx| {
+                let Some(chosen) = meta.videos.get(video_index) else { return };
+                if !detail.is_out(chosen) {
+                    return detail.show_note(chosen, window.mouse_position(), window, cx);
+                }
+                let place = detail.place_of(chosen, cx);
+                detail.show_sources(place, Wish::Play, window, cx);
+            })
+            .ok();
+        }
+    }
+
     #[expect(clippy::too_many_arguments, reason = "borrows list_cache cleanly alongside Detail fields")]
     fn build_episode(
         store: &Entity<Store>,
@@ -2158,19 +2276,7 @@ impl Detail {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let video = episode.video;
-        let (open_own, open_meta) = (own.clone(), meta.clone());
-        let open = move |window: &mut Window, cx: &mut gpui::App| {
-            open_own
-                .update(cx, |detail, cx| {
-                    let Some(chosen) = open_meta.videos.get(video_index) else { return };
-                    if !detail.is_out(chosen) {
-                        return detail.show_note(chosen, window.mouse_position(), window, cx);
-                    }
-                    let place = detail.place_of(chosen, cx);
-                    detail.show_sources(place, Wish::Play, window, cx);
-                })
-                .ok();
-        };
+        let open = Self::opener(own.clone(), meta.clone(), video_index);
         let id = SharedString::from(video.id.clone());
         let (ask_meta, note_meta) = (meta.clone(), meta.clone());
         let view = episode.view_cached(layout, store, meta_ptr, Some(list_cache), open, window, cx).on_mouse_down(

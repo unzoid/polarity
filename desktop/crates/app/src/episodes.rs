@@ -1,9 +1,9 @@
 //! The episodes of a show: the ways a season can look, and all of one on a sheet over the film.
 
-use crate::card::{Face, card, pixels};
+use crate::card::{Face, Small, card, pixels};
 use crate::design::{
-    self, COLUMNS, HEADLINE, SHEET_INSET, SMALL_GAP, Stills, button, color, day, glide, heading, paragraph,
-    sheet_height, sheet_width,
+    self, CARD_RADIUS, COLUMNS, HEADLINE, SHEET_INSET, SMALL_GAP, Stills, button, color, day, glide, heading,
+    paragraph, sheet_height, sheet_width,
 };
 use crate::detail::SIDEWAYS;
 use crate::dial::{self, Stand};
@@ -28,10 +28,11 @@ use polarity_backend::title::{Meta, Title, Video};
 use polarity_backend::words::t;
 use std::collections::HashMap;
 use std::rc::Rc;
-use uiui::animation::ease;
+use std::time::Instant;
+use uiui::animation::{Animated, ease};
 use uiui::color::Color;
 use uiui::colors::DynamicColor;
-use uiui::flow::flow;
+use uiui::flow::{flow, travels};
 use uiui::geometry::{Rect, Size, point, rect, size};
 use uiui::layer::{Contents, Layer};
 use uiui::text::{Paragraph, TextStyle};
@@ -115,6 +116,146 @@ impl Layout {
 
     pub fn height(&self, count: usize) -> f32 {
         (count.div_ceil(self.columns) as f32 * self.step()[1] - self.gap).max(0.0)
+    }
+}
+
+/// Where the picture of an episode is in a look, from the left of the sheet and the top of the first episode, and
+/// how round it is. A number has one of the same shape in its middle, which is only seen on the way to it.
+fn picture(layout: &Layout, index: usize, along: f32) -> ([f32; 4], f32) {
+    let [x, y] = layout.place(index);
+    let [wide, high] = [layout.extent.width as f32, layout.extent.height as f32];
+    match layout.look {
+        Look::List => ([SHEET_INSET + x + LINE_INSET, y + LINE_INSET, STILL[0], STILL[1]], STILL_RADIUS as f32),
+        Look::Cards => ([SHEET_INSET + x, y, wide, high], CARD_RADIUS as f32),
+        Look::Row => ([SHEET_INSET + x - along, y, wide, high], CARD_RADIUS as f32),
+        Look::Numbers => {
+            let shown = (wide * 9.0 / 16.0).min(high);
+            ([SHEET_INSET + x, y + (high - shown) / 2.0, wide, shown], STILL_RADIUS as f32)
+        }
+    }
+}
+
+/// Where a change of look began: in a look, scrolled so far along if it is a row, or halfway in another change.
+enum Was {
+    Look(Layout, f32),
+    Between(Box<Change>),
+}
+
+/// One look of a season becoming another. The picture of each episode goes from its place and size in the one to
+/// those in the other.
+pub struct Change {
+    from: Was,
+    to: (Layout, f32),
+    part: Animated,
+    last: Option<Instant>,
+}
+
+impl Change {
+    fn new(from: Was, to: (Layout, f32)) -> Self {
+        Self { from, to, part: Animated { target: 1.0, ..Animated::at(0.0) }, last: None }
+    }
+
+    /// The same on its way back to where it began, which is `to` by now. It keeps its speed.
+    fn turned(self, to: (Layout, f32)) -> Self {
+        let part = Animated { value: 1.0 - self.part.value, velocity: -self.part.velocity, target: 1.0 };
+        Self { from: Was::Look(self.to.0, self.to.1), to, part, last: self.last }
+    }
+
+    /// Where the picture of an episode is now, and how round it is.
+    fn now(&self, index: usize) -> ([f32; 4], f32) {
+        let [(from, round), (to, other)] = self.places(index);
+        let part = self.part();
+        let mix = |from: f32, to: f32| from + (to - from) * part;
+        (std::array::from_fn(|side| mix(from[side], to[side])), mix(round, other))
+    }
+
+    /// Where its picture is at both ends of the way, and how round.
+    pub fn places(&self, index: usize) -> [([f32; 4], f32); 2] {
+        let from = match &self.from {
+            Was::Look(layout, along) => picture(layout, index, *along),
+            Was::Between(was) => was.now(index),
+        };
+        [from, picture(&self.to.0, index, self.to.1)]
+    }
+
+    /// The looks at both ends. Halfway in another change, it begins in the one that is seen more.
+    pub fn looks(&self) -> [Look; 2] {
+        let from = match &self.from {
+            Was::Look(layout, _) => layout.look,
+            Was::Between(was) => was.looks()[usize::from(was.part() >= 0.5)],
+        };
+        [from, self.to.0.look]
+    }
+
+    /// The layout it comes from, unless it began halfway in another change.
+    pub fn before(&self) -> Option<&Layout> {
+        match &self.from {
+            Was::Look(layout, _) => Some(layout),
+            Was::Between(_) => None,
+        }
+    }
+
+    pub fn part(&self) -> f32 {
+        self.part.value as f32
+    }
+
+    /// How much is seen of what only the look it comes from has, and of what only the one it goes to has.
+    pub fn seen(&self) -> [f32; 2] {
+        let part = self.part();
+        [(1.0 - part / 0.5).clamp(0.0, 1.0), ((part - 0.5) / 0.5).clamp(0.0, 1.0)]
+    }
+
+    fn advance(&mut self, window: &mut Window, cx: &App) -> bool {
+        let now = cx.background_executor().now();
+        let time = self.last.map_or(0.0, |last| now.saturating_duration_since(last).as_secs_f64().min(0.05));
+        self.part.advance(travels(), time);
+        let moves = self.part.settle(0.0005, 0.01);
+        self.last = Some(now);
+        if moves {
+            window.request_animation_frame();
+        }
+        moves
+    }
+}
+
+/// The look of a season as it was drawn last, and the change to another one on its way.
+#[derive(Default)]
+pub struct Looks {
+    drawn: Option<(Layout, f32, Option<u32>)>,
+    change: Option<Change>,
+}
+
+impl Looks {
+    /// The season is drawn in `layout` now, scrolled so far `along` if it is a row. Returns the change that is on
+    /// its way. Another season, or reduced motion, has none.
+    pub fn now(
+        &mut self,
+        layout: Layout,
+        along: f32,
+        season: Option<u32>,
+        window: &mut Window,
+        cx: &App,
+    ) -> Option<&Change> {
+        let to = (layout, along);
+        if let Some((before, was_along, was_season)) = self.drawn.replace((layout, along, season))
+            && before.look != layout.look
+        {
+            let was = self.change.take().filter(|_| was_season == season && !cx.reduce_motion());
+            self.change = match was {
+                Some(was) if matches!(was.from, Was::Look(from, _) if from.look == layout.look) => Some(was.turned(to)),
+                Some(was) => Some(Change::new(Was::Between(Box::new(was)), to)),
+                None if was_season == season && !cx.reduce_motion() => {
+                    Some(Change::new(Was::Look(before, was_along), to))
+                }
+                None => None,
+            };
+        }
+        let change = self.change.as_mut()?;
+        change.to = to;
+        if !change.advance(window, cx) {
+            self.change = None;
+        }
+        self.change.as_ref()
     }
 }
 
@@ -336,12 +477,47 @@ impl Episode<'_> {
                 card(id, self.face(), layout.extent, store, move |_, window, cx| open(window, cx), window, cx)
             }
             Look::List => self
-                .line(id, layout.extent, store, meta_ptr, cache, window, cx)
+                .line(id, layout.extent, store, meta_ptr, cache, true, window, cx)
                 .on_click(move |_, window, cx| open(window, cx)),
             Look::Numbers => self.number(id, layout.extent, window, cx).on_click(move |_, window, cx| open(window, cx)),
         }
     }
 
+    /// Its card while it goes from one look to another, as `small` of one as large as `extent`.
+    pub(crate) fn flying(
+        &self,
+        extent: Size,
+        small: Small,
+        store: &Entity<Store>,
+        open: impl Fn(&mut Window, &mut App) + 'static,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Stateful<gpui::Div> {
+        let (id, face) = (SharedString::from(self.video.id.clone()), Face { small: Some(small), ..self.face() });
+        card(id, face, extent, store, move |_, window, cx| open(window, cx), window, cx)
+    }
+
+    /// What a list or a number shows besides the picture, which is on its way meanwhile.
+    pub(crate) fn beside(
+        &self,
+        layout: &Layout,
+        store: &Entity<Store>,
+        meta_ptr: usize,
+        cache: &mut ListRowCache,
+        open: impl Fn(&mut Window, &mut App) + 'static,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Stateful<gpui::Div> {
+        let id = SharedString::from(self.video.id.clone());
+        let view = match layout.look {
+            Look::List => self.line(id, layout.extent, store, meta_ptr, Some(cache), false, window, cx),
+            _ => self.number(id, layout.extent, window, cx),
+        };
+        // The card on its way has the same name.
+        div().id("beside").child(view.on_click(move |_, window, cx| open(window, cx)))
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "all of them are what a line is made of")]
     fn line(
         &self,
         id: SharedString,
@@ -349,6 +525,7 @@ impl Episode<'_> {
         store: &Entity<Store>,
         meta_ptr: usize,
         cache: Option<&mut ListRowCache>,
+        has_still: bool,
         window: &mut Window,
         cx: &mut App,
     ) -> Stateful<gpui::Div> {
@@ -473,19 +650,21 @@ impl Episode<'_> {
                     .flex_none()
                     .w(px(STILL[0]))
                     .h(px(STILL[1]))
-                    .child(
-                        dimmed("still", div().size_full(), 0.4).child(
-                            canvas(
-                                |_, _, _| {},
-                                move |bounds, (), window, cx| {
-                                    let layer = still_layer(&face, watched, art.as_ref(), still, window, cx);
-                                    uiui::paint(&layer, bounds.origin, window.content_mask().bounds, window);
-                                },
-                            )
-                            .size_full(),
-                        ),
-                    )
-                    .children(until.map(|until| {
+                    .when(has_still, |view| {
+                        view.child(
+                            dimmed("still", div().size_full(), 0.4).child(
+                                canvas(
+                                    |_, _, _| {},
+                                    move |bounds, (), window, cx| {
+                                        let layer = still_layer(&face, watched, art.as_ref(), still, window, cx);
+                                        uiui::paint(&layer, bounds.origin, window.content_mask().bounds, window);
+                                    },
+                                )
+                                .size_full(),
+                            ),
+                        )
+                    })
+                    .children(until.filter(|_| has_still).map(|until| {
                         div()
                             .absolute()
                             .left(px(8.0))
@@ -505,7 +684,7 @@ impl Episode<'_> {
                             .child(symbols::CLOCK.icon(10.0, DynamicColor::WHITE))
                             .child(until)
                     }))
-                    .when(!is_ahead, |still| {
+                    .when(!is_ahead && has_still, |still| {
                         still.child(
                             div()
                                 .id("play")
@@ -917,6 +1096,28 @@ impl Render for Episodes {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_picture_that_turns_around_is_where_it_was() {
+        let (list, cards) = (Layout::new(Look::List, 700.0), Layout::new(Look::Cards, 700.0));
+        let mut change = Change::new(Was::Look(list, 0.0), (cards, 0.0));
+        change.part = Animated { value: 0.3, velocity: 4.0, target: 1.0 };
+        let before: Vec<_> = (0..6).map(|index| change.now(index)).collect();
+        let back = change.turned((list, 0.0));
+        assert_eq!(back.part.value, 0.7);
+        assert!(back.part.velocity < 0.0, "it goes on as fast as it went");
+        for (index, (place, round)) in before.into_iter().enumerate() {
+            let (now, other) = back.now(index);
+            assert!(
+                place.iter().zip(now).all(|(one, other)| (one - other).abs() < 1e-3) && (round - other).abs() < 1e-3
+            );
+        }
+        let ([x, y, wide, high], _) = picture(&Layout::new(Look::Numbers, 700.0), 0, 0.0);
+        assert!(
+            (x, wide) == (SHEET_INSET, NUMBER[0]) && y > 0.0 && y + high < NUMBER[1],
+            "a number has it in its middle"
+        );
+    }
+
     use super::*;
 
     #[test]
