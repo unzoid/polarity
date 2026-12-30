@@ -3,8 +3,8 @@
 use crate::spinner;
 use crate::steer::reach;
 use gpui::{
-    AnyView, App, Bounds, Context, ElementId, Entity, FocusHandle, FontWeight, Hsla, Pixels, SharedString, Window,
-    canvas, div, prelude::*, px,
+    AnyView, App, Bounds, Context, ElementId, Entity, FocusHandle, FontWeight, Hsla, MouseButton, Pixels, SharedString,
+    Window, canvas, div, prelude::*, px,
 };
 use polarity_backend::backend::Settings;
 use polarity_backend::memory::Memory;
@@ -327,6 +327,37 @@ pub fn glide_with(id: impl Into<ElementId>, to: f64, spring: Spring, window: &mu
         window.request_animation_frame();
     }
     value
+}
+
+/// How far the mouse pushes `view` in, from 0 to 1, for what is drawn on it.
+pub fn push(id: impl Into<ElementId>, window: &mut Window, cx: &mut App) -> (f64, Pushed) {
+    let id = id.into();
+    let held = window.use_keyed_state((id.clone(), "held"), cx, |_, _| false);
+    let to = f64::from(*held.read(cx));
+    let value = glide_with((id, "pushed"), to, Spring::from_response(0.22, 1.0), window, cx);
+    (value.clamp(0.0, 1.0), Pushed(held))
+}
+
+/// Whether the mouse holds something down.
+pub struct Pushed(Entity<bool>);
+
+impl Pushed {
+    pub fn by<E: InteractiveElement>(self, view: E) -> E {
+        let [down, up, out] = [true, false, false].map(|to| {
+            let held = self.0.clone();
+            move |cx: &mut App| {
+                if *held.read(cx) != to {
+                    held.update(cx, |held, cx| {
+                        *held = to;
+                        cx.notify();
+                    });
+                }
+            }
+        });
+        view.on_mouse_down(MouseButton::Left, move |_, _, cx| down(cx))
+            .on_mouse_up(MouseButton::Left, move |_, _, cx| up(cx))
+            .on_mouse_up_out(MouseButton::Left, move |_, _, cx| out(cx))
+    }
 }
 
 /// The nearest place between two pixels.

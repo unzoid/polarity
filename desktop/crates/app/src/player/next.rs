@@ -1,7 +1,7 @@
 //! What comes after an episode, on a card over its credits. A ring around it tells when it begins by itself.
 
 use super::{Beside, Player, Way};
-use crate::design::{Stills, looks, plate_at, rounded};
+use crate::design::{Stills, looks, plate_at, push, rounded};
 use crate::symbols;
 use gpui::{Context, FontWeight, PathBuilder, Role, SharedString, Window, canvas, div, point, prelude::*, px};
 use polarity_backend::pictures::Fit;
@@ -87,6 +87,9 @@ impl Player {
             store.first_picture(&next.art, fit, cx).data().cloned()
         });
         self.next_glass.set_opacity(seen);
+        let (pushed, held) = push("next", window, cx);
+        // The disc goes in below the mouse, and its ring with it.
+        let small = 1.0 - 0.12 * pushed as f32;
         let picture = canvas(
             |_, _, _| {},
             move |bounds, (), window, cx| {
@@ -103,13 +106,16 @@ impl Player {
                 uiui::paint(&clip, bounds.origin, window.content_mask().bounds, window);
                 let middle = bounds.center();
                 let light = |alpha: f64| gpui::white().opacity((alpha * seen) as f32);
-                let plate = gpui::Bounds::centered_at(middle, gpui::size(px(2.0 * RING), px(2.0 * RING)));
-                window.paint_quad(gpui::fill(plate, gpui::black().opacity(0.55 * seen as f32)).corner_radii(px(RING)));
+                let round = RING * small;
+                let plate = gpui::Bounds::centered_at(middle, gpui::size(px(2.0 * round), px(2.0 * round)));
+                let dark = (0.55 + 0.15 * pushed) * seen;
+                window.paint_quad(gpui::fill(plate, gpui::black().opacity(dark as f32)).corner_radii(px(round)));
                 if begins {
-                    ring(middle, RING - 2.5, 1.0, 2.5, light(0.25), window);
-                    ring(middle, RING - 2.5, over.clamp(0.0, 1.0) as f32, 2.5, light(1.0), window);
+                    ring(middle, round - 2.5, 1.0, 2.5, light(0.25), window);
+                    ring(middle, round - 2.5, over.clamp(0.0, 1.0) as f32, 2.5, light(1.0), window);
                 }
-                let icon = symbols::PLAY.mark(13.0, Color::WHITE.with_alpha(seen as f32), window.scale_factor().into());
+                let size = f64::from(13.0 * small);
+                let icon = symbols::PLAY.mark(size, Color::WHITE.with_alpha(seen as f32), window.scale_factor().into());
                 icon.set_position(uiui::geometry::point(0.5, 0.0));
                 uiui::paint(&icon, middle, window.content_mask().bounds, window);
                 let _ = cx;
@@ -118,8 +124,7 @@ impl Player {
         .size_full();
         let words = |size: f32, line: f32| div().text_size(px(size)).line_height(px(line));
         let hover = plate_at(DynamicColor::TERTIARY_SYSTEM_FILL, f64::from(RADIUS));
-        div()
-            .id("next")
+        held.by(div().id("next"))
             .group("next")
             .role(Role::Button)
             .aria_label(t("Next Episode"))
