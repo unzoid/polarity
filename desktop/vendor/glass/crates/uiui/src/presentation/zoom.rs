@@ -21,6 +21,8 @@ const BLUR: f64 = 18.0;
 const SMALL: f64 = 0.94;
 /// A frame that took longer counts as this long, so that it is late and not a jump.
 const LONGEST: f64 = 1.0 / 40.0;
+/// So near to what it came out of, on the way back, it is that again, before the spring has come to rest.
+const HOME: f64 = 0.004;
 
 fn spring(closing: bool) -> Spring {
     Spring::from_response(if closing { 0.34 } else { 0.38 }, 1.0)
@@ -309,7 +311,8 @@ impl ZoomStage {
         // The first frame shows it where it comes from, however long it took to make it.
         let time = if is_new { 0.0 } else { time.min(LONGEST) };
         let moves = follow(&mut self.way, spring(self.closing), time, 0.0005) || is_new;
-        self.lend(self.left.is_none() && self.from.is_some() && (moves || !self.closing), cx);
+        let is_home = self.closing && self.way.value < HOME;
+        self.lend(self.left.is_none() && self.from.is_some() && (moves || !self.closing) && !is_home, cx);
         self.lay_out(&environment, container, still);
         moves
     }
@@ -368,7 +371,9 @@ impl ZoomStage {
                 (drawn, self.radii, ramp(way, 0.0, 0.7))
             }
         };
-        let seen = seen * ramp(rest, 0.0, 0.7);
+        // What it came out of is seen in its place again.
+        let is_back = self.from.is_some() && self.left.is_none() && self.closing && !self.lent;
+        let seen = if is_back { 0.0 } else { seen * ramp(rest, 0.0, 0.7) };
         self.clip.set_frame(drawn);
         self.clip.set_corner_radii(radii);
         self.clip.set_opacity(seen);

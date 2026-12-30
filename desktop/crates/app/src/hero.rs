@@ -1,23 +1,27 @@
 //! The large picture at the top of a page, with the light it throws on the page around it.
 
 use crate::badges;
-use crate::design::{BAR, BELOW_BAR, DISPLAY, Grid, HERO_RADIUS, begin, fade, glide, rounded, text_at};
+use crate::design::{
+    BAR, BELOW_BAR, DISPLAY, Grid, HEADER_INSET, HEADER_LOGO, HERO_RADIUS, NAME_DROP, PAGE_TITLE, SHEET_INSET, begin,
+    fade, glide, rounded, text_at,
+};
 use crate::go::Go;
 use crate::sharp::{Sharp, covering};
 use crate::steer::reach;
 use crate::store::{Shown, Store};
 use crate::{symbols, tv};
-use gpui::{Context, Entity, Focusable as _, SharedString, Task, Window, canvas, div, prelude::*, px};
+use gpui::{Context, Entity, Focusable as _, SharedString, Task, WeakEntity, Window, canvas, div, prelude::*, px};
 use polarity_backend::badges::Badge;
 use polarity_backend::catalog::List;
 use polarity_backend::pictures::Fit;
 use polarity_backend::title::{Kind, Title};
 use polarity_backend::words::t;
+use std::cell::Cell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use uiui::animation::{Animated, Spring, ease, ease_in_out};
 use uiui::color::Color;
-use uiui::geometry::{Affine, Rect, Size, point, rect, size};
+use uiui::geometry::{Affine, Point, Rect, Size, point, rect, size};
 use uiui::glass::Appearance;
 use uiui::layer::{Contents, ImageData, Layer};
 use uiui::text::{Paragraph, TextStyle};
@@ -36,6 +40,8 @@ const GLOW: f32 = 110.0;
 const DOT: f64 = 6.0;
 const DOT_GAP: f64 = 8.0;
 const LONG_DOT: f64 = 22.0;
+/// A banner that was not drawn for this long is not on the page any more.
+const GONE: Duration = Duration::from_millis(1500);
 
 struct HeroText {
     title: Rc<Title>,
@@ -113,6 +119,14 @@ pub struct Hero {
     /// How long the way to `now` takes, as whatever began it asked.
     takes: f64,
     sharp: Sharp,
+    /// The sheet of its title grew out of it, and stands for it.
+    lent: bool,
+    /// Where it was painted, and when it was drawn last, for the sheet to go back to.
+    spot: Rc<Cell<gpui::Bounds<gpui::Pixels>>>,
+    asked: Option<Instant>,
+    painted: Option<Rc<Painted>>,
+    /// Hears of Details, which needs the window for the sheet to grow out of the banner.
+    details_heard: Option<gpui::Subscription>,
 }
 
 impl Hero {
@@ -122,15 +136,12 @@ impl Hero {
         });
         let details =
             cx.new(|cx| GlassButton::title(t("Details"), cx).with_symbol(symbols::INFO).appearance(Appearance::Dark));
-        for (button, plays) in [(&play, true), (&details, false)] {
-            cx.subscribe(button, move |hero, _, event: &GlassButtonEvent, cx| {
-                if let (GlassButtonEvent::Pressed, Some(title)) = (event, hero.now.clone()) {
-                    let go = if plays { Go::Play(title) } else { Go::Title(title, Zoom::in_place()) };
-                    hero.store.update(cx, |_, cx| cx.emit(go));
-                }
-            })
-            .detach();
-        }
+        cx.subscribe(&play, |hero, _, event: &GlassButtonEvent, cx| {
+            if let (GlassButtonEvent::Pressed, Some(title)) = (event, hero.now.clone()) {
+                hero.store.update(cx, |_, cx| cx.emit(Go::Play(title)));
+            }
+        })
+        .detach();
         Self {
             store,
             lists,
@@ -157,7 +168,19 @@ impl Hero {
             is_other: false,
             takes: CHANGE,
             sharp: Sharp::default(),
+            lent: false,
+            spot: Rc::default(),
+            asked: None,
+            painted: None,
+            details_heard: None,
         }
+    }
+
+    /// Shows the sheet of the title that is seen, which grows out of the banner.
+    fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(title) = self.now.clone() else { return };
+        let zoom = self.painted.as_ref().and_then(|painted| zoom(cx.weak_entity(), &title, painted, window, cx));
+        self.store.update(cx, |_, cx| cx.emit(Go::Title(title, zoom.unwrap_or_else(Zoom::in_place))));
     }
 
     /// Shows titles of other lists.
@@ -489,7 +512,7 @@ impl Render for Hero {
                 self.preloaded = Some(key);
             }
             let is_watched = self.store.read(cx).is_watched;
-            if !still && is_watched && !self.hovered {
+            if !still && is_watched && !self.hovered && !self.lent {
                 if self.turning.is_none() && self.store.read(cx).backend.core.settings().hero_autoplay {
                     self.turning = Some(cx.spawn(async move |hero, cx| {
                         cx.background_executor().timer(STAY).await;
@@ -576,7 +599,17 @@ impl Render for Hero {
             );
         }
         let has_title = self.now.is_some();
-        let ready = glide("ready", f64::from(u8::from(has_title)), window, cx).clamp(0.0, 1.0);
+        // Its buttons are not on the picture that the sheet grows out of, and come again after it.
+        let ready = glide("ready", f64::from(u8::from(has_title && !self.lent)), window, cx).clamp(0.0, 1.0);
+        let ready = if self.lent { 0.0 } else { ready };
+        if self.details_heard.is_none() {
+            let heard = cx.subscribe_in(&self.details, window, |hero, _, event: &GlassButtonEvent, window, cx| {
+                if let GlassButtonEvent::Pressed = event {
+                    hero.open(window, cx);
+                }
+            });
+            self.details_heard = Some(heard);
+        }
         if self.last_button_opacity.is_none_or(|last| (last - ready).abs() > 1e-4) {
             self.last_button_opacity = Some(ready);
             for button in [&self.play, &self.details] {
@@ -592,6 +625,10 @@ impl Render for Hero {
             });
         }
         let edge = is_tv.then(|| if self.has_focus(window, cx) { 0.42 } else { 0.14 });
+        let painted = Rc::new(Painted { sides, dots: marks, extent });
+        self.painted = Some(painted.clone());
+        self.asked = Some(now);
+        let (spot, lent) = (self.spot.clone(), self.lent);
         div()
             .relative()
             .w_full()
@@ -599,7 +636,10 @@ impl Render for Hero {
             .child(
                 canvas(
                     |_, _, _| {},
-                    move |bounds, (), window, cx| paint(&sides, &marks, extent, edge, bounds, window, cx),
+                    move |bounds, (), window, cx| {
+                        spot.set(bounds);
+                        paint(&painted, edge, lent, bounds, window, cx);
+                    },
                 )
                 .absolute()
                 .top_0()
@@ -626,11 +666,7 @@ impl Render for Hero {
                             }
                         }
                     }))
-                    .on_click(cx.listener(|hero, _, _, cx| {
-                        if let Some(title) = hero.now.clone() {
-                            hero.store.update(cx, |_, cx| cx.emit(Go::Title(title, Zoom::in_place())));
-                        }
-                    }))
+                    .on_click(cx.listener(|hero, _, window, cx| hero.open(window, cx)))
                     .children(touchable)
                     .when(has_title, |view| {
                         view.child(
@@ -658,16 +694,24 @@ fn picture(data: &Rc<ImageData>, frame: Rect, opacity: f64) -> Layer {
     layer
 }
 
-fn paint(
-    sides: &[Side],
-    dots: &[(Rect, f64)],
+/// What was painted of the banner last.
+struct Painted {
+    sides: Vec<Side>,
+    dots: Vec<(Rect, f64)>,
     extent: Size,
+}
+
+/// Only the light around the banner stays on the page while it is `lent` to a sheet.
+fn paint(
+    painted: &Painted,
     edge: Option<f32>,
+    lent: bool,
     bounds: gpui::Bounds<gpui::Pixels>,
     window: &mut Window,
     cx: &gpui::App,
 ) {
-    let appearance = crate::design::appearance(window, cx);
+    let Painted { sides, dots, extent } = painted;
+    let (extent, appearance) = (*extent, crate::design::appearance(window, cx));
     let whole = Rect::from_size(extent);
     let root = Layer::new();
     root.set_frame(whole);
@@ -683,51 +727,28 @@ fn paint(
     }
     let [hero, clip] = rounded(whole, HERO_RADIUS);
     clip.set_background(uiui::colors::DynamicColor::QUATERNARY_SYSTEM_FILL.resolve(appearance));
-    root.add_sublayer(&hero);
+    if !lent {
+        root.add_sublayer(&hero);
+    }
     for side in sides {
-        if let Some((art, part)) = &side.art {
-            let seen = part * side.seen;
-            if let Some((below, covered)) = &side.below {
-                clip.add_sublayer(&picture(below, covering(below, whole), seen));
-                clip.add_sublayer(&picture(art, covering(art, whole), seen * covered));
-            } else {
-                clip.add_sublayer(&picture(art, covering(art, whole), seen));
-            }
+        for (art, seen) in arts(side) {
+            clip.add_sublayer(&picture(art, covering(art, whole), seen));
         }
     }
     let shaded = sides.iter().filter_map(|side| Some(side.art.as_ref()?.1 * side.seen)).fold(0.0, f64::max);
     if shaded > 0.0 {
-        let clear = Color::BLACK.with_alpha(0.0);
-        clip.add_sublayer(&fade(
-            rect(0.0, extent.height * 0.3, extent.width, extent.height * 0.7),
-            clear,
-            Color::BLACK.with_alpha(0.72 * shaded as f32),
-        ));
-        // Below the words.
-        let (start, x) = if gpui::is_right_to_left() { (1.0, extent.width * 0.3) } else { (0.0, 0.0) };
-        let below = Layer::new();
-        below.set_frame(rect(x, 0.0, extent.width * 0.7, extent.height));
-        below.set_contents(Contents::Gradient {
-            colors: [Color::BLACK.with_alpha(0.62 * shaded as f32), clear],
-            start: point(start, 0.5),
-            end: point(1.0 - start, 0.5),
-        });
-        clip.add_sublayer(&below);
+        clip.add_sublayer(&shade(extent, shaded));
     }
     for side in sides {
-        let words = words(side, !dots.is_empty(), extent, window, cx);
+        let (words, ..) = words(side, !dots.is_empty(), extent, window, cx);
         words.set_opacity(side.words);
         clip.add_sublayer(&words);
     }
     for (place, on) in dots {
-        let dot = Layer::new();
-        dot.set_frame(*place);
-        dot.set_corner_radius(DOT / 2.0);
-        dot.set_background(Color::WHITE.with_alpha(0.38 + 0.57 * *on as f32));
-        clip.add_sublayer(&dot);
+        clip.add_sublayer(&dot(*place, *on));
     }
     uiui::paint(&root, bounds.origin, gpui::Bounds::new(Default::default(), window.viewport_size()), window);
-    if let Some(edge) = edge {
+    if let Some(edge) = edge.filter(|_| !lent) {
         let (white, radius) = (gpui::white().opacity(edge), px(HERO_RADIUS as f32));
         window.paint_quad(gpui::quad(
             bounds,
@@ -740,7 +761,57 @@ fn paint(
     }
 }
 
-fn words(side: &Side, has_dots: bool, extent: Size, window: &Window, cx: &gpui::App) -> Layer {
+/// The picture of a title, and how much of it is seen, the smaller one below while the sharp one comes.
+fn arts(side: &Side) -> Vec<(&Rc<ImageData>, f64)> {
+    let Some((art, part)) = &side.art else { return Vec::new() };
+    let seen = part * side.seen;
+    match &side.below {
+        Some((below, covered)) => vec![(below, seen), (art, seen * covered)],
+        None => vec![(art, seen)],
+    }
+}
+
+/// The dark below the words.
+fn shade(extent: Size, shaded: f64) -> Layer {
+    let layer = Layer::new();
+    layer.set_frame(Rect::from_size(extent));
+    let clear = Color::BLACK.with_alpha(0.0);
+    layer.add_sublayer(&fade(
+        rect(0.0, extent.height * 0.3, extent.width, extent.height * 0.7),
+        clear,
+        Color::BLACK.with_alpha(0.72 * shaded as f32),
+    ));
+    let (start, x) = if gpui::is_right_to_left() { (1.0, extent.width * 0.3) } else { (0.0, 0.0) };
+    let below = Layer::new();
+    below.set_frame(rect(x, 0.0, extent.width * 0.7, extent.height));
+    below.set_contents(Contents::Gradient {
+        colors: [Color::BLACK.with_alpha(0.62 * shaded as f32), clear],
+        start: point(start, 0.5),
+        end: point(1.0 - start, 0.5),
+    });
+    layer.add_sublayer(&below);
+    layer
+}
+
+fn dot(place: Rect, on: f64) -> Layer {
+    let dot = Layer::new();
+    dot.set_frame(place);
+    dot.set_corner_radius(DOT / 2.0);
+    dot.set_background(Color::WHITE.with_alpha(0.38 + 0.57 * on as f32));
+    dot
+}
+
+/// How large a logo is drawn in some room. It is never larger than it is.
+fn logo_size(logo: &ImageData, room: [f64; 2], window: &Window) -> Size {
+    let scale = f64::from(window.scale_factor());
+    let own = size(f64::from(logo.width) / scale, f64::from(logo.height) / scale);
+    let fits = (room[0] / own.width).min(room[1] / own.height).min(1.0);
+    size(own.width * fits, own.height * fits)
+}
+
+/// The words on the banner, and the layer in them with its logo or its name, whose lower corner, where one begins
+/// to read, is at the point.
+fn words(side: &Side, has_dots: bool, extent: Size, window: &Window, cx: &gpui::App) -> (Layer, Layer, Point) {
     let layer = Layer::new();
     layer.set_frame(Rect::from_size(extent));
     if let Some((badge, seen)) = side.badge {
@@ -775,20 +846,23 @@ fn words(side: &Side, has_dots: bool, extent: Size, window: &Window, cx: &gpui::
         ));
         bottom -= 14.0;
     }
+    let name = Layer::new();
+    name.set_frame(Rect::from_size(extent));
+    name.set_anchor_point(point(0.0, 0.0));
+    name.set_position(point(0.0, 0.0));
+    layer.add_sublayer(&name);
+    let mut corner = point(begin(INSET, 0.0, extent.width), bottom);
     if let Some(logo) = &side.logo {
-        let scale = f64::from(window.scale_factor());
-        let own = size(f64::from(logo.width) / scale, f64::from(logo.height) / scale);
-        let fits =
-            ((extent.width * 0.42).min(430.0) / own.width).min((extent.height * 0.3).min(130.0) / own.height).min(1.0);
-        let own = size(own.width * fits, own.height * fits);
-        layer.add_sublayer(&picture(
+        let own = logo_size(logo, [(extent.width * 0.42).min(430.0), (extent.height * 0.3).min(130.0)], window);
+        name.add_sublayer(&picture(
             logo,
             rect(begin(INSET, own.width, extent.width), bottom - own.height, own.width, own.height),
             1.0,
         ));
     } else if let Some(text) = &side.name {
         let height = text.line_count() as f64 * DISPLAY.line_height;
-        layer.add_sublayer(&text_at(
+        corner = point(begin(INSET - 2.0, 0.0, extent.width), bottom + 6.0);
+        name.add_sublayer(&text_at(
             text,
             begin(INSET - 2.0, text.width(), extent.width),
             bottom - height + 6.0,
@@ -797,5 +871,116 @@ fn words(side: &Side, has_dots: bool, extent: Size, window: &Window, cx: &gpui::
         ));
     }
     layer.set_transform(Affine::translation(0.0, 0.0));
-    layer
+    (layer, name, corner)
+}
+
+/// The banner for the sheet of its title to grow out of, as long as it shows only that one. Its picture becomes the
+/// one at the top of the sheet, and its logo or name goes to its place there, while the rest of it fades.
+fn zoom(hero: WeakEntity<Hero>, title: &Rc<Title>, painted: &Painted, window: &Window, cx: &gpui::App) -> Option<Zoom> {
+    let [side] = painted.sides.as_slice() else { return None };
+    let Painted { dots, extent, .. } = painted;
+    let extent = *extent;
+    let whole = Rect::from_size(extent);
+    // In the points of the banner, which is seen this much smaller on the sheet.
+    let header = crate::design::header(window);
+    let larger = header.width / extent.width;
+    let high = header.height / larger;
+    let layer = Layer::new();
+    layer.set_frame(whole);
+    let ground = Layer::new();
+    ground.set_frame(whole);
+    ground.set_background(uiui::colors::DynamicColor::QUATERNARY_SYSTEM_FILL.resolve(Appearance::Dark));
+    layer.add_sublayer(&ground);
+    let arts: Vec<_> = arts(side)
+        .into_iter()
+        .map(|(art, seen)| {
+            let picture = picture(art, covering(art, whole), seen);
+            layer.add_sublayer(&picture);
+            (picture, art.clone())
+        })
+        .collect();
+    // The dark of the sheet comes as that of the banner goes.
+    let named = side.logo.is_none() && side.name.is_some();
+    let dark = crate::card::shade(size(extent.width, high), f64::from(u8::from(named)));
+    dark.set_opacity(0.0);
+    layer.add_sublayer(&dark);
+    let face = Layer::new();
+    face.set_frame(whole);
+    let shaded = side.art.as_ref().map_or(0.0, |(_, part)| *part);
+    let shade = shade(extent, shaded);
+    shade.set_anchor_point(point(0.0, 0.0));
+    shade.set_position(point(0.0, 0.0));
+    face.add_sublayer(&shade);
+    let (words, name, corner) = words(side, !dots.is_empty(), extent, window, cx);
+    name.remove_from_superlayer();
+    face.add_sublayer(&words);
+    for (place, on) in dots {
+        face.add_sublayer(&dot(*place, *on));
+    }
+    layer.add_sublayer(&face);
+    layer.add_sublayer(&name);
+    let lower = if side.logo.is_some() { HEADER_INSET } else { HEADER_INSET - NAME_DROP };
+    let to = point(begin(SHEET_INSET.into(), 0.0, header.width) / larger, (header.height - lower) / larger);
+    let [begins, ends] = match (&side.logo, &side.name) {
+        (Some(logo), _) => {
+            let own = logo_size(logo, [(extent.width * 0.42).min(430.0), (extent.height * 0.3).min(130.0)], window);
+            [1.0, logo_size(logo, HEADER_LOGO, window).width / own.width / larger]
+        }
+        (None, Some(_)) => {
+            // From here on it is written in the letters of the sheet.
+            let room = header.width - 2.0 * f64::from(SHEET_INSET);
+            let text = crate::design::paragraph(&SharedString::from(title.name.clone()), PAGE_TITLE, room, 2, window);
+            name.sublayers().iter().for_each(Layer::remove_from_superlayer);
+            let top = corner.y - text.line_count() as f64 * PAGE_TITLE.line_height;
+            let left = if gpui::is_right_to_left() { corner.x - text.width() } else { corner.x };
+            name.add_sublayer(&text_at(&text, left, top, Color::WHITE, window));
+            [DISPLAY.size / PAGE_TITLE.size, 1.0 / larger]
+        }
+        (None, None) => [1.0, 1.0 / larger],
+    };
+    let sheet = size(crate::design::sheet_width(window).into(), crate::design::sheet_height(window).into());
+    let (id, lends) = (title.id.clone(), hero.clone());
+    let zoom = Zoom::new(
+        layer,
+        HERO_RADIUS,
+        move |cx| {
+            let hero = hero.upgrade()?;
+            let hero = hero.read(cx);
+            let now = cx.background_executor().now();
+            let is_there = hero.asked.is_some_and(|asked| now.saturating_duration_since(asked) < GONE);
+            let spot = hero.spot.get();
+            (is_there && hero.now.as_ref().is_some_and(|now| now.id == id) && !spot.is_empty()).then_some(spot)
+        },
+        move |lent, cx| {
+            lends
+                .update(cx, |hero, cx| {
+                    if hero.lent != lent {
+                        hero.lent = lent;
+                        cx.notify();
+                    }
+                })
+                .ok();
+        },
+    );
+    Some(zoom.following(move |way, _, scrolled| {
+        let mix = |from: f64, to: f64| from + (to - from) * way;
+        // It fills the sheet until that is higher than its own picture. It is cut as that one is, never stretched.
+        let seen = mix(extent.height, sheet.height) / mix(extent.width, sheet.width) * extent.width;
+        let cut = rect(0.0, 0.0, extent.width, seen.min(high.max(extent.height)));
+        ground.set_frame(cut);
+        shade.set_transform(Affine::scale(1.0, cut.size.height / extent.height));
+        for (picture, art) in &arts {
+            picture.set_frame(covering(art, cut));
+        }
+        // The words are gone before the logo or the name comes to them.
+        let goes = ease_in_out((way / 0.35).min(1.0));
+        face.set_opacity(1.0 - goes);
+        dark.set_opacity(goes);
+        let part = mix(begins, ends);
+        name.set_transform(Affine::scale(part, part));
+        name.set_position(point(
+            mix(corner.x, to.x) - corner.x * part,
+            mix(corner.y, to.y - scrolled / larger) - corner.y * part,
+        ));
+    }))
 }
