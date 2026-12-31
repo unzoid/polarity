@@ -3,12 +3,13 @@ import "../styles.css";
 import { Layout } from "../components/Layout";
 import { Hero } from "../components/home/Hero";
 import { Showcase } from "../components/home/Showcase";
-import { FeatureGrid } from "../components/home/FeatureGrid";
+import { AlsoInPolarity, WhileYouWatch } from "../components/home/FeatureGrid";
 import { OpenSource } from "../components/home/OpenSource";
 import { Faq } from "../components/home/Faq";
 import { DownloadCta } from "../components/home/DownloadCta";
 import { Footnotes, Ref } from "../components/home/Footnotes";
-import { STAGE_SHOTS } from "../data/shots";
+import { Service } from "../components/Service";
+import { PARTS, SHOTS } from "../data/shots";
 
 function Home() {
   return (
@@ -17,68 +18,110 @@ function Home() {
 
       <Showcase
         id="features"
-        secondaryId="search"
         layout="wide"
-        title="Search by description"
+        ground="night"
+        title="The player"
+        body="Open a file or drop it on the window. Polarity plays most formats, HDR and Dolby Vision included. Point at the timeline to see that part of the film."
+        sky={{ tone: "night", x: 0.5, y: 0.42, zoom: 1, soft: 1.2, detail: 0.6, light: 0.25 }}
+        shot={SHOTS.seek}
+        pose={{ left: 12, top: 11, width: 78, turn: "rotateX(18deg) rotateY(14deg) rotateZ(-4deg)" }}
+        small={{ left: 8, top: 9, width: 98, turn: "rotateX(18deg) rotateY(16deg) rotateZ(-4deg)" }}
+      />
+
+      <Showcase
+        id="search"
+        layout="wide"
+        ground="ice"
+        title="Smart search"
+        body="Can’t remember the title? Describe it. “Animated rabbit vs three bullies” finds Big Buck Bunny. You can also ask for a mood, a decade, or something like a film you already know."
+        note="Descriptions work best in English."
+        sky={{ tone: "ice", x: 0.5, y: 0.42, zoom: 1, soft: 1.4, detail: 0.6, light: 0.4 }}
+        fade={[0.6, 0.9, 0.75]}
+        shot={SHOTS.search}
+        pose={{ left: 11, top: 13, width: 78, turn: "rotateX(18deg) rotateY(-14deg) rotateZ(4deg)" }}
+        small={{ left: 7, top: 12, width: 86, turn: "rotateX(18deg) rotateY(-14deg) rotateZ(4deg)" }}
+      />
+
+      <WhileYouWatch />
+
+      <Showcase
+        id="library"
+        layout="text-left"
+        ground="cream"
+        title="Your library"
         body={
           <>
-            Type something like “slow burn mystery, not scary” and Polarity turns it into filters you can see and
-            remove, such as genre, mood, runtime and what to leave out. The search index runs on your computer.
-            <Ref n={3} />
+            Your list, your history and whatever you’re halfway through. Sign in and it’s the same on your other
+            computers. Polarity can also keep <Service of="trakt" /> and <Service of="simkl" /> up to date.
           </>
         }
-        shot={STAGE_SHOTS.search}
+        sky={{ tone: "cream", x: 0.3, y: 0.4, zoom: 0.8, soft: 1.4, detail: 0.6, light: 0.3 }}
+        fade={[-0.5, 0.9, 0.75]}
+        shot={SHOTS.library}
+        pose={{ left: 12, top: 14, width: 118, turn: "rotateX(16deg) rotateY(-18deg) rotateZ(5deg)" }}
       />
 
       <Showcase
         id="watch-together"
-        layout="text-left"
+        layout="text-right"
+        ground="blue"
         title="Watch parties"
-        body="Start a party from the player and friends join with a six-character code. Everyone’s player stays in sync, and the host decides who controls playback."
-        note="Watch parties need a free account."
-        shot={STAGE_SHOTS.party}
+        body="Start one from the player and send your friends the six-character code. You all see the same moment, and if someone pauses, it pauses for everybody. The host can keep the controls to themselves."
+        note="Everyone needs a free account."
+        sky={{ tone: "blue", x: 0.7, y: 0.42, zoom: 0.8, soft: 1.4, detail: 0.6, light: 0.5 }}
+        fade={[-0.2, 1, 0.7]}
+        shot={SHOTS.player}
+        lifted={{ part: PARTS.party, left: 72, top: 22, width: 27, by: 130 }}
+        pose={{ left: -34, top: 14, width: 128, turn: "rotateX(14deg) rotateY(22deg) rotateZ(-4deg)" }}
+        small={{ left: -44, top: 14, width: 128, turn: "rotateX(14deg) rotateY(22deg) rotateZ(-4deg)" }}
       />
 
       <Showcase
         id="tv"
-        layout="text-right"
-        title="TV mode"
+        layout="text-left"
+        ground="ice"
+        title="On your TV"
         body={
           <>
-            TV mode turns your desktop screen into a TV-like interface you can control with any gamepad or remote. Press{" "}
-            <kbd class="text-kbd">F10</kbd> to switch to it and back.
+            Cast a film from your computer to the TV with Chromecast or AirPlay. If the computer is already connected to
+            it, press <kbd class="text-kbd">F10</kbd> for TV mode. Everything gets big enough to read from the couch, and
+            a game controller, a remote or the arrow keys will do.
           </>
         }
         note={
           <>
-            Android TV and Apple TV apps are on the{" "}
-            <a
-              href="/roadmap/"
-              class="underline underline-offset-4 transition-colors duration-150 hover:text-[var(--ink-2)]"
-            >
+            Apps for Android TV and Apple TV are on the{" "}
+            <a href="/roadmap/" class="underline underline-offset-4 hover:text-ink">
               roadmap
             </a>
             .
           </>
         }
-        shot={STAGE_SHOTS.tv}
+        sky={{ tone: "ice", x: 0.25, y: 0.5, zoom: 0.8, soft: 1.4, detail: 0.6, light: 0.4 }}
+        fade={[0.2, 1, 0.7]}
+        shot={SHOTS.tv}
+        pose={{ left: 10, top: 18, width: 116, turn: "rotateX(10deg) rotateY(-24deg) rotateZ(3deg)" }}
       />
 
       <Showcase
         id="anime"
-        layout="text-left"
+        layout="text-right"
+        ground="cream"
         title="Anime"
         body={
           <>
-            Anime has its own section with airing schedules and rankings.
-            <Ref n={2} /> Filler and recap episodes are marked on the episode list, and you can skip them.
-            <Ref n={1} />
+            Anime has its own page, with what’s on this season.
+            <Ref n={2} /> Filler episodes are marked and you can have them skipped.
+            <Ref n={1} /> <Service of="anilist" /> and <Service of="myanimelist" /> follow along as you watch.
           </>
         }
-        shot={STAGE_SHOTS.anime}
+        sky={{ tone: "dusk", x: 0.75, y: 0.5, zoom: 0.8, soft: 1.4, detail: 0.6, light: 0.3 }}
+        fade={[0.5, 0.9, 0.75]}
+        shot={SHOTS.anime}
+        pose={{ left: -28, top: 14, width: 118, turn: "rotateX(16deg) rotateY(18deg) rotateZ(-5deg)" }}
       />
 
-      <FeatureGrid />
+      <AlsoInPolarity />
       <OpenSource />
       <Faq />
       <DownloadCta />

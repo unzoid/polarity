@@ -10,8 +10,8 @@ export { prefersReducedMotion };
  * - Exactly ONE WebGL context for the entire site regardless of surface count.
  * - Each visible surface is a lightweight 2D `<canvas>` receiving GPU-accelerated `drawImage` blits.
  * - Single consolidated `requestAnimationFrame` loop:
- *   - 30 fps for animated fields (`DitherField`, `OpticalRibbon`)
- *   - 60 fps ONLY while an `OpticalStage` is actively animating a focus pull, theme cross-fade, or pointer spring
+ *   - 30 fps for animated fields (the clouds, `OpticalRibbon`)
+ *   - 60 fps only for a surface that asks for it with `highFps`
  *   - Immediately stops when 0 surfaces need redraws, when `document.hidden`, or under `prefers-reduced-motion: reduce`
  * - Skips WebGL entirely when `navigator.connection?.saveData` is true or `navigator.deviceMemory < 4`.
  * - Shared program cache, fullscreen-triangle VBO, blue-noise texture, and ref-counted image texture cache.
@@ -23,9 +23,9 @@ export type GlContext = WebGL2RenderingContext | WebGLRenderingContext;
 export type GlSurface = {
   /** Destination 2D `<canvas>` on screen. */
   canvas: HTMLCanvasElement;
-  /** Whether this surface needs alpha transparency (OpticalStage = true; fields = false). */
+  /** Whether this surface needs alpha transparency (the pictures do; fields don't). */
   alpha: boolean;
-  /** Whether this surface requires WebGL2 (OpticalStage = true; fields = false). */
+  /** Whether this surface requires WebGL2 (the clouds and the pictures do). */
   requireWebGL2?: boolean;
   /** Desired backing width/height in device pixels. */
   width: number;
@@ -51,14 +51,14 @@ export type GlSurface = {
 type CachedTexture = {
   url: string;
   tex: WebGLTexture | null;
-  ready: boolean;
   failed: boolean;
-  width: number;
-  height: number;
   refs: number;
-  image: HTMLImageElement | null;
+  /** Told whenever the picture is there, which is once more after the context was lost. */
   waiters: Set<() => void>;
 };
+
+/** A few pages of pictures. Each takes some 25 MB of the graphics memory. */
+const KEPT_TEXTURES = 8;
 
 const FIELD_INTERVAL_MS = 1000 / 30;
 const MAX_BACKBUFFER_DIM = 3840;
@@ -167,7 +167,7 @@ class GlEngine {
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
     this.quadVbo = vbo;
 
-    // Anisotropic filtering extension for oblique OpticalStage text crispness
+    // Anisotropic filtering extension that keeps text on a tilted window crisp
     this.anisoExt =
       gl.getExtension("EXT_texture_filter_anisotropic") ||
       gl.getExtension("MOZ_EXT_texture_filter_anisotropic") ||
@@ -178,7 +178,7 @@ class GlEngine {
       this.maxAniso = 1;
     }
 
-    // Standard derivatives in WebGL1 (for fwidth contours in DitherField)
+    // Standard derivatives in WebGL1 (for fwidth)
     if (!this.webgl2) {
       gl.getExtension("OES_standard_derivatives");
     }
@@ -205,12 +205,9 @@ class GlEngine {
   private handleRestored = () => {
     this.lost = false;
     this.setupBaseResources();
-    // Re-upload cached ready textures
     for (const entry of this.textures.values()) {
       entry.tex = null;
-      if (entry.ready && entry.image) {
-        this.uploadImageToEntry(entry, entry.image);
-      }
+      void this.fetchTexture(entry);
     }
     for (const s of this.surfaces) {
       s.dirty = true;
@@ -328,91 +325,57 @@ class GlEngine {
     return tex;
   }
 
-  /** Acquire a ref-counted, mipmapped, anisotropic WebGL texture for a screenshot URL. */
+  /** Decodes the picture beside the main thread, for it takes longer than a frame. */
+  private async fetchTexture(entry: CachedTexture) {
+    try {
+      const answer = await fetch(entry.url);
+      if (!answer.ok) throw new Error(`${entry.url}: ${answer.status}`);
+      const image = await createImageBitmap(await answer.blob(), { premultiplyAlpha: "none" });
+      if (this.textures.get(entry.url) === entry) this.uploadImageToEntry(entry, image);
+      image.close();
+    } catch {
+      entry.failed = true;
+    }
+    for (const waiter of entry.waiters) waiter();
+  }
+
+  /** Acquire a ref-counted, mipmapped, anisotropic WebGL texture for a picture. */
   acquireImageTexture(url: string, onReady: () => void): {
     getTexture: () => WebGLTexture | null;
-    isReady: () => boolean;
-    hasFailed: () => boolean;
-    getSize: () => [number, number];
     release: () => void;
   } {
     this.ensureInit();
     let entry = this.textures.get(url);
-    if (!entry) {
-      entry = {
-        url,
-        tex: null,
-        ready: false,
-        failed: false,
-        width: 0,
-        height: 0,
-        refs: 0,
-        image: null,
-        waiters: new Set(),
-      };
+    if (!entry || entry.failed) {
+      entry = { url, tex: null, failed: false, refs: 0, waiters: new Set() };
       this.textures.set(url, entry);
-
-      const img = new Image();
-      img.decoding = "async";
-      img.crossOrigin = "anonymous";
-      const current = entry;
-      img.onload = () => {
-        current.image = img;
-        current.width = img.naturalWidth;
-        current.height = img.naturalHeight;
-        current.ready = true;
-        if (this.gl && !this.lost) {
-          this.uploadImageToEntry(current, img);
-        }
-        for (const w of current.waiters) w();
-        current.waiters.clear();
-      };
-      img.onerror = () => {
-        current.failed = true;
-        for (const w of current.waiters) w();
-        current.waiters.clear();
-      };
-      img.src = url;
+      void this.fetchTexture(entry);
     }
 
     entry.refs++;
-    if (entry.ready) {
-      if (!entry.tex && entry.image && this.gl && !this.lost) {
-        this.uploadImageToEntry(entry, entry.image);
-      }
-      queueMicrotask(onReady);
-    } else if (!entry.failed) {
-      entry.waiters.add(onReady);
-    }
+    entry.waiters.add(onReady);
+    if (entry.tex) queueMicrotask(onReady);
 
     let released = false;
     const captured = entry;
     return {
       getTexture: () => captured.tex,
-      isReady: () => captured.ready && captured.tex !== null,
-      hasFailed: () => captured.failed,
-      getSize: () => [captured.width, captured.height],
       release: () => {
         if (released) return;
         released = true;
         captured.waiters.delete(onReady);
-        captured.refs = Math.max(0, captured.refs - 1);
-        // Keep ready textures warm in cache briefly for instant theme toggles;
-        // only evict if cache grows large.
-        if (this.textures.size > 14) {
-          for (const [k, v] of this.textures) {
-            if (v.refs === 0) {
-              if (v.tex && this.gl && !this.lost) this.gl.deleteTexture(v.tex);
-              this.textures.delete(k);
-              if (this.textures.size <= 12) break;
-            }
-          }
+        captured.refs--;
+        for (const [key, { refs, tex }] of this.textures) {
+          if (this.textures.size <= KEPT_TEXTURES) break;
+          if (refs > 0) continue;
+          if (tex && this.gl && !this.lost) this.gl.deleteTexture(tex);
+          this.textures.delete(key);
         }
       },
     };
   }
 
-  private uploadImageToEntry(entry: CachedTexture, img: HTMLImageElement) {
+  private uploadImageToEntry(entry: CachedTexture, img: ImageBitmap) {
     const gl = this.gl;
     if (!gl || this.lost) return;
     if (entry.tex) gl.deleteTexture(entry.tex);
@@ -432,7 +395,7 @@ class GlEngine {
     } else {
       // WebGL1 requires NPOT textures to use LINEAR
       const isPot = (v: number) => (v & (v - 1)) === 0;
-      if (isPot(img.naturalWidth) && isPot(img.naturalHeight)) {
+      if (isPot(img.width) && isPot(img.height)) {
         gl.generateMipmap(gl.TEXTURE_2D);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
       } else {

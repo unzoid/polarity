@@ -31,6 +31,34 @@ bun scripts/readme-shots.ts               # or only some of them: show,library
 - **Only made-up titles (`show.webp`, `library.webp`, `settings.webp`):** no credit is needed.
 - **Live player captures:** run `bun scripts/open-films-addon.ts` (add `http://127.0.0.1:7878/manifest.json` in Settings → Add-ons, pass `--file tt1254207=/path/to/big_buck_bunny.mov` for local playback), capture without desktop chrome, and remove the local add-on afterwards.
 
+## Pictures of the website
+
+`scripts/web-shots.ts` makes `web/public/shots/` the same way, with real pictures (`scripts/openLibrary.ts` has the address of each). It needs `ffmpeg` on the `PATH`, and downloads the pictures once to `desktop/target/open-library`. That includes the 4K version of Big Buck Bunny from [download.blender.org](https://download.blender.org/demo/movies/BBB/) (630 MB, and as much again unpacked).
+
+For the pictures of search, sources and the player, that script stands in for what the app would find elsewhere: a search
+list of the same titles (`scripts/searchIndex.ts`), an add-on on this computer with invented files of an open film, and
+Big Buck Bunny as an episode with an opening and credits. The subtitle in the picture of Say again is what the crew of
+Apollo 11 said on the radio, written on the picture where mpv would write it.
+
+```sh
+cd desktop && cargo build -p polarity -p polarity-film --features polarity/picture && cd ..
+bun scripts/web-shots.ts                  # or only some of them: home,player
+```
+
+The app draws at three times its size, and the pictures are saved as AVIF without thinning out the colours. A grey card in a picture means that the app hadn't loaded its picture yet: take that one again.
+
+| Pictures of | Licence | Credit in `web/src/components/home/Footnotes.tsx` |
+|---|---|---|
+| Big Buck Bunny, Sintel, Tears of Steel | CC BY 3.0 | As in the table above |
+| Elephants Dream | CC BY 2.5 | `(c) copyright 2006, Blender Foundation / Netherlands Media Art Institute / www.elephantsdream.org` |
+| Caminandes: Llama Drama | CC BY 3.0 | Pablo Vazquez, Beorn Leonard, Francesco Siddi |
+| Spring | CC BY 4.0 | `© Blender Foundation \| cloud.blender.org/spring` |
+| Coffee Run, Sprite Fright, Wing It! | CC BY 4.0 | Blender Foundation (Coffee Run), Blender Studio (the others) |
+| Spacecraft, planets and the Moon | Public domain (NASA). Pictures that others processed can have a licence of their own, so look at the credit on NASA's page | NASA, which doesn't endorse Polarity |
+| Prints by Hiroshige and Hokusai | CC0 (Cleveland Museum of Art, open access) | Named, though it isn't required |
+
+The shows made of the photographs and prints are invented, and so are their ratings. The four people of the watch party are too (`scripts/standInAccounts.ts`).
+
 ## Pre-commit check
 
 - No account email, profile name, avatar photo, local path, or third-party add-on visible.

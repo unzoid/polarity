@@ -11,49 +11,52 @@
     </script>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <title>Passkey — Polarity</title>
+    <title>Passkey · Polarity</title>
     <meta name="robots" content="noindex" />
     <meta name="referrer" content="no-referrer" />
-    <meta name="theme-color" content="#F8F8F7" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#0C0C0F" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#FFFFFF" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0A0A18" media="(prefers-color-scheme: dark)" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="/icon.png" />
     <style>
       :root {
         color-scheme: light dark;
-        --canvas: #F8F8F7;
-        --ink: #141318;
-        --ink-2: #55535E;
-        --accent: #7B3FE4;
-        --accent-soft: #F0E8FF;
-        --on-ink: #F8F8F7;
+        --canvas: #FFFFFF;
+        --ink: #12122B;
+        --ink-2: #47476A;
+        --accent: #2926DB;
+        --accent-soft: #E2F0FF;
+        --button: #2926DB;
+        --on-button: #FFFFFF;
         --danger: #C2334A;
-        --spinner-track: rgb(248 248 247 / 0.35);
+        --spinner-track: rgb(255 255 255 / 0.35);
       }
       :root[data-theme="light"] {
         color-scheme: light;
       }
       :root[data-theme="dark"] {
         color-scheme: dark;
-        --canvas: #0C0C0F;
-        --ink: #F5F4F7;
-        --ink-2: #BBB9C3;
-        --accent: #C7A4FF;
-        --accent-soft: #261845;
-        --on-ink: #0C0C0F;
+        --canvas: #0A0A18;
+        --ink: #F3F4FF;
+        --ink-2: #B9BCDD;
+        --accent: #ABD7FF;
+        --accent-soft: #20205A;
+        --button: #FFFFFF;
+        --on-button: #2926DB;
         --danger: #FF7A84;
-        --spinner-track: rgb(12 12 15 / 0.3);
+        --spinner-track: rgb(41 38 219 / 0.3);
       }
       @media (prefers-color-scheme: dark) {
         :root:not([data-theme="light"]) {
-          --canvas: #0C0C0F;
-          --ink: #F5F4F7;
-          --ink-2: #BBB9C3;
-          --accent: #C7A4FF;
-          --accent-soft: #261845;
-          --on-ink: #0C0C0F;
+          --canvas: #0A0A18;
+          --ink: #F3F4FF;
+          --ink-2: #B9BCDD;
+          --accent: #ABD7FF;
+          --accent-soft: #20205A;
+          --button: #FFFFFF;
+          --on-button: #2926DB;
           --danger: #FF7A84;
-          --spinner-track: rgb(12 12 15 / 0.3);
+          --spinner-track: rgb(41 38 219 / 0.3);
         }
       }
       * { box-sizing: border-box; }
@@ -74,8 +77,8 @@
       p.sub { margin: 0 0 28px; color: var(--ink-2); font-size: 14.5px; }
       .actions { display: flex; flex-direction: column; gap: 12px; }
       button.primary {
-        width: 100%; height: 48px; border: 0; border-radius: 9999px; color: var(--on-ink); cursor: pointer;
-        background: var(--ink); font: 600 15px/1 inherit;
+        width: 100%; height: 48px; border: 0; border-radius: 4px; color: var(--on-button); cursor: pointer;
+        background: var(--button); font: 600 15px/1 inherit;
         display: inline-flex; align-items: center; justify-content: center; gap: 10px;
         transition: opacity 0.15s ease, transform 0.12s ease, filter 0.15s ease;
       }
@@ -84,13 +87,13 @@
       button.primary:disabled { opacity: 0.7; cursor: default; }
       button.secondary {
         border: 0; background: none; color: var(--ink-2); font: 500 14px/1.4 inherit;
-        padding: 8px 12px; border-radius: 9999px; cursor: pointer; transition: color 0.15s ease;
+        padding: 8px 12px; border-radius: 4px; cursor: pointer; transition: color 0.15s ease;
       }
       button.secondary:hover { color: var(--ink); }
       .error { margin: 16px 0 0; min-height: 20px; font-size: 13.5px; color: var(--danger); }
       .spinner {
         width: 16px; height: 16px; border-radius: 50%; animation: spin 0.7s linear infinite;
-        border: 2px solid var(--spinner-track); border-top-color: var(--on-ink);
+        border: 2px solid var(--spinner-track); border-top-color: var(--on-button);
       }
       @keyframes spin { to { transform: rotate(360deg); } }
       @media (prefers-reduced-motion: reduce) {

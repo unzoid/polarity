@@ -10,7 +10,7 @@ import {
   evalWarmRibbonY,
   WARM_RIBBON_HALF_W,
 } from "../gl/ribbonCurves";
-import { getResolvedTheme, onThemeChange, prefersReducedMotion, type ResolvedTheme } from "../gl/tokens";
+import { prefersReducedMotion } from "../gl/tokens";
 
 export type { OpticalRibbonTone, OpticalRibbonVariant };
 
@@ -165,32 +165,17 @@ export function OpticalRibbon(props: OpticalRibbonProps) {
   let canvas!: HTMLCanvasElement;
   let svgRef!: SVGSVGElement;
 
-  const [theme, setTheme] = createSignal<ResolvedTheme>(getResolvedTheme());
   const [size, setSize] = createSignal<[number, number]>([1200, 600]);
   const [visible, setVisible] = createSignal(false);
 
   const showDashes = () => props.dashes !== false;
 
-  const stillUrl = () => {
-    if (props.tone === "panel") return `/fields/${props.variant}-dark.webp`;
-    return `/fields/${props.variant}-${theme()}.webp`;
-  };
-
-  const dashColors = () => {
-    if (props.tone === "panel") {
-      return { warm: "#FFD048", cool: "#64E8FF" };
-    }
-    return {
-      warm: "var(--or-dash-warm, #FFD048)",
-      cool: "var(--or-dash-cool, #64E8FF)",
-    };
-  };
+  const [warm, cool] = ["var(--or-dash-warm)", "var(--or-dash-cool)"];
 
   const trajectories = createMemo<TrajectoryCurve[]>(() => {
     if (!showDashes()) return [];
     const [w, h] = size();
     if (w < 10 || h < 10) return [];
-    const { warm, cool } = dashColors();
     if (props.variant === "vortex") {
       return buildVortexCurves(w, h, cool, warm);
     }
@@ -210,9 +195,6 @@ export function OpticalRibbon(props: OpticalRibbonProps) {
   });
 
   onMount(() => {
-    setTheme(getResolvedTheme());
-    const stopTheme = onThemeChange((next) => setTheme(next));
-
     let disposed = false;
     let isVis = false;
     let isNear = false;
@@ -256,7 +238,6 @@ export function OpticalRibbon(props: OpticalRibbonProps) {
           box,
           canvas,
           variant: props.variant,
-          tone: props.tone,
           pixelSize: props.pixelSize,
           calm: props.calm,
           animate: props.animate,
@@ -300,7 +281,6 @@ export function OpticalRibbon(props: OpticalRibbonProps) {
 
     onCleanup(() => {
       disposed = true;
-      stopTheme();
       ro.disconnect();
       activeIo.disconnect();
       retainIo.disconnect();
@@ -328,12 +308,7 @@ export function OpticalRibbon(props: OpticalRibbonProps) {
       aria-hidden="true"
       data-tone={props.tone}
       class={`pointer-events-none overflow-hidden select-none ${props.class ?? ""}`}
-      style={{
-        "background-color": props.tone === "panel" ? "#0A0710" : "var(--or-ground, #0A0710)",
-        "background-image": `url("${stillUrl()}")`,
-        "background-size": "cover",
-        "background-position": "center",
-      }}
+      style={{ "background-color": "var(--or-ground)" }}
     >
       <canvas
         ref={canvas}

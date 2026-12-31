@@ -1,33 +1,11 @@
 import { BLUE_NOISE_SIZE } from "./blueNoise";
 import { getGlEngine, type GlContext, type GlEngine, type GlSurface } from "./engine";
 import { COOL_RIBBON_HALF_W, WARM_RIBBON_HALF_W } from "./ribbonCurves";
-import { getResolvedTheme, onThemeChange, readColorToken, type ResolvedTheme } from "./tokens";
+import { readColorToken } from "./tokens";
 
 export type OpticalRibbonVariant = "ribbon" | "vortex";
-export type OpticalRibbonTone = "panel" | "theme";
-
-/** Exact tokens from design-spec.md §2.4. */
-const FALLBACK_PANEL = {
-  ground: "#0A0710",
-  core: "#120B1C",
-  warmA: "#B06BFF",
-  warmB: "#F66B8B",
-  warmC: "#FF9A3C",
-  coolA: "#64E8FF",
-  coolB: "#7EA6FF",
-  speck: "#F4EFFA",
-} as const;
-
-const FALLBACK_LIGHT = {
-  ground: "#F7F1FA",
-  core: "#120B1C",
-  warmA: "#B06BFF",
-  warmB: "#F66B8B",
-  warmC: "#FF9A3C",
-  coolA: "#64E8FF",
-  coolB: "#7EA6FF",
-  speck: "#120B1C",
-} as const;
+/** The ground it lies on. Its colours are the `--or-*` of `[data-tone]` in styles.css. */
+export type OpticalRibbonTone = "night" | "blue";
 
 const MAX_DPR = 1.5;
 const PORTRAIT_ASPECT_THRESHOLD = 0.95;
@@ -60,7 +38,6 @@ uniform vec4 uViewport;    // (vx, vy, w, h)
 uniform float uDpr;
 uniform float uTime;
 uniform float uPixelSize;  // CSS px of stipple cell
-uniform float uLightMode;  // 1.0 on light theme (Roadmap light), 0.0 on dark/panel
 uniform float uProgressive;// 1.0 on portrait ribbon (2-pass progressive blur active), 0.0 on desktop/vortex
 uniform vec4 uCalm;        // (cx, cy, radius, enabled)
 uniform sampler2D uBlueNoise;
@@ -246,7 +223,6 @@ void main() {
 
   float checker = radialWave * shellWave;
   float bandLit = smoothstep(-0.18, 0.28, checker);
-  float edgeGlow = 1.0 - smoothstep(0.0, 0.36, abs(checker));
   float pinchGlow = exp(-r * r * 38.0);
   float outerLuma = smoothstep(0.05, 0.42, absY);
 
@@ -259,23 +235,10 @@ void main() {
   float portraitShield = smoothstep(0.66, 0.76, uv.y);
   float shield = mix(landscapeShield, portraitShield, isPortrait);
 
-  if (uLightMode < 0.5) {
-    // Dark theme: pure palette { obsidian ground -> cyan/periwinkle/violet -> luminance-capped ~0.85 white core (#27 S4) }
-    vec3 whiteCore = vec3(0.83, 0.85, 0.88);
-    float energy = (bandLit * inCone * (0.95 + 0.85 * outerLuma) + coneRim * 1.35 + pinchGlow * 1.65) * shield;
-    finalCol = energy > 0.015
-      ? paletteDither3(uGround, bandHue, whiteCore, energy, bn)
-      : uGround;
-  } else {
-    // Light theme: pure palette { #F7F1FA paper -> crisp cyan/violet rim -> #120B1C ink core }
-    vec3 rimCol = mix(uCoolA, uWarmA, hueT * 0.52);
-    float inkDepth = (1.0 - bandLit) * inCone;
-    float rimEnergy = (edgeGlow * inCone * 0.95 + coneRim * 1.15 + pinchGlow * 0.9) * shield;
-    float paletteT = max(inkDepth * 2.0 * shield, min(rimEnergy, 1.0));
-    finalCol = paletteT > 0.02
-      ? paletteDither3(uGround, rimCol, uCore, paletteT, bn)
-      : uGround;
-  }
+  float energy = (bandLit * inCone * (0.95 + 0.85 * outerLuma) + coneRim * 1.35 + pinchGlow * 1.65) * shield;
+  finalCol = energy > 0.015
+    ? paletteDither3(uGround, bandHue, uWarmC, energy, bn)
+    : uGround;
 #endif
 
   // Sparse 1-pixel static seeded specks across the ground at 0.5% density (outside calm regions)
@@ -286,7 +249,7 @@ void main() {
   float speckGate = mix(smoothstep(0.25, 0.75, calm), 1.0, uProgressive);
 #endif
   float speckMask = step(0.995, speckRoll) * speckGate;
-  finalCol = mix(finalCol, uSpeck, speckMask * (uLightMode > 0.5 ? 0.35 : 0.42));
+  finalCol = mix(finalCol, uSpeck, speckMask * 0.42);
 
   ${outVar} = vec4(finalCol, 1.0);
 }`;
@@ -411,7 +374,6 @@ type RibbonUniforms = {
   uDpr: WebGLUniformLocation | null;
   uTime: WebGLUniformLocation | null;
   uPixelSize: WebGLUniformLocation | null;
-  uLightMode: WebGLUniformLocation | null;
   uProgressive: WebGLUniformLocation | null;
   uCalm: WebGLUniformLocation | null;
   uGround: WebGLUniformLocation | null;
@@ -444,7 +406,6 @@ function getRibbonUniforms(gl: GlContext, prog: WebGLProgram): RibbonUniforms {
     uDpr: loc("uDpr"),
     uTime: loc("uTime"),
     uPixelSize: loc("uPixelSize"),
-    uLightMode: loc("uLightMode"),
     uProgressive: loc("uProgressive"),
     uCalm: loc("uCalm"),
     uGround: loc("uGround"),
@@ -478,7 +439,6 @@ export type OpticalRibbonMountOptions = {
   box: HTMLElement;
   canvas: HTMLCanvasElement;
   variant: OpticalRibbonVariant;
-  tone: OpticalRibbonTone;
   pixelSize?: number;
   calm?: [number, number, number] | null;
   animate?: boolean;
@@ -495,37 +455,20 @@ type RibbonColors = {
   coolA: [number, number, number];
   coolB: [number, number, number];
   speck: [number, number, number];
-  isLight: boolean;
 };
 
-function readRibbonColors(el: HTMLElement, tone: OpticalRibbonTone, theme: ResolvedTheme): RibbonColors {
-  const isLight = tone === "theme" && theme === "light";
-  const fb = isLight ? FALLBACK_LIGHT : FALLBACK_PANEL;
-  if (tone === "panel") {
-    // Always-dark panel ignores light-mode page variables on :root.
-    return {
-      ground: readColorToken(getComputedStyle(el), "--panel-bg", fb.ground),
-      core: [0x12 / 255, 0x0b / 255, 0x1c / 255],
-      warmA: [0xb0 / 255, 0x6b / 255, 0xff / 255],
-      warmB: [0xf6 / 255, 0x6b / 255, 0x8b / 255],
-      warmC: [0xff / 255, 0x9a / 255, 0x3c / 255],
-      coolA: [0x64 / 255, 0xe8 / 255, 0xff / 255],
-      coolB: [0x7e / 255, 0xa6 / 255, 0xff / 255],
-      speck: [0xf4 / 255, 0xef / 255, 0xfa / 255],
-      isLight: false,
-    };
-  }
+function readRibbonColors(el: HTMLElement): RibbonColors {
   const style = getComputedStyle(el);
+  const read = (name: string) => readColorToken(style, `--or-${name}`, "#000000");
   return {
-    ground: readColorToken(style, "--or-ground", fb.ground),
-    core: readColorToken(style, "--or-core", fb.core),
-    warmA: readColorToken(style, "--or-warm-a", fb.warmA),
-    warmB: readColorToken(style, "--or-warm-b", fb.warmB),
-    warmC: readColorToken(style, "--or-warm-c", fb.warmC),
-    coolA: readColorToken(style, "--or-cool-a", fb.coolA),
-    coolB: readColorToken(style, "--or-cool-b", fb.coolB),
-    speck: readColorToken(style, "--or-speck", fb.speck),
-    isLight,
+    ground: read("ground"),
+    core: read("core"),
+    warmA: read("warm-a"),
+    warmB: read("warm-b"),
+    warmC: read("warm-c"),
+    coolA: read("cool-a"),
+    coolB: read("cool-b"),
+    speck: read("speck"),
   };
 }
 
@@ -545,7 +488,7 @@ export function mountOpticalRibbon(opts: OpticalRibbonMountOptions): OpticalRibb
   const calm = opts.calm === undefined ? defaultCalm : opts.calm;
 
   let dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR);
-  let colors = readRibbonColors(opts.box, opts.tone, getResolvedTheme());
+  let colors = readRibbonColors(opts.box);
   let registered = false;
   let disposed = false;
 
@@ -649,7 +592,6 @@ export function mountOpticalRibbon(opts: OpticalRibbonMountOptions): OpticalRibb
     if (u.uDpr) gl.uniform1f(u.uDpr, dpr);
     if (u.uTime) gl.uniform1f(u.uTime, animate ? timeSec : 0);
     if (u.uPixelSize) gl.uniform1f(u.uPixelSize, pixelSize);
-    if (u.uLightMode) gl.uniform1f(u.uLightMode, colors.isLight ? 1 : 0);
     if (u.uProgressive) gl.uniform1f(u.uProgressive, progressive ? 1 : 0);
 
     if (u.uCalm) {
@@ -688,7 +630,7 @@ export function mountOpticalRibbon(opts: OpticalRibbonMountOptions): OpticalRibb
     },
     onContextRestored: () => {
       disposeFbo();
-      colors = readRibbonColors(opts.box, opts.tone, getResolvedTheme());
+      colors = readRibbonColors(opts.box);
       surface.dirty = true;
     },
     render(gl: GlContext, isWebGL2: boolean, eng: GlEngine, timeSec: number): boolean {
@@ -765,19 +707,10 @@ export function mountOpticalRibbon(opts: OpticalRibbonMountOptions): OpticalRibb
   });
   ro.observe(opts.box);
 
-  const stopTheme = onThemeChange((theme) => {
-    if (disposed || opts.tone === "panel") return;
-    requestAnimationFrame(() => {
-      if (disposed) return;
-      colors = readRibbonColors(opts.box, opts.tone, theme);
-      if (registered && surface.visible) engine.requestRender(surface);
-    });
-  });
-
   const attach = () => {
     if (registered || disposed) return;
     syncSize();
-    colors = readRibbonColors(opts.box, opts.tone, getResolvedTheme());
+    colors = readRibbonColors(opts.box);
     registered = engine.register(surface);
   };
 
@@ -810,7 +743,6 @@ export function mountOpticalRibbon(opts: OpticalRibbonMountOptions): OpticalRibb
     dispose() {
       disposed = true;
       ro.disconnect();
-      stopTheme();
       detach();
     },
   };

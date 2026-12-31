@@ -55,211 +55,182 @@
 }
 
 /* ==========================================================================
-   Design tokens — light ("paper") default + dark ("graphite")
-   Shader tokens (--hz-*, --or-*) are plain #rrggbb for WebGL parsing.
+   Design tokens: ultramarine, ice, cream and near-black, flat.
+   The ribbon reads --or-* for WebGL, so those stay plain #rrggbb.
    ========================================================================== */
 
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
 
-  /* Brand spectrum (theme-independent) */
-  --spec-cyan: #64E8FF;
-  --spec-sky: #6DD5FA;
-  --spec-periwinkle: #7EA6FF;
-  --spec-violet: #B06BFF;
-  --spec-orchid: #C05CFF;
-  --spec-rose: #F66B8B;
-  --spec-coral: #FF6D7A;
-  --spec-amber: #FF9A3C;
-  --spec-gold: #FFD048;
-  --spec-sun: #FFE15A;
-  --delta-paper: #FFFCF6;
-  --delta-lilac: #E7DDFC;
-  --plum-shadow: #531F87;
+  --blue: #2926DB;
+  --ice: #ABD7FF;
+  --cream: #FBF8EC;
+  --night: #0A0A18;
 
-  /* Always-dark panel (Home Open source) */
-  --panel-bg: #0A0710;
-  --panel-ink: #F4EFFA;
-  --panel-ink-2: #B4A9C5;
-  --panel-hair: rgb(244 239 250 / 0.10);
-  --panel-glass: rgb(16 11 24 / 0.62);
-
-  /* Light neutrals ("paper") */
-  --canvas: #F8F8F7;
-  --canvas-2: #F1F1EF;
+  --canvas: #FFFFFF;
+  --canvas-2: #FBF8EC;
   --surface: #FFFFFF;
-  --surface-2: #EBEBEE;
-  --ink: #141318;
-  --ink-2: #55535E;
-  --ink-3: #6E6C77;
-  --hair: rgb(20 19 24 / 0.08);
-  --edge: rgb(20 19 24 / 0.12);
-  --accent: #7B3FE4;
-  --accent-soft: #F0E8FF;
-  --on-ink: #F8F8F7;
-  --glass: rgb(248 248 247 / 0.82);
-  --meta-theme: #F8F8F7;
+  --surface-2: #EDEEFD;
+  --ink: #12122B;
+  --ink-2: #47476A;
+  --ink-3: #66668A;
+  --head: var(--blue);
+  --hair: rgb(41 38 219 / 0.18);
+  --edge: rgb(41 38 219 / 0.4);
+  --accent: var(--blue);
+  --accent-soft: #E2F0FF;
+  --button: var(--blue);
+  --on-button: #FFFFFF;
+  --meta-theme: #FFFFFF;
 
-  /* HorizonField tokens (light) */
-  --hz-ground: #F1F1EF;
-  --hz-veil: 248 248 247;
-  --hz-stage-filter: saturate(1.06) brightness(1.01);
-  --hz-surface-filter: saturate(1.1) brightness(1.04);
-  --hz-cta-filter: saturate(1.1) brightness(1.06);
-  --hz-stage-vignette: 0;
-  --hz-quiet-opacity: 0.36;
-  --card-ground: #F6F6F4;
-  --card-shot-shadow: 0 1px 2px rgb(20 19 24 / 0.06), 0 18px 40px -18px rgb(20 19 24 / 0.28);
-  --card-wash-opacity: 0.45;
-  --card-dot-opacity: 0.78;
-
-  /* OpticalRibbon tokens (light — Roadmap header) */
-  --or-ground: #F7F1FA;
-  --or-core: #120B1C;
-  --or-warm-a: #B06BFF;
-  --or-warm-b: #F66B8B;
-  --or-warm-c: #FF9A3C;
-  --or-cool-a: #64E8FF;
-  --or-cool-b: #7EA6FF;
-  --or-speck: #120B1C;
-  --or-dash-warm: #E0A400;
-  --or-dash-cool: #1BA9D1;
-
-  /* Status badges (light) */
-  --beta-bg: #E2F7FC;
-  --beta-ink: #0A6A80;
-  --progress-bg: #F0E8FF;
-  --progress-ink: #6A33CC;
-  --planned-bg: #EEEBF0;
-  --planned-ink: #5E556B;
-  --soon-bg: var(--progress-bg);
-  --soon-ink: var(--progress-ink);
-
-  /* Elevation (light) */
-  --shadow-card: 0 1px 2px rgb(42 22 64 / 0.06), 0 12px 32px -12px rgb(42 22 64 / 0.16);
-  --stage-drop-shadow: drop-shadow(0 24px 44px rgb(20 19 24 / 0.16)) drop-shadow(0 6px 14px rgb(20 19 24 / 0.08));
-
-  /* Layout & motion */
   --space-section: clamp(5rem, 3.5rem + 4vw, 8rem);
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
 }
 
-:root[data-theme="light"] {
-  color-scheme: light;
-}
-
 :root[data-theme="dark"] {
   color-scheme: dark;
 
-  --canvas: #0C0C0F;
-  --canvas-2: #141418;
-  --surface: #18181D;
-  --surface-2: #1F1F25;
-  --ink: #F5F4F7;
-  --ink-2: #BBB9C3;
-  --ink-3: #8E8C97;
-  --hair: rgb(245 244 247 / 0.08);
-  --edge: rgb(245 244 247 / 0.12);
-  --accent: #C7A4FF;
-  --accent-soft: #261845;
-  --on-ink: #0C0C0F;
-  --glass: rgb(16 16 20 / 0.78);
-  --meta-theme: #0C0C0F;
-
-  --hz-ground: #111115;
-  --hz-veil: 11 11 16;
-  --hz-stage-filter: brightness(0.76) saturate(1.16) contrast(1.05);
-  --hz-surface-filter: brightness(0.62) saturate(1.22) contrast(1.05);
-  --hz-cta-filter: brightness(0.64) saturate(1.22) contrast(1.05);
-  --hz-stage-vignette: 0.32;
-  --hz-quiet-opacity: 0.3;
-  --card-ground: #141418;
-  --card-shot-shadow: 0 0 0 1px rgb(255 255 255 / 0.06), 0 24px 48px -20px rgb(0 0 0 / 0.7);
-  --card-wash-opacity: 0.26;
-  --card-dot-opacity: 0.72;
-
-  --or-ground: #0A0710;
-  --or-core: #120B1C;
-  --or-speck: #F4EFFA;
-  --or-dash-warm: #FFD048;
-  --or-dash-cool: #64E8FF;
-
-  --beta-bg: #0C2830;
-  --beta-ink: #7FE6FF;
-  --progress-bg: #241640;
-  --progress-ink: #C9A6FF;
-  --planned-bg: #1E1928;
-  --planned-ink: #A79DB6;
-  --soon-bg: var(--progress-bg);
-  --soon-ink: var(--progress-ink);
-
-  --shadow-card: 0 1px 2px rgb(0 0 0 / 0.4), 0 16px 40px -16px rgb(0 0 0 / 0.6);
-  --stage-drop-shadow: drop-shadow(0 30px 56px rgb(0 0 0 / 0.52)) drop-shadow(0 8px 18px rgb(0 0 0 / 0.30));
+  --canvas: #0A0A18;
+  --canvas-2: #14142E;
+  --surface: #14142E;
+  --surface-2: #1E1E45;
+  --ink: #F3F4FF;
+  --ink-2: #B9BCDD;
+  --ink-3: #9396BC;
+  --head: #FFFFFF;
+  --hair: rgb(171 215 255 / 0.18);
+  --edge: rgb(171 215 255 / 0.4);
+  --accent: var(--ice);
+  --accent-soft: #20205A;
+  --button: #FFFFFF;
+  --on-button: var(--blue);
+  --meta-theme: #0A0A18;
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --canvas: #0C0C0F;
-    --canvas-2: #141418;
-    --surface: #18181D;
-    --surface-2: #1F1F25;
-    --ink: #F5F4F7;
-    --ink-2: #BBB9C3;
-    --ink-3: #8E8C97;
-    --hair: rgb(245 244 247 / 0.08);
-    --edge: rgb(245 244 247 / 0.12);
-    --accent: #C7A4FF;
-    --accent-soft: #261845;
-    --on-ink: #0C0C0F;
-    --glass: rgb(16 16 20 / 0.78);
-    --meta-theme: #0C0C0F;
+    color-scheme: dark;
 
-    --hz-ground: #111115;
-    --hz-veil: 11 11 16;
-    --hz-stage-filter: brightness(0.76) saturate(1.16) contrast(1.05);
-    --hz-surface-filter: brightness(0.62) saturate(1.22) contrast(1.05);
-    --hz-cta-filter: brightness(0.64) saturate(1.22) contrast(1.05);
-    --hz-stage-vignette: 0.32;
-    --hz-quiet-opacity: 0.3;
-    --card-ground: #141418;
-    --card-shot-shadow: 0 0 0 1px rgb(255 255 255 / 0.06), 0 24px 48px -20px rgb(0 0 0 / 0.7);
-    --card-wash-opacity: 0.26;
-    --card-dot-opacity: 0.72;
-
-    --or-ground: #0A0710;
-    --or-core: #120B1C;
-    --or-speck: #F4EFFA;
-    --or-dash-warm: #FFD048;
-    --or-dash-cool: #64E8FF;
-
-    --beta-bg: #0C2830;
-    --beta-ink: #7FE6FF;
-    --progress-bg: #241640;
-    --progress-ink: #C9A6FF;
-    --planned-bg: #1E1928;
-    --planned-ink: #A79DB6;
-    --soon-bg: var(--progress-bg);
-    --soon-ink: var(--progress-ink);
-
-    --shadow-card: 0 1px 2px rgb(0 0 0 / 0.4), 0 16px 40px -16px rgb(0 0 0 / 0.6);
-    --stage-drop-shadow: drop-shadow(0 30px 56px rgb(0 0 0 / 0.52)) drop-shadow(0 8px 18px rgb(0 0 0 / 0.30));
+    --canvas: #0A0A18;
+    --canvas-2: #14142E;
+    --surface: #14142E;
+    --surface-2: #1E1E45;
+    --ink: #F3F4FF;
+    --ink-2: #B9BCDD;
+    --ink-3: #9396BC;
+    --head: #FFFFFF;
+    --hair: rgb(171 215 255 / 0.18);
+    --edge: rgb(171 215 255 / 0.4);
+    --accent: var(--ice);
+    --accent-soft: #20205A;
+    --button: #FFFFFF;
+    --on-button: var(--blue);
+    --meta-theme: #0A0A18;
   }
 }
 
-/* Always-dark OpticalRibbon override for tone="panel" */
-[data-tone="panel"],
-.panel-dark {
-  --or-ground: #0A0710;
-  --or-core: #120B1C;
-  --or-warm-a: #B06BFF;
-  --or-warm-b: #F66B8B;
-  --or-warm-c: #FF9A3C;
-  --or-cool-a: #64E8FF;
-  --or-cool-b: #7EA6FF;
-  --or-speck: #F4EFFA;
-  --or-dash-warm: #FFD048;
-  --or-dash-cool: #64E8FF;
+/* What stands on a coloured ground reads its colours from it. */
+.on-blue,
+.nav-on-blue,
+.on-night {
+  --ink: #FFFFFF;
+  --ink-2: #DCE1FF;
+  --ink-3: #C3CBFF;
+  --head: #FFFFFF;
+  --hair: rgb(171 215 255 / 0.32);
+  --edge: rgb(171 215 255 / 0.7);
+  --accent: var(--ice);
+  --button: #FFFFFF;
+  --on-button: var(--blue);
+}
+
+.on-blue {
+  background-color: var(--blue);
+  color: var(--ink);
+}
+
+.on-night {
+  --ink-2: #B9BCDD;
+  --ink-3: #9396BC;
+  --hair: rgb(171 215 255 / 0.18);
+  background-color: var(--night);
+  color: var(--ink);
+}
+
+/* In the dark theme the page has the same ground. */
+.on-night,
+.ground-night {
+  border: 1px solid rgb(171 215 255 / 0.18);
+}
+
+/* The frames of the windows, until the clouds are there. Their lines have the colour of the text. */
+.ground-blue { background: linear-gradient(#201CC9, #3B3BEC 55%, #8FB2FF); color: var(--ice); }
+.ground-night { background: linear-gradient(#07070F, #15124F 55%, #3A39D8); color: #8FA0FF; }
+.ground-ice { background: linear-gradient(#5E9BFF, #B4DBFF 55%, #FFFFFF); color: var(--blue); }
+.ground-cream { background: linear-gradient(#A9BCFF, #E3E8FF 55%, #FFFCEE); color: var(--blue); }
+.ground-dusk { background: linear-gradient(#5250EC, #9FA9FF 55%, #FFFFFF); color: var(--blue); }
+
+.stage {
+  perspective: 1500px;
+}
+
+.stage-window {
+  left: var(--small-left);
+  top: var(--small-top);
+  width: var(--small-width);
+  transform: var(--small-turn);
+
+  @media (width >= 64rem) {
+    left: var(--wide-left);
+    top: var(--wide-top);
+    width: var(--wide-width);
+    transform: var(--wide-turn);
+  }
+}
+
+/* What WebGL draws comes in over the plain picture, which then goes. */
+.drawn {
+  opacity: 0;
+  transition: opacity 500ms var(--ease-out);
+  &[data-ready] {
+    opacity: 1;
+  }
+}
+
+.plain {
+  box-shadow: 0 1.5rem 3.5rem -1rem rgb(10 8 90 / 0.5);
+  :has(> .drawn[data-ready]) > &,
+  :has(> .drawn[data-ready]) > .stage-window & {
+    opacity: 0;
+    transition: opacity 200ms ease 400ms;
+  }
+}
+
+[data-tone="blue"] {
+  --or-ground: #2926DB;
+  --or-core: #1512A0;
+  --or-warm-a: #FFFFFF;
+  --or-warm-b: #ABD7FF;
+  --or-warm-c: #FFFFFF;
+  --or-cool-a: #ABD7FF;
+  --or-cool-b: #8FA0FF;
+  --or-speck: #ABD7FF;
+  --or-dash-warm: #FFFFFF;
+  --or-dash-cool: #ABD7FF;
+}
+
+[data-tone="night"] {
+  --or-ground: #0A0A18;
+  --or-core: #0A0A18;
+  --or-warm-a: #2926DB;
+  --or-warm-b: #5A6BFF;
+  --or-warm-c: #ABD7FF;
+  --or-cool-a: #FFFFFF;
+  --or-cool-b: #ABD7FF;
+  --or-speck: #ABD7FF;
+  --or-dash-warm: #ABD7FF;
+  --or-dash-cool: #FFFFFF;
 }
 
 /* ==========================================================================
@@ -267,7 +238,6 @@
    ========================================================================== */
 
 @theme inline {
-  --font-display: "Polarity Sans", "Polarity Sans Fallback", -apple-system, "Segoe UI", sans-serif;
   --font-sans: "Polarity Sans", "Polarity Sans Fallback", -apple-system, "Segoe UI", sans-serif;
   --font-mono: "JetBrains Mono Variable", ui-monospace, "SF Mono", Consolas, monospace;
 
@@ -275,6 +245,7 @@
   --color-canvas-2: var(--canvas-2);
   --color-surface: var(--surface);
   --color-surface-2: var(--surface-2);
+  --color-ice: var(--ice);
   --color-ink: var(--ink);
   --color-ink-2: var(--ink-2);
   --color-ink-3: var(--ink-3);
@@ -282,19 +253,9 @@
   --color-edge: var(--edge);
   --color-accent: var(--accent);
   --color-accent-soft: var(--accent-soft);
-  --color-on-ink: var(--on-ink);
-  --color-glass: var(--glass);
-
-  --color-panel-bg: var(--panel-bg);
-  --color-panel-ink: var(--panel-ink);
-  --color-panel-ink-2: var(--panel-ink-2);
-  --color-panel-hair: var(--panel-hair);
-  --color-panel-glass: var(--panel-glass);
-
-  --color-spec-cyan: var(--spec-cyan);
-  --color-spec-violet: var(--spec-violet);
-  --color-spec-rose: var(--spec-rose);
-  --color-spec-gold: var(--spec-gold);
+  --color-head: var(--head);
+  --color-button: var(--button);
+  --color-on-button: var(--on-button);
 
   --ease-out-strong: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-in-out-strong: cubic-bezier(0.65, 0, 0.35, 1);
@@ -334,7 +295,7 @@
     line-height: 1;
     letter-spacing: 0;
     border: 1px solid var(--edge);
-    border-radius: 6px;
+    border-radius: 3px;
     padding: 2px 6px;
     background-color: var(--canvas-2);
   }
@@ -342,6 +303,11 @@
   :focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 3px;
+  }
+
+  .on-blue :focus-visible,
+  .nav-on-blue :focus-visible {
+    outline-color: #FFFFFF;
   }
 
   a:focus-visible {
@@ -354,24 +320,24 @@
 }
 
 /* ==========================================================================
-   Typography & layout utilities (§1.2)
+   Typography
    ========================================================================== */
 
 @utility text-display {
-  font-family: var(--font-display);
-  font-weight: 600;
-  font-size: clamp(2.375rem, 1.7rem + 2.3vw, 3.75rem);
-  line-height: 1.05;
-  letter-spacing: -0.034em;
+  font-family: var(--font-sans);
+  font-weight: 500;
+  font-size: clamp(2.5rem, 1.55rem + 3vw, 4.25rem);
+  line-height: 1.04;
+  letter-spacing: -0.04em;
   text-wrap: balance;
 }
 
 @utility text-headline {
-  font-family: var(--font-display);
-  font-weight: 600;
-  font-size: clamp(1.75rem, 1.35rem + 1.3vw, 2.5rem);
-  line-height: 1.1;
-  letter-spacing: -0.028em;
+  font-family: var(--font-sans);
+  font-weight: 500;
+  font-size: clamp(2rem, 1.45rem + 1.7vw, 3rem);
+  line-height: 1.08;
+  letter-spacing: -0.035em;
   text-wrap: balance;
 }
 
@@ -423,15 +389,9 @@
   line-height: 1;
   letter-spacing: 0;
   border: 1px solid var(--edge);
-  border-radius: 6px;
+  border-radius: 3px;
   padding: 2px 6px;
   background-color: var(--canvas-2);
-}
-
-/* Below-the-fold sections skip initial offscreen layout and paint work. */
-@utility cv-auto {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 560px;
 }
 
 @utility press {
@@ -440,136 +400,6 @@
   &:active {
     transform: scale(0.97);
   }
-}
-
-/* HorizonField — Conduit-style blurred atmospheric photographs with theme-calibrated
-   contrast veils for text-bearing surfaces (`hero`, `cta`, `header`, `quiet`) and open
-   vibrancy on showcase frames (`stage`). */
-.hz-photo {
-  background-color: var(--hz-ground);
-}
-
-.hz-photo-img {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  object-position: center;
-  transform: scale(1.05);
-  pointer-events: none;
-  user-select: none;
-  filter: var(--hz-surface-filter);
-  transition: filter 240ms var(--ease-out);
-}
-
-.hz-photo[data-hz-variant="stage"] .hz-photo-img {
-  filter: var(--hz-stage-filter);
-}
-
-.hz-photo[data-hz-variant="stage"]::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  background: radial-gradient(
-    ellipse 92% 90% at 50% 50%,
-    rgb(10 9 16 / 0) 34%,
-    rgb(10 9 16 / var(--hz-stage-vignette)) 100%
-  );
-}
-
-.hz-photo[data-hz-variant="hero"]::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  background:
-    linear-gradient(
-      to bottom,
-      rgb(var(--hz-veil) / 0.72) 0%,
-      rgb(var(--hz-veil) / 0.36) 20%,
-      rgb(var(--hz-veil) / 0) 40%
-    ),
-    radial-gradient(
-      ellipse 94% 66% at 36% 30%,
-      rgb(var(--hz-veil) / 0.78) 0%,
-      rgb(var(--hz-veil) / 0.46) 54%,
-      rgb(var(--hz-veil) / 0) 88%
-    );
-}
-
-@media (min-width: 1024px) {
-  .hz-photo[data-hz-variant="hero"]::after {
-    background:
-      linear-gradient(
-        to bottom,
-        rgb(var(--hz-veil) / 0.64) 0%,
-        rgb(var(--hz-veil) / 0.22) 15%,
-        rgb(var(--hz-veil) / 0) 30%
-      ),
-      radial-gradient(
-        ellipse 66% 68% at 22% 30%,
-        rgb(var(--hz-veil) / 0.82) 0%,
-        rgb(var(--hz-veil) / 0.48) 46%,
-        rgb(var(--hz-veil) / 0) 82%
-      ),
-      linear-gradient(
-        106deg,
-        rgb(var(--hz-veil) / 0.56) 0%,
-        rgb(var(--hz-veil) / 0.18) 42%,
-        rgb(var(--hz-veil) / 0) 70%
-      );
-  }
-}
-
-.hz-photo[data-hz-variant="cta"] .hz-photo-img {
-  filter: var(--hz-cta-filter);
-}
-
-.hz-photo[data-hz-variant="cta"]::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  background: radial-gradient(
-    ellipse 58% 76% at 50% 48%,
-    rgb(var(--hz-veil) / 0.8) 0%,
-    rgb(var(--hz-veil) / 0.5) 46%,
-    rgb(var(--hz-veil) / 0.12) 80%,
-    rgb(var(--hz-veil) / 0) 100%
-  );
-}
-
-.hz-photo[data-hz-variant="header"]::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  background:
-    linear-gradient(
-      to bottom,
-      rgb(var(--hz-veil) / 0.64) 0%,
-      rgb(var(--hz-veil) / 0.24) 22%,
-      rgb(var(--hz-veil) / 0) 44%
-    ),
-    linear-gradient(
-      96deg,
-      rgb(var(--hz-veil) / 0.84) 0%,
-      rgb(var(--hz-veil) / 0.62) 38%,
-      rgb(var(--hz-veil) / 0.2) 68%,
-      rgb(var(--hz-veil) / 0) 94%
-    );
-}
-
-.hz-photo[data-hz-variant="quiet"] {
-  background-color: transparent;
-}
-
-.hz-photo[data-hz-variant="quiet"] .hz-photo-img {
-  opacity: var(--hz-quiet-opacity);
-  mask-image: linear-gradient(to bottom, transparent 28%, #000 100%);
-  -webkit-mask-image: linear-gradient(to bottom, transparent 28%, #000 100%);
 }
 
 /* ==========================================================================
@@ -640,13 +470,12 @@
 }
 
 /* ==========================================================================
-   Accessibility: reduced motion & reduced transparency (§8)
+   Reduced motion
    ========================================================================== */
 
 @media (prefers-reduced-motion: reduce) {
   html,
-  body,
-  .hz-photo-img {
+  body {
     transition: none;
   }
   .enter {
@@ -674,18 +503,5 @@
 @keyframes fade {
   from {
     opacity: 0;
-  }
-}
-
-@media (prefers-reduced-transparency: reduce) {
-  .material {
-    background-color: var(--surface) !important;
-    backdrop-filter: none !important;
-    -webkit-backdrop-filter: none !important;
-  }
-  .material-panel {
-    background-color: var(--panel-bg) !important;
-    backdrop-filter: none !important;
-    -webkit-backdrop-filter: none !important;
   }
 }

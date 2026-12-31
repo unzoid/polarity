@@ -41,32 +41,15 @@ export function PlatformGlyph(props: { platform: Platform; class?: string }) {
   );
 }
 
-/**
- * Large buttons recognize the visitor's desktop or mobile platform immediately and
- * upgrade to the direct installer URL as soon as release metadata loads.
- * The compact navbar button (`size="sm"`) links directly to `/download/` so non-download
- * pages (`/roadmap/`, `/watch/`, `/party/`) never trigger an unnecessary `/api/release` fetch.
- */
-export function DownloadButton(props: { size?: "sm" | "lg"; class?: string }) {
-  if (props.size === "sm") {
-    return (
-      <a
-        href={DOWNLOAD_PAGE}
-        class={`press inline-flex h-8 items-center justify-center gap-1.5 rounded-full bg-ink px-3.5 text-sm font-medium whitespace-nowrap text-on-ink select-none hover:opacity-90 ${props.class ?? ""}`}
-      >
-        <ArrowDownToLine class="size-3.5" stroke-width={2.1} />
-        Download
-      </a>
-    );
-  }
-
+/** Knows the system of the visitor, and links to its installer as soon as the release is known. */
+export function DownloadButton(props: { class?: string }) {
   const installer = primaryInstaller;
   const label = () => (platform ? `Download for ${platformCtaName(platform)}` : "Download Polarity");
 
   return (
     <a
       href={installer()?.url ?? DOWNLOAD_PAGE}
-      class={`press inline-flex h-12 items-center justify-center gap-2 rounded-full bg-ink px-6 text-base font-medium whitespace-nowrap text-on-ink select-none hover:opacity-90 ${props.class ?? ""}`}
+      class={`press inline-flex h-12 items-center justify-center gap-2 rounded-[4px] bg-button px-6 text-base font-medium whitespace-nowrap text-on-button select-none hover:opacity-90 ${props.class ?? ""}`}
     >
       <Show
         when={platform}

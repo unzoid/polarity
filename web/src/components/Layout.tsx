@@ -38,7 +38,7 @@ export function Layout(props: { children: JSX.Element; minimal?: boolean }) {
     <>
       <a
         href="#main-content"
-        class="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[100] focus:inline-flex focus:h-10 focus:items-center focus:rounded-full focus:bg-ink focus:px-4 focus:text-sm focus:font-medium focus:text-on-ink"
+        class="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[100] focus:inline-flex focus:h-10 focus:items-center focus:rounded-[4px] focus:bg-button focus:px-4 focus:text-sm focus:font-medium focus:text-on-button"
       >
         Skip to content
       </a>
@@ -53,7 +53,7 @@ export function Layout(props: { children: JSX.Element; minimal?: boolean }) {
           <Show when={!props.minimal}>
             <div class="grid grid-cols-1 gap-10 lg:grid-cols-12 lg:gap-8">
               <div class="lg:col-span-5">
-                <Logo width={88} class="-ml-1.5 block" />
+                <Logo width={88} class="-ml-1.5 block text-head" />
                 <p class="text-small mt-4 max-w-[30rem] text-ink-2">
                   Polarity is a player for media you’re entitled to watch. It doesn’t host, provide, index or recommend
                   content.

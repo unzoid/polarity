@@ -30,7 +30,7 @@ function apiDev(): Plugin {
   };
 }
 
-/** Preload the emitted Polarity Sans SemiBold and Regular woff2 on pages with the shared stylesheet. */
+/** Preload the fonts of the headings and the text on pages with the shared stylesheet. */
 function preloadLatinFont(): Plugin {
   return {
     name: "preload-latin-font",
@@ -39,7 +39,7 @@ function preloadLatinFont(): Plugin {
       if (!ctx.bundle || !html.includes('rel="stylesheet"')) return html;
       const keys = Object.keys(ctx.bundle);
       const fonts = [
-        keys.find((k) => /PolaritySans-SemiBold.*\.woff2$/i.test(k)),
+        keys.find((k) => /PolaritySans-Medium.*\.woff2$/i.test(k)),
         keys.find((k) => /PolaritySans-Regular.*\.woff2$/i.test(k)),
       ].filter((k): k is string => Boolean(k));
       if (!fonts.length) return html;

@@ -4,10 +4,10 @@
 /shots/*
   Cache-Control: public, max-age=604800, stale-while-revalidate=86400
 
-/fields/*
+/brand/*
   Cache-Control: public, max-age=604800, stale-while-revalidate=86400
 
-/brand/*
+/*.avif
   Cache-Control: public, max-age=604800, stale-while-revalidate=86400
 
 /*.webp

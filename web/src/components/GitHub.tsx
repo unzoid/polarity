@@ -9,28 +9,14 @@ export function GitHubMark(props: { class?: string }) {
   );
 }
 
-/** Pill button linking to the repository. `variant="panel"` uses light-on-obsidian fill for the always-dark panel. */
-export function GitHubButton(props: { label?: string; variant?: "default" | "panel"; class?: string }) {
-  const isPanel = () => props.variant === "panel";
+export function GitHubButton(props: { label: string }) {
   return (
     <a
       href={REPO_URL}
-      class={`press inline-flex h-12 items-center justify-center gap-2 rounded-full text-base font-medium whitespace-nowrap select-none ${
-        isPanel()
-          ? "bg-panel-ink px-6 text-[#0A0710] hover:opacity-90"
-          : "material border border-edge bg-[color-mix(in_srgb,var(--canvas)_42%,transparent)] px-[22px] text-ink backdrop-blur-xl backdrop-saturate-150 hover:bg-[color-mix(in_srgb,var(--canvas)_58%,transparent)]"
-      } ${props.class ?? ""}`}
-      style={
-        isPanel()
-          ? undefined
-          : {
-              "backdrop-filter": "blur(18px) saturate(140%)",
-              "-webkit-backdrop-filter": "blur(18px) saturate(140%)",
-            }
-      }
+      class="press inline-flex h-12 items-center justify-center gap-2 rounded-[4px] border border-edge px-[22px] text-base font-medium whitespace-nowrap text-ink select-none hover:border-ink"
     >
       <GitHubMark class="size-4" />
-      {props.label ?? "Source on GitHub"}
+      {props.label}
     </a>
   );
 }

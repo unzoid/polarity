@@ -8,12 +8,24 @@ import { ChevronRightIcon } from "../Icons";
 const NOTES = [
   "Intro, recap and credits times come from IntroDB, and from AniSkip for anime. Filler episodes come from animefillerlist.com.",
   "Anime details, seasons, schedules, characters and rankings come from AniList. Ids and per-episode data come from ani.zip.",
-  "Search by description uses an index built from Wikidata (CC0) and Fribb’s anime-lists, with word vectors from static-retrieval-mrl-en-v1 (Apache-2.0). Polarity downloads it from the project’s GitHub releases and refreshes it weekly.",
 ];
 
-const CC_BY_3 = "https://creativecommons.org/licenses/by/3.0/";
+const CC = (version: string) => `https://creativecommons.org/licenses/by/${version}/`;
 
-export function Ref(props: { n: 1 | 2 | 3 }) {
+/** What can be seen in the pictures of the app (docs/screenshots.md). */
+const FILMS: { title: string; credit: string; licence: string }[] = [
+  { title: "Big Buck Bunny", credit: "(c) copyright 2008, Blender Foundation / www.bigbuckbunny.org", licence: "3.0" },
+  { title: "Sintel", credit: "© copyright Blender Foundation | durian.blender.org", licence: "3.0" },
+  { title: "Tears of Steel", credit: "(CC) Blender Foundation | mango.blender.org", licence: "3.0" },
+  { title: "Elephants Dream", credit: "(c) copyright 2006, Blender Foundation / Netherlands Media Art Institute / www.elephantsdream.org", licence: "2.5" },
+  { title: "Caminandes: Llama Drama", credit: "Pablo Vazquez, Beorn Leonard, Francesco Siddi", licence: "3.0" },
+  { title: "Spring", credit: "© Blender Foundation | cloud.blender.org/spring", licence: "4.0" },
+  { title: "Coffee Run", credit: "Blender Foundation", licence: "4.0" },
+  { title: "Sprite Fright", credit: "Blender Studio", licence: "4.0" },
+  { title: "Wing It!", credit: "Blender Studio", licence: "4.0" },
+];
+
+export function Ref(props: { n: 1 | 2 }) {
   return (
     <sup class="ml-0.5 text-[0.65em] font-medium">
       <a
@@ -42,7 +54,7 @@ export function Footnotes() {
   });
 
   return (
-    <section aria-label="Notes" class="cv-auto mx-auto mt-[var(--space-section)] max-w-[1200px] px-6 sm:px-8">
+    <section aria-label="Notes" class="mx-auto mt-[var(--space-section)] max-w-[1200px] px-6 sm:px-8">
       <ol class="text-caption space-y-2 border-t border-[var(--hair)] pt-8 text-[var(--ink-3)]">
         <For each={NOTES}>
           {(text, i) => (
@@ -60,7 +72,7 @@ export function Footnotes() {
         id="credits"
         class="faq-item group mt-6 scroll-mt-24 border-t border-[var(--hair)] pt-5 text-caption text-[var(--ink-3)]"
       >
-        <summary class="inline-flex cursor-pointer list-none items-center gap-1.5 rounded-[4px] py-0.5 font-medium text-[var(--ink-2)] transition-colors duration-150 select-none hover:text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] [&::-webkit-details-marker]:hidden">
+        <summary class="inline-flex cursor-pointer list-none items-center gap-1.5 py-0.5 font-medium text-[var(--ink-2)] transition-colors duration-150 select-none hover:text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] [&::-webkit-details-marker]:hidden">
           <ChevronRightIcon
             class="size-3 shrink-0 transition-transform duration-150 ease-[var(--ease-out-strong)] group-open:rotate-90 motion-reduce:transition-none"
             stroke-width={2}
@@ -68,17 +80,21 @@ export function Footnotes() {
           <span>Image credits</span>
         </summary>
         <ul class="mt-3 max-w-[52rem] space-y-1.5 pl-[18px] text-caption text-[var(--ink-3)]">
+          <For each={FILMS}>
+            {(film) => (
+              <li>
+                <em>{film.title}</em>, {film.credit},{" "}
+                <a href={CC(film.licence)} class="underline underline-offset-4 hover:text-ink">
+                  CC BY {film.licence}
+                </a>
+              </li>
+            )}
+          </For>
           <li>
-            <em>Big Buck Bunny</em> frames: (c) copyright 2008, Blender Foundation / www.bigbuckbunny.org, under{" "}
-            <a
-              href={CC_BY_3}
-              class="underline underline-offset-4 transition-colors duration-150 hover:text-[var(--ink-2)]"
-            >
-              CC BY 3.0
-            </a>
-            .
+            The photographs of space are by NASA, which doesn’t endorse Polarity. The prints are by Hiroshige and Hokusai,
+            from the open access collection of the Cleveland Museum of Art. The shows made of them are invented for these
+            pictures. All of them are cropped. The clouds on this site are a photograph by desilia (CC0), recoloured.
           </li>
-          <li>Film posters and woodblock prints shown are in the public domain.</li>
         </ul>
       </details>
     </section>
