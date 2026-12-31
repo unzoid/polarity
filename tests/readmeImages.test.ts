@@ -29,14 +29,13 @@ const CREDITS: Record<string, string> = {
   "Wing It!": "Blender Studio",
   NASA: "doesn't endorse Polarity",
   "Cleveland Museum of Art": "invented",
-  iPad: "bibelmouse",
 };
 const SEEN: Record<string, string[]> = {
-  home: ["Tears of Steel", "Sintel", "Sprite Fright", "NASA", "Cleveland Museum of Art", "iPad"],
-  search: ["Sintel", "Sprite Fright", "Spring", "Coffee Run", "Wing It!", "Big Buck Bunny", "Tears of Steel", "Elephants Dream", "Cleveland Museum of Art", "iPad"],
-  player: ["Sintel", "iPad"],
-  anime: ["Cleveland Museum of Art", "iPad"],
-  party: ["Sintel", "iPad"],
+  home: ["Tears of Steel", "Sintel", "Sprite Fright", "NASA", "Cleveland Museum of Art"],
+  search: ["Sintel", "Sprite Fright", "Spring", "Coffee Run", "Wing It!", "Big Buck Bunny", "Tears of Steel", "Elephants Dream", "Cleveland Museum of Art"],
+  player: ["Sintel"],
+  anime: ["Cleveland Museum of Art"],
+  party: ["Sintel"],
 };
 
 test("everything in the pictures is credited", () => {

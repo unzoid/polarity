@@ -88,7 +88,6 @@ Polarity uses Trakt but is not endorsed or certified by Trakt. Titles and artwor
 - *Spring*, © Blender Foundation | cloud.blender.org/spring, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
 - *Coffee Run*, Blender Foundation, and *Sprite Fright* and *Wing It!*, Blender Studio, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
 - The photographs of space are by NASA, which doesn't endorse Polarity. The prints and paintings are from the open access collection of the Cleveland Museum of Art. The films and shows made of them are invented. All pictures are cropped.
-- The iPad is made from [iPad Pro 4th generation (2020) + Apple Pencil](https://sketchfab.com/3d-models/ipad-pro-4th-generation-2020-apple-pencil-a74c80a25b2d42dba0f4cd97981f6e05) by bibelmouse, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), without the pencil and in other colours. iPad is a trademark of Apple Inc., which doesn't endorse Polarity. The pictures on it are of the desktop app.
 
 </sub>
 </details>

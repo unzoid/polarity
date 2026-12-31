@@ -20,7 +20,7 @@ All three Blender Foundation open movies are licensed under [Creative Commons At
 
 ## Pictures of the README
 
-They are five of the website's (below), on the iPad that stands there too. `bun scripts/readme-shots.ts` makes them from
+They are five of the website's (below), smaller and with round corners. `bun scripts/readme-shots.ts` makes them from
 `web/public/`, and needs `ffmpeg` on the `PATH`. Each work in them is credited under Image credits in the README. When a
 picture shows another film, add its credit there and in `tests/readmeImages.test.ts`.
 
