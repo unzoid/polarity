@@ -26,6 +26,8 @@ Owner-approved external services Polarity contacts, what each requires, and the 
 | IntroDB | Intro, recap, and credits timestamps by IMDb ID | None for reads | Rate limited |
 | Seekr | Seek-bar thumbnail sprites | User's own | Per key |
 | YouTube (`youtube-nocookie.com`) | Trailer fallback when no video file exists; Watch-a-Link YouTube embeds | None | — |
+| YouTube links in the desktop player | Video, sound and subtitles of a link the user puts on, found by yt-dlp on their computer (owner decision 2026-12-29) | None; no account or cookies | Only when a link is opened; 10 MB at a time |
+| yt-dlp and Deno (GitHub Releases) | Programs that YouTube links need, downloaded only if missing and after the user agrees; SHA-256 checked | None | Again only if the app's own yt-dlp fails and is over 12 h old |
 | OpenSubtitles v3 add-on | Subtitles (installed by default) | None | — |
 | User-installed add-ons | Streams, subtitles, catalogs | Per add-on | Per add-on |
 | [Self-hosted Polarity Index](catalog.md) | Optional catalog add-on serving a local metadata snapshot. The operator supplies the URL. Search terms and requested title IDs go to that host. | No shipped URL or key | Catalog pages cached for 5 minutes, details for 30 minutes at the HTTP layer |

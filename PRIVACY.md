@@ -1,6 +1,6 @@
 # Privacy Policy
 
-Last updated: 25/12/2026
+Last updated: 31/12/2026
 
 Polarity is a media player. This page says what it stores about you, where, and who else your device talks to while
 you use it. It's written from what the app does today; where something isn't settled yet, it says so. The app for
@@ -176,7 +176,10 @@ terms apply:
 - **Sign-in check:** Cloudflare Turnstile, only if the account server asks for one before sending a login code.
 - **Trailers and YouTube links:** IMDb's video files, or YouTube's player in its privacy-enhanced mode
   (youtube-nocookie.com), when you open a trailer or play a YouTube link put on with "Watch a link". On a computer,
-  since version 0.26, a trailer on YouTube opens in your browser instead, and YouTube links aren't played.
+  since version 0.26, a trailer on YouTube opens in your browser instead. Since version 0.28, a YouTube link plays in
+  Polarity's own player there: yt-dlp, a separate program on your computer, asks YouTube for the video, and the video
+  and its subtitles come from YouTube's servers, without an account or cookies. YouTube sees your IP address and which
+  video it is. If yt-dlp is missing, Polarity asks before it downloads it from GitHub, with Deno if that is needed too.
 
 The full list of data sources, with what each is used for, is in Settings → About → Credits.
 
