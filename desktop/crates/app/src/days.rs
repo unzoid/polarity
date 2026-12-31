@@ -26,6 +26,8 @@ const RADIUS: f64 = 20.0;
 /// From one day to the next, and what of that is between them.
 const STEP: [f32; 2] = [15.0, 21.0];
 const BETWEEN: f32 = 3.0;
+/// How wide the ring around a day is.
+const RING: f32 = 1.5;
 /// The names of the months.
 const MONTHS: f32 = 20.0;
 /// The line below the days.
@@ -91,6 +93,20 @@ impl Plan {
 /// How high the card is.
 pub fn height(width: f32) -> f32 {
     Plan::of(width).height()
+}
+
+/// A square on whole pixels, and the ring around it, which is as wide on each side. Each on its own would be
+/// rounded another way.
+fn with_ring(square: Bounds<Pixels>, scale: f32) -> [Bounds<Pixels>; 2] {
+    let whole = |at: Pixels| (f32::from(at) * scale).round();
+    let near = square.origin.map(whole);
+    let side = whole(square.size.width).max(1.0);
+    let ring = (RING * scale).round().max(1.0);
+    let grown = |by: f32| {
+        let side = px((side + 2.0 * by) / scale);
+        Bounds::new(near.map(|at| px((at - by) / scale)), size(side, side))
+    };
+    [grown(0.0), grown(ring)]
 }
 
 impl Days {
@@ -232,12 +248,11 @@ impl Render for Days {
                     let corner =
                         bounds.origin + point(px((at / 7) as f32 * plan.step), px((at % 7) as f32 * plan.step));
                     let square = Bounds::new(corner, size(px(side), px(side)));
+                    let [square, around] = with_ring(square, window.scale_factor());
                     let strengths = marked.iter().flatten().filter(|(marked, _)| *marked == index);
                     let strength = strengths.map(|(_, strength)| *strength).fold(0.0, f32::max);
                     if strength > 0.0 {
-                        window.paint_quad(
-                            fill(square.dilate(px(1.5)), ring.opacity(strength)).corner_radii(px(side * 0.28 + 1.5)),
-                        );
+                        window.paint_quad(fill(around, ring.opacity(strength)).corner_radii(px(side * 0.28 + RING)));
                     }
                     window.paint_quad(fill(square, shades[day.level()]).corner_radii(px(side * 0.28)));
                 }
@@ -306,6 +321,24 @@ impl Render for Days {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_ring_of_a_day_is_as_wide_on_each_side() {
+        for scale in [1.0, 1.25, 1.5, 1.75, 2.0] {
+            for step in 0..40 {
+                let at = px(100.0 + step as f32 * 0.125);
+                let [square, ring] = with_ring(Bounds::new(point(at, at), size(px(18.0), px(18.0))), scale);
+                let pixels = |from: Pixels, to: Pixels| (f32::from(to - from) * scale * 100.0).round() / 100.0;
+                let sides = [
+                    pixels(ring.left(), square.left()),
+                    pixels(square.right(), ring.right()),
+                    pixels(ring.top(), square.top()),
+                    pixels(square.bottom(), ring.bottom()),
+                ];
+                assert_eq!(sides, [(RING * scale).round(); 4], "{scale} {at:?}");
+            }
+        }
+    }
 
     #[test]
     fn a_year_has_room_in_every_window() {
