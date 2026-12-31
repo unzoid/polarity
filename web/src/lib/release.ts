@@ -97,6 +97,12 @@ export const platform = detectPlatform();
 /** Best installer for the visitor's platform, if one has shipped. */
 export const primaryInstaller = () => (platform ? release()?.platforms[platform][0] : undefined);
 
+/** The day of the newest release, such as "31 December 2026". */
+export const released = () => {
+  const at = release()?.publishedAt;
+  return at && new Date(at).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
+};
+
 export function formatSize(bytes: number) {
   return `${(bytes / 1024 / 1024).toFixed(0)} MB`;
 }

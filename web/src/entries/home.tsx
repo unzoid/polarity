@@ -1,84 +1,30 @@
 import { render } from "solid-js/web";
 import "../styles.css";
 import { Layout } from "../components/Layout";
-import { Hero } from "../components/home/Hero";
-import { Showcase } from "../components/home/Showcase";
-import { FeatureGrid } from "../components/home/FeatureGrid";
-import { OpenSource } from "../components/home/OpenSource";
-import { Faq } from "../components/home/Faq";
 import { DownloadCta } from "../components/home/DownloadCta";
-import { Footnotes, Ref } from "../components/home/Footnotes";
-import { STAGE_SHOTS } from "../data/shots";
+import { Faq } from "../components/home/Faq";
+import { Footnotes } from "../components/home/Footnotes";
+import { Hero } from "../components/home/Hero";
+import { Languages } from "../components/home/Languages";
+import { Library } from "../components/home/Library";
+import { OpenSource } from "../components/home/OpenSource";
+import { Overview } from "../components/home/Overview";
+import { Player } from "../components/home/Player";
+import { Search } from "../components/home/Search";
+import { Anime, Party, Tv } from "../components/home/Together";
 
 function Home() {
   return (
     <Layout>
       <Hero />
-
-      <Showcase
-        id="features"
-        secondaryId="search"
-        layout="wide"
-        title="Search by description"
-        body={
-          <>
-            Type something like “slow burn mystery, not scary” and Polarity turns it into filters you can see and
-            remove, such as genre, mood, runtime and what to leave out. The search index runs on your computer.
-            <Ref n={3} />
-          </>
-        }
-        shot={STAGE_SHOTS.search}
-      />
-
-      <Showcase
-        id="watch-together"
-        layout="text-left"
-        title="Watch parties"
-        body="Start a party from the player and friends join with a six-character code. Everyone’s player stays in sync, and the host decides who controls playback."
-        note="Watch parties need a free account."
-        shot={STAGE_SHOTS.party}
-      />
-
-      <Showcase
-        id="tv"
-        layout="text-right"
-        title="TV mode"
-        body={
-          <>
-            TV mode turns your desktop screen into a TV-like interface you can control with any gamepad or remote. Press{" "}
-            <kbd class="text-kbd">F10</kbd> to switch to it and back.
-          </>
-        }
-        note={
-          <>
-            Android TV and Apple TV apps are on the{" "}
-            <a
-              href="/roadmap/"
-              class="underline underline-offset-4 transition-colors duration-150 hover:text-[var(--ink-2)]"
-            >
-              roadmap
-            </a>
-            .
-          </>
-        }
-        shot={STAGE_SHOTS.tv}
-      />
-
-      <Showcase
-        id="anime"
-        layout="text-left"
-        title="Anime"
-        body={
-          <>
-            Anime has its own section with airing schedules and rankings.
-            <Ref n={2} /> Filler and recap episodes are marked on the episode list, and you can skip them.
-            <Ref n={1} />
-          </>
-        }
-        shot={STAGE_SHOTS.anime}
-      />
-
-      <FeatureGrid />
+      <Overview />
+      <Search />
+      <Library />
+      <Player />
+      <Party />
+      <Tv />
+      <Anime />
+      <Languages />
       <OpenSource />
       <Faq />
       <DownloadCta />

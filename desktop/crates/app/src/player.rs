@@ -4940,7 +4940,7 @@ impl Player {
         let is_front = self.stand != Stand::Goes;
         // The buttons of the window are there until the film is.
         let framed = if is_front { back.max(veil) } else { 0.0 };
-        let is_windowed = !window.is_fullscreen() && !is_small;
+        let is_windowed = !window.is_fullscreen() && !is_small && !title_bar::is_bare();
         // They go along to where everything else is over the film, on glass of their own.
         let own_place = [MARGIN - title_bar::INSET, EDGE + BACK / 2.0 - BAR / 2.0];
         let moved = own_place.map(|way| way * uiui::animation::ease(1.0 - veil) as f32);

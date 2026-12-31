@@ -4,8 +4,8 @@ export type ThemePref = "system" | "light" | "dark";
 export type ResolvedTheme = "light" | "dark";
 
 const STORAGE_KEY = "polarity:theme";
-const LIGHT_META = "#F8F8F7";
-const DARK_META = "#0C0C0F";
+const LIGHT_META = "#FFFFFF";
+const DARK_META = "#000000";
 
 function readStoredPref(): ThemePref {
   try {
@@ -37,8 +37,7 @@ function updateMetaThemeColor(pref: ThemePref, resolved: ResolvedTheme) {
     return;
   }
 
-  const computed = getComputedStyle(document.documentElement).getPropertyValue("--meta-theme").trim();
-  const color = computed || (resolved === "dark" ? DARK_META : LIGHT_META);
+  const color = resolved === "dark" ? DARK_META : LIGHT_META;
   for (const meta of metas) {
     meta.content = color;
   }
@@ -51,11 +50,6 @@ function applyDomTheme(pref: ThemePref) {
   } else {
     document.documentElement.dataset.theme = pref;
   }
-}
-
-function dispatchThemeChange(resolved: ResolvedTheme) {
-  if (typeof document === "undefined") return;
-  document.dispatchEvent(new CustomEvent<ResolvedTheme>("polarity:themechange", { detail: resolved }));
 }
 
 const themeStore = createRoot(() => {
@@ -74,28 +68,21 @@ const themeStore = createRoot(() => {
 
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
     const onMediaChange = (e: MediaQueryListEvent) => {
-      const prev = resolved();
       setSystemDark(e.matches);
-      const next = resolved();
-      updateMetaThemeColor(pref(), next);
-      if (next !== prev) dispatchThemeChange(next);
+      updateMetaThemeColor(pref(), resolved());
     };
     mq.addEventListener("change", onMediaChange);
 
     window.addEventListener("storage", (e) => {
       if (e.key !== STORAGE_KEY) return;
       const nextPref: ThemePref = e.newValue === "light" || e.newValue === "dark" ? e.newValue : "system";
-      const prev = resolved();
       setPrefSignal(nextPref);
       applyDomTheme(nextPref);
-      const next = resolved();
-      updateMetaThemeColor(nextPref, next);
-      if (next !== prev) dispatchThemeChange(next);
+      updateMetaThemeColor(nextPref, resolved());
     });
   }
 
   function setThemePref(nextPref: ThemePref) {
-    const prev = resolved();
     setPrefSignal(nextPref);
     try {
       if (nextPref === "system") localStorage.removeItem(STORAGE_KEY);
@@ -104,12 +91,10 @@ const themeStore = createRoot(() => {
       // Ignore storage errors.
     }
     applyDomTheme(nextPref);
-    const next = resolved();
-    updateMetaThemeColor(nextPref, next);
-    if (next !== prev) dispatchThemeChange(next);
+    updateMetaThemeColor(nextPref, resolved());
   }
 
-  return { pref, setThemePref, resolved };
+  return { pref, setThemePref };
 });
 
 /** Current appearance preference ("system" | "light" | "dark"). */
@@ -117,6 +102,3 @@ export const themePref = themeStore.pref;
 
 /** Set appearance preference, persist to localStorage, update DOM and meta theme-color. */
 export const setThemePref = themeStore.setThemePref;
-
-/** Reactive resolved appearance ("light" | "dark"). */
-export const resolvedTheme = themeStore.resolved;

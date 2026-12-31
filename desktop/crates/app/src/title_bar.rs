@@ -29,6 +29,11 @@ pub const BUTTONS: f32 = 3.0 * WIDTH + BESIDE;
 pub const BUTTONS: f32 = 12.0;
 const LEFT: f32 = if cfg!(target_os = "macos") { 92.0 } else { 0.0 };
 
+/// Pictures can be made without them, as a Mac shows an app in full screen: `POLARITY_BARE=1`.
+pub fn is_bare() -> bool {
+    cfg!(feature = "picture") && std::env::var_os("POLARITY_BARE").is_some()
+}
+
 /// How much of that is where the bar begins, which is at the right in some languages.
 pub fn before() -> f32 {
     if gpui::is_right_to_left() { 0.0 } else { LEFT }

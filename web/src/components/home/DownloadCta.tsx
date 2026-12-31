@@ -1,44 +1,21 @@
-import { DownloadButton, ReleaseNote } from "../Download";
-import { HorizonField } from "../HorizonField";
-import { Smooth } from "../Smooth";
 import { reveal } from "../../lib/reveal";
-import { resolvedTheme } from "../../lib/theme";
+import { DownloadButton, ReleaseNote } from "../Download";
+import { Pixels } from "../Pixels";
 
 export function DownloadCta() {
-  let content!: HTMLDivElement;
-
+  let words!: HTMLDivElement;
   return (
-    <section class="mt-[var(--space-section)] px-2 sm:px-3">
-      <Smooth
-        radius={28}
-        class="mx-auto flex h-[440px] max-w-[1600px] flex-col items-center justify-start bg-[var(--hz-ground,var(--canvas-2))] pt-[72px] sm:h-[500px] sm:pt-[88px]"
-      >
-        <HorizonField variant="cta" calm={() => (content ? [content] : [])} class="absolute inset-0" />
-        <div ref={(el) => { content = el; reveal(el); }} data-calm="" class="reveal relative flex flex-col items-center px-6 text-center">
-          <img
-            src="/brand/app-icon-192.webp"
-            srcset="/brand/app-icon-192.webp 1x, /brand/app-icon-384.webp 2x"
-            alt=""
-            width="96"
-            height="96"
-            loading="lazy"
-            decoding="async"
-            class="size-24 rounded-[22px]"
-            style={{
-              filter: "none",
-              "box-shadow":
-                resolvedTheme() === "dark"
-                  ? "0 24px 48px -16px rgb(0 0 0 / 0.35)"
-                  : "0 24px 48px -16px rgb(20 19 24 / 0.22)",
-            }}
-          />
-          <h2 class="text-headline mt-7 text-[var(--ink)]">Download Polarity</h2>
-          <div class="mt-8">
-            <DownloadButton />
-          </div>
+    <section class="page pb-[var(--space-section)]">
+      <div ref={reveal} class="reveal on-dark night relative isolate grid place-items-center overflow-hidden rounded-card px-6 py-32 text-center sm:py-20 text-ink lg:py-28">
+        <Pixels shape="ball" words={() => words} />
+        <div ref={words} class="flex flex-col items-center">
+          <img src="/icon.png" width="256" height="256" alt="" loading="lazy" class="size-20" />
+          <h2 class="text-headline mt-6">Download Polarity</h2>
+          <p class="text-lede mt-4">Free, for Windows, macOS and Linux.</p>
+          <DownloadButton class="mt-8" />
           <ReleaseNote class="mt-4" />
         </div>
-      </Smooth>
+      </div>
     </section>
   );
 }

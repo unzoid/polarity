@@ -33,7 +33,7 @@ export function ThemeSwitch(props: { class?: string }) {
     <div
       role="radiogroup"
       aria-label="Appearance"
-      class={`inline-flex h-8 items-center rounded-full bg-surface-2 p-0.5 ${props.class ?? ""}`}
+      class={`inline-flex items-center rounded-full bg-control p-0.5 ${props.class ?? ""}`}
     >
       <For each={OPTIONS}>
         {(opt, i) => {
@@ -49,10 +49,8 @@ export function ThemeSwitch(props: { class?: string }) {
               tabIndex={active() ? 0 : -1}
               onClick={() => setThemePref(opt.value)}
               onKeyDown={(e) => onKeyDown(i(), e)}
-              class={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full px-2.5 text-[0.8125rem] font-medium whitespace-nowrap transition-[background-color,color,box-shadow] duration-160 select-none ${
-                active()
-                  ? "bg-surface text-ink shadow-[var(--shadow-card)]"
-                  : "text-ink-2 hover:text-ink"
+              class={`inline-flex text-note h-8 pointer-coarse:h-11 cursor-pointer items-center gap-1.5 rounded-full px-3 whitespace-nowrap transition-[background-color,color] duration-160 select-none ${
+                active() ? "bg-ink text-canvas" : "text-ink hover:text-ink-2"
               }`}
             >
               <opt.Icon class="size-3.5 shrink-0" stroke-width={1.9} />

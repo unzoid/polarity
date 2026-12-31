@@ -1,7 +1,5 @@
 import { createSignal, onCleanup, onMount, Show } from "solid-js";
-import { HorizonField } from "../components/HorizonField";
 import { Layout } from "../components/Layout";
-import { resolvedTheme } from "../lib/theme";
 
 type EarlyHandoverState = {
   link: string;
@@ -25,24 +23,13 @@ declare global {
  * is sent anywhere.
  */
 export function Handover(props: { title: string; lede: string; link: string | null; afterInstall: string }) {
-  let card!: HTMLElement;
   // How long Polarity has to take over before the page offers the download.
   const WAIT_MS = 1500;
   const [missed, setMissed] = createSignal(false);
-  const [showField, setShowField] = createSignal(false);
   const open = () => {
     if (props.link) window.location.href = props.link;
   };
   onMount(() => {
-    // Mount the ambient field only once idle so handover navigation is never delayed.
-    if (typeof window.requestIdleCallback === "function") {
-      const id = window.requestIdleCallback(() => setShowField(true));
-      onCleanup(() => window.cancelIdleCallback(id));
-    } else {
-      const id = window.setTimeout(() => setShowField(true), 120);
-      onCleanup(() => window.clearTimeout(id));
-    }
-
     if (!props.link) return setMissed(true);
 
     const early = window.__polarityHandover;
@@ -89,55 +76,20 @@ export function Handover(props: { title: string; lede: string; link: string | nu
   });
   return (
     <Layout minimal>
-      <Show when={showField()}>
-        <div class="pointer-events-none fixed inset-0 -z-10" aria-hidden="true">
-          <HorizonField variant="quiet" calm={() => (card ? [card] : [])} class="absolute inset-0" />
-        </div>
-      </Show>
-
-      <section ref={card} data-calm="" class="mx-auto max-w-[32rem] px-6 pt-[128px] text-center sm:pt-[168px]">
-        <img
-          src="/brand/app-icon-192.webp"
-          srcset="/brand/app-icon-192.webp 1x, /brand/app-icon-384.webp 2x"
-          alt=""
-          width="72"
-          height="72"
-          decoding="async"
-          class="mx-auto size-[72px] rounded-[16px]"
-          style={{
-            filter: "none",
-            "box-shadow":
-              resolvedTheme() === "dark"
-                ? "0 18px 36px -12px rgb(0 0 0 / 0.35)"
-                : "0 18px 36px -12px rgb(20 19 24 / 0.22)",
-          }}
-        />
-        <h1 class="enter text-headline mt-7 text-[var(--ink)]" style={{ "--rise": "12px", "--dur": "700ms" }}>
-          {props.link ? props.title : "This link isn't complete"}
-        </h1>
-        <p
-          class="enter text-lede mx-auto mt-4 text-[var(--ink-2)]"
-          style={{ "--rise": "12px", "--delay": "80ms", "--dur": "700ms" }}
-        >
-          {props.link ? props.lede : "Ask whoever shared it for a new one, or get Polarity below."}
-        </p>
-        <div
-          class="enter mx-auto mt-8 flex flex-col items-center gap-4"
-          style={{ "--rise": "12px", "--delay": "140ms", "--dur": "700ms" }}
-        >
+      <section class="page grid min-h-[min(48rem,calc(100svh-7rem))] place-items-center bg-canvas-2 pt-28 pb-16">
+        <div class="enter max-w-[38rem] text-center">
+          <img src="/icon.png" width="256" height="256" alt="" class="mx-auto size-20" />
+          <h1 class="text-section mt-6">{props.link ? props.title : "This link isn’t complete"}</h1>
+          <p class="text-lede mt-5">{props.link ? props.lede : "Ask whoever shared it for a new one, or get Polarity below."}</p>
           <Show when={props.link}>
-            <button
-              type="button"
-              onClick={open}
-              class="press flex h-11 items-center justify-center rounded-full bg-[var(--ink)] px-6 text-[0.9375rem] font-medium text-[var(--on-ink)] transition-opacity duration-150 hover:opacity-90"
-            >
+            <button type="button" onClick={open} class="press mt-9 h-11 rounded-full bg-button px-6 text-on-button hover:bg-button-hover">
               Open in Polarity
             </button>
           </Show>
           <Show when={missed()}>
-            <p class="text-small text-[var(--ink-2)]">
-              Don't have Polarity yet?{" "}
-              <a href="/download/" class="text-[var(--accent)] underline-offset-4 hover:underline">
+            <p class="mt-6 text-ink-2">
+              Don’t have Polarity yet?{" "}
+              <a href="/download/" class="text-accent underline-offset-4 hover:underline">
                 Download it
               </a>
               <Show when={props.link}>{`, then ${props.afterInstall}`}</Show>.

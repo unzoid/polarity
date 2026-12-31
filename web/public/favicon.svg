@@ -1,15 +1,15 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
   <defs>
     <linearGradient id="bg" x1="0" y1="64" x2="64" y2="0" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#6DD5FA"/>
-      <stop offset="34%" stop-color="#B06BFF"/>
-      <stop offset="70%" stop-color="#F66B8B"/>
-      <stop offset="100%" stop-color="#FFD048"/>
+      <stop offset="0%" stop-color="#2835CC"/>
+      <stop offset="45%" stop-color="#3A42E1"/>
+      <stop offset="78%" stop-color="#4867FA"/>
+      <stop offset="100%" stop-color="#8AC8FF"/>
     </linearGradient>
-    <radialGradient id="glow" cx="92%" cy="10%" r="65%">
-      <stop offset="0%" stop-color="#FFE15A" stop-opacity="0.9"/>
-      <stop offset="50%" stop-color="#FF9A3C" stop-opacity="0.45"/>
-      <stop offset="100%" stop-color="#FF6D86" stop-opacity="0"/>
+    <radialGradient id="glow" cx="94%" cy="6%" r="62%">
+      <stop offset="0%" stop-color="#B2E0FF" stop-opacity="0.88"/>
+      <stop offset="48%" stop-color="#5BA2FF" stop-opacity="0.48"/>
+      <stop offset="100%" stop-color="#3A42E1" stop-opacity="0"/>
     </radialGradient>
   </defs>
   <rect width="64" height="64" rx="16" fill="url(#bg)"/>
