@@ -2216,6 +2216,23 @@ It never came.
         }
     }
 
+    /// A sound file without a sound, of 8000 bytes a second.
+    fn silence(seconds: u32) -> Vec<u8> {
+        let long = 8000 * seconds;
+        let mut file = Vec::new();
+        file.extend(b"RIFF");
+        file.extend((36 + long).to_le_bytes());
+        file.extend(b"WAVEfmt ");
+        file.extend(16_u32.to_le_bytes());
+        file.extend([1_u16, 1].map(u16::to_le_bytes).concat());
+        file.extend([8000_u32, 8000].map(u32::to_le_bytes).concat());
+        file.extend([1_u16, 8].map(u16::to_le_bytes).concat());
+        file.extend(b"data");
+        file.extend(long.to_le_bytes());
+        file.resize(file.len() + long as usize, 128);
+        file
+    }
+
     fn sub_on(tracks: &[Track]) -> Option<i64> {
         tracks.iter().find(|track| track.kind == TrackKind::Subtitles && track.is_on).map(|track| track.id)
     }
@@ -2237,7 +2254,10 @@ It never came.
         let rt = backend.runtime.handle().clone();
         let (player, mut news) = Player::start(&backend, None, None, false).unwrap();
         player.set("mute", true);
-        let ready = Ready::from(Film::new("av://lavfi:color=c=black:s=160x90:d=15:r=10".into(), Vec::new(), false));
+        // A film that is made while it plays can't go back to its start in every mpv. A file can.
+        let sound = root.join("silence.wav");
+        std::fs::write(&sound, silence(15)).unwrap();
+        let ready = Ready::from(Film::new(sound.to_string_lossy().into_owned(), Vec::new(), false));
         player.play(&ready, None);
         wait_news(&rt, &mut news, |next| (next == News::Shown).then_some(()));
 

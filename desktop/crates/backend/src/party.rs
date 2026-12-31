@@ -1950,7 +1950,9 @@ mod tests {
         let party = host.until("the room waits", |party| !party.waits_for.is_empty());
         let name = party.guests.iter().find(|guest| !guest.is_me).unwrap().name.clone();
         assert_eq!(party.waits_for, [name]);
-        assert_eq!(host.backend.party_is_at("tt4:1:1"), Some(600.0));
+        // It may have gone on for a moment before the room began to wait.
+        let at = host.backend.party_is_at("tt4:1:1").unwrap();
+        assert!((600.0..601.0).contains(&at), "{at}");
         assert!(host.backend.party_is_held_on("tt4:1:1"));
 
         host.backend.start_anyway();
