@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-// docs/screenshots.md: the README's pictures are of the open films, each one credited under it.
+// docs/screenshots.md: the README's pictures are of open films and of public domain works, credited at its end.
 const ROOT = join(import.meta.dir, "..");
 const readme = readFileSync(join(ROOT, "README.md"), "utf8");
 const local = [...readme.matchAll(/(?:src="|\]\()(readme-images\/[^")]+)/g)].map((m) => m[1]);
@@ -17,19 +17,36 @@ test("readme-images holds only what the README shows", () => {
   expect(files.map((f) => `readme-images/${f}`).sort()).toEqual([...new Set(local)].sort());
 });
 
-// scripts/readme-shots.ts show,library,settings: made-up titles, no film.
-const MADE_UP = ["readme-images/show.webp", "readme-images/library.webp", "readme-images/settings.webp"];
+// What can be seen in the pictures (docs/screenshots.md). A picture that isn't here fails, so that its credits get looked at.
+const CREDITS: Record<string, string> = {
+  Sintel: "© copyright Blender Foundation | durian.blender.org",
+  "Tears of Steel": "(CC) Blender Foundation | mango.blender.org",
+  "Big Buck Bunny": "(c) copyright 2008, Blender Foundation / www.bigbuckbunny.org",
+  "Elephants Dream": "(c) copyright 2006, Blender Foundation / Netherlands Media Art Institute / www.elephantsdream.org",
+  Spring: "© Blender Foundation | cloud.blender.org/spring",
+  "Coffee Run": "Blender Foundation",
+  "Sprite Fright": "Blender Studio",
+  "Wing It!": "Blender Studio",
+  NASA: "doesn't endorse Polarity",
+  "Cleveland Museum of Art": "invented",
+  iPad: "bibelmouse",
+};
+const SEEN: Record<string, string[]> = {
+  home: ["Tears of Steel", "Sintel", "Sprite Fright", "NASA", "Cleveland Museum of Art", "iPad"],
+  search: ["Sintel", "Sprite Fright", "Spring", "Coffee Run", "Wing It!", "Big Buck Bunny", "Tears of Steel", "Elephants Dream", "Cleveland Museum of Art", "iPad"],
+  player: ["Sintel", "iPad"],
+  anime: ["Cleveland Museum of Art", "iPad"],
+  party: ["Sintel", "iPad"],
+};
 
-test("a credit for the films follows each screenshot of them", () => {
-  for (const path of local.filter((p) => !MADE_UP.includes(p))) {
-    const after = readme.slice(readme.indexOf(path), readme.indexOf(path) + 900);
-    expect(after, path).toContain("Blender Foundation");
+test("everything in the pictures is credited", () => {
+  const credits = readme.slice(readme.indexOf("Image credits"));
+  for (const path of local) {
+    const seen = SEEN[path.replace(/^readme-images\/|\.webp$/g, "")];
+    expect(seen, path).toBeDefined();
+    for (const what of seen) {
+      const line = credits.split("\n").find((l) => l.startsWith("- ") && l.includes(what));
+      expect(line, `${what} in ${path}`).toContain(CREDITS[what]);
+    }
   }
-});
-
-test("the pictures of made-up titles say so, after the last of them", () => {
-  const shown = MADE_UP.filter((p) => local.includes(p));
-  expect(shown.length).toBeGreaterThan(0);
-  const last = Math.max(...shown.map((p) => readme.indexOf(p)));
-  expect(readme.slice(last, last + 4000)).toMatch(/pictures above show made-up titles/);
 });
