@@ -1,8 +1,9 @@
 import { createResource, createSignal, For, Match, onCleanup, onMount, Switch } from "solid-js";
 import { parseClosedIssues, type ClosedIssue } from "../../../server/app";
-import { ArrowUpRightIcon, CircleCheckIcon } from "../Icons";
-import { GitHubButton, REPO_URL } from "../GitHub";
-import { OpticalRibbon } from "../OpticalRibbon";
+import { Pixels } from "../Pixels";
+import { GitHubMark, REPO_URL } from "../GitHub";
+import { Heading } from "../Heading";
+import { ChevronRightIcon } from "../Icons";
 import { reveal } from "../../lib/reveal";
 
 const ISSUES_CACHE_KEY = "polarity:issues:v1";
@@ -131,41 +132,39 @@ export function OpenSource() {
   });
 
   return (
-    <section ref={section} id="open-source" class="mt-[var(--space-section)] scroll-mt-24 px-2 sm:px-3">
-      <div class="on-night relative mx-auto min-h-[600px] max-w-[1600px] overflow-hidden rounded-[6px]">
-        <OpticalRibbon variant="ribbon" tone="night" calm={[0.25, 0.5, 0.32]} class="absolute inset-0" />
-
-        <div class="relative mx-auto grid max-w-[1200px] grid-cols-1 items-center gap-x-6 gap-y-12 px-6 py-16 sm:px-8 lg:grid-cols-12 lg:gap-x-8 lg:py-24">
-          <div ref={reveal} class="reveal relative lg:col-span-5">
-            <h2 class="text-headline text-head">Open source</h2>
-            <p class="text-lede mt-5 max-w-[34rem] text-ink-2">
-              Polarity is free and MIT-licensed. The code is on GitHub, and so is the list of bugs. You can donate if you
-              want to, but it doesn’t unlock anything.
-            </p>
-            <div class="mt-8 flex flex-wrap items-center gap-x-6 gap-y-3">
-              <GitHubButton label="Source on GitHub" />
-              <a href={`${REPO_URL}/issues`} class="text-base font-medium underline-offset-4 hover:underline">
-                Bugs and requests
-              </a>
-            </div>
+    <section ref={section} id="open-source" class="section page bg-canvas-2">
+      <div class="grid gap-x-16 gap-y-14 lg:grid-cols-2 lg:items-center">
+        <div ref={reveal} class="reveal">
+          <Heading title="Open source">
+            Polarity is MIT-licensed, and the code and the list of bugs are on GitHub. Donations are welcome and don’t unlock
+            anything.
+          </Heading>
+          <div class="mt-8 flex flex-wrap items-center gap-x-7 gap-y-3">
+            <a href={REPO_URL} class="press inline-flex h-11 items-center gap-2 rounded-full bg-ink px-5 whitespace-nowrap text-canvas hover:opacity-85">
+              <GitHubMark class="size-[1.125rem]" />
+              Source on GitHub
+            </a>
+            <a href={`${REPO_URL}/issues`} class="inline-flex min-h-11 items-center gap-0.5 text-accent underline-offset-4 hover:underline">
+              Bugs and requests
+              <ChevronRightIcon class="size-4" stroke-width={2.2} />
+            </a>
           </div>
+        </div>
 
-          <div class="min-h-[420px] rounded-[6px] border border-hair bg-[#0A0A18] lg:col-span-6 lg:col-start-7">
-            <h3 class="text-mono px-6 pt-5 pb-3 text-ink-2">Recently fixed</h3>
-
+        <div class="relative isolate overflow-hidden rounded-card bg-canvas p-5 sm:p-10">
+          <Pixels shape="folds" />
+          <div class="floats min-h-[26rem] overflow-hidden rounded-[1.125rem] bg-canvas">
+            <h3 class="text-title px-7 pt-7 pb-5">Recently fixed</h3>
             <Switch>
               <Match when={issues()?.length}>
-                <ol class="pb-2">
+                <ol class="pb-3">
                   <For each={issues()!}>
                     {(issue) => (
-                      <li class="border-t border-hair">
-                        <a href={issue.url} class="flex gap-3 px-6 py-3.5 transition-colors duration-150 hover:bg-white/5">
-                          <CircleCheckIcon class="mt-0.5 size-4 shrink-0 text-ice" stroke-width={2} />
-                          <span class="min-w-0 flex-1">
-                            <span class="block truncate text-[0.9375rem] font-medium">{issue.title}</span>
-                            <span class="text-mono mt-1 block truncate text-ink-2 tabular-nums">
-                              {[`#${issue.number}`, ...issue.labels.slice(0, 3), `closed ${ago(issue.closedAt)}`].join(" · ")}
-                            </span>
+                      <li>
+                        <a href={issue.url} class="block border-t border-hair px-7 py-4 transition-colors duration-160 hover:bg-control">
+                          <span class="block truncate font-semibold">{issue.title}</span>
+                          <span class="text-caption mt-0.5 block truncate text-ink-2 tabular-nums">
+                            {[`#${issue.number}`, ...issue.labels.slice(0, 3), `closed ${ago(issue.closedAt)}`].join(" · ")}
                           </span>
                         </a>
                       </li>
@@ -174,21 +173,17 @@ export function OpenSource() {
                 </ol>
               </Match>
               <Match when={!shouldFetch() || issues.loading}>
-                <div class="px-6 pb-6" aria-hidden="true">
-                  <div class="h-[68px] border-t border-hair" />
-                  <div class="h-[68px] border-t border-hair" />
-                  <div class="h-[68px] border-t border-hair" />
-                </div>
+                <div class="border-t border-hair" aria-hidden="true" />
               </Match>
               <Match when={true}>
-                <div class="flex min-h-[340px] flex-col items-start justify-center border-t border-hair px-6 py-8">
-                  <p class="text-small text-ink-2">The list couldn’t be loaded right now.</p>
+                <div class="border-t border-hair px-7 py-6">
+                  <p class="text-ink-2">The list couldn’t be loaded right now.</p>
                   <a
                     href={`${REPO_URL}/issues?q=is%3Aissue+is%3Aclosed`}
-                    class="mt-4 inline-flex items-center gap-1.5 text-[0.9375rem] font-medium underline-offset-4 hover:underline"
+                    class="mt-3 inline-flex items-center gap-0.5 text-accent underline-offset-4 hover:underline"
                   >
                     See it on GitHub
-                    <ArrowUpRightIcon class="size-4" stroke-width={2} />
+                    <ChevronRightIcon class="size-4" stroke-width={2.2} />
                   </a>
                 </div>
               </Match>

@@ -32,25 +32,16 @@ function Svg(props: IconProps & { children: JSX.Element }) {
   );
 }
 
-export const ArrowDownToLine = (p: IconProps) => (
+export const ChevronDownIcon = (p: IconProps) => (
   <Svg {...p}>
-    <path d="M12 17V3" />
-    <path d="m6 11 6 6 6-6" />
-    <path d="M19 21H5" />
+    <path d="m6 9 6 6 6-6" />
   </Svg>
 );
 
-export const ArrowDownIcon = (p: IconProps) => (
+export const SearchIcon = (p: IconProps) => (
   <Svg {...p}>
-    <path d="M12 5v14" />
-    <path d="m19 12-7 7-7-7" />
-  </Svg>
-);
-
-export const ArrowUpRightIcon = (p: IconProps) => (
-  <Svg {...p}>
-    <path d="M7 7h10v10" />
-    <path d="M7 17 17 7" />
+    <path d="m21 21-4.34-4.34" />
+    <circle cx="11" cy="11" r="8" />
   </Svg>
 );
 
@@ -88,21 +79,6 @@ export const MoonIcon = (p: IconProps) => (
   </Svg>
 );
 
-export const MenuIcon = (p: IconProps) => (
-  <Svg {...p}>
-    <path d="M4 5h16" />
-    <path d="M4 12h16" />
-    <path d="M4 19h16" />
-  </Svg>
-);
-
-export const XIcon = (p: IconProps) => (
-  <Svg {...p}>
-    <path d="M18 6 6 18" />
-    <path d="m6 6 12 12" />
-  </Svg>
-);
-
 export const CommandIcon = (p: IconProps) => (
   <Svg {...p}>
     <path d="M15 6v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3V6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3" />
@@ -120,13 +96,6 @@ export const SmartphoneIcon = (p: IconProps) => (
   <Svg {...p}>
     <rect width="14" height="20" x="5" y="2" rx="2" ry="2" />
     <path d="M12 18h.01" />
-  </Svg>
-);
-
-export const CircleCheckIcon = (p: IconProps) => (
-  <Svg {...p}>
-    <circle cx="12" cy="12" r="10" />
-    <path d="m16 9-5.5 5.5L8 12" />
   </Svg>
 );
 

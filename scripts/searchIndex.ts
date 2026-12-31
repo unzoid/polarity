@@ -5,12 +5,13 @@ import { deflateSync } from "node:zlib";
 import type { Library } from "./madeUpLibrary";
 
 const SIDES = 64;
-const TONES = 32;
 const IGNORED = new Set("a an and as at by for from has he her his in is it its of on one that the their them there they this to was where who with".split(" "));
 
 const wordsOf = (text: string) => text.toLowerCase().match(/[a-z0-9]+/g)?.filter((word) => word.length > 1 && !IGNORED.has(word)) ?? [];
 /** In the order of `CANONICAL_GENRES`. */
 const GENRES = ["Action", "Adventure", "Animation", "Comedy", "Crime", "Documentary", "Drama", "Family", "Fantasy", "History", "Horror", "Music", "Mystery", "Romance", "Sci-Fi", "Thriller", "War", "Western"];
+/** The first half of `TONE_AXES`. */
+const MOODS = "comforting cozy heartwarming funny dark bleak scary gory violent intense_action slow_burn fast_paced mind_bending psychological romantic family_friendly tearjerker satirical whodunit time_loop single_location heist revenge underdog political_intrigue cyberpunk_steampunk found_family coming_of_age christmas_holiday historical_war survival crowd_pleaser".split(" ");
 /** As `bm25_stem_v1` cuts them. */
 function stemOf(word: string) {
   if (word.length > 5 && word.endsWith("ies")) return `${word.slice(0, -3)}y`;
@@ -70,12 +71,12 @@ export function searchIndex({ movies, shows, anime }: Library) {
   const parts = [
     packed(about),
     Buffer.concat([...directions, floats(sizes)]),
-    Buffer.alloc(titles.length * TONES),
+    Buffer.from(titles.flatMap(({ moods = [] }) => MOODS.map((mood) => (moods.includes(mood) ? 240 : 0)))),
     packed({ avgdl: lengths.reduce((sum, length) => sum + length, 0) / titles.length, doc_lens: lengths, postings }),
     deflateSync(Buffer.concat([number(tokens.length), tokens, number(known.length), Buffer.from(new Int8Array(weights).buffer), floats(known.map((_, i) => (i ? 1 / 127 : 0)))])),
   ];
   const sides = Buffer.alloc(4);
   sides.writeUInt16LE(SIDES, 0);
-  sides.writeUInt16LE(TONES, 2);
+  sides.writeUInt16LE(MOODS.length, 2);
   return Buffer.concat([Buffer.from("PSRC"), number(1), number(titles.length), sides, ...parts.map((part) => number(part.length)), ...parts]);
 }

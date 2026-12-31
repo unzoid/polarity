@@ -1,67 +1,36 @@
-import { Match, Switch, type JSX } from "solid-js";
-import { DownloadButton, ReleaseNote } from "../Download";
-import { GitHubButton } from "../GitHub";
-import { Sky, type SkyProps } from "../Sky";
-import { Stage } from "../Stage";
+import type { JSX } from "solid-js";
 import { SHOTS } from "../../data/shots";
-import { release, released } from "../../lib/release";
+import { DOWNLOAD_PAGE } from "../../lib/release";
+import { DownloadButton } from "../Download";
+import { Pixels } from "../Pixels";
+import { ChevronRightIcon } from "../Icons";
+import { IPad, Picture } from "../Picture";
 
-const beat = (delay: number): JSX.CSSProperties => ({ "--delay": `${delay}ms` });
+const after = (delay: number): JSX.CSSProperties => ({ "--delay": `${delay}ms` });
 
 export function Hero() {
   let words!: HTMLDivElement;
-  const sky: SkyProps = { tone: "blue", x: 0.62, y: 0.3, zoom: 0.92, soft: 0.4, light: 0.5, detail: 0.7, words: () => words };
   return (
-    <section class="px-2 pt-2 sm:px-3 sm:pt-3">
-      <div class="on-blue relative mx-auto max-w-[1600px] overflow-hidden rounded-[6px] lg:h-[clamp(720px,calc(100svh-24px),960px)]">
-        <Sky {...sky} />
-        <div class="relative z-10 mx-auto max-w-[1200px] px-6 pt-[120px] sm:px-8 lg:pt-[128px] xl:pt-[136px] 2xl:pt-[160px]">
-          <div ref={words} class="w-fit">
-            <p class="text-mono min-h-4 text-ink-2 tabular-nums">
-              <Switch>
-                <Match when={release()?.version}>
-                  {(version) => (
-                    <a href={release()!.notes} class="underline-offset-4 hover:underline">
-                      Version {version()}
-                      {released() && ` · ${released()}`}
-                    </a>
-                  )}
-                </Match>
-                <Match when={release() === null}>Windows · macOS · Linux</Match>
-              </Switch>
-            </p>
-
-            <h1 class="enter text-display mt-5 max-w-[13ch] text-head" style={beat(0)}>
-              A player for your movies, shows and anime
-            </h1>
-
-            <p class="enter text-lede mt-6 max-w-[27rem] text-ink-2" style={beat(80)}>
-              Polarity plays the files on your computer and streams from the add-ons you install. It keeps your list and
-              remembers where you stopped.
-            </p>
-
-            <div class="enter mt-8 flex flex-wrap items-center gap-3" style={beat(140)}>
-              <DownloadButton />
-              <GitHubButton label="Source on GitHub" />
-            </div>
-
-            <div class="enter mt-4" style={beat(200)}>
-              <ReleaseNote showVersion={false} />
-            </div>
-          </div>
+    <section class="page relative isolate overflow-clip pt-28 pb-[var(--space-section)] text-center lg:pt-32">
+      <div ref={words} class="enter mx-auto w-fit">
+        <img src="/icon.png" width="256" height="256" alt="Polarity" class="mx-auto size-20 lg:size-24" />
+        <h1 class="text-hero mx-auto mt-7 max-w-[20ch]">A player for your movies, shows and anime</h1>
+        <p class="text-lede mx-auto mt-5 max-w-[34rem]">
+          Free and open source, for Windows, macOS and Linux. There are previews for iPad, iPhone and Android.
+        </p>
+        <div class="mt-7 flex flex-wrap items-center justify-center gap-x-6 gap-y-2">
+          <DownloadButton />
+          <a href={DOWNLOAD_PAGE} class="inline-flex min-h-11 items-center gap-0.5 text-accent underline-offset-4 hover:underline">
+            Other platforms
+            <ChevronRightIcon class="size-4" stroke-width={2.2} />
+          </a>
         </div>
-
-        <Stage
-          shot={SHOTS.home}
-          pose={{ left: "max(47%, 600px)", top: 27, width: "max(66%, 820px)", turn: "rotateX(16deg) rotateY(-20deg) rotateZ(5deg)" }}
-          small={{ left: 7, top: 12, width: 150, turn: "rotateX(14deg) rotateY(-16deg) rotateZ(4deg)" }}
-          sizes="(min-width: 1024px) 1600px, 150vw"
-          sky={sky}
-          isOnSky
-          fade={[0.15, 1, 0.72]}
-          isFirst
-          class="relative mt-10 text-ice aspect-square sm:aspect-[4/3] lg:absolute lg:inset-0 lg:mt-0 lg:aspect-auto"
-        />
+      </div>
+      <div class="enter relative mt-12 lg:mt-16" style={after(120)}>
+        <Pixels shape="ribbon" at={[0.5, 0.62]} fade={[260, 260]} narrow={{ at: [0.5, 0.87], fade: [260, 80] }} class="behind-ipad" words={() => words} />
+        <IPad class="stands-up -mx-2 sm:mx-auto sm:max-w-[62rem]">
+          <Picture of={SHOTS.home} isFirst sizes="(min-width: 72rem) 57.75rem, 86vw" />
+        </IPad>
       </div>
     </section>
   );

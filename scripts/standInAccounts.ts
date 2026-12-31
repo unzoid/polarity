@@ -5,7 +5,7 @@ import type { ServerWebSocket } from "bun";
 const DAY = "2026-12-01T12:00:00.000Z";
 const VIEWERS = [["v1", "Ada", "milo"], ["v2", "Bo", "noor"], ["v3", "Charlie", "aurora"], ["v4", "Dee", "pip"]];
 const GUESTS = [["bo", "Bo", "noor"], ["charlie", "Charlie", "aurora"], ["dee", "Dee", "pip"]];
-const CHAT = [["bo", "Okay, popcorn is ready"], ["charlie", "Look at his face"], ["dee", "He's going to regret the apple"]];
+const CHAT = [["bo", "Okay, popcorn is ready"], ["charlie", "Look at that light"], ["dee", "I'm not crying, you are"]];
 
 interface Joined {
   topic: string;

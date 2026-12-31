@@ -84,8 +84,6 @@ const TYPING: Duration = Duration::from_millis(260);
 const FIELD: f32 = 300.0;
 /// From the left end of the field to where its words may begin.
 const WORDS: f32 = 20.0;
-/// What is beside the bar at its right end.
-const BESIDE_BAR: f32 = title_bar::BUTTONS + 12.0;
 /// From the edge of a television to the profile, whose picture ends where the page does.
 const TV_INSET: f32 = 32.0;
 /// How many letters of the name of an add-on are shown to somebody who has to decide.
@@ -1221,7 +1219,7 @@ impl Shell {
         let menu = Menu::new().section(first).section(last);
         // The menu hangs from the outer corner of the button.
         let wide = window.viewport_size().width;
-        let across = if is_tv { px(TV_INSET) } else { wide - px(BESIDE_BAR.max(title_bar::after())) };
+        let across = if is_tv { px(TV_INSET) } else { wide - px(beside_bar().max(title_bar::after())) };
         let across = if window.is_right_to_left() { wide - across } else { across };
         let corner = gpui::point(across, px((BAR + TOOL) / 2.0 + 6.0));
         self.host.update(cx, |host, cx| host.present_menu(menu, corner, window, cx));
@@ -2532,7 +2530,7 @@ impl Shell {
             .child(
                 div()
                     .absolute()
-                    .right(px(BESIDE_BAR.max(title_bar::after())))
+                    .right(px(beside_bar().max(title_bar::after())))
                     .h_full()
                     .flex()
                     .items_center()
@@ -2542,6 +2540,11 @@ impl Shell {
                     .child(div().occlude().child(profile)),
             )
     }
+}
+
+/// What is beside the bar at its right end.
+fn beside_bar() -> f32 {
+    12.0 + if title_bar::is_bare() { 0.0 } else { title_bar::BUTTONS }
 }
 
 /// Whether a pending watch-party `go_together` flow has been cancelled and should call `stay_out()`.
@@ -2825,7 +2828,7 @@ impl Render for Shell {
                 || self.categories.is_some()
                 || matches!(self.host.read(cx).current(), Some(Presentation::Sheet(_) | Presentation::Tray(_))));
         let strip = has_sheet.then(|| title_bar::drags("strip").absolute().top_0().left_0().w_full().h(px(SHEET_EDGE)));
-        let has_buttons = !is_film && !tv::is_on(cx);
+        let has_buttons = !is_film && !tv::is_on(cx) && !title_bar::is_bare();
         let flown = self.fly(window, cx);
         let film = self.player.clone().or(self.leaving.clone());
         let dark = film.as_ref().map_or(0.0, |film| film.read(cx).covers_corner());

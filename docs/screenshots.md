@@ -33,19 +33,24 @@ bun scripts/readme-shots.ts               # or only some of them: show,library
 
 ## Pictures of the website
 
-`scripts/web-shots.ts` makes `web/public/shots/` the same way, with real pictures (`scripts/openLibrary.ts` has the address of each). It needs `ffmpeg` on the `PATH`, and downloads the pictures once to `desktop/target/open-library`. That includes the 4K version of Big Buck Bunny from [download.blender.org](https://download.blender.org/demo/movies/BBB/) (630 MB, and as much again unpacked).
+`scripts/web-shots.ts` makes `web/public/shots/` the same way, with real pictures (`scripts/openLibrary.ts` has the address of each). The large ones come from the source: the frames of Sintel and Tears of Steel in 4K without compression, and NASA's own files. It needs `ffmpeg` on the `PATH`, and downloads the pictures once to `desktop/target/open-library`. That includes the 4K version of Big Buck Bunny from [download.blender.org](https://download.blender.org/demo/movies/BBB/) (630 MB, and as much again unpacked).
 
 For the pictures of search, sources and the player, that script stands in for what the app would find elsewhere: a search
-list of the same titles (`scripts/searchIndex.ts`), an add-on on this computer with invented files of an open film, and
+list of the same titles with their moods (`scripts/searchIndex.ts`), an add-on on this computer with invented files of an open film, and
 Big Buck Bunny as an episode with an opening and credits. The subtitle in the picture of Say again is what the crew of
 Apollo 11 said on the radio, written on the picture where mpv would write it.
 
 ```sh
 cd desktop && cargo build -p polarity -p polarity-film --features polarity/picture && cd ..
-bun scripts/web-shots.ts                  # or only some of them: home,player
+bun scripts/web-shots.ts                  # or only some of them: home,skip
 ```
 
-The app draws at three times its size, and the pictures are saved as AVIF without thinning out the colours. A grey card in a picture means that the app hadn't loaded its picture yet: take that one again.
+The app draws a window at two times its size or more, so no picture is made larger. Each is 2240 to 2880 pixels wide (1620 for an upright iPad), with a second file of half that, `<name>-half.avif`, for other screens. The one that only appears small has one file. They are saved as AVIF without thinning out the colours, with 8 bits for each, for browsers take several times as long to unpack 10. `POLARITY_BARE=1` leaves out the buttons of the window, which only a build with the `picture` feature listens to. A grey card in a picture means that the app hadn't loaded its picture yet: take that one again.
+
+The frames in `web/public/devices/` are renders of three 3D models under CC BY 4.0 ([licensing.md](licensing.md)), taken from
+the front with a black screen and nothing behind it. The rectangle of the screen is in `.ipad-screen`, `.mac-screen` and
+`.tv-screen` in `web/src/styles.css`. A picture for the iPad is 4:3 or 3:4, one for the MacBook 16:10 and one for the
+television 16:9. They all show the desktop app, and the credits on the page say so.
 
 | Pictures of | Licence | Credit in `web/src/components/home/Footnotes.tsx` |
 |---|---|---|
@@ -56,8 +61,9 @@ The app draws at three times its size, and the pictures are saved as AVIF withou
 | Coffee Run, Sprite Fright, Wing It! | CC BY 4.0 | Blender Foundation (Coffee Run), Blender Studio (the others) |
 | Spacecraft, planets and the Moon | Public domain (NASA). Pictures that others processed can have a licence of their own, so look at the credit on NASA's page | NASA, which doesn't endorse Polarity |
 | Prints by Hiroshige and Hokusai | CC0 (Cleveland Museum of Art, open access) | Named, though it isn't required |
+| Paintings by Church, Harnett, Heade, Homer, Inness, Martin and Ryder | CC0 (Cleveland Museum of Art, open access) | Named, though it isn't required |
 
-The shows made of the photographs and prints are invented, and so are their ratings. The four people of the watch party are too (`scripts/standInAccounts.ts`).
+The films and shows made of the photographs, prints and paintings are invented, and so are their ratings. The four people of the watch party are too (`scripts/standInAccounts.ts`).
 
 ## Pre-commit check
 

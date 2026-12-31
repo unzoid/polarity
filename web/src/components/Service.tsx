@@ -35,7 +35,7 @@ export function Service(props: { of: keyof typeof SERVICES }) {
     <a
       href={service().link}
       rel="noopener"
-      class="whitespace-nowrap text-ink underline decoration-[var(--hair)] underline-offset-4 transition-colors duration-150 hover:decoration-current"
+      class="whitespace-nowrap text-ink underline-offset-4 hover:underline"
     >
       <svg viewBox={service().box ?? "0 0 24 24"} fill="currentColor" aria-hidden="true" class="mr-[0.3em] inline-block h-[1em] align-[-0.12em]" classList={{ "!h-[0.8em] !align-[-0.02em]": !!service().box }}>
         <path d={service().mark} />

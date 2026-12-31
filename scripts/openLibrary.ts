@@ -19,11 +19,14 @@ interface Still {
   y?: number;
   /** How far in, to leave out the margin of a print. */
   zoom?: number;
-  /** It fills a whole page somewhere, so it is kept at twice the size. */
-  isLarge?: boolean;
+  /** It fills a whole page somewhere, so it is kept larger. A wide one keeps the shape of the film, a tall one fills an iPad. */
+  size?: "large" | "wide" | "tall";
 }
 const commons = (file: string) => `https://commons.wikimedia.org/wiki/Special:Redirect/file/${file}`;
-const xiph = (path: string) => `https://media.xiph.org/${path}.png`;
+/** The frames of these films as they were made. A copy as a video has lost the grain and the fine lines. */
+const xiph = (path: string) => `https://media.xiph.org/${path}`;
+const sintelFrame = (frame: number) => xiph(`sintel/sintel-4k-png/${String(frame).padStart(8, "0")}.png`);
+const steelFrame = (frame: number) => xiph(`tearsofsteel/tearsofsteel-4k-tiff/graded_edit_${String(frame).padStart(5, "0")}.tif`);
 const nasa = (id: string, size = "large") => `https://images-assets.nasa.gov/image/${id}/${id}~${size}.jpg`;
 const cleveland = (id: string) => `https://openaccess-cdn.clevelandart.org/${id}/${id}_print.jpg`;
 const print = (id: string, y = 0.62): Still => ({ url: cleveland(id), y, zoom: 1.16 });
@@ -38,36 +41,38 @@ const LLAMA = commons("Caminandes-_Llama_Drama_-_Short_Movie.ogv");
 const BUNNY_4K = "https://download.blender.org/demo/movies/BBB/bbb_sunflower_2160p_30fps_normal.mp4.zip";
 
 const STILLS: Record<string, Still> = {
-  bunny: { url: BUNNY_4K, at: 178.8, y: 0.2, isLarge: true },
-  "bunny-hand": { url: BUNNY_4K, at: 201.4, isLarge: true },
-  "bunny-fruit": { url: BUNNY_4K, at: 195.3, isLarge: true },
+  bunny: { url: xiph("BBB/BBB-1080-png/big_buck_bunny_04291.png") },
   spring: { url: SPRING, at: 400 },
   sprite: { url: SPRITE, at: 165 },
   coffee: { url: COFFEE, at: 50 },
   wing: { url: WING, at: 156, y: 0.3 },
-  sintel: { url: xiph("sintel/sintel-1080-png/00016800") },
-  steel: { url: xiph("tearsofsteel/tearsofsteel-1080-png/graded_edit_final_00960") },
+  sintel: { url: sintelFrame(16800), size: "wide" },
+  "sintel-flowers": { url: sintelFrame(17500), size: "large", x: 0.9 },
+  steel: { url: steelFrame(1680), size: "wide" },
   // CC BY 2.5
-  elephants: { url: xiph("ED/ED-1080-png/10000") },
+  elephants: { url: xiph("ED/ED-1080-png/10000.png") },
   llama: { url: LLAMA, at: 16 },
   "llama-2": { url: LLAMA, at: 56 },
   "llama-3": { url: LLAMA, at: 70 },
   // Photographs by NASA, in the public domain. Some pictures on its site are by others: look at the credit of each.
   "apollo-7": { url: nasa("as07-03-1545"), y: 0.45 },
-  "apollo-8": { url: nasa("as08-14-2383"), y: 0.65 },
+  "apollo-8": { url: nasa("as08-14-2383", "orig"), y: 0.65 },
   "apollo-9": { url: nasa("as09-20-3064"), y: 0.6 },
   "apollo-10": { url: nasa("as10-34-5026"), y: 0.35 },
-  "apollo-11": { url: nasa("as11-40-5903"), y: 0.05 },
+  "apollo-11": { url: nasa("as11-40-5903", "orig"), y: 0.05, zoom: 1.05, size: "large" },
+  "earth-tall": { url: nasa("as08-14-2383", "orig"), y: 0.65, size: "tall" },
+  "apollo-11-tall": { url: nasa("as11-40-5903", "orig"), y: 0.05, zoom: 1.05, size: "tall" },
+  "apollo-15-tall": { url: nasa("as15-88-11866", "orig"), y: 0.4, size: "tall" },
   "apollo-12": { url: nasa("AS12-48-7134"), y: 0.7 },
   "apollo-13": { url: nasa("as13-60-8588"), y: 0.5 },
   "apollo-14": { url: nasa("as14-66-9306"), y: 0.35 },
-  "apollo-15": { url: nasa("as15-88-11866"), y: 0.4 },
+  "apollo-15": { url: nasa("as15-88-11866", "orig"), y: 0.4, size: "large" },
   "apollo-16": { url: nasa("as16-113-18339"), y: 0.35 },
-  "apollo-17": { url: nasa("as17-147-22526"), y: 0.45 },
-  cassini: { url: nasa("PIA11141") },
-  curiosity: { url: nasa("PIA24543", "medium"), y: 0.35 },
+  "apollo-17": { url: nasa("as17-147-22526", "orig"), y: 0.36, size: "large" },
+  cassini: { url: nasa("PIA11141", "orig"), size: "large" },
+  curiosity: { url: nasa("PIA24543", "orig"), y: 0.35 },
   juno: { url: nasa("PIA04866", "orig"), y: 0.62 },
-  voyager: { url: nasa("PIA00340"), y: 0.9 },
+  voyager: { url: nasa("PIA00340", "orig"), y: 0.9 },
   // Prints by Hiroshige and Hokusai at the Cleveland Museum of Art (CC0)
   hakone: print("1940.982"),
   kanbara: print("1985.317"),
@@ -79,8 +84,17 @@ const STILLS: Record<string, Still> = {
   shinagawa: print("1942.146"),
   hiratsuka: print("1985.237"),
   fuji: print("1930.189", 0.7),
-  rain: { ...print("1940.1002", 0.5), isLarge: true },
+  rain: { ...print("1940.1002", 0.5), size: "large" },
   misaka: { ...print("1985.325", 0.55), zoom: 1.25 },
+  // Paintings there (CC0): by Heade, Church, Harnett, Homer, Inness, Ryder, Church and Martin
+  bay: { url: cleveland("1970.161"), y: 0.4, zoom: 1.04 },
+  dusk: { url: cleveland("1965.233"), y: 0.6, zoom: 1.04 },
+  skull: { url: cleveland("1965.235"), y: 0.5, zoom: 1.06 },
+  surf: { url: cleveland("1924.195"), y: 0.5, zoom: 1.04 },
+  thaw: { url: cleveland("1927.388"), y: 0.6, zoom: 1.04 },
+  rider: { url: cleveland("1928.8"), y: 0.6, zoom: 1.04 },
+  monastery: { url: cleveland("1915.684"), y: 0.4, zoom: 1.04 },
+  columns: { url: cleveland("1981.13"), y: 0.5, zoom: 1.04 },
 };
 
 const run = (args: string[]) => new Promise<void>((done, failed) => {
@@ -117,21 +131,21 @@ async function fetched(url: string) {
 
 export async function fetchStills() {
   mkdirSync(cache, { recursive: true });
-  for (const [name, { url, at, x = 0.5, y = 0.5, zoom = 1, isLarge }] of Object.entries(STILLS)) {
+  for (const [name, { url, at, x = 0.5, y = 0.5, zoom = 1, size }] of Object.entries(STILLS)) {
     const from = await fetched(url);
-    const [W, H] = isLarge ? [3840, 2160] : [1920, 1080];
-    const to = join(cache, `still-${basename(from)}-${[at, x, y, zoom, W].join("-")}.jpg`);
+    const [W, H] = { wide: [2880, 1204], large: [2880, 1620], tall: [2880, 2160], small: [1920, 1080] }[size ?? "small"];
+    const to = join(cache, `still-${basename(from)}-${[at, x, y, zoom, W, H].join("-")}.jpg`);
     if (!existsSync(to)) {
       const [width, height] = [W, H].map((side) => 2 * Math.round((side * zoom) / 2));
       const fit = `scale=${width}:${height}:force_original_aspect_ratio=increase:flags=lanczos,crop=${W}:${H}:(iw-${W})*${x}:(ih-${H})*${y}`;
-      await run([...(at === undefined ? [] : ["-ss", String(at)]), "-i", from, "-frames:v", "1", "-vf", fit, "-q:v", "2", to]);
+      await run([...(at === undefined ? [] : ["-ss", String(at)]), "-i", from, "-frames:v", "1", "-vf", fit, "-pix_fmt", "yuvj444p", "-q:v", "2", to]);
     }
     pictures.set(`${name}.jpg`, readFileSync(to));
   }
 }
 
 /** Big Buck Bunny as an episode, with the parts an episode has and the words of Apollo 11 from the Moon. */
-export const EPISODE = { opening: 60, line: 201, credits: 500, words: ["Houston, Tranquility Base here.", "The Eagle has landed."] };
+export const EPISODE = { opening: 60, line: 201, credits: 500, words: ["Houston, Tranquility Base here.", "The Eagle has landed."], translated: ["Houston, hier Tranquility Base.", "De Eagle is geland."] };
 export async function fetchEpisode() {
   const film = join(cache, "Episode.mkv");
   if (existsSync(film)) return film;
@@ -148,17 +162,9 @@ export const BUNNY = { duration: 595 };
 export async function fetchBunny() {
   const film = join(cache, "Big Buck Bunny.mkv");
   if (existsSync(film)) return film;
-  // The film has no words. The menu of the subtitles needs a few languages to choose from.
-  const said = [["eng", "[Birdsong]"], ["nld", "[Vogels fluiten]"], ["jpn", "［鳥のさえずり］"], ["fra", "[Chants d'oiseaux]"]];
-  const written = said.map(([language, words]) => {
-    const file = join(cache, `${language}.srt`);
-    writeFileSync(file, `1\n00:00:01,000 --> 00:09:50,000\n${words}\n`);
-    return file;
-  });
   await run([
-    "-skip_frame", "nokey", "-t", String(BUNNY.duration), "-i", await fetched(BUNNY_4K), ...written.flatMap((file) => ["-i", file]),
-    ...said.flatMap(([language], i) => [`-metadata:s:s:${i}`, `language=${language}`]), "-map", "0:v", ...said.flatMap((_, i) => ["-map", `${i + 1}:s`]),
-    "-vf", "fps=4,scale=640:360,format=yuv420p", "-g", "4", "-c:v", "libx264", "-crf", "16", "-c:s", "srt", film,
+    "-skip_frame", "nokey", "-t", String(BUNNY.duration), "-i", await fetched(BUNNY_4K), "-map", "0:v",
+    "-vf", "fps=4,scale=640:360,format=yuv420p", "-g", "4", "-c:v", "libx264", "-crf", "16", film,
   ]);
   return film;
 }
@@ -178,6 +184,18 @@ const wing = made("movie", "wing", "Wing It!", 2023, 7.2, "Animation, Comedy", "
 const sintel = made("movie", "sintel", "Sintel", 2010, 7.4, "Animation, Fantasy", "A young woman crosses snow, desert and city alone, searching for the baby dragon she once nursed back to health.");
 const steel = made("movie", "steel", "Tears of Steel", 2012, 5.4, "Sci-Fi, Action", "In a future Amsterdam, a band of scientists and soldiers stage one last scene to stop an army of robots.");
 const elephants = made("movie", "elephants", "Elephants Dream", 2006, 6.6, "Animation, Sci-Fi", "Two men explore a strange machine, and only one of them believes what he sees.");
+/** Films that somebody finds by their mood. */
+const mystery = (still: string, name: string, year: number, rating: number, genres: string, overview: string): Made => ({ ...made("movie", still, name, year, rating, genres, overview), moods: ["slow_burn", "dark"] });
+const mysteries = [
+  mystery("bay", "Low Water", 2021, 7.8, "Mystery, Drama", "The lighthouse goes dark for one night, and nobody in the village wants to say why."),
+  mystery("monastery", "The Fourth Letter", 2018, 7.6, "Mystery", "A letter is answered from a monastery that has been empty for forty years."),
+  mystery("skull", "A Borrowed Candle", 2016, 7.7, "Mystery, Thriller", "A bookseller buys the diary of a man who hasn’t died yet."),
+  mystery("dusk", "The Long Red Evening", 2023, 7.5, "Mystery, Sci-Fi", "Two rangers count the minutes in a valley where the sun sets too slowly."),
+  mystery("thaw", "What the River Kept", 2019, 7.4, "Mystery, Drama", "The ice melts, and there is a boat under it that isn’t from here."),
+  mystery("rider", "One More Lap", 2014, 7.2, "Mystery, Horror", "Somebody rides the closed track every night, always in the wrong direction."),
+  mystery("surf", "Nine Days Out", 2020, 7.3, "Mystery, Drama", "A ship comes home without a scratch, and without the last page of its log."),
+  mystery("columns", "The Seventh Column", 2017, 7.1, "Mystery, Adventure", "A temple has one column more than it had last year."),
+];
 
 const apollo = made("series", "apollo-17", "Apollo", 1968, 8.9, "Documentary, History", "Eleven crews, four years, and the first people to walk on the Moon.");
 const MISSIONS: [number, string, string, number][] = [
@@ -235,10 +253,10 @@ const lake = weekly(made("series", "misaka", "The Lake at Misaka", 2025, 7.9, "R
 const bridge = weekly(made("series", "okazaki", "Yahagi Bridge", 2024, 8.0, "Historical, Drama", "A carpenter is asked to build the longest bridge in the country, again."), -3, ROAD, 9);
 
 export const open: Library = {
-  movies: [bigBuckBunny, spring, wing, sprite, coffee, sintel, elephants, steel],
+  movies: [steel, sintel, spring, bigBuckBunny, wing, sprite, coffee, elephants, ...mysteries],
   shows: [apollo, curiosity, caminandes, cassini, juno, voyager],
   anime: [road, rain, fuji, snow, lake, bridge].map((one) => ({ ...one, anime: true })),
-  begun: [[bigBuckBunny, 0.33, 10], [apollo, 0.44, 52, [2, 4]], [sprite, 0.58, 11], [road, 0.7, 24, [1, 6]], [spring, 0.25, 8], [curiosity, 0.6, 48, [1, 2]]],
+  begun: [[sintel, 0.62, 15], [apollo, 0.44, 52, [2, 4]], [sprite, 0.58, 11], [road, 0.7, 24, [1, 6]], [spring, 0.25, 8], [curiosity, 0.6, 48, [1, 2]]],
   mine: [apollo, spring, rain, sprite, curiosity, wing, road, coffee, cassini, bigBuckBunny, fuji, caminandes, elephants, snow, juno, sintel, lake, steel, voyager, bridge],
   playlists: [
     { name: "Blender films", titles: [bigBuckBunny, spring, sintel, wing, sprite, coffee, elephants, steel, caminandes] },

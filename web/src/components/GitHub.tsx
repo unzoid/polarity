@@ -8,15 +8,3 @@ export function GitHubMark(props: { class?: string }) {
     </svg>
   );
 }
-
-export function GitHubButton(props: { label: string }) {
-  return (
-    <a
-      href={REPO_URL}
-      class="press inline-flex h-12 items-center justify-center gap-2 rounded-[4px] border border-edge px-[22px] text-base font-medium whitespace-nowrap text-ink select-none hover:border-ink"
-    >
-      <GitHubMark class="size-4" />
-      {props.label}
-    </a>
-  );
-}

@@ -1,5 +1,6 @@
 import { For, type JSX } from "solid-js";
 import { reveal } from "../../lib/reveal";
+import { ChevronDownIcon } from "../Icons";
 
 type Question = {
   q: string;
@@ -7,7 +8,7 @@ type Question = {
 };
 
 const Link = (props: { href: string; children: JSX.Element }) => (
-  <a href={props.href} class="text-accent underline underline-offset-4">
+  <a href={props.href} class="text-accent underline-offset-4 hover:underline">
     {props.children}
   </a>
 );
@@ -58,29 +59,25 @@ const QUESTIONS: Question[] = [
 
 export function Faq() {
   return (
-    <section id="faq" class="mx-auto mt-[var(--space-section)] max-w-[1200px] scroll-mt-24 px-6 sm:px-8">
-      <div ref={reveal} class="reveal">
-        <h2 class="text-headline text-head">Questions</h2>
-
-        <div class="mt-8 border-t border-[var(--hair)]">
-          <For each={QUESTIONS}>
-            {(item) => (
-              <details class="faq-item group border-b border-[var(--hair)]">
-                <summary class="text-title flex cursor-pointer list-none items-center justify-between gap-6 py-5 text-[var(--ink)] [&::-webkit-details-marker]:hidden">
-                  {item.q}
-                  <svg
-                    viewBox="0 0 16 16"
-                    aria-hidden="true"
-                    class="size-4 shrink-0 text-accent transition-transform duration-200 ease-[var(--ease-out)] group-open:rotate-45 motion-reduce:transition-none"
-                  >
-                    <path d="M8 2v12M2 8h12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
-                  </svg>
-                </summary>
-                <p class="max-w-[44rem] pb-6 text-[var(--ink-2)]">{item.a()}</p>
-              </details>
-            )}
-          </For>
-        </div>
+    <section id="faq" class="section page">
+      <h2 ref={reveal} class="reveal text-headline">
+        Frequently asked questions
+      </h2>
+      <div class="mt-10 border-t border-hair lg:mt-14">
+        <For each={QUESTIONS}>
+          {(item) => (
+            <details class="faq-item group border-b border-hair">
+              <summary class="text-title flex cursor-pointer list-none items-center justify-between gap-6 py-6 lg:py-7 [&::-webkit-details-marker]:hidden">
+                {item.q}
+                <ChevronDownIcon
+                  class="size-6 shrink-0 text-ink-2 transition-transform duration-300 ease-[var(--ease-out)] group-open:rotate-180 motion-reduce:transition-none"
+                  stroke-width={2}
+                />
+              </summary>
+              <p class="max-w-[48rem] pb-8 text-ink-2">{item.a()}</p>
+            </details>
+          )}
+        </For>
       </div>
     </section>
   );

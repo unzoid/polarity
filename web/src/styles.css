@@ -1,45 +1,52 @@
 @import "tailwindcss" source("./");
 
 /* ==========================================================================
-   Fonts (all SIL OFL 1.1)
+   Fonts (both SIL OFL 1.1)
    ========================================================================== */
 
 @font-face {
-  font-family: "Polarity Sans";
+  font-family: "Inter Variable";
   font-style: normal;
   font-display: swap;
-  font-weight: 400;
-  src: url("./fonts/PolaritySans-Regular.woff2") format("woff2");
+  font-weight: 100 900;
+  src: url("@fontsource-variable/inter/files/inter-latin-opsz-normal.woff2") format("woff2-variations");
   unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
-    U+2000-206F, U+20AC, U+2122, U+2191-2193, U+2197, U+2212, U+2215, U+FEFF, U+FFFD;
+    U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+/* Only the other letters in the names of the languages (web/README.md says how they are made).
+   All of them name the same weights: otherwise a browser takes one file for a weight, and not the letters of the others. */
+@font-face {
+  font-family: "Inter Variable";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url("./fonts/Inter-Names.woff2") format("woff2-variations");
+  unicode-range: U+0420, U+0423, U+0430, U+0438-0439, U+043A, U+043D, U+0440-0441, U+0443, U+044C, U+0457;
+}
+@font-face {
+  font-family: "Inter Variable";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url("./fonts/Inter-Names-latin-ext.woff2") format("woff2-variations");
+  unicode-range: U+010C, U+0161;
+}
+@font-face {
+  font-family: "Inter Variable";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url("./fonts/Inter-Names-vietnamese.woff2") format("woff2-variations");
+  unicode-range: U+1EBF, U+1EC7;
 }
 
 @font-face {
-  font-family: "Polarity Sans";
-  font-style: normal;
-  font-display: swap;
-  font-weight: 500;
-  src: url("./fonts/PolaritySans-Medium.woff2") format("woff2");
-  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
-    U+2000-206F, U+20AC, U+2122, U+2191-2193, U+2197, U+2212, U+2215, U+FEFF, U+FFFD;
-}
-
-@font-face {
-  font-family: "Polarity Sans";
-  font-style: normal;
-  font-display: swap;
-  font-weight: 600;
-  src: url("./fonts/PolaritySans-SemiBold.woff2") format("woff2");
-  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
-    U+2000-206F, U+20AC, U+2122, U+2191-2193, U+2197, U+2212, U+2215, U+FEFF, U+FFFD;
-}
-
-@font-face {
-  font-family: "Polarity Sans Fallback";
+  font-family: "Inter Fallback";
   src: local("Arial");
-  size-adjust: 104%;
-  ascent-override: 92%;
-  descent-override: 24%;
+  size-adjust: 107%;
+  ascent-override: 90%;
+  descent-override: 22.5%;
   line-gap-override: 0%;
 }
 
@@ -55,210 +62,94 @@
 }
 
 /* ==========================================================================
-   Design tokens: ultramarine, ice, cream and near-black, flat.
-   The ribbon reads --or-* for WebGL, so those stay plain #rrggbb.
+   Design tokens: white, black and greys. Blue is for what can be pressed.
    ========================================================================== */
 
 :root {
   color-scheme: light;
 
-  --blue: #2926DB;
-  --ice: #ABD7FF;
-  --cream: #FBF8EC;
-  --night: #0A0A18;
-
   --canvas: #FFFFFF;
-  --canvas-2: #FBF8EC;
-  --surface: #FFFFFF;
-  --surface-2: #EDEEFD;
-  --ink: #12122B;
-  --ink-2: #47476A;
-  --ink-3: #66668A;
-  --head: var(--blue);
-  --hair: rgb(41 38 219 / 0.18);
-  --edge: rgb(41 38 219 / 0.4);
-  --accent: var(--blue);
-  --accent-soft: #E2F0FF;
-  --button: var(--blue);
+  --canvas-2: #F5F5F7;
+  --ink: #1D1D1F;
+  --ink-2: #6A6A6F;
+  --hair: rgb(0 0 0 / 0.14);
+  --accent: #0066CC;
+  --button: #0071E3;
+  --button-hover: #0077ED;
   --on-button: #FFFFFF;
-  --meta-theme: #FFFFFF;
+  --bar: rgb(255 255 255 / 0.64);
+  --bar-solid: #FFFFFF;
+  --control: rgb(0 0 0 / 0.07);
+  --control-hover: rgb(0 0 0 / 0.12);
+  --rim: transparent;
+  --mac: image-set(url("/devices/mac-silver-1440.webp") 1x, url("/devices/mac-silver-2880.webp") 2x);
+  --ipad: image-set(url("/devices/ipad-wide-silver-1200.webp") 1x, url("/devices/ipad-wide-silver-2400.webp") 2x);
+  --ipad-tall: image-set(url("/devices/ipad-tall-silver-828.webp") 1x, url("/devices/ipad-tall-silver-1657.webp") 2x);
 
-  --space-section: clamp(5rem, 3.5rem + 4vw, 8rem);
+  /* The page is 1247 points wide, with an edge that grows with the window. */
+  --edge: max(1.25rem, min(5.5cqw, 5.5rem), calc((100cqw - 77.9375rem) / 2));
+  --space-section: clamp(5rem, 2.5rem + 7vw, 9rem);
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
-  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
 }
 
-:root[data-theme="dark"] {
-  color-scheme: dark;
-
-  --canvas: #0A0A18;
-  --canvas-2: #14142E;
-  --surface: #14142E;
-  --surface-2: #1E1E45;
-  --ink: #F3F4FF;
-  --ink-2: #B9BCDD;
-  --ink-3: #9396BC;
-  --head: #FFFFFF;
-  --hair: rgb(171 215 255 / 0.18);
-  --edge: rgb(171 215 255 / 0.4);
-  --accent: var(--ice);
-  --accent-soft: #20205A;
-  --button: #FFFFFF;
-  --on-button: var(--blue);
-  --meta-theme: #0A0A18;
-}
-
+/* The dark colours are for the dark theme, and for the parts that are dark in both. */
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    color-scheme: dark;
-
-    --canvas: #0A0A18;
-    --canvas-2: #14142E;
-    --surface: #14142E;
-    --surface-2: #1E1E45;
-    --ink: #F3F4FF;
-    --ink-2: #B9BCDD;
-    --ink-3: #9396BC;
-    --head: #FFFFFF;
-    --hair: rgb(171 215 255 / 0.18);
-    --edge: rgb(171 215 255 / 0.4);
-    --accent: var(--ice);
-    --accent-soft: #20205A;
-    --button: #FFFFFF;
-    --on-button: var(--blue);
-    --meta-theme: #0A0A18;
+    @apply dark-colours;
   }
 }
-
-/* What stands on a coloured ground reads its colours from it. */
-.on-blue,
-.nav-on-blue,
-.on-night {
-  --ink: #FFFFFF;
-  --ink-2: #DCE1FF;
-  --ink-3: #C3CBFF;
-  --head: #FFFFFF;
-  --hair: rgb(171 215 255 / 0.32);
-  --edge: rgb(171 215 255 / 0.7);
-  --accent: var(--ice);
-  --button: #FFFFFF;
-  --on-button: var(--blue);
+:root[data-theme="dark"],
+.on-dark {
+  @apply dark-colours;
 }
 
-.on-blue {
-  background-color: var(--blue);
-  color: var(--ink);
-}
+@utility dark-colours {
+  color-scheme: dark;
 
-.on-night {
-  --ink-2: #B9BCDD;
-  --ink-3: #9396BC;
-  --hair: rgb(171 215 255 / 0.18);
-  background-color: var(--night);
-  color: var(--ink);
-}
-
-/* In the dark theme the page has the same ground. */
-.on-night,
-.ground-night {
-  border: 1px solid rgb(171 215 255 / 0.18);
-}
-
-/* The frames of the windows, until the clouds are there. Their lines have the colour of the text. */
-.ground-blue { background: linear-gradient(#201CC9, #3B3BEC 55%, #8FB2FF); color: var(--ice); }
-.ground-night { background: linear-gradient(#07070F, #15124F 55%, #3A39D8); color: #8FA0FF; }
-.ground-ice { background: linear-gradient(#5E9BFF, #B4DBFF 55%, #FFFFFF); color: var(--blue); }
-.ground-cream { background: linear-gradient(#A9BCFF, #E3E8FF 55%, #FFFCEE); color: var(--blue); }
-.ground-dusk { background: linear-gradient(#5250EC, #9FA9FF 55%, #FFFFFF); color: var(--blue); }
-
-.stage {
-  perspective: 1500px;
-}
-
-.stage-window {
-  left: var(--small-left);
-  top: var(--small-top);
-  width: var(--small-width);
-  transform: var(--small-turn);
-
-  @media (width >= 64rem) {
-    left: var(--wide-left);
-    top: var(--wide-top);
-    width: var(--wide-width);
-    transform: var(--wide-turn);
-  }
-}
-
-/* What WebGL draws comes in over the plain picture, which then goes. */
-.drawn {
-  opacity: 0;
-  transition: opacity 500ms var(--ease-out);
-  &[data-ready] {
-    opacity: 1;
-  }
-}
-
-.plain {
-  box-shadow: 0 1.5rem 3.5rem -1rem rgb(10 8 90 / 0.5);
-  :has(> .drawn[data-ready]) > &,
-  :has(> .drawn[data-ready]) > .stage-window & {
-    opacity: 0;
-    transition: opacity 200ms ease 400ms;
-  }
-}
-
-[data-tone="blue"] {
-  --or-ground: #2926DB;
-  --or-core: #1512A0;
-  --or-warm-a: #FFFFFF;
-  --or-warm-b: #ABD7FF;
-  --or-warm-c: #FFFFFF;
-  --or-cool-a: #ABD7FF;
-  --or-cool-b: #8FA0FF;
-  --or-speck: #ABD7FF;
-  --or-dash-warm: #FFFFFF;
-  --or-dash-cool: #ABD7FF;
-}
-
-[data-tone="night"] {
-  --or-ground: #0A0A18;
-  --or-core: #0A0A18;
-  --or-warm-a: #2926DB;
-  --or-warm-b: #5A6BFF;
-  --or-warm-c: #ABD7FF;
-  --or-cool-a: #FFFFFF;
-  --or-cool-b: #ABD7FF;
-  --or-speck: #ABD7FF;
-  --or-dash-warm: #ABD7FF;
-  --or-dash-cool: #FFFFFF;
+  --canvas: #000000;
+  --canvas-2: #1D1D1F;
+  --ink: #F5F5F7;
+  --ink-2: #98989D;
+  --hair: rgb(255 255 255 / 0.18);
+  --accent: #2997FF;
+  --button: #0071E3;
+  --button-hover: #0077ED;
+  --on-button: #FFFFFF;
+  --bar: rgb(22 22 23 / 0.8);
+  --bar-solid: #161617;
+  --control: rgb(255 255 255 / 0.14);
+  --control-hover: rgb(255 255 255 / 0.22);
+  --rim: rgb(255 255 255 / 0.22);
+  --mac: image-set(url("/devices/mac-black-1440.webp") 1x, url("/devices/mac-black-2880.webp") 2x);
+  --ipad: image-set(url("/devices/ipad-wide-black-1200.webp") 1x, url("/devices/ipad-wide-black-2400.webp") 2x);
+  --ipad-tall: image-set(url("/devices/ipad-tall-black-828.webp") 1x, url("/devices/ipad-tall-black-1657.webp") 2x);
 }
 
 /* ==========================================================================
    Tailwind theme mapping
    ========================================================================== */
 
+/* Whether words stand next to a device or above it. On a phone held sideways they stand next to it. */
+@custom-variant beside (@media (width >= 64rem) or ((width >= 40rem) and (height < 30rem)));
+@custom-variant stacked (@media (width < 64rem) and ((width < 40rem) or (height >= 30rem)));
+
 @theme inline {
-  --font-sans: "Polarity Sans", "Polarity Sans Fallback", -apple-system, "Segoe UI", sans-serif;
+  --font-sans: "Inter Variable", "Inter Fallback", -apple-system, "Segoe UI", sans-serif;
   --font-mono: "JetBrains Mono Variable", ui-monospace, "SF Mono", Consolas, monospace;
 
   --color-canvas: var(--canvas);
   --color-canvas-2: var(--canvas-2);
-  --color-surface: var(--surface);
-  --color-surface-2: var(--surface-2);
-  --color-ice: var(--ice);
   --color-ink: var(--ink);
   --color-ink-2: var(--ink-2);
-  --color-ink-3: var(--ink-3);
   --color-hair: var(--hair);
-  --color-edge: var(--edge);
   --color-accent: var(--accent);
-  --color-accent-soft: var(--accent-soft);
-  --color-head: var(--head);
   --color-button: var(--button);
+  --color-button-hover: var(--button-hover);
   --color-on-button: var(--on-button);
+  --color-control: var(--control);
+  --color-control-hover: var(--control-hover);
 
-  --ease-out-strong: cubic-bezier(0.23, 1, 0.32, 1);
-  --ease-in-out-strong: cubic-bezier(0.65, 0, 0.35, 1);
+  --radius-card: 1.75rem;
 }
 
 /* ==========================================================================
@@ -267,21 +158,20 @@
 
 @layer base {
   html {
-    scroll-padding-top: 5rem;
+    scroll-padding-top: 4.5rem;
     -webkit-text-size-adjust: 100%;
     background-color: var(--canvas);
     color: var(--ink);
-    transition: background-color 240ms var(--ease-out), color 240ms var(--ease-out);
   }
 
   body {
-    @apply bg-transparent text-ink font-sans antialiased;
+    @apply bg-canvas text-ink font-sans antialiased;
     font-weight: 400;
-    font-size: 1rem;
-    line-height: 1.55;
-    letter-spacing: -0.004em;
+    font-size: 1.0625rem;
+    line-height: 1.47;
+    letter-spacing: -0.014em;
     -webkit-tap-highlight-color: transparent;
-    transition: color 240ms var(--ease-out);
+    overflow-x: clip;
   }
 
   strong {
@@ -289,29 +179,25 @@
   }
 
   kbd {
-    font-family: var(--font-mono);
-    font-weight: 500;
-    font-size: 0.8125rem;
+    display: inline-block;
+    font-family: var(--font-sans);
+    font-weight: 600;
+    font-size: 0.8em;
     line-height: 1;
-    letter-spacing: 0;
-    border: 1px solid var(--edge);
-    border-radius: 3px;
-    padding: 2px 6px;
-    background-color: var(--canvas-2);
+    border-radius: 0.4em;
+    padding: 0.3em 0.55em;
+    background-color: var(--control);
+    color: var(--ink);
+    vertical-align: 0.08em;
   }
 
   :focus-visible {
-    outline: 2px solid var(--accent);
+    outline: 3px solid var(--accent);
     outline-offset: 3px;
   }
 
-  .on-blue :focus-visible,
-  .nav-on-blue :focus-visible {
-    outline-color: #FFFFFF;
-  }
-
   a:focus-visible {
-    border-radius: 4px;
+    border-radius: 6px;
   }
 
   ::selection {
@@ -320,90 +206,301 @@
 }
 
 /* ==========================================================================
-   Typography
+   Typography. The larger the letters, the closer they stand.
    ========================================================================== */
 
-@utility text-display {
-  font-family: var(--font-sans);
-  font-weight: 500;
-  font-size: clamp(2.5rem, 1.55rem + 3vw, 4.25rem);
-  line-height: 1.04;
-  letter-spacing: -0.04em;
+@utility text-hero {
+  font-weight: 600;
+  font-size: clamp(2.75rem, 1.4rem + 5vw, 5rem);
+  line-height: 1.05;
+  letter-spacing: -0.032em;
   text-wrap: balance;
 }
 
 @utility text-headline {
-  font-family: var(--font-sans);
-  font-weight: 500;
-  font-size: clamp(2rem, 1.45rem + 1.7vw, 3rem);
-  line-height: 1.08;
-  letter-spacing: -0.035em;
+  font-weight: 600;
+  font-size: clamp(2.25rem, 1.4rem + 2.9vw, 3.5rem);
+  line-height: 1.07;
+  letter-spacing: -0.028em;
+  text-wrap: balance;
+}
+
+@utility text-section {
+  font-weight: 600;
+  font-size: clamp(1.75rem, 1.3rem + 1.6vw, 2.5rem);
+  line-height: 1.1;
+  letter-spacing: -0.024em;
   text-wrap: balance;
 }
 
 @utility text-title {
-  font-family: var(--font-sans);
-  font-weight: 500;
-  font-size: clamp(1.0625rem, 1rem + 0.25vw, 1.1875rem);
-  line-height: 1.3;
-  letter-spacing: -0.012em;
+  font-weight: 600;
+  font-size: clamp(1.1875rem, 1.05rem + 0.4vw, 1.4375rem);
+  line-height: 1.22;
+  letter-spacing: -0.019em;
 }
 
 @utility text-lede {
-  font-family: var(--font-sans);
-  font-weight: 400;
-  font-size: clamp(1.0625rem, 1rem + 0.3vw, 1.25rem);
-  line-height: 1.5;
-  letter-spacing: -0.01em;
+  font-weight: 500;
+  font-size: clamp(1.125rem, 1.05rem + 0.25vw, 1.3125rem);
+  line-height: 1.4;
+  letter-spacing: -0.017em;
+  color: var(--ink-2);
   text-wrap: pretty;
 }
 
-@utility text-small {
-  font-family: var(--font-sans);
-  font-weight: 400;
-  font-size: 0.9375rem;
-  line-height: 1.5;
-  letter-spacing: 0;
-}
-
 @utility text-caption {
-  font-family: var(--font-sans);
   font-weight: 400;
-  font-size: 0.8125rem;
-  line-height: 1.45;
-  letter-spacing: 0.002em;
+  font-size: 0.875rem;
+  line-height: 1.43;
+  letter-spacing: -0.008em;
 }
 
-@utility text-mono {
-  font-family: var(--font-mono);
-  font-weight: 450;
+@utility text-note {
+  font-weight: 400;
   font-size: 0.75rem;
-  line-height: 1.3;
-  letter-spacing: 0.02em;
+  line-height: 1.4;
+  letter-spacing: 0;
 }
 
-@utility text-kbd {
-  font-family: var(--font-mono);
-  font-weight: 500;
-  font-size: 0.8125rem;
-  line-height: 1;
-  letter-spacing: 0;
-  border: 1px solid var(--edge);
-  border-radius: 3px;
-  padding: 2px 6px;
-  background-color: var(--canvas-2);
+/* ==========================================================================
+   Layout
+   ========================================================================== */
+
+/* What `--edge` measures. The bar at the top stands outside of it, for it would no longer be fixed inside. */
+@utility sheet {
+  container-type: inline-size;
+}
+
+@utility page {
+  padding-inline: var(--edge);
+}
+
+@utility section {
+  padding-block: var(--space-section);
 }
 
 @utility press {
-  transition: transform 120ms var(--ease-out), background-color 160ms ease, color 160ms ease, border-color 160ms ease,
-    opacity 160ms ease;
+  transition: transform 120ms var(--ease-out), background-color 160ms ease, color 160ms ease, opacity 160ms ease;
   &:active {
     transform: scale(0.97);
   }
 }
 
+/* A corner of `--round` that starts gradually, where a browser can draw it. */
+@utility rounded-smooth {
+  border-radius: var(--round);
+  @supports (corner-shape: squircle) {
+    border-radius: calc(var(--round) * 1.7);
+    corner-shape: squircle;
+  }
+}
+
+/* A finger gets 44 points, also where the button is drawn smaller. */
+@utility reach {
+  position: relative;
+  &::after {
+    content: "";
+    position: absolute;
+    inset: 50% auto auto 50%;
+    width: max(100%, 2.75rem);
+    height: max(100%, 2.75rem);
+    transform: translate(-50%, -50%);
+  }
+}
+
 /* ==========================================================================
-   Interactive transitions & reveals
+   The bar at the top. It is as wide as the page and clear, and once somebody
+   scrolls it becomes narrower and gets a ground that the page shines through.
+   ========================================================================== */
+
+.bar {
+  position: fixed;
+  inset: 0 0 auto;
+  z-index: 50;
+  padding-inline: 0.75rem;
+  pointer-events: none;
+}
+
+.bar-body {
+  position: relative;
+  max-width: 78rem;
+  margin-inline: auto;
+  padding-inline: 0.5rem;
+  --round: 1.125rem;
+  @apply rounded-smooth;
+  pointer-events: auto;
+  transition: max-width 550ms var(--ease-out), translate 550ms var(--ease-out);
+  &::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    @apply rounded-smooth;
+    background-color: var(--bar);
+    -webkit-backdrop-filter: blur(20px) saturate(180%);
+    backdrop-filter: blur(20px) saturate(180%);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--ink) 9%, transparent);
+    opacity: 0;
+    transition: opacity 300ms ease, background-color 250ms ease;
+  }
+  & > * {
+    position: relative;
+  }
+  .bar[data-floats] & {
+    max-width: 64rem;
+    translate: 0 0.625rem;
+  }
+  .bar[data-floats] &::before {
+    opacity: 1;
+  }
+}
+
+.bar-button {
+  height: 2rem;
+  --round: 0.5rem;
+  @apply rounded-smooth;
+}
+
+/* ==========================================================================
+   Colour: light in blue pixels (src/lib/pixels.ts), and a blue ring around the
+   search
+   ========================================================================== */
+
+.pixels {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  overflow: clip;
+  pointer-events: none;
+  animation: pixels-in 900ms ease both;
+  & canvas {
+    max-width: none;
+    image-rendering: pixelated;
+  }
+}
+@keyframes pixels-in {
+  from {
+    opacity: 0;
+  }
+}
+/* Around the upper edge of the iPad, and over the whole width of the page. */
+.behind-ipad {
+  inset: -30rem auto calc(var(--space-section) * -1) 50%;
+  width: 100cqw;
+  max-height: 62rem;
+  translate: -50% 0;
+}
+/* At the top of a page, between the links in the bar and where its content starts. */
+.behind-title {
+  height: min(100%, 38rem);
+}
+.night {
+  background-color: var(--bar-solid);
+}
+.floats {
+  box-shadow: 0 0 0 1px var(--hair), 0 1.5rem 3.5rem rgb(0 0 0 / 0.28);
+}
+
+.glows {
+  position: relative;
+  box-shadow: 0 0 0 1px var(--hair);
+  &::before,
+  &::after {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    inset: -2px;
+    border-radius: inherit;
+    background: conic-gradient(from var(--turned), #0071E3, #2997FF, #DBF0FF, #2997FF, #0071E3, #2997FF, #A1D1FF, #0071E3);
+    opacity: 0;
+    transition: opacity 500ms ease;
+  }
+  &::after {
+    inset: -6px;
+    filter: blur(18px);
+  }
+  &[data-lit]::before {
+    opacity: 1;
+  }
+  &[data-lit]::after {
+    opacity: 0.6;
+  }
+}
+
+/* ==========================================================================
+   Devices. The frames are renders of 3D models (docs/screenshots.md), and the
+   numbers are where the screen is in them.
+   ========================================================================== */
+
+.mac {
+  position: relative;
+  aspect-ratio: 2880 / 1842;
+  background: var(--mac) center / 100% 100% no-repeat;
+}
+
+/* 16:10 below the strip with the camera, as macOS shows an app in full screen. */
+.mac-screen {
+  position: absolute;
+  bottom: 11.671%;
+  left: 7.702%;
+  width: 84.591%;
+  aspect-ratio: 16 / 10;
+}
+
+.ipad {
+  position: relative;
+  aspect-ratio: 2400 / 1841;
+  background: var(--ipad) center / 100% 100% no-repeat;
+  &[data-tall] {
+    aspect-ratio: 1657 / 2160;
+    background-image: var(--ipad-tall);
+  }
+}
+
+.ipad-screen {
+  position: absolute;
+  top: 4.566%;
+  left: 3.357%;
+  width: 93.1%;
+  aspect-ratio: 4 / 3;
+  border-radius: 1.32% / 1.76%;
+  overflow: hidden;
+  [data-tall] > & {
+    top: 3.357%;
+    left: 4.411%;
+    width: 91.024%;
+    aspect-ratio: 3 / 4;
+    border-radius: 1.76% / 1.32%;
+  }
+}
+
+.tv {
+  position: relative;
+  aspect-ratio: 2880 / 1750;
+  background: image-set(url("/devices/tv-1440.webp") 1x, url("/devices/tv-2880.webp") 2x) center / 100% 100% no-repeat;
+}
+
+/* A line of light along the edge, without which it would be black on black. */
+.tv::after {
+  content: "";
+  position: absolute;
+  top: 0.653%;
+  left: 0.397%;
+  width: 99.206%;
+  height: 93.942%;
+  box-shadow: inset 0 0 0 1px var(--rim);
+}
+
+.tv-screen {
+  position: absolute;
+  top: 2.343%;
+  left: 1.458%;
+  width: 97.083%;
+  aspect-ratio: 16 / 9;
+}
+
+/* ==========================================================================
+   Things that open
    ========================================================================== */
 
 .faq-item {
@@ -412,7 +509,7 @@
     block-size: 0;
     overflow: hidden;
     opacity: 0;
-    transition: block-size 250ms var(--ease-out), opacity 200ms ease, content-visibility 250ms allow-discrete;
+    transition: block-size 300ms var(--ease-out), opacity 200ms ease, content-visibility 300ms allow-discrete;
   }
   &[open]::details-content {
     block-size: auto;
@@ -420,10 +517,10 @@
   }
 }
 
-.nav-menu {
+.unfold {
   display: grid;
   grid-template-rows: 0fr;
-  transition: grid-template-rows 220ms var(--ease-out);
+  transition: grid-template-rows 320ms var(--ease-out);
   &[data-open] {
     grid-template-rows: 1fr;
   }
@@ -431,57 +528,532 @@
     min-height: 0;
     overflow: hidden;
     opacity: 0;
-    transform: translateY(-6px);
-    transition: opacity 160ms ease, transform 220ms var(--ease-out);
+    transition: opacity 200ms ease;
   }
   &[data-open] > * {
+    opacity: 1;
+  }
+}
+
+/* Things on top of each other, of which one shows. */
+.layers {
+  display: grid;
+  & > * {
+    grid-area: 1 / 1;
+    opacity: 0;
+    transition: opacity 280ms ease;
+  }
+  & > [data-on] {
+    opacity: 1;
+  }
+}
+
+/* A picture comes in over the one before it, which stays until then. Each has its own layer, so a change draws nothing again. */
+.layers-of-pictures > * {
+  will-change: opacity;
+  transition: opacity 0s 280ms;
+  &[data-on] {
+    z-index: 1;
+    transition: opacity 280ms ease;
+  }
+}
+
+/* ==========================================================================
+   Parts that stay in view while somebody scrolls through them
+   ========================================================================== */
+
+.stage {
+  position: sticky;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  height: 100svh;
+  padding: 4.5rem var(--edge) 1.75rem;
+  overflow: clip;
+}
+
+/* As large as fits between the bar and what stands below it. */
+.stage-ipad {
+  --taken: 17.5rem;
+  flex: none;
+  width: min(100%, (100svh - var(--taken)) * 1.3036);
+}
+
+/* A phone held sideways has no room above or below the iPad. */
+@media (width >= 40rem) and (height < 30rem) {
+  .stage {
+    padding-block: 4.25rem 1rem;
+  }
+  .stage-ipad {
+    --taken: 5.25rem;
+  }
+  .stage-search {
+    display: grid;
+    grid-template: 1fr 1fr / minmax(22rem, 1fr) minmax(0, calc((100svh - 5.25rem) * 1.3036));
+    align-items: center;
+    column-gap: 2rem;
+    & > :first-child {
+      align-self: end;
+    }
+    & > :last-child {
+      align-self: start;
+    }
+    & > .stage-ipad {
+      grid-area: 1 / 2 / 3;
+      width: 100%;
+    }
+    & p {
+      font-size: 1.0625rem;
+    }
+  }
+}
+
+.caret {
+  display: inline-block;
+  width: 2px;
+  height: 1.15em;
+  margin-inline: 1px;
+  vertical-align: -0.2em;
+  border-radius: 1px;
+  background-color: var(--accent);
+}
+
+/* The timeline of the player. */
+.timeline {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex: none;
+  gap: 0.875rem;
+  width: 100%;
+  padding: 0 1.25rem;
+  border-radius: 1.5rem;
+  background-color: var(--control);
+  font-size: 0.8125rem;
+  line-height: 2.75rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-2);
+  & button {
+    display: block;
+    width: 100%;
+    padding-bottom: 0.625rem;
+    line-height: 1.2;
+    text-align: left;
+    cursor: pointer;
+    transition: color 200ms ease;
+    &:hover,
+    &[aria-current] {
+      color: var(--ink);
+    }
+    &:hover .track {
+      scale: 1 1.6;
+    }
+    &:focus-visible {
+      outline-offset: -2px;
+      border-radius: 0.5rem;
+    }
+  }
+}
+
+/* Without the names below it, and each part large enough for a finger. */
+@media (width < 64rem) {
+  .timeline button {
+    padding-bottom: 1.25rem;
+  }
+}
+@media (width < 40rem) {
+  .timeline {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0;
+    padding: 0 0.875rem 0.375rem;
+    line-height: 1.25rem;
+    & > ol {
+      grid-area: 1 / 1 / 2 / 3;
+    }
+    & > span {
+      margin-top: -0.5rem;
+      pointer-events: none;
+    }
+  }
+}
+
+.track {
+  display: block;
+  height: 5px;
+  margin-block: calc(1.375rem - 2.5px) 0.125rem;
+  border-radius: 999px;
+  overflow: hidden;
+  background-color: var(--control-hover);
+  transition: scale 200ms var(--ease-out);
+  & > span {
+    display: block;
+    height: 100%;
+    background-color: var(--ink);
+    transform-origin: 0 50%;
+    transition: transform 180ms var(--ease-out);
+  }
+}
+
+.pans {
+  --taken: 14rem;
+  position: relative;
+  max-width: calc(100% - 25.5rem);
+}
+
+/* The film leaves the iPad and stays in a corner. */
+.small-window {
+  position: absolute;
+  right: -3%;
+  bottom: -4%;
+  width: 46%;
+  border-radius: 0.875rem;
+  overflow: hidden;
+  box-shadow: 0 0 0 1px rgb(255 255 255 / 0.2), 0 1.5rem 4rem rgb(0 0 0 / 0.6);
+  opacity: 0;
+  transform: translate(-52%, -46%) scale(1.95);
+  transition: transform 700ms var(--ease-out), opacity 220ms ease;
+  &[data-on] {
     opacity: 1;
     transform: none;
   }
 }
 
-.nav-icon {
-  grid-area: 1 / 1;
-  transition: opacity 150ms ease, transform 200ms var(--ease-out);
-  &[data-hidden] {
-    opacity: 0;
-    transform: rotate(-45deg) scale(0.9);
+/* The library: the iPad stays, the parts scroll. */
+.beside-parts {
+  position: sticky;
+  top: 0;
+  display: flex;
+  align-items: center;
+  height: 100svh;
+  & > .ipad {
+    width: min(33rem, 44cqw, (100svh - 9rem) * 0.7671);
   }
 }
 
-/* One-shot hero entrance (composite-only: opacity + transform). */
-@keyframes enter {
-  from {
-    opacity: 0;
-    transform: translateY(var(--rise, 12px));
+.part {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-height: 62svh;
+  &:first-child {
+    margin-top: 19svh;
+  }
+  &:last-child {
+    margin-bottom: 19svh;
+  }
+  & > h3 {
+    color: var(--ink-2);
+    transition: color 300ms ease;
+  }
+  &[data-on] > h3 {
+    color: var(--ink);
   }
 }
 
-.enter {
-  animation: enter var(--dur, 700ms) var(--ease-out) var(--delay, 0ms) backwards;
+@media (width >= 40rem) and (height < 30rem) {
+  .pans {
+    --taken: 9.75rem;
+    max-width: 50%;
+  }
+  .beside-parts {
+    padding-top: 3.75rem;
+    & > .ipad {
+      width: min(44cqw, (100svh - 5rem) * 0.7671);
+    }
+  }
 }
 
-.reveal {
-  transition: opacity 700ms var(--ease-out), transform 700ms var(--ease-out);
-  &:not([data-in]) {
-    opacity: 0;
-    transform: translateY(12px);
+@media (width < 64rem) and ((width < 40rem) or (height >= 30rem)) {
+  .pans {
+    --taken: 25rem;
+    max-width: none;
+  }
+  .beside-parts {
+    z-index: 1;
+    justify-content: center;
+    height: auto;
+    margin-inline: calc(var(--edge) * -1);
+    padding: 4.5rem 0 1.25rem;
+    background-color: var(--canvas);
+    & > .ipad {
+      width: min(80cqw, 46svh * 0.7671);
+    }
+  }
+  .part {
+    justify-content: flex-start;
+    min-height: 42svh;
+    padding-top: 1.5rem;
+    &:first-child,
+    &:last-child {
+      margin-block: 0;
+    }
+  }
+}
+
+/* On a phone the iPad is wider than the screen, and moves to what it is about. */
+@media (width < 40rem) {
+  .pans > .ipad {
+    width: 150%;
+    translate: var(--pan, -16.6%) 0;
+    transition: translate 700ms var(--ease-out);
+  }
+  .pans[data-part="1"],
+  .pans[data-part="5"] {
+    --pan: -33.3%;
+  }
+  .pans[data-part="4"] {
+    --pan: 0%;
+  }
+  .small-window {
+    right: 0;
+    width: 62%;
+  }
+}
+
+.come-together {
+  display: grid;
+  & > * {
+    grid-area: 1 / 1;
+  }
+  & > .ipad {
+    align-self: end;
+    margin-bottom: -3%;
+    filter: drop-shadow(0 1.5rem 2.5rem rgb(0 0 0 / 0.35));
+  }
+}
+
+.shrinks {
+  --w: min(66rem, 92cqw, (100svh - 27rem) * 1.6457);
+  position: relative;
+  isolation: isolate;
+  flex: none;
+  width: var(--w);
+  aspect-ratio: 2880 / 1750;
+}
+
+/* The television and its words don't fit in a low window together. */
+@media (height < 40rem) {
+  .shrinks {
+    --w: min(66rem, 92cqw, (100svh - 5rem) * 1.6457);
+  }
+  .room > .stage {
+    position: static;
+    height: auto;
+  }
+}
+
+/* The light of the picture on the wall. */
+.glow {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  width: 100%;
+  height: 92%;
+  filter: blur(4.5rem) saturate(1.5);
+  opacity: 0.55;
+}
+
+/* ==========================================================================
+   The languages stand on three rings around the same point, seen from a little
+   above. All sizes are in `em`, and 1 is a letter at the front.
+   ========================================================================== */
+
+@property --turn {
+  syntax: "<angle>";
+  inherits: true;
+  initial-value: 0deg;
+}
+
+.wheel {
+  height: 8.6em;
+  margin: -1em calc(var(--edge) * -1) 0;
+  overflow: clip;
+  perspective: 10em;
+  perspective-origin: 50% 0;
+  font-size: clamp(3rem, 5.8cqw, 7rem);
+  letter-spacing: -0.03em;
+  line-height: 1.2;
+}
+
+.orbit {
+  --above: 18deg;
+  position: absolute;
+  top: 0.3em;
+  left: 50%;
+  transform-style: preserve-3d;
+  transform: translateZ(-22.8em) rotateX(calc(var(--above) * -1));
+  & > span {
+    --way: 1;
+    --angle: calc(var(--place) * 1rad + var(--turn) * var(--way));
+    --front: max(0, cos(var(--angle)));
+    position: absolute;
+    white-space: nowrap;
+    /* In steps too small to see: a new weight on every frame takes ten times as long to lay out. */
+    font-weight: round(calc(300 + (500 - 110 * var(--ring)) * pow(var(--front), 3)), 20);
+    opacity: calc(var(--front) * (1 - 0.22 * var(--ring)));
+    backface-visibility: hidden;
+    /* The last part keeps the letters upright, though the ring lies at a slant. */
+    transform: translate(-50%, -50%) rotateY(var(--angle)) translateZ(calc(var(--radius) * 1em))
+      rotateY(calc(var(--angle) * -1)) rotateX(var(--above)) rotateY(var(--angle));
+  }
+  &:nth-child(2) > span {
+    --way: -1;
   }
 }
 
 /* ==========================================================================
-   Reduced motion
+   Motion that follows the page. Without it, everything stands where it ends.
    ========================================================================== */
 
-@media (prefers-reduced-motion: reduce) {
-  html,
-  body {
-    transition: none;
+@supports (animation-timeline: view()) {
+  @media (prefers-reduced-motion: no-preference) {
+    .stands-up {
+      transform-origin: 50% 0;
+      animation: stand-up linear both;
+      animation-timeline: scroll(root block);
+      animation-range: 0 75svh;
+    }
+
+    .lights-up {
+      view-timeline: --words;
+      & > span {
+        --from: calc(20% + 34% * var(--word) / var(--words));
+        animation: light-up linear both;
+        animation-timeline: --words;
+        animation-range: cover var(--from) cover calc(var(--from) + 5%);
+      }
+    }
+
+    .come-together {
+      view-timeline: --screens;
+      & > * {
+        animation: come var(--ease-out) both;
+        animation-timeline: --screens;
+        animation-range: entry 10% cover 55%;
+      }
+      & > .mac {
+        --by: -14%;
+      }
+      & > .ipad {
+        --by: 34%;
+      }
+    }
+
+    .slides-in {
+      --by: 14%;
+      animation: come var(--ease-out) both;
+      animation-timeline: view();
+      animation-range: entry 10% cover 50%;
+    }
+
+    .languages {
+      view-timeline: --languages;
+    }
+    .wheel {
+      animation: turn linear both;
+      animation-timeline: --languages;
+    }
   }
+
+  @media (prefers-reduced-motion: no-preference) and (height >= 40rem) {
+    .room {
+      height: 240svh;
+      view-timeline: --room;
+    }
+    .shrinks > div {
+      /* So large that the picture covers the window. It is laid out that way and made smaller, for the other way round it would be drawn small and blurred. */
+      --zoom: min(2.6, 1.06 * max(tan(atan2(100cqw, var(--w))), tan(atan2(100svh, var(--w) * 0.5461))));
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      width: calc(var(--w) * var(--zoom));
+      translate: -50% -50%;
+      scale: calc(1 / var(--zoom));
+      animation: shrink cubic-bezier(0.5, 0, 0.2, 1) both;
+      animation-timeline: --room;
+      animation-range: contain 0% contain 72%;
+    }
+    .arrives {
+      animation: arrive linear both;
+      animation-timeline: --room;
+      animation-range: contain 55% contain 78%;
+    }
+  }
+}
+
+@keyframes stand-up {
+  from {
+    transform: perspective(75rem) rotateX(24deg) scale(0.94);
+  }
+  to {
+    transform: perspective(75rem);
+  }
+}
+
+@keyframes light-up {
+  from {
+    opacity: 0.16;
+  }
+}
+
+@keyframes come {
+  from {
+    transform: translateX(var(--by));
+  }
+}
+
+@keyframes shrink {
+  from {
+    translate: -50% calc(-50% + 8.5rem);
+    scale: 1;
+  }
+}
+
+@keyframes arrive {
+  from {
+    opacity: 0;
+    transform: translateY(2rem);
+  }
+}
+
+@keyframes turn {
+  from {
+    --turn: -70deg;
+  }
+  to {
+    --turn: 70deg;
+  }
+}
+
+/* ==========================================================================
+   Motion: once, and a little
+   ========================================================================== */
+
+@keyframes enter {
+  from {
+    opacity: 0;
+    transform: translateY(var(--rise, 16px));
+  }
+}
+
+.enter {
+  animation: enter 800ms var(--ease-out) var(--delay, 0ms) backwards;
+}
+
+.reveal {
+  transition: opacity 800ms var(--ease-out), transform 800ms var(--ease-out);
+  &:not([data-in]) {
+    opacity: 0;
+    transform: translateY(20px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
   .enter {
-    animation-name: fade;
-    animation-duration: 300ms;
-    animation-delay: 0ms;
+    animation: none;
   }
   .reveal {
     transition: opacity 300ms ease;
@@ -490,18 +1062,31 @@
   .press:active {
     transform: none;
   }
-  .faq-item::details-content,
-  .nav-menu {
-    transition-property: opacity, content-visibility;
-  }
-  .nav-menu > *,
-  .nav-icon {
-    transform: none !important;
+  .unfold,
+  .bar-body,
+  .small-window,
+  .pans > .ipad,
+  .track > span,
+  .faq-item::details-content {
+    transition-duration: 1ms;
   }
 }
 
-@keyframes fade {
-  from {
-    opacity: 0;
+@media (prefers-reduced-transparency: reduce) {
+  :root {
+    --bar: color-mix(in srgb, var(--bar-solid) 82%, transparent);
+  }
+  .on-dark {
+    --bar: color-mix(in srgb, var(--bar-solid) 82%, transparent);
+  }
+}
+
+@media (prefers-contrast: more) {
+  :root {
+    --hair: color-mix(in srgb, var(--ink) 60%, transparent);
+    --ink-2: var(--ink);
+  }
+  .bar-body::before {
+    background-color: var(--bar-solid);
   }
 }

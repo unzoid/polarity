@@ -30,30 +30,28 @@ function apiDev(): Plugin {
   };
 }
 
-/** Preload the fonts of the headings and the text on pages with the shared stylesheet. */
+/** Preload the font on pages with the shared stylesheet. */
 function preloadLatinFont(): Plugin {
   return {
     name: "preload-latin-font",
     enforce: "post",
     transformIndexHtml(html, ctx) {
       if (!ctx.bundle || !html.includes('rel="stylesheet"')) return html;
-      const keys = Object.keys(ctx.bundle);
-      const fonts = [
-        keys.find((k) => /PolaritySans-Medium.*\.woff2$/i.test(k)),
-        keys.find((k) => /PolaritySans-Regular.*\.woff2$/i.test(k)),
-      ].filter((k): k is string => Boolean(k));
-      if (!fonts.length) return html;
-      return fonts.map((font) => ({
-        tag: "link",
-        attrs: {
-          rel: "preload",
-          as: "font",
-          type: "font/woff2",
-          href: `/${font.replace(/^\/+/, "")}`,
-          crossorigin: "",
+      const font = Object.keys(ctx.bundle).find((k) => /inter-latin-opsz.*\.woff2$/i.test(k));
+      if (!font) return html;
+      return [
+        {
+          tag: "link",
+          attrs: {
+            rel: "preload",
+            as: "font",
+            type: "font/woff2",
+            href: `/${font.replace(/^\/+/, "")}`,
+            crossorigin: "",
+          },
+          injectTo: "head" as const,
         },
-        injectTo: "head" as const,
-      }));
+      ];
     },
   };
 }

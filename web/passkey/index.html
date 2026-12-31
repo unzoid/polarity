@@ -15,18 +15,22 @@
     <meta name="robots" content="noindex" />
     <meta name="referrer" content="no-referrer" />
     <meta name="theme-color" content="#FFFFFF" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#0A0A18" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="/icon.png" />
     <style>
+      @font-face {
+        font-family: "Inter Variable"; font-style: normal; font-display: swap; font-weight: 100 900;
+        src: url("@fontsource-variable/inter/files/inter-latin-opsz-normal.woff2") format("woff2-variations");
+      }
       :root {
         color-scheme: light dark;
         --canvas: #FFFFFF;
-        --ink: #12122B;
-        --ink-2: #47476A;
-        --accent: #2926DB;
-        --accent-soft: #E2F0FF;
-        --button: #2926DB;
+        --ink: #1D1D1F;
+        --ink-2: #6A6A6F;
+        --accent: #0066CC;
+        --accent-soft: rgb(0 0 0 / 0.07);
+        --button: #0071E3;
         --on-button: #FFFFFF;
         --danger: #C2334A;
         --spinner-track: rgb(255 255 255 / 0.35);
@@ -36,35 +40,35 @@
       }
       :root[data-theme="dark"] {
         color-scheme: dark;
-        --canvas: #0A0A18;
-        --ink: #F3F4FF;
-        --ink-2: #B9BCDD;
-        --accent: #ABD7FF;
-        --accent-soft: #20205A;
-        --button: #FFFFFF;
-        --on-button: #2926DB;
+        --canvas: #000000;
+        --ink: #F5F5F7;
+        --ink-2: #98989D;
+        --accent: #2997FF;
+        --accent-soft: rgb(255 255 255 / 0.14);
+        --button: #0071E3;
+        --on-button: #FFFFFF;
         --danger: #FF7A84;
-        --spinner-track: rgb(41 38 219 / 0.3);
+        --spinner-track: rgb(255 255 255 / 0.35);
       }
       @media (prefers-color-scheme: dark) {
         :root:not([data-theme="light"]) {
-          --canvas: #0A0A18;
-          --ink: #F3F4FF;
-          --ink-2: #B9BCDD;
-          --accent: #ABD7FF;
-          --accent-soft: #20205A;
-          --button: #FFFFFF;
-          --on-button: #2926DB;
+          --canvas: #000000;
+          --ink: #F5F5F7;
+          --ink-2: #98989D;
+          --accent: #2997FF;
+          --accent-soft: rgb(255 255 255 / 0.14);
+          --button: #0071E3;
+          --on-button: #FFFFFF;
           --danger: #FF7A84;
-          --spinner-track: rgb(41 38 219 / 0.3);
+          --spinner-track: rgb(255 255 255 / 0.35);
         }
       }
       * { box-sizing: border-box; }
-      :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+      :focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
       body {
         margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px; color: var(--ink);
         background: var(--canvas);
-        font: 15px/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+        font: 17px/1.47 "Inter Variable", -apple-system, "Segoe UI", sans-serif;
         -webkit-font-smoothing: antialiased;
       }
       main { width: 100%; max-width: 380px; text-align: center; }
@@ -73,12 +77,12 @@
         width: 56px; height: 56px; margin: 0 auto 20px; border-radius: 50%;
         display: grid; place-items: center; background: var(--accent-soft); color: var(--accent);
       }
-      h1 { margin: 0 0 8px; font-size: 24px; font-weight: 600; letter-spacing: -0.025em; }
-      p.sub { margin: 0 0 28px; color: var(--ink-2); font-size: 14.5px; }
+      h1 { margin: 0 0 8px; font-size: 32px; line-height: 1.1; font-weight: 600; letter-spacing: -0.02em; }
+      p.sub { margin: 0 0 28px; color: var(--ink-2); font-size: 17px; }
       .actions { display: flex; flex-direction: column; gap: 12px; }
       button.primary {
-        width: 100%; height: 48px; border: 0; border-radius: 4px; color: var(--on-button); cursor: pointer;
-        background: var(--button); font: 600 15px/1 inherit;
+        width: 100%; height: 44px; border: 0; border-radius: 22px; color: var(--on-button); cursor: pointer;
+        background: var(--button); font: inherit;
         display: inline-flex; align-items: center; justify-content: center; gap: 10px;
         transition: opacity 0.15s ease, transform 0.12s ease, filter 0.15s ease;
       }
@@ -86,8 +90,8 @@
       button.primary:active:not(:disabled) { transform: scale(0.97); }
       button.primary:disabled { opacity: 0.7; cursor: default; }
       button.secondary {
-        border: 0; background: none; color: var(--ink-2); font: 500 14px/1.4 inherit;
-        padding: 8px 12px; border-radius: 4px; cursor: pointer; transition: color 0.15s ease;
+        border: 0; background: none; color: var(--ink-2); font: inherit; font-size: 15px;
+        min-height: 44px; padding: 8px 12px; border-radius: 22px; cursor: pointer; transition: color 0.15s ease;
       }
       button.secondary:hover { color: var(--ink); }
       .error { margin: 16px 0 0; min-height: 20px; font-size: 13.5px; color: var(--danger); }

@@ -1,7 +1,5 @@
 import { createSignal, onCleanup, onMount, Show } from "solid-js";
 import { Layout } from "../components/Layout";
-import { Rays } from "../components/Rays";
-import { Sky } from "../components/Sky";
 
 type EarlyHandoverState = {
   link: string;
@@ -25,7 +23,6 @@ declare global {
  * is sent anywhere.
  */
 export function Handover(props: { title: string; lede: string; link: string | null; afterInstall: string }) {
-  let card!: HTMLDivElement;
   // How long Polarity has to take over before the page offers the download.
   const WAIT_MS = 1500;
   const [missed, setMissed] = createSignal(false);
@@ -79,44 +76,25 @@ export function Handover(props: { title: string; lede: string; link: string | nu
   });
   return (
     <Layout minimal>
-      <section class="px-2 pt-2 sm:px-3 sm:pt-3">
-        <div class="on-blue relative mx-auto grid min-h-[min(720px,calc(100svh-120px))] max-w-[1600px] place-items-center overflow-hidden rounded-[6px] pt-[84px] pb-12">
-          <Sky tone="blue" x={0.5} y={0.3} zoom={0.9} soft={0.8} detail={0.6} light={0.3} words={() => card} />
-          <Rays hole={() => card} class="absolute inset-x-0 top-[68px] h-[calc(100%-68px)] text-ice" />
-          <div ref={card} class="relative max-w-[34rem] px-6 py-8 text-center sm:px-10 sm:py-10">
-        <h1 class="enter text-headline text-head" style={{ "--rise": "12px", "--dur": "700ms" }}>
-          {props.link ? props.title : "This link isn’t complete"}
-        </h1>
-        <p
-          class="enter text-lede mx-auto mt-4 text-ink-2"
-          style={{ "--rise": "12px", "--delay": "80ms", "--dur": "700ms" }}
-        >
-          {props.link ? props.lede : "Ask whoever shared it for a new one, or get Polarity below."}
-        </p>
-        <div
-          class="enter mx-auto mt-8 flex flex-col items-center gap-4"
-          style={{ "--rise": "12px", "--delay": "140ms", "--dur": "700ms" }}
-        >
+      <section class="page grid min-h-[min(48rem,calc(100svh-7rem))] place-items-center bg-canvas-2 pt-28 pb-16">
+        <div class="enter max-w-[38rem] text-center">
+          <img src="/icon.png" width="256" height="256" alt="" class="mx-auto size-20" />
+          <h1 class="text-section mt-6">{props.link ? props.title : "This link isn’t complete"}</h1>
+          <p class="text-lede mt-5">{props.link ? props.lede : "Ask whoever shared it for a new one, or get Polarity below."}</p>
           <Show when={props.link}>
-            <button
-              type="button"
-              onClick={open}
-              class="press flex h-12 items-center justify-center rounded-[4px] bg-button px-6 text-base font-medium text-on-button hover:opacity-90"
-            >
+            <button type="button" onClick={open} class="press mt-9 h-11 rounded-full bg-button px-6 text-on-button hover:bg-button-hover">
               Open in Polarity
             </button>
           </Show>
           <Show when={missed()}>
-            <p class="text-small text-ink-2">
+            <p class="mt-6 text-ink-2">
               Don’t have Polarity yet?{" "}
-              <a href="/download/" class="underline underline-offset-4">
+              <a href="/download/" class="text-accent underline-offset-4 hover:underline">
                 Download it
               </a>
               <Show when={props.link}>{`, then ${props.afterInstall}`}</Show>.
             </p>
           </Show>
-        </div>
-          </div>
         </div>
       </section>
     </Layout>

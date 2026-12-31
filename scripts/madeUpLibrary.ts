@@ -32,6 +32,8 @@ export interface Made {
   overview: string;
   picture: string;
   anime?: boolean;
+  /** What it feels like, in the words of `TONE_AXES` in crates/index/src/smart_search.rs. */
+  moods?: string[];
   /** Of a show, in the order they came out. */
   episodes?: Episode[];
 }
@@ -172,7 +174,7 @@ export function fill(data: string, home: string, { movies, shows, anime, begun: 
     }
     return download(downloaded!, `${downloaded!.id}:${season}:${episode}`, file, 2_100_000_000 + i * 73_000_000, [1, 1, 1, 0.62, 0.12][i], { season, episode, episodeTitle: name, thumbnail: own(home, picture) });
   });
-  if (downloaded && film) fetched.push(download(movies[0], movies[0].id, film.path, 355_000_000, 1));
+  if (downloaded && film) fetched.push(download(watched[0][0], watched[0][0].id, film.path, 355_000_000, 1));
   write("downloads/downloads.json", fetched);
   const lists = playlists.map(({ name, titles }, i) => ({ id: `list-${i}`, name, updatedAt: now, items: titles.map((made) => ({ id: made.id, type: made.kind, name: made.name, poster: own(home, made.picture) })) }));
   write("playlists.json", { spaces: { local: { playlists: lists, dirty: [] } } });

@@ -5,7 +5,7 @@ export type ResolvedTheme = "light" | "dark";
 
 const STORAGE_KEY = "polarity:theme";
 const LIGHT_META = "#FFFFFF";
-const DARK_META = "#0A0A18";
+const DARK_META = "#000000";
 
 function readStoredPref(): ThemePref {
   try {
@@ -37,8 +37,7 @@ function updateMetaThemeColor(pref: ThemePref, resolved: ResolvedTheme) {
     return;
   }
 
-  const computed = getComputedStyle(document.documentElement).getPropertyValue("--meta-theme").trim();
-  const color = computed || (resolved === "dark" ? DARK_META : LIGHT_META);
+  const color = resolved === "dark" ? DARK_META : LIGHT_META;
   for (const meta of metas) {
     meta.content = color;
   }
