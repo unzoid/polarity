@@ -1,41 +1,42 @@
-//! Global GPUI Preheat controller, per-frame painted card registry, and toggleable visual overlay HUD.
+//! Loads what a card opens before it is pressed, and draws the overlay that shows how that goes.
 //!
-//! Zero-cost when overlay is OFF: never calls `cx.notify()` synchronously inside `MouseMoveEvent`,
-//! never allocates overlay geometry, and never calls `PreheatEngine::visual_forecast()`.
-//! When overlay is ON (`Ctrl+Alt+P` / `Cmd+Alt+P`), repaints are strictly coalesced to at most one
-//! VSync-aligned `window.on_next_frame(...)` on the standalone `PreheatOverlay` leaf view.
+//! `polarity_preheat` says what to load. This gives it the moves of the pointer, the cards of the last frame and the
+//! state of the app, and passes its answers to the store. The overlay (`Ctrl+Alt+P` / `Cmd+Alt+P`) costs nothing while
+//! it is off: no move of the pointer asks for a frame.
 
 use crate::design::{HEADER_LOGO, header, paragraph, text_at};
-use crate::scroll::ways;
 use crate::store::{PreheatSlotStatus, Store};
 use gpui::{
-    App, BorderStyle, Bounds, Context, Entity, Font, FontWeight, Global, Hsla, MouseButton, MouseDownEvent,
-    MouseExitEvent, MouseMoveEvent, PathBuilder, Pixels, Point, ScrollEvent, SharedString, Size, WeakEntity, Window,
-    canvas, div, fill, hsla, point, prelude::*, px, quad, size,
+    App, BorderStyle, Bounds, Context, Entity, FocusHandle, Font, FontWeight, Global, Hsla, MouseButton,
+    MouseDownEvent, MouseExitEvent, MouseMoveEvent, PathBuilder, Pixels, Point, ScrollEvent, SharedString, Size, Task,
+    WeakEntity, Window, canvas, div, fill, hsla, point, prelude::*, px, quad, size,
 };
 use polarity_backend::title::Title;
 use polarity_preheat::{
-    Action, CardStatus, Ellipse2D, ForecastCard, InputFrame, MAX_TARGETS, PreheatConfig, PreheatEngine, Rect,
-    ScrollInput, SuppressReason, Target, TargetId, Tier, Vec2, VisualForecast,
+    Action, CardStatus, Conditions, FOCUS_REST, Forecast, ForecastCard, Hold, Landing, Rect, Target, TargetId, Tier,
+    Vec2,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, VecDeque};
 use std::f64::consts::TAU;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use uiui::color::Color;
 use uiui::text::TextStyle;
 
-/// Speculative decoded BGRA RAM budget matching `Store` (`12 MiB` macOS, `24 MiB` other).
-const PREHEAT_RAM_BUDGET: usize = if cfg!(target_os = "macos") { 12 << 20 } else { 24 << 20 };
-/// Cards entering the viewport within this window after a scroll are marked `newly_revealed`.
-const RECENT_SCROLL_WINDOW_S: f64 = 0.45;
-/// Unclicked speculative preheats older than this are expired (`on_preheat_expired`).
-const EXPIRE_UNCLICKED_S: f64 = 5.0;
-/// Minimum elapsed duration before a canceled T1/T2 preheat counts as wasted network/decode work.
-const WASTED_MIN_ELAPSED_MS: u128 = 150;
+/// Cards of one frame that are looked at.
+const MOST_CARDS: usize = 128;
+/// A card that was loaded and not opened for this long was loaded for nothing.
+const UNOPENED: Duration = Duration::from_secs(5);
+/// A load cancelled sooner than this cost almost nothing.
+const WASTED_AFTER: Duration = Duration::from_millis(150);
+const TIDY_PACE: Duration = Duration::from_millis(250);
+const POWER_PACE: Duration = Duration::from_secs(10);
+/// Frames further apart than this were not meant to follow each other.
+const FRAME_REST: Duration = Duration::from_millis(150);
+/// One late frame says nothing. This many in a row do.
+const LATE_FRAMES: u32 = 3;
 /// How long a green `+XXX ms` hit flash lingers in the overlay after clicking a preheated card.
 const HIT_FLASH_DURATION: Duration = Duration::from_millis(1200);
-/// Segments used to tessellate the rotated 2D landing covariance ellipse.
 const ELLIPSE_SEGMENTS: usize = 32;
 
 /// Deterministic 64-bit FNV-1a target identifier for a `Title::id` (never returns `0`).
@@ -80,7 +81,7 @@ impl Default for FrameContext {
     }
 }
 
-/// Painted clickable card entry captured for the current `paint_gen`.
+/// A card of the last frame.
 #[derive(Clone)]
 struct PaintedCard {
     id: TargetId,
@@ -88,78 +89,66 @@ struct PaintedCard {
     art: Vec<String>,
     logo: Option<String>,
     bounds: Rect,
-    is_anilist_only: bool,
-    newly_revealed: bool,
-    paint_gen: u64,
 }
 
 #[derive(Clone, Copy, Debug)]
-struct PreheatedSlot {
-    started_at: Instant,
-    tier: Tier,
-    reached_ready: bool,
+struct Load {
+    began: Instant,
+    has_ended: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
 struct HitFlash {
     bounds: Rect,
-    saved_ms: u32,
+    lead_ms: u32,
     at: Instant,
 }
 
-/// Global Preheat controller owned by the GPUI `App`.
 pub struct Preheat {
-    engine: PreheatEngine,
+    engine: polarity_preheat::Preheat,
     epoch: Instant,
-    paint_gen: u64,
     accepting_cards: bool,
     frame_ctx: FrameContext,
     cards: Vec<PaintedCard>,
-    prev_ids: HashSet<TargetId>,
-    curr_ids: HashSet<TargetId>,
-    last_scroll_s: f64,
-    last_scroll_at: Option<Instant>,
-    scroll_vel_px_s: f64,
     last_frame_at: Option<Instant>,
-    frame_jank: bool,
-    last_housekeeping_s: f64,
-    preheated: HashMap<TargetId, PreheatedSlot>,
-    last_focused_target: Option<TargetId>,
+    late_frames: u32,
+    tidied_at: Option<Instant>,
+    power_read_at: Option<Instant>,
+    saves_power: bool,
+    loads: HashMap<TargetId, Load>,
+    /// It may lie outside the window until the page has scrolled to it, so it is not always among `cards`.
+    focused: Option<PaintedCard>,
+    focus_rest: Option<Task<()>>,
     hit_flashes: [Option<HitFlash>; 4],
     hit_flash_head: usize,
     overlay_enabled: bool,
     overlay_dirty: bool,
     repaint_scheduled: bool,
     overlay_view: Option<WeakEntity<PreheatOverlay>>,
-    target_buf: [Target; MAX_TARGETS],
 }
 
 impl Default for Preheat {
     fn default() -> Self {
         Self {
-            engine: PreheatEngine::new(PreheatConfig::default()),
+            engine: polarity_preheat::Preheat::new(),
             epoch: Instant::now(),
-            paint_gen: 0,
             accepting_cards: false,
             frame_ctx: FrameContext::default(),
-            cards: Vec::with_capacity(MAX_TARGETS),
-            prev_ids: HashSet::with_capacity(MAX_TARGETS),
-            curr_ids: HashSet::with_capacity(MAX_TARGETS),
-            last_scroll_s: f64::NEG_INFINITY,
-            last_scroll_at: None,
-            scroll_vel_px_s: 0.0,
+            cards: Vec::new(),
             last_frame_at: None,
-            frame_jank: false,
-            last_housekeeping_s: f64::NEG_INFINITY,
-            preheated: HashMap::new(),
-            last_focused_target: None,
+            late_frames: 0,
+            tidied_at: None,
+            power_read_at: None,
+            saves_power: false,
+            loads: HashMap::new(),
+            focused: None,
+            focus_rest: None,
             hit_flashes: [None; 4],
             hit_flash_head: 0,
             overlay_enabled: false,
             overlay_dirty: false,
             repaint_scheduled: false,
             overlay_view: None,
-            target_buf: [Target::default(); MAX_TARGETS],
         }
     }
 }
@@ -172,20 +161,18 @@ impl Preheat {
     }
 
     fn begin_paint_frame(&mut self, now: Instant, refresh_interval: Option<Duration>) {
-        if let Some(prev) = self.last_frame_at {
-            let dt = now.saturating_duration_since(prev);
-            let target = refresh_interval.unwrap_or(Duration::from_micros(16_667));
-            // Only flag jank on active interactive frames (ignore long idle pauses > 150 ms).
-            self.frame_jank = dt < Duration::from_millis(150) && dt.as_secs_f64() > target.as_secs_f64() * 1.5;
-        } else {
-            self.frame_jank = false;
-        }
+        let on_time = refresh_interval.unwrap_or(Duration::from_micros(16_667));
+        let gap = self.last_frame_at.map(|last| now.saturating_duration_since(last));
+        let is_late = gap.is_some_and(|gap| gap < FRAME_REST && gap > on_time.mul_f64(1.5));
+        self.late_frames = if is_late { self.late_frames + 1 } else { 0 };
         self.last_frame_at = Some(now);
-        self.paint_gen = self.paint_gen.wrapping_add(1).max(1);
-        std::mem::swap(&mut self.prev_ids, &mut self.curr_ids);
-        self.curr_ids.clear();
         self.cards.clear();
         self.accepting_cards = self.frame_ctx.active_layer == ActiveLayer::Page && !self.frame_ctx.is_resizing;
+    }
+
+    fn has_slow_frames(&self, now: Instant) -> bool {
+        self.late_frames >= LATE_FRAMES
+            && self.last_frame_at.is_some_and(|last| now.saturating_duration_since(last) < FRAME_REST)
     }
 
     fn enter_sheet_layer(&mut self) {
@@ -201,10 +188,8 @@ impl Preheat {
         title: &Rc<Title>,
         art: &[String],
         logo: Option<&str>,
-        is_anilist_only: bool,
-        now: Instant,
     ) {
-        if !self.accepting_cards || self.cards.len() >= MAX_TARGETS || bounds.is_empty() {
+        if !self.accepting_cards || self.cards.len() >= MOST_CARDS || bounds.is_empty() {
             return;
         }
         let viewport = Bounds::new(Point::default(), self.frame_ctx.viewport);
@@ -217,12 +202,10 @@ impl Preheat {
             return;
         }
         let id = title_target_id(&title.id);
-        if !self.curr_ids.insert(id) {
+        if self.cards.iter().any(|card| card.id == id) {
             // Same title already painted in this frame; keep the first foreground occurrence.
             return;
         }
-        let now_s = self.now_s(now);
-        let newly_revealed = (now_s - self.last_scroll_s) <= RECENT_SCROLL_WINDOW_S && !self.prev_ids.contains(&id);
         let rect = Rect::new(
             f64::from(f32::from(bounds.origin.x)),
             f64::from(f32::from(bounds.origin.y)),
@@ -235,50 +218,11 @@ impl Preheat {
             art: art.to_vec(),
             logo: logo.map(str::to_owned),
             bounds: rect,
-            is_anilist_only,
-            newly_revealed,
-            paint_gen: self.paint_gen,
         });
     }
 
-    /// Populate stack scratch buffer `self.target_buf[..n]` from freshly painted current-gen cards.
-    fn fill_targets(&mut self, store: &Store) -> usize {
-        let current_gen = self.paint_gen;
-        let mut n = 0usize;
-        for card in &self.cards {
-            if card.paint_gen != current_gen || n >= MAX_TARGETS {
-                continue;
-            }
-            let (is_cached_t1, is_cached_t2) = store.preheat_is_cached(&card.title, &card.art);
-            self.target_buf[n] = Target {
-                id: card.id,
-                bounds: card.bounds,
-                is_anilist_only: card.is_anilist_only,
-                is_cached_t1,
-                is_cached_t2,
-                newly_revealed: card.newly_revealed,
-            };
-            n += 1;
-        }
-        n
-    }
-
-    fn current_scroll_velocity(&mut self, now: Instant) -> f64 {
-        let Some(last) = self.last_scroll_at else {
-            self.scroll_vel_px_s = 0.0;
-            return 0.0;
-        };
-        let dt = now.saturating_duration_since(last).as_secs_f64();
-        if dt > 0.25 {
-            self.scroll_vel_px_s = 0.0;
-        } else {
-            self.scroll_vel_px_s *= (-dt / 0.09).exp();
-        }
-        self.scroll_vel_px_s
-    }
-
-    fn record_hit_flash(&mut self, bounds: Rect, saved_ms: u32, now: Instant) {
-        self.hit_flashes[self.hit_flash_head] = Some(HitFlash { bounds, saved_ms, at: now });
+    fn record_hit_flash(&mut self, bounds: Rect, lead_ms: u32, now: Instant) {
+        self.hit_flashes[self.hit_flash_head] = Some(HitFlash { bounds, lead_ms, at: now });
         self.hit_flash_head = (self.hit_flash_head + 1) % self.hit_flashes.len();
     }
 }
@@ -355,224 +299,150 @@ fn header_and_logo_pixels(window: &Window) -> ([u32; 2], [u32; 2]) {
     (header_px, logo_px)
 }
 
-fn dispatch_action(action: Action, store: &Entity<Store>, window: &Window, now: Instant, cx: &mut App) {
-    let (header_px, logo_px) = header_and_logo_pixels(window);
-    match action {
-        Action::Trigger { id, tier, .. } => {
-            let card_info = cx
-                .try_global::<Preheat>()
-                .and_then(|p| p.cards.iter().find(|c| c.id == id))
-                .map(|c| (c.title.clone(), c.art.clone(), c.logo.clone()));
-            let Some((title, art, logo)) = card_info else { return };
-            store.update(cx, |store, cx| match tier {
-                Tier::None => {}
-                Tier::T0Local => store.preheat_t0(&title, cx),
-                Tier::T1Warm => store.preheat_t1(id, &title, &art, logo.as_deref(), header_px, cx),
-                Tier::T2Commit => store.preheat_t2(id, &title, &art, logo.as_deref(), header_px, logo_px, cx),
-            });
-            if tier >= Tier::T1Warm {
-                let preheat = cx.default_global::<Preheat>();
-                preheat
-                    .preheated
-                    .entry(id)
-                    .and_modify(|slot| {
-                        if tier > slot.tier {
-                            slot.tier = tier;
-                        }
-                    })
-                    .or_insert(PreheatedSlot { started_at: now, tier, reached_ready: false });
-            }
+/// Passes what the engine asks for to the store. Returns `false` if the store put a load off.
+fn dispatch(actions: Vec<Action>, store: &Entity<Store>, window: &Window, cx: &mut App) -> bool {
+    let mut is_taken = true;
+    for action in actions {
+        match action {
+            Action::Start { id, tier } => is_taken &= start(id, tier, store, window, cx),
+            Action::Cancel { id } => cancel(id, store, cx),
         }
-        Action::Touch { id, .. } => {
-            store.update(cx, |store, _| store.preheat_touch(id));
-        }
-        Action::Cancel { id, from } => {
-            let status_before = store.read(cx).preheat_status(id);
-            store.update(cx, |store, _| store.preheat_cancel(id));
-            let preheat = cx.default_global::<Preheat>();
-            if let Some(slot) = preheat.preheated.remove(&id)
-                && from >= Tier::T1Warm
-                && (slot.reached_ready
-                    || status_before == PreheatSlotStatus::Ready
-                    || now.saturating_duration_since(slot.started_at).as_millis() >= WASTED_MIN_ELAPSED_MS)
-            {
-                let now_s = preheat.now_s(now);
-                preheat.engine.on_preheat_expired(id, now_s);
-            }
-        }
+    }
+    is_taken
+}
+
+fn start(id: TargetId, tier: Tier, store: &Entity<Store>, window: &Window, cx: &mut App) -> bool {
+    let now = cx.background_executor().now();
+    let preheat = cx.default_global::<Preheat>();
+    let card = preheat.cards.iter().chain(&preheat.focused).find(|card| card.id == id).cloned();
+    let Some(PaintedCard { title, art, logo, .. }) = card else {
+        preheat.engine.ended(id, false);
+        return true;
+    };
+    if tier == Tier::Local {
+        store.update(cx, |store, cx| store.preheat_t0(&title, cx));
+        return true;
+    }
+    let (has_warm, has_full) = store.read(cx).preheat_is_cached(&title, &art);
+    let is_here = if tier == Tier::Full { has_full } else { has_warm };
+    if is_here {
+        cx.default_global::<Preheat>().engine.ended(id, true);
+        return true;
+    }
+    let (header, header_logo) = header_and_logo_pixels(window);
+    let is_taken = store.update(cx, |store, cx| match tier {
+        Tier::Full => store.preheat_t2(id, &title, &art, logo.as_deref(), header, header_logo, cx),
+        _ => store.preheat_t1(id, &title, &art, logo.as_deref(), header, cx),
+    });
+    let preheat = cx.default_global::<Preheat>();
+    if is_taken {
+        preheat.loads.entry(id).or_insert(Load { began: now, has_ended: false }).has_ended = false;
+    } else {
+        let now_s = preheat.now_s(now);
+        preheat.engine.declined(id, now_s);
+    }
+    is_taken
+}
+
+fn cancel(id: TargetId, store: &Entity<Store>, cx: &mut App) {
+    let now = cx.background_executor().now();
+    store.update(cx, |store, _| store.preheat_cancel(id));
+    let preheat = cx.default_global::<Preheat>();
+    if preheat.loads.remove(&id).is_some_and(|load| now.saturating_duration_since(load.began) >= WASTED_AFTER) {
+        preheat.engine.wasted(id);
     }
 }
 
-fn with_preheat<R>(cx: &mut App, f: impl FnOnce(&mut Preheat, &mut App) -> R) -> R {
-    if !cx.has_global::<Preheat>() {
-        cx.set_global(Preheat::default());
-    }
-    cx.update_global::<Preheat, R>(f)
-}
-
-/// Sync `Store::preheat_status` -> `PreheatEngine::set_card_ready` and expire stale unclicked preheats.
-fn sync_store_statuses(store: &Entity<Store>, now: Instant, cx: &mut App) {
-    let expired_ids = with_preheat(cx, |preheat, cx| {
-        if preheat.preheated.is_empty() {
+/// Tells the engine which loads came to an end, and lets go of those that nobody opened.
+fn sync_loads(store: &Entity<Store>, now: Instant, cx: &mut App) {
+    let unopened = store.update(cx, |store, cx| {
+        let preheat = cx.default_global::<Preheat>();
+        for (id, load) in preheat.loads.iter_mut().filter(|(_, load)| !load.has_ended) {
+            let status = store.preheat_status(*id);
+            if status != PreheatSlotStatus::Fetching {
+                load.has_ended = true;
+                preheat.engine.ended(*id, status == PreheatSlotStatus::Ready);
+            }
+        }
+        if preheat.tidied_at.is_some_and(|at| now.saturating_duration_since(at) < TIDY_PACE) {
             return Vec::new();
         }
-        let now_s = preheat.now_s(now);
-        let do_housekeeping = (now_s - preheat.last_housekeeping_s) >= 0.25;
-        if do_housekeeping {
-            preheat.last_housekeeping_s = now_s;
-        }
-
-        let store_ref = store.read(cx);
-        let mut expired = Vec::new();
-        for (&id, slot) in &mut preheat.preheated {
-            if !slot.reached_ready && store_ref.preheat_status(id) == PreheatSlotStatus::Ready {
-                slot.reached_ready = true;
-                preheat.engine.set_card_ready(id);
-                if preheat.overlay_enabled {
-                    preheat.overlay_dirty = true;
-                }
-            }
-            if do_housekeeping
-                && now.saturating_duration_since(slot.started_at).as_secs_f64() >= EXPIRE_UNCLICKED_S
-                && !preheat.curr_ids.contains(&id)
-            {
-                expired.push(id);
-            }
-        }
-        for &id in &expired {
-            if preheat.preheated.remove(&id).is_some() {
-                preheat.engine.on_preheat_expired(id, now_s);
-                if preheat.overlay_enabled {
-                    preheat.overlay_dirty = true;
-                }
-            }
-        }
-        expired
+        preheat.tidied_at = Some(now);
+        let is_unopened = |id: &TargetId, load: &Load| {
+            now.saturating_duration_since(load.began) >= UNOPENED && !preheat.engine.is_wanted(*id)
+        };
+        preheat.loads.iter().filter(|(id, load)| is_unopened(id, load)).map(|(id, _)| *id).collect()
     });
-
-    if !expired_ids.is_empty() {
-        store.update(cx, |store, _| {
-            for id in expired_ids {
-                store.preheat_cancel(id);
-            }
-        });
+    for id in unopened {
+        cancel(id, store, cx);
     }
+}
+
+fn place(at: Point<Pixels>) -> Vec2 {
+    Vec2::new(f64::from(f32::from(at.x)), f64::from(f32::from(at.y)))
 }
 
 fn handle_mouse_move(event: &MouseMoveEvent, store: &Entity<Store>, window: &mut Window, cx: &mut App) {
     let now = cx.background_executor().now();
-    sync_store_statuses(store, now, cx);
-
-    let actions = with_preheat(cx, |preheat, cx| {
-        let store_ref = store.read(cx);
-        let held_bytes = store_ref.preheat_held_bytes();
-        let decoder_headroom = store_ref.backend.pictures.decoder_headroom() as u32;
-        let is_rate_limited = store_ref.backend.catalog.is_rate_limited();
-        let is_resizing = store_ref.is_resizing();
-
-        let now_s = preheat.now_s(now);
-        let scroll_vel = preheat.current_scroll_velocity(now);
-        let ctx = preheat.frame_ctx;
-        let is_occluded = ctx.active_layer == ActiveLayer::Suppressed;
-        let n = if is_occluded || is_resizing { 0 } else { preheat.fill_targets(store_ref) };
-
-        let frame = InputFrame {
-            now_s,
-            viewport_w: f64::from(f32::from(ctx.viewport.width)),
-            viewport_h: f64::from(f32::from(ctx.viewport.height)),
-            is_resizing,
-            is_occluded,
-            is_focused: ctx.is_focused,
-            button_held: event.pressed_button.is_some(),
-            scroll_velocity_px_s: scroll_vel,
-            visible_loading_count: 0,
-            decoder_headroom,
-            spec_ram_ratio: held_bytes as f64 / PREHEAT_RAM_BUDGET as f64,
-            is_rate_limited,
-            frame_jank: preheat.frame_jank,
-            held_bytes,
+    sync_loads(store, now, cx);
+    let actions = store.update(cx, |store, cx| {
+        let preheat = cx.default_global::<Preheat>();
+        if preheat.power_read_at.is_none_or(|at| now.saturating_duration_since(at) >= POWER_PACE) {
+            preheat.power_read_at = Some(now);
+            preheat.saves_power = crate::power::is_saving();
+        }
+        let conditions = Conditions {
+            is_resizing: store.is_resizing(),
+            is_covered: preheat.frame_ctx.active_layer == ActiveLayer::Suppressed,
+            is_focused: preheat.frame_ctx.is_focused,
+            is_dragging: event.pressed_button.is_some(),
+            has_slow_frames: preheat.has_slow_frames(now),
+            is_rate_limited: store.backend.catalog.is_rate_limited(),
+            visible_loading: store.visible_loading(),
+            decoder_headroom: store.backend.pictures.decoder_headroom(),
+            is_memory_full: store.is_preheat_memory_full(),
+            saves_power: preheat.saves_power,
         };
-        let pos = Vec2::new(f64::from(f32::from(event.position.x)), f64::from(f32::from(event.position.y)));
-        let out = preheat.engine.on_mouse_move(pos, &frame, &preheat.target_buf[..n]);
-        (out.actions, out.action_len)
+        let now_s = preheat.now_s(now);
+        let cards = preheat.cards.iter().map(|card| Target { id: card.id, bounds: card.bounds });
+        preheat.engine.pointer(place(event.position), now_s, cards, &conditions)
     });
-
-    for action in actions.0[..actions.1].iter().copied().flatten() {
-        dispatch_action(action, store, window, now, cx);
-    }
-
-    if is_overlay_enabled(cx) {
-        schedule_overlay_repaint(window, cx);
-    }
+    dispatch(actions, store, window, cx);
+    schedule_overlay_repaint(window, cx);
 }
 
 fn handle_mouse_down(event: &MouseDownEvent, store: &Entity<Store>, window: &mut Window, cx: &mut App) {
-    if event.button != MouseButton::Left {
+    if event.button != MouseButton::Left || store.read(cx).is_resizing() {
         return;
     }
-    let now = cx.background_executor().now();
-    let action = with_preheat(cx, |preheat, cx| {
-        let store_ref = store.read(cx);
-        let is_resizing = store_ref.is_resizing();
-        if preheat.frame_ctx.active_layer == ActiveLayer::Suppressed || is_resizing {
-            return None;
-        }
-        let n = preheat.fill_targets(store_ref);
-        let now_s = preheat.now_s(now);
-        let pos = Vec2::new(f64::from(f32::from(event.position.x)), f64::from(f32::from(event.position.y)));
-        preheat.engine.on_mouse_down(pos, now_s, &preheat.target_buf[..n])
-    });
-    if let Some(action) = action {
-        dispatch_action(action, store, window, now, cx);
-        if is_overlay_enabled(cx) {
-            schedule_overlay_repaint(window, cx);
-        }
+    let preheat = cx.default_global::<Preheat>();
+    let at = place(event.position);
+    if preheat.frame_ctx.active_layer == ActiveLayer::Suppressed {
+        return;
     }
+    let Some(id) = preheat.cards.iter().rev().find(|card| card.bounds.contains(at)).map(|card| card.id) else { return };
+    let actions = preheat.engine.pressed(id);
+    dispatch(actions, store, window, cx);
+    schedule_overlay_repaint(window, cx);
 }
 
 fn handle_mouse_exit(store: &Entity<Store>, window: &mut Window, cx: &mut App) {
-    let now = cx.background_executor().now();
-    let (actions, len) = {
-        let preheat = cx.default_global::<Preheat>();
-        let now_s = preheat.now_s(now);
-        let out = preheat.engine.on_mouse_exit(now_s);
-        (out.actions, out.action_len)
-    };
-    for action in actions[..len].iter().copied().flatten() {
-        dispatch_action(action, store, window, now, cx);
-    }
-    if is_overlay_enabled(cx) {
-        schedule_overlay_repaint(window, cx);
-    }
+    sync_loads(store, cx.background_executor().now(), cx);
+    let actions = cx.default_global::<Preheat>().engine.left();
+    dispatch(actions, store, window, cx);
+    schedule_overlay_repaint(window, cx);
 }
 
-fn handle_scroll(event: &ScrollEvent, window: &mut Window, cx: &mut App) {
+fn handle_scroll(window: &mut Window, cx: &mut App) {
     let now = cx.background_executor().now();
-    let ([dx, dy], exact) = ways(&event.delta);
     let preheat = cx.default_global::<Preheat>();
     let now_s = preheat.now_s(now);
-    let dt = preheat
-        .last_scroll_at
-        .map_or(0.016, |prev| now.saturating_duration_since(prev).as_secs_f64().clamp(0.008, 0.1));
-    let inst_vel = dx.hypot(dy) / dt;
-    preheat.scroll_vel_px_s = 0.5 * preheat.scroll_vel_px_s + 0.5 * inst_vel;
-    preheat.last_scroll_at = Some(now);
-    preheat.last_scroll_s = now_s;
-    preheat.engine.on_scroll(ScrollInput {
-        now_s,
-        delta_x: dx,
-        delta_y: dy,
-        is_precise: exact,
-        is_touch: false,
-        scroll_velocity_px_s: preheat.scroll_vel_px_s,
-    });
-    if preheat.overlay_enabled {
-        schedule_overlay_repaint(window, cx);
-    }
+    preheat.engine.scrolled(now_s);
+    schedule_overlay_repaint(window, cx);
 }
 
 /// Zero-paint root capture canvas mounted first in `Shell::render`.
-/// Advances `paint_gen` at the start of every paint pass and installs `DispatchPhase::Capture`
+/// Clears the cards of the last frame at the start of every paint pass and installs `DispatchPhase::Capture`
 /// window-level mouse and scroll listeners before any child element can intercept events.
 pub fn capture_canvas(store: Entity<Store>) -> impl IntoElement {
     canvas(
@@ -600,9 +470,9 @@ pub fn capture_canvas(store: Entity<Store>) -> impl IntoElement {
                     handle_mouse_exit(&s_exit, window, cx);
                 }
             });
-            window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+            window.on_mouse_event(move |_: &ScrollEvent, phase, window, cx| {
                 if phase.capture() {
-                    handle_scroll(event, window, cx);
+                    handle_scroll(window, cx);
                 }
             });
         },
@@ -632,114 +502,101 @@ pub fn register_painted_card(
     title: &Rc<Title>,
     art: &[String],
     logo: Option<&str>,
-    store: &Entity<Store>,
     cx: &mut App,
 ) {
-    let now = cx.background_executor().now();
-    let is_anilist_only = store.read(cx).backend.catalog.is_anilist_only(title);
-    cx.default_global::<Preheat>().register_card(bounds, mask, title, art, logo, is_anilist_only, now);
+    cx.default_global::<Preheat>().register_card(bounds, mask, title, art, logo);
 }
 
-/// Forward keyboard/gamepad focus moves on clickable title cards into `PreheatEngine::on_focus_move`.
+/// The keyboard or a gamepad came to a card. What its page needs is loaded once it stays there.
 pub fn on_focus_card(
     title: &Rc<Title>,
     art: &[String],
     logo: Option<&str>,
+    focus: &FocusHandle,
     store: &Entity<Store>,
     window: &mut Window,
     cx: &mut App,
 ) {
     let id = title_target_id(&title.id);
-    let now = cx.background_executor().now();
-    let action = {
-        let preheat = cx.default_global::<Preheat>();
-        if preheat.frame_ctx.active_layer == ActiveLayer::Suppressed || preheat.last_focused_target == Some(id) {
-            return;
-        }
-        preheat.last_focused_target = Some(id);
-        let now_s = preheat.now_s(now);
-        preheat.engine.on_focus_move(id, now_s)
-    };
-    if let Some(action) = action {
-        // Ensure focused card metadata is available for dispatch even before its next paint pass.
-        if !cx.default_global::<Preheat>().cards.iter().any(|c| c.id == id) {
-            let is_anilist_only = store.read(cx).backend.catalog.is_anilist_only(title);
-            let preheat = cx.default_global::<Preheat>();
-            if preheat.cards.len() < MAX_TARGETS {
-                preheat.cards.push(PaintedCard {
-                    id,
-                    title: title.clone(),
-                    art: art.to_vec(),
-                    logo: logo.map(str::to_owned),
-                    bounds: Rect::default(),
-                    is_anilist_only,
-                    newly_revealed: false,
-                    paint_gen: preheat.paint_gen,
-                });
+    let preheat = cx.default_global::<Preheat>();
+    if preheat.frame_ctx.active_layer == ActiveLayer::Suppressed
+        || preheat.focused.as_ref().is_some_and(|card| card.id == id)
+    {
+        return;
+    }
+    preheat.focused = Some(PaintedCard {
+        id,
+        title: title.clone(),
+        art: art.to_vec(),
+        logo: logo.map(str::to_owned),
+        bounds: Rect::default(),
+    });
+    sync_loads(store, cx.background_executor().now(), cx);
+    let actions = cx.default_global::<Preheat>().engine.focused(id);
+    dispatch(actions, store, window, cx);
+    schedule_overlay_repaint(window, cx);
+
+    let (focus, store) = (focus.clone(), store.clone());
+    let rest = window.spawn(cx, async move |cx| {
+        loop {
+            cx.background_executor().timer(FOCUS_REST).await;
+            if cx.update(|window, cx| focus_rests(id, &focus, &store, window, cx)).unwrap_or(true) {
+                return;
             }
         }
-        dispatch_action(action, store, window, now, cx);
-        if is_overlay_enabled(cx) {
-            schedule_overlay_repaint(window, cx);
-        }
-    }
+    });
+    cx.default_global::<Preheat>().focus_rest = Some(rest);
 }
 
-/// Ground-truth click/open feedback hook invoked from `Shell::go` (`Go::Title`, `Go::Resume`, `Go::Play`).
+/// Returns `false` if the store put the load off, to be asked again.
+fn focus_rests(id: TargetId, focus: &FocusHandle, store: &Entity<Store>, window: &mut Window, cx: &mut App) -> bool {
+    let preheat = cx.default_global::<Preheat>();
+    if !focus.is_focused(window) || preheat.frame_ctx.active_layer == ActiveLayer::Suppressed {
+        preheat.focused = None;
+        return true;
+    }
+    let actions = preheat.engine.focus_rests(id);
+    let is_taken = dispatch(actions, store, window, cx);
+    schedule_overlay_repaint(window, cx);
+    is_taken
+}
+
+/// A title is opened, from a card or from elsewhere.
 pub fn on_click_title(title: &Rc<Title>, store: &Entity<Store>, window: &mut Window, cx: &mut App) {
     if title.is_file() {
         return;
     }
     let id = title_target_id(&title.id);
     let now = cx.background_executor().now();
-    let status = store.read(cx).preheat_status(id);
-    let (t1_cached, t2_cached) = store.read(cx).preheat_is_cached(title, &title.wide);
-
-    let overlay_on = {
-        let preheat = cx.default_global::<Preheat>();
-        let now_s = preheat.now_s(now);
-        let slot = preheat.preheated.remove(&id);
-        let saved_ms = match slot {
-            Some(slot) => {
-                let lead_ms = now.saturating_duration_since(slot.started_at).as_millis() as u32;
-                match (status, t2_cached || t1_cached) {
-                    (PreheatSlotStatus::Ready, _) | (_, true) => lead_ms.clamp(20, 650),
-                    (PreheatSlotStatus::Fetching, false) => lead_ms.clamp(12, 500),
-                    (PreheatSlotStatus::Idle, false) => lead_ms.clamp(15, 400),
-                }
-            }
-            None => 0,
-        };
-        if saved_ms > 0
-            && let Some(bounds) = preheat.cards.iter().find(|c| c.id == id).map(|c| c.bounds)
-        {
-            preheat.record_hit_flash(bounds, saved_ms, now);
-        }
-        preheat.engine.on_click_outcome(id, now_s, saved_ms);
-        preheat.overlay_enabled
-    };
-
-    if overlay_on {
-        schedule_overlay_repaint(window, cx);
+    let is_loaded = store.read(cx).preheat_status(id) != PreheatSlotStatus::Idle;
+    let is_cached = store.read(cx).preheat_is_cached(title, &title.wide).0;
+    let preheat = cx.default_global::<Preheat>();
+    let load = preheat.loads.remove(&id);
+    if load.is_none() && is_cached {
+        // It was here from an earlier visit, so there was nothing to guess.
+        return;
     }
+    let lead_ms = load
+        .filter(|_| is_loaded || is_cached)
+        .map(|load| now.saturating_duration_since(load.began).as_millis().try_into().unwrap_or(u32::MAX));
+    let bounds = preheat.cards.iter().find(|card| card.id == id).map(|card| card.bounds);
+    if let (Some(lead_ms), Some(bounds)) = (lead_ms, bounds) {
+        preheat.record_hit_flash(bounds, lead_ms, now);
+    }
+    preheat.engine.opened(id, lead_ms);
+    schedule_overlay_repaint(window, cx);
 }
 
 /// Standalone leaf view mounted ONLY while the Preheat Overlay is toggled ON (`Ctrl+Alt+P` / `Cmd+Alt+P`).
-pub struct PreheatOverlay;
+pub struct PreheatOverlay {
+    store: Entity<Store>,
+}
 
 impl PreheatOverlay {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(store: Entity<Store>, cx: &mut Context<Self>) -> Self {
         set_overlay_view(Some(cx.weak_entity()), cx);
-        Self
+        Self { store }
     }
-}
-
-impl Drop for PreheatOverlay {
-    fn drop(&mut self) {}
-}
-
-fn format_saved(ms: u64) -> SharedString {
-    if ms < 1000 { format!("{ms} ms").into() } else { format!("{:.2} s", ms as f64 / 1000.0).into() }
 }
 
 fn format_kb(bytes: usize) -> SharedString {
@@ -764,17 +621,15 @@ fn paint_pill(text: &str, origin: Point<Pixels>, bg: Hsla, ink: Color, mask: Bou
     uiui::paint(&layer, origin, mask, window);
 }
 
-fn paint_ellipse(ellipse: Ellipse2D, window: &mut Window) {
-    let (cos_a, sin_a) = (ellipse.angle_rad.cos(), ellipse.angle_rad.sin());
+/// The outline of the landing, at twice its spread.
+fn paint_landing(landing: Landing, window: &mut Window) {
     let mut fill_path = PathBuilder::fill();
     let mut stroke_path = PathBuilder::stroke(px(1.5));
     for i in 0..=ELLIPSE_SEGMENTS {
-        let theta = TAU * (i as f64 / ELLIPSE_SEGMENTS as f64);
-        let lx = ellipse.semi_major * theta.cos();
-        let ly = ellipse.semi_minor * theta.sin();
-        let wx = ellipse.cx + lx * cos_a - ly * sin_a;
-        let wy = ellipse.cy + lx * sin_a + ly * cos_a;
-        let pt = point(px(wx as f32), px(wy as f32));
+        let (sin, cos) = (TAU * (i as f64 / ELLIPSE_SEGMENTS as f64)).sin_cos();
+        let side = Vec2::new(-landing.way.y, landing.way.x);
+        let at = landing.center + landing.way.scale(2.0 * landing.along * cos) + side.scale(2.0 * landing.across * sin);
+        let pt = point(px(at.x as f32), px(at.y as f32));
         if i == 0 {
             fill_path.move_to(pt);
             stroke_path.move_to(pt);
@@ -812,14 +667,14 @@ fn paint_forecast_card(card: ForecastCard, is_top1: bool, mask: Bounds<Pixels>, 
     // Base candidate border (purple for top-1, subtle teal for secondary).
     if is_top1 {
         window.paint_quad(quad(b, radius, gpui::transparent_black(), px(2.0), purple, BorderStyle::Solid));
-    } else if card.prob >= 0.02 {
+    } else if card.share >= 0.02 {
         window.paint_quad(quad(b, radius, gpui::transparent_black(), px(1.5), teal, BorderStyle::Solid));
     }
 
     // Status-specific outer ring & top-right status pill.
     let status_origin = point(b.right() - px(68.0), b.top() + px(8.0));
     match card.status {
-        CardStatus::Fetching => {
+        CardStatus::Loading => {
             window.paint_quad(quad(
                 b.dilate(px(2.5)),
                 px(18.5),
@@ -841,7 +696,7 @@ fn paint_forecast_card(card: ForecastCard, is_top1: bool, mask: Bounds<Pixels>, 
             ));
             paint_pill("● ready", status_origin, green.opacity(0.92), Color::BLACK, mask, window);
         }
-        CardStatus::HitSaved(ms) => {
+        CardStatus::Hit(ms) => {
             window.paint_quad(quad(
                 b.dilate(px(3.0)),
                 px(19.0),
@@ -867,7 +722,7 @@ fn paint_forecast_card(card: ForecastCard, is_top1: bool, mask: Bounds<Pixels>, 
     }
 
     // Probability % pill at top-left.
-    let pct = (card.prob * 100.0).round() as u32;
+    let pct = (card.share * 100.0).round() as u32;
     if pct >= 2 || is_top1 {
         let pill_bg = if is_top1 { purple.opacity(0.92) } else { hsla(192.0 / 360.0, 0.50, 0.16, 0.85) };
         paint_pill(
@@ -881,16 +736,16 @@ fn paint_forecast_card(card: ForecastCard, is_top1: bool, mask: Bounds<Pixels>, 
     }
 }
 
-fn paint_visual_forecast(
-    vf: &VisualForecast,
+fn paint_forecast(
+    forecast: &Forecast,
     flashes: &[Option<HitFlash>; 4],
     now: Instant,
     mask: Bounds<Pixels>,
     window: &mut Window,
 ) {
     // 1. Per-card borders & status pills.
-    for (idx, card) in vf.cards[..vf.card_len].iter().flatten().enumerate() {
-        paint_forecast_card(*card, idx == 0 && card.prob >= 0.05, mask, window);
+    for (idx, card) in forecast.cards.iter().enumerate() {
+        paint_forecast_card(*card, idx == 0 && card.share >= 0.05, mask, window);
     }
 
     // 2. Transient green `+XXX ms` hit flashes (persist ~1.2s even as sheet opens).
@@ -914,7 +769,7 @@ fn paint_visual_forecast(
             BorderStyle::Solid,
         ));
         paint_pill(
-            &format!("+{} ms", flash.saved_ms),
+            &format!("+{} ms", flash.lead_ms),
             point(b.right() - px(74.0), b.top() + px(8.0)),
             green.opacity(fade),
             Color::BLACK,
@@ -923,15 +778,13 @@ fn paint_visual_forecast(
         );
     }
 
-    // 3. Rotated translucent 2D landing covariance ellipse.
-    if let Some(ellipse) = vf.landing {
-        paint_ellipse(ellipse, window);
+    if let Some(landing) = forecast.landing {
+        paint_landing(landing, window);
     }
 
-    // 4. Observed cursor trail polyline (solid cyan).
-    if vf.trail_len >= 2 {
+    if forecast.trail.len() >= 2 {
         let mut path = PathBuilder::stroke(px(2.0));
-        for (i, pt) in vf.trail[..vf.trail_len].iter().enumerate() {
+        for (i, pt) in forecast.trail.iter().enumerate() {
             let p = point(px(pt.x as f32), px(pt.y as f32));
             if i == 0 {
                 path.move_to(p);
@@ -943,35 +796,19 @@ fn paint_visual_forecast(
             window.paint_path(built, hsla(192.0 / 360.0, 0.95, 0.62, 0.85));
         }
     }
-
-    // 5. 8 glowing forward curved predicted waypoints.
-    for (i, pt) in vf.waypoints[..vf.waypoints_len].iter().enumerate() {
-        let alpha = 0.92 - (i as f32) * 0.08;
-        let outer_r = 6.5 - (i as f32) * 0.35;
-        let inner_r = 3.0 - (i as f32) * 0.12;
-        let cx = pt.x as f32;
-        let cy = pt.y as f32;
-        let outer = Bounds::new(point(px(cx - outer_r), px(cy - outer_r)), size(px(outer_r * 2.0), px(outer_r * 2.0)));
-        let inner = Bounds::new(point(px(cx - inner_r), px(cy - inner_r)), size(px(inner_r * 2.0), px(inner_r * 2.0)));
-        window.paint_quad(fill(outer, hsla(192.0 / 360.0, 0.95, 0.62, 0.24 * alpha)).corner_radii(px(outer_r)));
-        window.paint_quad(fill(inner, hsla(192.0 / 360.0, 0.98, 0.72, alpha)).corner_radii(px(inner_r)));
-    }
 }
 
-fn sparkline_element(bars: [f32; 24], len: usize) -> impl IntoElement {
+fn sparkline_element(leads_ms: VecDeque<u32>) -> impl IntoElement {
     const HIGH: f32 = 24.0;
     const BAR_W: f32 = 6.0;
     const GAP: f32 = 2.0;
     canvas(
         |_, _, _| {},
         move |bounds, (), window, _| {
-            if len == 0 {
-                return;
-            }
-            let max_ms = bars[..len].iter().copied().fold(250.0_f32, f32::max);
+            let max_ms = leads_ms.iter().copied().fold(250, u32::max) as f32;
             let good = hsla(145.0 / 360.0, 0.78, 0.50, 0.95);
             let miss = hsla(4.0 / 360.0, 0.85, 0.58, 0.95);
-            for (i, &val) in bars[..len].iter().enumerate() {
+            for (i, val) in leads_ms.iter().map(|lead_ms| *lead_ms as f32).enumerate() {
                 let x = bounds.left() + px(i as f32 * (BAR_W + GAP));
                 let (h, color) =
                     if val > 0.0 { (((val / max_ms).clamp(0.15, 1.0) * HIGH).max(4.0), good) } else { (3.0, miss) };
@@ -987,10 +824,9 @@ fn sparkline_element(bars: [f32; 24], len: usize) -> impl IntoElement {
 impl Render for PreheatOverlay {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let now = cx.background_executor().now();
-        let (vf, flashes) = {
-            let preheat = cx.default_global::<Preheat>();
-            (preheat.engine.visual_forecast(), preheat.hit_flashes)
-        };
+        let held_bytes = self.store.read(cx).preheat_held_bytes();
+        let preheat = cx.default_global::<Preheat>();
+        let (forecast, flashes) = (preheat.engine.forecast(), preheat.hit_flashes);
         let has_live_flash = flashes.iter().flatten().any(|f| now.saturating_duration_since(f.at) < HIT_FLASH_DURATION);
         if has_live_flash {
             let own = cx.weak_entity();
@@ -999,16 +835,12 @@ impl Render for PreheatOverlay {
             });
         }
 
-        let hud = vf.hud;
-        let total_clicks = hud.hits + hud.misses;
+        let (tally, hold) = (forecast.tally.clone(), forecast.hold);
+        let total_clicks = tally.hits + tally.misses;
         let hit_pct: SharedString = if total_clicks == 0 {
             "–".into()
         } else {
-            format!("{:.1}%", 100.0 * f64::from(hud.hits) / f64::from(total_clicks)).into()
-        };
-        let device_str = match hud.device {
-            polarity_preheat::DeviceClass::Mouse => "Mouse",
-            polarity_preheat::DeviceClass::Trackpad => "Trackpad",
+            format!("{:.1}%", 100.0 * f64::from(tally.hits) / f64::from(total_clicks)).into()
         };
         let shortcut = if cfg!(target_os = "macos") { "⌥⌘P" } else { "Ctrl+Alt+P" };
         let quiet = gpui::white().opacity(0.6);
@@ -1026,7 +858,7 @@ impl Render for PreheatOverlay {
             |_, _, _| {},
             move |_bounds, (), window, _| {
                 let mask = Bounds::new(Point::default(), window.viewport_size());
-                paint_visual_forecast(&vf, &flashes, now, mask, window);
+                paint_forecast(&forecast, &flashes, now, mask, window);
             },
         )
         .absolute()
@@ -1052,20 +884,16 @@ impl Render for PreheatOverlay {
                     .justify_between()
                     .items_center()
                     .child(div().font_weight(FontWeight::SEMIBOLD).child("preheat"))
-                    .child(div().text_color(quiet).child(format!("{device_str} · {shortcut}"))),
+                    .child(div().text_color(quiet).child(shortcut)),
             )
             .child(rule())
-            .child(row("Hits", format!("{} ({hit_pct})", hud.hits).into()))
-            .child(row("Misses", hud.misses.to_string().into()))
-            .child(row("Wasted", hud.wasted.to_string().into()))
-            .child(row(
-                "Saved",
-                format!("{} / {}", format_saved(u64::from(hud.saved_last_ms)), format_saved(hud.saved_total_ms)).into(),
-            ))
-            .child(row("Held", format_kb(hud.held_bytes)))
-            .child(row("Regime", hud.regime.as_str().into()))
-            .child(row("Suppressed", hud.suppressed.map_or("None", SuppressReason::as_str).into()))
-            .child(div().pt(px(8.0)).child(sparkline_element(hud.sparkline, hud.sparkline_len)));
+            .child(row("Hits", format!("{} ({hit_pct})", tally.hits).into()))
+            .child(row("Misses", tally.misses.to_string().into()))
+            .child(row("Wasted", tally.wasted.to_string().into()))
+            .child(row("Head start", format!("{} ms", tally.last_lead_ms).into()))
+            .child(row("Held", format_kb(held_bytes)))
+            .child(row("On hold", hold.map_or("No", Hold::as_str).into()))
+            .child(div().pt(px(8.0)).child(sparkline_element(tally.leads_ms)));
 
         div().absolute().inset_0().child(overlay_canvas).child(hud_card)
     }
@@ -1092,7 +920,7 @@ mod tests {
     }
 
     #[test]
-    fn paint_gen_filters_stale_cards_and_resets_every_frame() {
+    fn each_frame_starts_without_cards() {
         let mut preheat = Preheat::default();
         let viewport = Bounds::new(Point::default(), size(px(1280.0), px(820.0)));
         preheat.frame_ctx = FrameContext {
@@ -1103,22 +931,18 @@ mod tests {
         };
         let t0 = Instant::now();
         preheat.begin_paint_frame(t0, None);
-        let gen1 = preheat.paint_gen;
         let card_bounds = Bounds::new(point(px(80.0), px(120.0)), size(px(280.0), px(158.0)));
         let title_a = sample_title("tt100");
-        preheat.register_card(card_bounds, viewport, &title_a, &[], None, false, t0);
+        preheat.register_card(card_bounds, viewport, &title_a, &[], None);
         assert_eq!(preheat.cards.len(), 1);
-        assert_eq!(preheat.cards[0].paint_gen, gen1);
 
-        // Next frame without repainting `title_a`: stale card is cleared and `paint_gen` advances.
         let t1 = t0 + Duration::from_millis(16);
         preheat.begin_paint_frame(t1, None);
-        assert!(preheat.paint_gen > gen1);
         assert!(preheat.cards.is_empty());
 
         // Off-screen clipped card is ignored.
         let offscreen = Bounds::new(point(px(2000.0), px(120.0)), size(px(280.0), px(158.0)));
-        preheat.register_card(offscreen, viewport, &title_a, &[], None, false, t1);
+        preheat.register_card(offscreen, viewport, &title_a, &[], None);
         assert!(preheat.cards.is_empty());
     }
 
@@ -1135,18 +959,18 @@ mod tests {
         preheat.frame_ctx =
             FrameContext { active_layer: ActiveLayer::Suppressed, viewport: viewport.size, ..Default::default() };
         preheat.begin_paint_frame(now, None);
-        preheat.register_card(bounds, viewport, &bg_title, &[], None, false, now);
+        preheat.register_card(bounds, viewport, &bg_title, &[], None);
         assert!(preheat.cards.is_empty());
 
         // Sheet layer rejects background cards until `enter_sheet_layer()` barrier runs.
         preheat.frame_ctx =
             FrameContext { active_layer: ActiveLayer::Sheet, viewport: viewport.size, ..Default::default() };
         preheat.begin_paint_frame(now + Duration::from_millis(16), None);
-        preheat.register_card(bounds, viewport, &bg_title, &[], None, false, now);
+        preheat.register_card(bounds, viewport, &bg_title, &[], None);
         assert!(preheat.cards.is_empty(), "background card must be ignored while sheet is open");
 
         preheat.enter_sheet_layer();
-        preheat.register_card(bounds, viewport, &sheet_title, &[], None, false, now);
+        preheat.register_card(bounds, viewport, &sheet_title, &[], None);
         assert_eq!(preheat.cards.len(), 1);
         assert_eq!(preheat.cards[0].id, title_target_id("sheet-card"));
     }
@@ -1163,29 +987,145 @@ mod tests {
         });
     }
 
-    #[test]
-    fn scroll_marks_newly_revealed_cards_and_clears_when_stale() {
-        let mut preheat = Preheat::default();
-        let viewport = Bounds::new(Point::default(), size(px(1280.0), px(820.0)));
-        preheat.frame_ctx =
-            FrameContext { active_layer: ActiveLayer::Page, viewport: viewport.size, ..Default::default() };
-        let t0 = preheat.epoch;
-        preheat.begin_paint_frame(t0, None);
-        let card_a = sample_title("card-a");
-        let card_b = sample_title("card-b");
-        let bounds_a = Bounds::new(point(px(60.0), px(120.0)), size(px(260.0), px(146.0)));
-        let bounds_b = Bounds::new(point(px(340.0), px(120.0)), size(px(260.0), px(146.0)));
-        preheat.register_card(bounds_a, viewport, &card_a, &[], None, false, t0);
-        assert!(!preheat.cards[0].newly_revealed);
+    fn anime(id: &str) -> Rc<Title> {
+        Rc::new(Title { id: id.into(), anime: true, ..Title::of_file(Path::new("x.mkv")) })
+    }
 
-        // Simulate a scroll at t0 + 100ms, then paint frame revealing `card-b` at t0 + 140ms.
-        preheat.last_scroll_s = 0.10;
-        let t1 = t0 + Duration::from_millis(140);
-        preheat.begin_paint_frame(t1, None);
-        preheat.register_card(bounds_a, viewport, &card_a, &[], None, false, t1);
-        preheat.register_card(bounds_b, viewport, &card_b, &[], None, false, t1);
-        assert_eq!(preheat.cards.len(), 2);
-        assert!(!preheat.cards[0].newly_revealed, "already-visible card is not newly revealed");
-        assert!(preheat.cards[1].newly_revealed, "card appearing right after scroll must be newly_revealed");
+    /// Two cards that can be focused, with a store that finds nothing and reaches nobody.
+    fn with_a_store(
+        name: &str,
+        cx: &mut gpui::TestAppContext,
+        run: impl FnOnce(
+            &Entity<Store>,
+            &mut dyn FnMut(&Rc<Title>, &mut gpui::VisualTestContext),
+            &mut gpui::VisualTestContext,
+        ),
+    ) {
+        let root = std::env::temp_dir().join(format!("polarity-preheat-{name}-{}", std::process::id()));
+        let folders = polarity_backend::folders::Folders::under(root.clone());
+        let backend =
+            polarity_backend::backend::Backend::open(folders, polar_app::ArcSecretStore::unavailable()).unwrap();
+        let mut cx = cx.add_empty_window();
+        let store = cx.update(|_, cx| cx.new(|cx| Store::new(backend, None, cx)));
+        let art = ["http://127.0.0.1:9/art.jpg".to_owned()];
+        let own = store.clone();
+        let mut focus = move |title: &Rc<Title>, cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                let focus = cx.focus_handle();
+                window.focus(&focus, cx);
+                on_focus_card(title, &art, None, &focus, &own, window, cx);
+            });
+        };
+        run(&store, &mut focus, &mut cx);
+        drop((focus, store));
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    fn has_load(title: &Title, cx: &mut gpui::VisualTestContext) -> bool {
+        cx.update(|_, cx| cx.default_global::<Preheat>().loads.contains_key(&title_target_id(&title.id)))
+    }
+
+    #[gpui::test]
+    fn the_keyboard_loads_the_card_it_rests_on_and_none_on_the_way(cx: &mut gpui::TestAppContext) {
+        with_a_store("rest", cx, |_, focus, cx| {
+            let (passed, rested) = (anime("anilist:9999991"), anime("anilist:9999992"));
+            focus(&passed, cx);
+            cx.executor().advance_clock(Duration::from_millis(100));
+            focus(&rested, cx);
+            cx.executor().advance_clock(Duration::from_millis(100));
+            assert!(!has_load(&passed, cx) && !has_load(&rested, cx));
+            cx.executor().advance_clock(Duration::from_millis(60));
+            assert!(!has_load(&passed, cx) && has_load(&rested, cx));
+        });
+    }
+
+    #[gpui::test]
+    fn a_load_the_store_puts_off_is_asked_for_again(cx: &mut gpui::TestAppContext) {
+        with_a_store("later", cx, |store, focus, cx| {
+            let title = anime("anilist:9999993");
+            focus(&title, cx);
+            cx.executor().advance_clock(Duration::from_millis(100));
+            // The window changes its size, for which the store stops all loads for a moment.
+            for width in [900.0, 910.0] {
+                store.update(cx, |store, cx| store.set_viewport(size(px(width), px(700.0)), 1.0, cx));
+            }
+            cx.executor().advance_clock(Duration::from_millis(60));
+            assert!(!has_load(&title, cx));
+            cx.executor().advance_clock(Duration::from_millis(150));
+            assert!(has_load(&title, cx));
+        });
+    }
+
+    /// One card in a window, painted the way the shell does it.
+    struct Page {
+        store: Entity<Store>,
+        title: Rc<Title>,
+    }
+
+    impl Render for Page {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let title = self.title.clone();
+            let card = canvas(
+                |_, _, _| {},
+                move |bounds, (), window, cx| {
+                    let art = ["http://127.0.0.1:9/art.jpg".to_owned()];
+                    register_painted_card(bounds, window.content_mask().bounds, &title, &art, None, cx);
+                },
+            );
+            div()
+                .size_full()
+                .child(capture_canvas(self.store.clone()))
+                .child(card.absolute().left(px(600.0)).top(px(200.0)).w(px(280.0)).h(px(160.0)))
+        }
+    }
+
+    #[gpui::test]
+    fn the_mouse_loads_the_card_it_goes_to_and_a_scroll_stops_that(cx: &mut gpui::TestAppContext) {
+        with_a_store("mouse", cx, |store, _, cx| {
+            for scrolls in [false, true] {
+                let title = anime(if scrolls { "anilist:9999994" } else { "anilist:9999995" });
+                let page = Page { store: store.clone(), title: title.clone() };
+                cx.update(|window, cx| {
+                    window.replace_root(cx, |_, _| page);
+                });
+                cx.run_until_parked();
+                for step in 0..=50 {
+                    let part = step as f32 / 50.0;
+                    let x = 100.0 + 640.0 * part * part * (3.0 - 2.0 * part);
+                    if scrolls && step % 10 == 0 {
+                        let delta = gpui::ScrollDelta::Pixels(point(px(0.0), px(-40.0)));
+                        cx.simulate_event(ScrollEvent {
+                            position: point(px(x), px(280.0)),
+                            delta,
+                            ..Default::default()
+                        });
+                    }
+                    cx.simulate_mouse_move(point(px(x), px(280.0)), None, gpui::Modifiers::default());
+                    cx.executor().advance_clock(Duration::from_millis(8));
+                }
+                assert_eq!(has_load(&title, cx), !scrolls);
+                cx.executor().advance_clock(Duration::from_secs(1));
+            }
+        });
+    }
+
+    #[test]
+    fn only_a_run_of_late_frames_counts_as_slow() {
+        let mut preheat = Preheat::default();
+        let mut now = Instant::now();
+        let mut frame = |preheat: &mut Preheat, gap_ms| {
+            now += Duration::from_millis(gap_ms);
+            preheat.begin_paint_frame(now, None);
+            now
+        };
+        for gap_ms in [16, 16, 40, 16, 40, 40] {
+            let now = frame(&mut preheat, gap_ms);
+            assert!(!preheat.has_slow_frames(now));
+        }
+        let now = frame(&mut preheat, 40);
+        assert!(preheat.has_slow_frames(now));
+        assert!(!preheat.has_slow_frames(now + Duration::from_millis(200)), "a page at rest is not slow");
+        let now = frame(&mut preheat, 16);
+        assert!(!preheat.has_slow_frames(now));
     }
 }

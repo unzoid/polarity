@@ -89,7 +89,7 @@ impl LayoutScene {
                         let id = (r * cols + c + 1) as u64;
                         let x = margin + c as f64 * (card_w + gap_x);
                         let y = top + r as f64 * (card_h + gap_y);
-                        targets.push(Target { id, bounds: Rect::new(x, y, card_w, card_h), ..Default::default() });
+                        targets.push(Target { id, bounds: Rect::new(x, y, card_w, card_h) });
                     }
                 }
                 Self { kind, viewport_w: w, viewport_h: h, cols, rows, card_w, card_h, gap_x, gap_y, targets }
@@ -110,7 +110,7 @@ impl LayoutScene {
                         let id = (r * cols + c + 1) as u64;
                         let x = margin + c as f64 * (card_w + gap);
                         let y = top + r as f64 * (card_h + gap);
-                        targets.push(Target { id, bounds: Rect::new(x, y, card_w, card_h), ..Default::default() });
+                        targets.push(Target { id, bounds: Rect::new(x, y, card_w, card_h) });
                     }
                 }
                 Self { kind, viewport_w: w, viewport_h: h, cols, rows, card_w, card_h, gap_x: gap, gap_y: gap, targets }
@@ -133,7 +133,7 @@ impl LayoutScene {
                         let id = (r * cols + c + 1) as u64;
                         let x = sheet_left + 28.0 + c as f64 * (card_w + gap);
                         let y = top + r as f64 * (card_h + gap);
-                        targets.push(Target { id, bounds: Rect::new(x, y, card_w, card_h), ..Default::default() });
+                        targets.push(Target { id, bounds: Rect::new(x, y, card_w, card_h) });
                     }
                 }
                 Self { kind, viewport_w: w, viewport_h: h, cols, rows, card_w, card_h, gap_x: gap, gap_y: gap, targets }
@@ -166,39 +166,18 @@ impl LayoutScene {
                 let x = margin + c as f64 * (card_w + gap);
                 let y = top + r as f64 * (card_h + gap);
                 if y + card_h <= h + 40.0 {
-                    targets.push(Target { id, bounds: Rect::new(x, y, card_w, card_h), ..Default::default() });
+                    targets.push(Target { id, bounds: Rect::new(x, y, card_w, card_h) });
                 }
             }
         }
         Self { kind, viewport_w: w, viewport_h: h, cols, rows, card_w, card_h, gap_x: gap, gap_y: gap, targets }
     }
 
-    /// Shift all targets vertically by `dy` (for scroll-under-cursor simulation), flagging newly revealed cards.
-    pub fn shifted(&self, dy: f64, newly_revealed: bool) -> Vec<Target> {
+    /// The cards after the page scrolled by `dy`.
+    pub fn shifted(&self, dy: f64) -> Vec<Target> {
         self.targets
             .iter()
-            .map(|t| Target {
-                bounds: Rect::new(t.bounds.x, t.bounds.y + dy, t.bounds.w, t.bounds.h),
-                newly_revealed,
-                ..*t
-            })
+            .map(|card| Target { bounds: Rect { y: card.bounds.y + dy, ..card.bounds }, ..*card })
             .collect()
     }
-}
-
-/// 60-card dense layout for the `K = 60` per-event latency benchmark.
-#[allow(dead_code)]
-pub fn perf_grid_60() -> Vec<Target> {
-    let mut out = Vec::with_capacity(60);
-    for r in 0..6 {
-        for c in 0..10 {
-            let id = (r * 10 + c + 1) as u64;
-            out.push(Target {
-                id,
-                bounds: Rect::new(40.0 + c as f64 * 184.0, 96.0 + r as f64 * 150.0, 170.0, 134.0),
-                ..Default::default()
-            });
-        }
-    }
-    out
 }

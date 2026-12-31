@@ -63,7 +63,7 @@ const PICTURE_COALESCE: Duration = Duration::from_millis(16);
 const RESIZE_PAUSE: Duration = Duration::from_millis(90);
 /// A download that nobody waits for any more is given up after this long.
 const PATIENCE: Duration = Duration::from_millis(400);
-/// Active Preheat slots stay alive while touched; untouched stale Preheat slots expire after this long.
+/// The same for a download that was started ahead for a card.
 const PREHEAT_STALE_PATIENCE: Duration = Duration::from_millis(2500);
 /// Cap on speculative preheated BGRA pixels held in RAM (separate from `MOST_BYTES`).
 const PREHEAT_MAX_BYTES: usize = if cfg!(target_os = "macos") { 12 << 20 } else { 24 << 20 };
@@ -1333,6 +1333,7 @@ impl Store {
 
     /// Tier-1 Preheat: cancelable raw-byte warm (`w1280`-capped art + logo, zero decode RAM) + art lookup + overview meta.
     /// Never calls `store.badge()`, AniList GraphQL, MDBList/OMDb, IMDb GraphQL, `List::Similar`, fillers, add-ons, or P2P.
+    /// Returns `false` when it had to leave all of it for later.
     pub fn preheat_t1(
         &mut self,
         key: u64,
@@ -1341,10 +1342,14 @@ impl Store {
         logo: Option<&str>,
         header_extent: [u32; 2],
         cx: &mut Context<Self>,
-    ) {
-        if title.is_file() || self.is_resizing() || self.visible_loading_count > PREHEAT_VISIBLE_PAUSE {
-            return;
+    ) -> bool {
+        if title.is_file() {
+            return true;
         }
+        if self.is_resizing() || self.visible_loading_count > PREHEAT_VISIBLE_PAUSE {
+            return false;
+        }
+        let (mut has_started, mut is_put_off) = (false, false);
         let wanted_w = header_extent[0].clamp(1, SPECULATIVE_MAX_WIDTH);
         let mut urls_to_warm: Vec<String> = Vec::with_capacity(2);
         for url in art {
@@ -1376,6 +1381,7 @@ impl Store {
                 continue;
             }
             if self.preheat_warm_in_flight() >= PREHEAT_MAX_WARM {
+                is_put_off = true;
                 break;
             }
             let (pictures, owned_url, remove_url) = (self.backend.pictures.clone(), url.clone(), url.clone());
@@ -1391,11 +1397,12 @@ impl Store {
             if let Some(entry) = self.preheat.get_mut(&key) {
                 entry.warm_tasks.insert(url, task);
             }
+            has_started = true;
         }
 
         let catalog = &self.backend.catalog;
         if catalog.is_anilist_only(title) || catalog.is_rate_limited() {
-            return;
+            return self.has_taken(key, has_started, is_put_off);
         }
 
         // Art/ID lookup if missing and within the speculative metadata concurrency cap.
@@ -1432,13 +1439,16 @@ impl Store {
             if let Some(entry) = self.preheat.get_mut(&key) {
                 entry.lookup_task = Some(task);
             }
+            has_started = true;
         }
 
         // Overview metadata (MetaMask::Overview — 1 req, non-AniList only).
         if !self.backend.catalog.has_remembered_title(title)
             && self.preheat.get(&key).is_some_and(|entry| entry.meta_task.is_none())
-            && self.preheat_meta_in_flight() < PREHEAT_MAX_META
         {
+            if self.preheat_meta_in_flight() >= PREHEAT_MAX_META {
+                return self.has_taken(key, has_started, true);
+            }
             let (catalog, own_title) = (self.backend.catalog.clone(), Title::clone(title));
             let task = self.fetch_if(
                 async move { catalog.preheat_overview_for_title(&own_title).await },
@@ -1458,11 +1468,14 @@ impl Store {
             if let Some(entry) = self.preheat.get_mut(&key) {
                 entry.meta_task = Some((1, task));
             }
+            has_started = true;
         }
+        self.has_taken(key, has_started, is_put_off)
     }
 
     /// Tier-2 Preheat: cancelable `w1280`-capped header backdrop + header logo decode (gated by decoder headroom
     /// and 12/24 MiB speculative RAM budget) + full `Catalog::preheat_title` (non-AniList only).
+    /// Returns `false` when it had to leave all of it for later.
     #[allow(clippy::too_many_arguments)]
     pub fn preheat_t2(
         &mut self,
@@ -1473,10 +1486,14 @@ impl Store {
         header_extent: [u32; 2],
         logo_extent: [u32; 2],
         cx: &mut Context<Self>,
-    ) {
-        if title.is_file() || self.is_resizing() || self.visible_loading_count > PREHEAT_VISIBLE_PAUSE {
-            return;
+    ) -> bool {
+        if title.is_file() {
+            return true;
         }
+        if self.is_resizing() || self.visible_loading_count > PREHEAT_VISIBLE_PAUSE {
+            return false;
+        }
+        let (mut has_started, mut is_put_off) = (false, false);
         let now = cx.background_executor().now();
         self.preheat.entry(key).or_default();
 
@@ -1518,9 +1535,11 @@ impl Store {
                 || self.preheat_bytes >= PREHEAT_MAX_BYTES
                 || self.preheat_decode_in_flight() >= PREHEAT_MAX_DECODE
             {
+                is_put_off = true;
                 break;
             }
             self.start_picture(&url, fit, false, Some(key), cx);
+            has_started = true;
             let url_rc: Rc<str> = match self.pictures.get_key_value(url.as_str()) {
                 Some((existing, _)) => existing.clone(),
                 None => Rc::from(url.as_str()),
@@ -1535,16 +1554,16 @@ impl Store {
         // 2. Full `Catalog::preheat_title` (<= 1 concurrent, non-AniList only, capped at 4 speculative MEM_METAS).
         let catalog = &self.backend.catalog;
         if catalog.is_anilist_only(title) || catalog.is_rate_limited() || catalog.has_full_remembered_title(title) {
-            return;
+            return self.has_taken(key, has_started, is_put_off);
         }
         // Upgrade an in-flight T1 overview task on the same key to T2 full meta without double-counting.
         let upgrading_own = self.preheat.get(&key).is_some_and(|e| e.meta_task.as_ref().is_some_and(|(t, _)| *t == 1));
         let already_t2 = self.preheat.get(&key).is_some_and(|e| e.meta_task.as_ref().is_some_and(|(t, _)| *t >= 2));
         if already_t2 {
-            return;
+            return self.has_taken(key, has_started, is_put_off);
         }
         if !upgrading_own && self.preheat_meta_in_flight() >= PREHEAT_MAX_META {
-            return;
+            return self.has_taken(key, has_started, true);
         }
         if upgrading_own && let Some(entry) = self.preheat.get_mut(&key) {
             entry.meta_task = None;
@@ -1568,20 +1587,27 @@ impl Store {
         if let Some(entry) = self.preheat.get_mut(&key) {
             entry.meta_task = Some((2, task));
         }
+        true
     }
 
-    /// Refreshes active timestamps on an in-flight Preheat target so `Store::tidy()` does not reap it at `PATIENCE`.
-    pub fn preheat_touch(&mut self, key: u64) {
-        let now = Instant::now();
-        let Some(targets) = self.preheat.get(&key).map(|entry| entry.decode_targets.clone()) else { return };
-        for (url, fit) in targets {
-            if let Some(held) = self.held(&url, fit) {
-                held.used = now;
-                if matches!(held.slot, Slot::Loading { visible: false, .. }) {
-                    held.preheat_key = Some(key);
-                }
-            }
+    /// Whether a preheat counts as begun. One that was put off whole leaves no entry behind.
+    fn has_taken(&mut self, key: u64, has_started: bool, is_put_off: bool) -> bool {
+        if has_started || !is_put_off {
+            return true;
         }
+        if self.preheat_status(key) == PreheatSlotStatus::Idle {
+            self.preheat.remove(&key);
+        }
+        false
+    }
+
+    /// Pictures in view that are still loading.
+    pub fn visible_loading(&self) -> usize {
+        self.visible_loading_count
+    }
+
+    pub fn is_preheat_memory_full(&self) -> bool {
+        self.preheat_bytes >= PREHEAT_MAX_BYTES
     }
 
     /// Cancels all in-flight speculative tasks for `key` cleanly on posterior collapse.

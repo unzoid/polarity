@@ -5,7 +5,7 @@
 //! and multi-trial user sessions with personal speed scale and wrist-arc curvature bias.
 
 use super::layouts::{LayoutKind, LayoutScene};
-use polarity_preheat::{ScrollInput, Target, TargetId, Vec2};
+use polarity_preheat::{Target, TargetId, Vec2};
 
 /// Fast deterministic SplitMix64 + Xoshiro256++ PRNG (zero dependencies).
 #[derive(Clone, Debug)]
@@ -169,10 +169,10 @@ impl EpisodeKind {
 /// Discrete event in a simulated episode.
 #[derive(Clone, Debug)]
 pub enum SimEvent {
-    Move { t_s: f64, pos: Vec2, scroll_vel_px_s: f64, scroll_dy: f64, newly_revealed: bool },
-    Scroll(ScrollInput),
-    MouseDown { t_s: f64, pos: Vec2 },
-    Click { t_s: f64, target_id: TargetId },
+    Move { t_s: f64, pos: Vec2, scroll_dy: f64 },
+    Scroll { t_s: f64 },
+    MouseDown { t_s: f64 },
+    Click { t_s: f64 },
     Exit { t_s: f64 },
 }
 
@@ -355,7 +355,7 @@ fn generate_positive(
         None
     };
 
-    let move_dur = fitts_duration(dist, goal.bounds.min_dim(), device, user, rng);
+    let move_dur = fitts_duration(dist, goal.bounds.w.min(goal.bounds.h), device, user, rng);
     let use_sigma_ln = rng.f64() < 0.65;
     let sl_mu = rng.range(-0.95, -0.55);
     let sl_sig = rng.range(0.28, 0.48);
@@ -508,12 +508,11 @@ fn generate_positive(
             }
         }
 
-        events.push(SimEvent::Move { t_s: t0 + tr, pos, scroll_vel_px_s: 0.0, scroll_dy: 0.0, newly_revealed: false });
+        events.push(SimEvent::Move { t_s: t0 + tr, pos, scroll_dy: 0.0 });
     }
 
-    let final_pos = goal_pos;
-    events.push(SimEvent::MouseDown { t_s: t0 + mousedown_rel, pos: final_pos });
-    events.push(SimEvent::Click { t_s: t0 + click_rel, target_id: goal.id });
+    events.push(SimEvent::MouseDown { t_s: t0 + mousedown_rel });
+    events.push(SimEvent::Click { t_s: t0 + click_rel });
 
     Episode {
         kind,
@@ -559,9 +558,7 @@ fn generate_negative(
                 events.push(SimEvent::Move {
                     t_s: t0 + tr,
                     pos: apply_device_noise(Vec2::new(x, y), device, rng),
-                    scroll_vel_px_s: 0.0,
                     scroll_dy: 0.0,
-                    newly_revealed: false,
                 });
             }
         }
@@ -581,13 +578,7 @@ fn generate_negative(
                 let u = (tr / dur).clamp(0.0, 1.0);
                 let s = min_jerk(u);
                 let pos = p0 + (p1 - p0).scale(s);
-                events.push(SimEvent::Move {
-                    t_s: t0 + tr,
-                    pos: apply_device_noise(pos, device, rng),
-                    scroll_vel_px_s: 0.0,
-                    scroll_dy: 0.0,
-                    newly_revealed: false,
-                });
+                events.push(SimEvent::Move { t_s: t0 + tr, pos: apply_device_noise(pos, device, rng), scroll_dy: 0.0 });
             }
             if rng.f64() < 0.5 {
                 events.push(SimEvent::Exit { t_s: t0 + dur + 0.01 });
@@ -605,27 +596,14 @@ fn generate_negative(
                 if t >= next_wheel && t <= 0.68 {
                     let imp = rng.range(85.0, 140.0);
                     scroll_vel = (scroll_vel + imp * 4.2).min(950.0);
-                    events.push(SimEvent::Scroll(ScrollInput {
-                        now_s: t0 + t,
-                        delta_x: 0.0,
-                        delta_y: imp,
-                        is_precise: device == DeviceProfile::TrackpadClutch,
-                        is_touch: false,
-                        scroll_velocity_px_s: scroll_vel,
-                    }));
+                    events.push(SimEvent::Scroll { t_s: t0 + t });
                     next_wheel += rng.range(0.055, 0.115);
                 }
                 // Critically damped spring decay of scroll velocity (~300ms settle).
                 scroll_dy -= scroll_vel * 0.016;
                 scroll_vel *= (-0.016 / 0.14_f64).exp();
                 let jitter = Vec2::new(rng.normal() * 0.6, rng.normal() * 0.6);
-                events.push(SimEvent::Move {
-                    t_s: t0 + t,
-                    pos: anchor + jitter,
-                    scroll_vel_px_s: scroll_vel,
-                    scroll_dy,
-                    newly_revealed: t >= 0.04,
-                });
+                events.push(SimEvent::Move { t_s: t0 + t, pos: anchor + jitter, scroll_dy });
                 t += 0.016;
             }
         }
@@ -642,13 +620,7 @@ fn generate_negative(
                 let ty = 0.8 * amp * (core::f64::consts::TAU * (freq * 1.07) * tr + 0.9).cos();
                 let bump = if (tr - bump_t).abs() < 0.025 { 2.5 } else { 0.0 };
                 let pos = Vec2::new(anchor.x + tx + bump, anchor.y + ty);
-                events.push(SimEvent::Move {
-                    t_s: t0 + tr,
-                    pos: apply_device_noise(pos, device, rng),
-                    scroll_vel_px_s: 0.0,
-                    scroll_dy: 0.0,
-                    newly_revealed: false,
-                });
+                events.push(SimEvent::Move { t_s: t0 + tr, pos: apply_device_noise(pos, device, rng), scroll_dy: 0.0 });
             }
         }
         EpisodeKind::ViolentShake => {
@@ -665,9 +637,7 @@ fn generate_negative(
                 events.push(SimEvent::Move {
                     t_s: t0 + tr,
                     pos: apply_device_noise(Vec2::new(x, y), device, rng),
-                    scroll_vel_px_s: 0.0,
                     scroll_dy: 0.0,
-                    newly_revealed: false,
                 });
             }
         }
@@ -681,7 +651,13 @@ fn generate_negative(
             let p0 = sample_aim_point(&layout.targets[s_idx], rng);
             let p1 = sample_aim_point(&layout.targets[h_idx], rng);
             let p2 = Vec2::new(rng.range(80.0, layout.viewport_w - 80.0), rng.range(180.0, layout.viewport_h - 80.0));
-            let t_in = fitts_duration(p0.dist(p1), layout.targets[h_idx].bounds.min_dim(), device, user, rng);
+            let t_in = fitts_duration(
+                p0.dist(p1),
+                layout.targets[h_idx].bounds.w.min(layout.targets[h_idx].bounds.h),
+                device,
+                user,
+                rng,
+            );
             let t_dwell = rng.range(0.18, 0.55);
             let t_out = rng.range(0.25, 0.45);
             let total = t_in + t_dwell + t_out;
@@ -698,13 +674,7 @@ fn generate_negative(
                 } else {
                     p1 + (p2 - p1).scale(min_jerk((tr - t_in - t_dwell) / t_out))
                 };
-                events.push(SimEvent::Move {
-                    t_s: t0 + tr,
-                    pos: apply_device_noise(pos, device, rng),
-                    scroll_vel_px_s: 0.0,
-                    scroll_dy: 0.0,
-                    newly_revealed: false,
-                });
+                events.push(SimEvent::Move { t_s: t0 + tr, pos: apply_device_noise(pos, device, rng), scroll_dy: 0.0 });
             }
         }
         _ => unreachable!(),
@@ -753,8 +723,8 @@ pub fn generate_corpus(
                 Some(SimEvent::Move { t_s, .. })
                 | Some(SimEvent::MouseDown { t_s, .. })
                 | Some(SimEvent::Click { t_s, .. })
+                | Some(SimEvent::Scroll { t_s })
                 | Some(SimEvent::Exit { t_s }) => *t_s,
-                Some(SimEvent::Scroll(s)) => s.now_s,
                 None => t_cursor,
             };
             t_cursor = last_t + 0.60; // Clean inter-trial pause (> 150ms stroke reset)

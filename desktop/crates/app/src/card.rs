@@ -867,14 +867,13 @@ pub fn card(
             .then(|| ShapedText::get_or_shape(&mut feel.name_text, &face.name, words, room, name_lines, window));
         (line_shaped, name_shaped)
     });
-    let preheat_store = store.clone();
     if focus.is_focused(window)
         && window.is_focus_visible()
         && !face.is_ahead
         && face.pick.is_none()
         && let Some(title) = face.title.as_ref().filter(|title| !title.is_file())
     {
-        crate::preheat::on_focus_card(title, &face.art, face.logo.as_deref(), store, window, cx);
+        crate::preheat::on_focus_card(title, &face.art, face.logo.as_deref(), &focus, store, window, cx);
     }
     let (label, is_ahead, pick) = (face.name.clone(), face.is_ahead, face.pick);
     let small = face.small.unwrap_or(Small { part: 1.0, radius: CARD_RADIUS, quiet: 0.0, reach: extent.width as f32 });
@@ -966,7 +965,6 @@ pub fn card(
                             title,
                             &picture.face.art,
                             picture.face.logo.as_deref(),
-                            &preheat_store,
                             cx,
                         );
                     }

@@ -833,7 +833,11 @@ impl Shell {
             }
             return None;
         }
-        Some(self.preheat_overlay.get_or_insert_with(|| cx.new(PreheatOverlay::new)).clone())
+        Some(
+            self.preheat_overlay
+                .get_or_insert_with(|| cx.new(|cx| PreheatOverlay::new(self.store.clone(), cx)))
+                .clone(),
+        )
     }
 
     fn place_of_tab(&self, tab: Tab) -> Option<usize> {
