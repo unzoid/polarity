@@ -7,6 +7,7 @@ use crate::flow::{COMES, GOES, moves};
 use crate::glass::{Appearance, GlassGroup, GlassMaterial, GlassShape, GlassVariant};
 use crate::ink::Ink;
 use crate::letters::Letters;
+use crate::menu::MenuPicture;
 use crate::press::{Press, PressKind};
 use crate::symbol::{Symbol, SymbolWeight, center_on_pixels};
 use crate::text::{Paragraph, TextStyle};
@@ -19,6 +20,8 @@ use uiui_render::geometry::{Affine, Point, Rect, Size, point, rect, size};
 use uiui_render::layer::Layer;
 
 const SYMBOL_GAP: f64 = 6.0;
+/// Between a picture and the title.
+const PICTURE_GAP: f64 = 8.0;
 const CHEVRONS_SIZE: f64 = 11.0;
 const CHEVRONS_GAP: f64 = 10.0;
 /// Of the colour over the glass of a prominent button.
@@ -79,6 +82,8 @@ impl GlassButtonSize {
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Face {
     symbol: Option<Symbol>,
+    /// Stands before the title in its own colours, where others have a symbol.
+    picture: Option<MenuPicture>,
     title: Option<SharedString>,
     /// Chevrons at the right edge. The rest begins at the left one.
     chevrons: Option<Symbol>,
@@ -86,6 +91,17 @@ struct Face {
     prominent: bool,
     /// It takes something away, so it is red where others have the tint.
     destructive: bool,
+}
+
+impl Face {
+    /// How much room there is for what stands before the title.
+    fn lead(&self) -> f64 {
+        match (&self.picture, self.symbol) {
+            (Some(picture), _) => picture.size().width + PICTURE_GAP,
+            (None, Some(_)) => symbol_side(self.size.text().size) + SYMBOL_GAP,
+            (None, None) => 0.0,
+        }
+    }
 }
 
 /// Where a piece of a [`GlassMorph`](crate::GlassMorph) is on its way to its own place.
@@ -108,6 +124,8 @@ struct Look {
     letters: Letters,
     /// Where the letters begin.
     start: f64,
+    /// Where the picture begins.
+    picture: f64,
     /// Each with its middle, and whether it is the one that stays.
     symbols: Vec<(Symbol, f64, f64, bool)>,
     width: Animated,
@@ -320,6 +338,12 @@ impl GlassButton {
         self
     }
 
+    /// Puts a picture before the title, such as the logo of what it is about.
+    pub fn with_picture(mut self, picture: MenuPicture) -> Self {
+        self.face.picture = Some(picture);
+        self
+    }
+
     pub fn size(mut self, size: GlassButtonSize) -> Self {
         self.face.size = size;
         self
@@ -503,7 +527,7 @@ impl GlassButton {
 
     /// The same with another mark.
     pub fn tell_with(&mut self, symbol: Symbol, title: impl Into<SharedString>, cx: &mut Context<Self>) {
-        let face = Face { symbol: Some(symbol), title: Some(title.into()), ..self.face.clone() };
+        let face = Face { symbol: Some(symbol), picture: None, title: Some(title.into()), ..self.face.clone() };
         let ends = cx.spawn(async move |button, cx| {
             cx.background_executor().timer(TELLS).await;
             button
@@ -662,9 +686,9 @@ impl GlassButton {
     }
 
     fn width(&mut self, window: &Window) -> f64 {
-        let (has_symbol, title, chevrons, size) = {
+        let (lead, title, chevrons, size) = {
             let face = self.face();
-            (face.symbol.is_some(), face.title.clone(), face.chevrons.is_some(), face.size)
+            (face.lead(), face.title.clone(), face.chevrons.is_some(), face.size)
         };
         let height = size.height();
         let title_width = title.as_ref().map(|title| {
@@ -695,14 +719,15 @@ impl GlassButton {
         let Some(widest) = title_width.into_iter().chain(room_max).reduce(f64::max) else {
             return height;
         };
-        let symbol = if has_symbol { symbol_side(size.text().size) + SYMBOL_GAP } else { 0.0 };
         let chevrons = if chevrons { symbol_side(CHEVRONS_SIZE) + CHEVRONS_GAP } else { 0.0 };
-        (symbol + widest + chevrons + 2.0 * size.title_inset()).max(height)
+        (lead + widest + chevrons + 2.0 * size.title_inset()).max(height)
     }
 
     /// Has the look follow the face, with `width` as the one of the whole.
     fn turn(&mut self, width: f64, environment: &Environment, window: &Window) {
-        let Face { symbol, title, chevrons, size, prominent, .. } = self.face().clone();
+        let face = self.face().clone();
+        let lead = if face.title.is_some() { face.lead() } else { 0.0 };
+        let Face { symbol, title, chevrons, size, prominent, .. } = face;
         let chevrons = chevrons.is_some();
         let moves = !self.host.is_still && !std::mem::take(&mut self.host.is_fresh);
         let style = size.text();
@@ -712,7 +737,6 @@ impl GlassButton {
         let text = title.as_ref().and_then(|_| self.title_paragraph.as_ref().map(|(_, _, _, paragraph)| paragraph));
         let wide = text.map_or(0.0, |text| text.width().ceil());
         let side = symbol_side(style.size);
-        let lead = if symbol.is_some() && title.is_some() { side + SYMBOL_GAP } else { 0.0 };
         let start = if chevrons { size.title_inset() } else { environment.to_pixel((width - lead - wide) / 2.0) };
         let look = &mut self.look;
         if let Some((title, text)) = title.as_ref().zip(text) {
@@ -726,6 +750,7 @@ impl GlassButton {
             }
             look.letters.show(title, text, moves);
             look.start = start;
+            look.picture = if environment.right_to_left { start + wide + PICTURE_GAP } else { start - lead };
         }
         let middle = match (title.is_some(), environment.right_to_left) {
             (false, _) => width / 2.0,
@@ -754,9 +779,9 @@ impl GlassButton {
     fn draw(&mut self, extent: Size, environment: &Environment, window: &Window) {
         self.icon_layers.drain(..).for_each(|layer| layer.remove_from_superlayer());
         let bounds = Rect::from_size(extent);
-        let (title, chevrons, size) = {
+        let (title, picture, chevrons, size) = {
             let face = self.face();
-            (face.title.clone(), face.chevrons, face.size)
+            (face.title.clone(), face.picture.clone(), face.chevrons, face.size)
         };
         let style = size.text();
         let baseline = title.as_ref().map(|title| {
@@ -770,6 +795,14 @@ impl GlassButton {
         // The colours of two faces lie on each other while one turns into the other.
         let icon_parent = &self.icon;
         let icon_layers = &mut self.icon_layers;
+        if let Some(picture) = picture {
+            let (layer, extents) = (picture.layer(environment.appearance), picture.size());
+            layer.set_bounds(Rect::from_size(extents));
+            center_on_pixels(&layer, point(look.picture + extents.width / 2.0, extent.height / 2.0), environment);
+            layer.set_opacity(0.5 + 0.5 * able);
+            icon_parent.add_sublayer(&layer);
+            icon_layers.push(layer);
+        }
         let inks = [
             (lit, None, environment.light()[1]),
             ((1.0 - lit) * prominent, None, Color::WHITE.with_alpha(0.5 + 0.5 * able as f32)),

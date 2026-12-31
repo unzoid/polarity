@@ -247,7 +247,13 @@ impl Name {
                 name.act(DONE, window, cx)
             }),
             elsewhere: button(
-                wide(t("Import from Letterboxd…"), false),
+                |cx| {
+                    let button = GlassButton::title(t("Import from Letterboxd…"), cx).wide().bare();
+                    match letterboxd_picture(11, cx) {
+                        Some(logo) => button.with_picture(logo),
+                        None => button,
+                    }
+                },
                 window,
                 cx,
                 |name: &mut Self, window, cx| {
