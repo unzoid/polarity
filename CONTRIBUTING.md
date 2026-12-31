@@ -1,6 +1,6 @@
 # Contributing
 
-How to build, test and check a change: see the README's Building from source and Contributing sections.
+How to build, test and check a change: see [docs/building.md](docs/building.md).
 Coding agents read `AGENTS.md` first; its rules apply to every contribution.
 
 ## Taking an issue
