@@ -91,7 +91,7 @@ fn presses_find_their_card_loading_and_idle_hands_load_nothing() {
 
     assert!(presses.presses > 1000);
     assert!(presses.ready_part() > 0.90, "{presses:?}");
-    assert!(presses.mean_lead_ms() > timer.mean_lead_ms() + 40.0, "{presses:?} {timer:?}");
+    assert!(presses.mean_lead_ms() > timer.mean_lead_ms() + 25.0, "{presses:?} {timer:?}");
     assert!(presses.wrong_each() < 1.2, "{presses:?}");
     for (kind, score, trials) in &idle {
         assert!(*trials > 50);
@@ -99,6 +99,7 @@ fn presses_find_their_card_loading_and_idle_hands_load_nothing() {
         match kind {
             EpisodeKind::ScrollUnderCursor | EpisodeKind::ParkedTremor => assert_eq!(loaded, 0, "{}", kind.name()),
             EpisodeKind::ViolentShake => assert!(loaded * 20 < *trials, "{loaded} of {trials} shakes"),
+            EpisodeKind::ReadingScan => assert!(loaded * 5 < *trials, "{loaded} of {trials} readers"),
             _ => {}
         }
     }

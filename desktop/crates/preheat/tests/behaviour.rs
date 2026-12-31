@@ -91,7 +91,7 @@ fn leaving_the_window_cancels_what_still_loads() {
 fn a_declined_load_is_asked_for_again_but_not_at_once() {
     let mut engine = Preheat::new();
     let mut asked_s = Vec::new();
-    for step in 0..=60 {
+    for step in 0..=80 {
         let part = (f64::from(step) / 50.0).min(1.0);
         let eased = part * part * (3.0 - 2.0 * part);
         let now_s = 0.008 * f64::from(step);

@@ -30,7 +30,7 @@ const PEAK_PX_S: f64 = 150.0;
 /// Before this a movement can still turn out to be a shake.
 const AGE_S: f64 = 0.060;
 /// Below this part of its highest speed, the pointer is about to stop. Above it, it passes over the cards under it.
-const SLOWED: f64 = 0.6;
+const SLOWED: f64 = 0.2;
 /// The cards go on for a while after the wheel stops.
 const SCROLL_S: f64 = 0.300;
 

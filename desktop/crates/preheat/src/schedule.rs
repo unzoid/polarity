@@ -6,7 +6,7 @@ const MOST: usize = 8;
 /// The share of the landing a card needs for each tier.
 const LOCAL_AT: f64 = 0.30;
 const WARM_AT: f64 = 0.60;
-const FULL_AT: f64 = 0.80;
+const FULL_AT: f64 = 0.90;
 /// A load goes on until its card has almost no share left. Most movements come back to it before that.
 const DROP_AT: f64 = 0.07;
 const AT_ONCE: usize = 2;
